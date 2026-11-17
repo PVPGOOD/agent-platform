@@ -1,0 +1,289 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import { createApplication } from "../backends/server/src/app.js";
+import { createMockConnector } from "../backends/mock-connector/src/app.js";
+import { CredentialVault } from "../backends/server/src/credentials.js";
+import { waitFor, temporaryDirectory } from "./helpers.js";
+
+test("credential vault roundtrip and tamper rejection", async () => {
+  const directory = await temporaryDirectory("vault");
+  try {
+    const vault = new CredentialVault(join(directory, "master.key"));
+    const encoded = vault.encrypt("test-secret");
+    assert.ok(!encoded.includes("test-secret"));
+    assert.equal(vault.decrypt(encoded), "test-secret");
+    const modified = Buffer.from(encoded, "base64");
+    modified[modified.length - 1] = modified[modified.length - 1]! ^ 1;
+    assert.throws(() => vault.decrypt(modified.toString("base64")));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("HTTP contracts, provider configuration and real WebSocket message pipeline", async () => {
+  const directory = await temporaryDirectory("e2e");
+  const token = "integration-test-connector-token";
+  const mock = createMockConnector({ databasePath: join(directory, "connector.sqlite"), token });
+  await mock.listen({ host: "127.0.0.1", port: 0 });
+  const address = mock.server.address();
+  assert.ok(address && typeof address !== "string");
+  const config = {
+    host: "127.0.0.1",
+    port: 3100,
+    connectorUrl: `ws://127.0.0.1:${address.port}/ws`,
+    connectorToken: token,
+    databasePath: join(directory, "platform.sqlite"),
+    keyPath: join(directory, "master.key"),
+    apiToken: "",
+  };
+  const instance = await createApplication(config);
+  try {
+    await instance.app.ready();
+    await waitFor(() => instance.connector.status().connected);
+    const call = (
+      method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+      url: string,
+      payload?: unknown,
+    ) =>
+      instance.app.inject({
+        method,
+        url: `/api/v1${url}`,
+        ...(payload === undefined
+          ? {}
+          : { payload: JSON.stringify(payload), headers: { "content-type": "application/json" } }),
+      });
+    const invalid = await call("POST", "/providers", { name: "oops", adapter: "openai" });
+    assert.equal(invalid.statusCode, 400);
+    assert.equal(invalid.json().error.code, "VALIDATION_ERROR");
+    const preview = await call("POST", "/providers/probe", {
+      adapter: "mock",
+      includeModels: true,
+    });
+    assert.equal(preview.statusCode, 200);
+    assert.equal(preview.json().models[0].remoteModelId, "mock-chat");
+    assert.equal((await call("GET", "/providers")).json().length, 1);
+    const created = await call("POST", "/providers", {
+      name: "private",
+      adapter: "openai",
+      apiKey: "never-return-this-secret",
+      models: [{ name: "Selected", remoteModelId: "gpt-selected" }],
+    });
+    assert.equal(created.statusCode, 201);
+    assert.equal(created.json().hasCredential, true);
+    assert.ok(!created.body.includes("never-return"));
+    assert.equal(
+      (await call("GET", "/models"))
+        .json()
+        .find((item: { connectionId: string }) => item.connectionId === created.json().id)
+        ?.remoteModelId,
+      "gpt-selected",
+    );
+    assert.ok(
+      !JSON.stringify(instance.store.settings.get("configuration")).includes(
+        "never-return-this-secret",
+      ),
+    );
+    const conflict = await call("PATCH", `/providers/${created.json().id}`, {
+      revision: 20,
+      name: "stale",
+    });
+    assert.equal(conflict.statusCode, 409);
+    const updated = await call("PATCH", `/providers/${created.json().id}`, {
+      revision: 1,
+      name: "updated",
+      enabled: false,
+    });
+    assert.equal(updated.json().revision, 2);
+    const model = await call("POST", "/models", {
+      name: "Alternate mock",
+      connectionId: "mock",
+      remoteModelId: "mock-alternate",
+    });
+    assert.equal(model.statusCode, 201);
+    const patchedModel = await call("PATCH", `/models/${model.json().id}`, {
+      revision: 1,
+      name: "Updated alternate mock",
+    });
+    assert.equal(patchedModel.statusCode, 200);
+    assert.equal(patchedModel.json().revision, 2);
+    assert.equal(
+      (await call("PATCH", `/models/${model.json().id}`, { revision: 1, name: "stale" }))
+        .statusCode,
+      409,
+    );
+    const agent = (await call("GET", "/agents")).json()[0];
+    const bound = await call("PUT", `/agents/${agent.id}/model-binding`, {
+      ...agent.binding,
+      models: [model.json().id, "mock-chat"],
+    });
+    assert.equal(bound.statusCode, 200);
+    assert.equal(bound.json().binding.revision, 2);
+    assert.equal(
+      (await call("PUT", `/agents/${agent.id}/model-binding`, agent.binding)).statusCode,
+      409,
+    );
+    const disposable = (
+      await call("POST", "/providers", {
+        name: "Disposable",
+        adapter: "mock",
+        models: [{ name: "Disposable model", remoteModelId: "mock-chat" }],
+      })
+    ).json();
+    const disposableModel = (await call("GET", "/models"))
+      .json()
+      .find((item: { connectionId: string }) => item.connectionId === disposable.id);
+    const providerPath = `/providers/${disposable.id}`;
+    const temporaryBinding = await call("PUT", `/agents/${agent.id}/model-binding`, {
+      ...bound.json().binding,
+      models: [disposableModel.id, ...bound.json().binding.models],
+    });
+    assert.equal(temporaryBinding.statusCode, 200);
+    assert.equal(
+      (await call("DELETE", providerPath, { revision: 1, modelCount: 1 })).json().error.code,
+      "PROVIDER_IN_USE",
+    );
+    assert.equal(
+      (await call("PATCH", providerPath, { revision: 1, modelIds: [] })).json().error.code,
+      "PROVIDER_IN_USE",
+    );
+    const disabled = await call("PATCH", providerPath, { revision: 1, enabled: false });
+    assert.equal(disabled.json().enabled, false);
+    assert.ok(
+      !instance.configuration
+        .router()
+        .options("synth")
+        .some((item) => item.model.modelId === disposableModel.id),
+    );
+    const restored = await call("PUT", `/agents/${agent.id}/model-binding`, {
+      ...bound.json().binding,
+      revision: temporaryBinding.json().binding.revision,
+    });
+    assert.equal(restored.statusCode, 200);
+    assert.equal(
+      (await call("DELETE", providerPath, { revision: 1, modelCount: 1 })).statusCode,
+      409,
+    );
+    assert.equal(
+      (await call("DELETE", providerPath, { revision: 2, modelCount: 0 })).statusCode,
+      409,
+    );
+    assert.equal(
+      (await call("DELETE", providerPath, { revision: 2, modelCount: 1 })).json().deleted,
+      true,
+    );
+    assert.ok(!(await call("GET", "/models")).body.includes(disposableModel.id));
+    assert.ok(!(await call("GET", "/providers")).body.includes(disposable.id));
+    const tested = await call("POST", "/providers/mock/test", { remoteModelId: "mock-chat" });
+    assert.equal(tested.json().ok, true);
+    assert.equal(
+      (await call("POST", "/providers/mock/test", { remoteModelId: "unsaved" })).statusCode,
+      400,
+    );
+    const syncProvider = (
+      await call("POST", "/providers", { name: "Sync fixture", adapter: "mock" })
+    ).json();
+    const syncPath = `/providers/${syncProvider.id}`;
+    assert.equal(
+      (await call("POST", `${syncPath}/models/refresh`, { revision: 1 })).json().added,
+      1,
+    );
+    assert.equal(
+      (await call("POST", `${syncPath}/models/refresh`, { revision: 1 })).statusCode,
+      409,
+    );
+    assert.equal(
+      (await call("POST", `${syncPath}/models/refresh`, { revision: 2 })).json().added,
+      0,
+    );
+    assert.equal((await call("PATCH", syncPath, { revision: 2, modelIds: [] })).statusCode, 200);
+    assert.ok(!(await call("GET", "/models")).body.includes(syncProvider.id));
+    const sent = await call("POST", "/simulator/messages", {
+      userId: "alice",
+      nickname: "Alice",
+      conversationId: "test-group",
+      text: "端到端测试",
+      mentionBot: true,
+    });
+    assert.equal(sent.statusCode, 201);
+    await waitFor(() => instance.store.runs.list()[0]?.state === "done");
+    await waitFor(() => instance.store.archive.messages().length === 2);
+    const runs = await call("GET", "/runs");
+    assert.equal(runs.json().items.length, 1);
+    assert.equal(runs.json().items[0].modelId, model.json().id);
+    assert.equal(runs.json().items[0].ticketId, undefined);
+    const conversations = (await call("GET", "/conversations")).json();
+    assert.equal(conversations.length, 1);
+    const messages = (
+      await call("GET", `/conversations/${encodeURIComponent(conversations[0].id)}/messages`)
+    ).json();
+    assert.equal(messages.items.length, 2);
+    assert.equal(messages.items[1].self, true);
+    assert.equal(messages.items[1].runId, runs.json().items[0].id);
+    const execution = await call("GET", `/runs/${runs.json().items[0].id}/execution`);
+    assert.equal(execution.statusCode, 200);
+    assert.ok(execution.json().nodes.some((node: { kind: string }) => node.kind === "llm"));
+    assert.ok(!execution.body.includes("never-return-this-secret"));
+    assert.equal((await call("GET", "/tools")).json().length, 3);
+    assert.equal((await call("GET", "/openapi.json")).json().openapi, "3.1.0");
+    const hostile = await instance.app.inject({
+      method: "GET",
+      url: "/api/v1/providers",
+      headers: { origin: "https://evil.example" },
+    });
+    assert.equal(hostile.statusCode, 403);
+    assert.equal((await call("GET", "/missing")).statusCode, 404);
+    assert.equal(
+      (
+        await call("POST", "/simulator/messages", {
+          userId: "bob",
+          nickname: "Bob",
+          conversationId: "test-group",
+          text: "普通聊天",
+          mentionBot: false,
+        })
+      ).statusCode,
+      201,
+    );
+    await waitFor(() => instance.store.runs.list().length === 2);
+    await instance.platform.idle();
+    assert.equal(instance.store.deliveries.list().length, 1);
+  } finally {
+    await instance.app.close();
+    await mock.close();
+  }
+  // Restart both endpoints with persisted files: no duplicate executions or lost configuration.
+  const restartedMock = createMockConnector({
+    databasePath: join(directory, "connector.sqlite"),
+    token,
+  });
+  await restartedMock.listen({ host: "127.0.0.1", port: 0 });
+  const restartedAddress = restartedMock.server.address();
+  assert.ok(restartedAddress && typeof restartedAddress !== "string");
+  const restarted = await createApplication({
+    ...config,
+    connectorUrl: `ws://127.0.0.1:${restartedAddress.port}/ws`,
+    apiToken: "test-api-token",
+  });
+  try {
+    await restarted.app.ready();
+    await waitFor(() => restarted.connector.status().connected);
+    assert.equal((await restarted.app.inject("/api/v1/agents")).statusCode, 401);
+    assert.equal(
+      (
+        await restarted.app.inject({
+          url: "/api/v1/agents",
+          headers: { authorization: "Bearer test-api-token" },
+        })
+      ).statusCode,
+      200,
+    );
+    assert.equal(restarted.store.runs.list().length, 2);
+    assert.equal(restarted.configuration.agents()[0]?.binding.revision, 4);
+  } finally {
+    await restarted.app.close();
+    await restartedMock.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

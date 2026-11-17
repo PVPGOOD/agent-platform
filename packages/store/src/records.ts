@@ -1,0 +1,57 @@
+import type { Message, SendAction } from "@agent-platform/protocol";
+
+export interface ArchivedMessage {
+  id: string;
+  connectorId: string;
+  conversationKey: string;
+  message: Message;
+  self: boolean;
+  receivedAt?: string;
+}
+export interface RunRecord {
+  id: string;
+  ticketId: string;
+  messageId: string;
+  conversationKey: string;
+  actorId: string;
+  state: "pending" | "running" | "done" | "failed";
+  createdAt: string;
+  updatedAt: string;
+  modelId?: string;
+  output?: string;
+  error?: string;
+  trace: { stage: string; at: string; detail: string }[];
+  queueWaitMs?: number;
+}
+export interface DeliveryRecord {
+  id: string;
+  connectorId: string;
+  runId: string;
+  state: "pending" | "sending" | "sent" | "unknown" | "failed";
+  action: SendAction;
+  messageId?: string;
+  error?: string;
+}
+export interface ExecutionNode {
+  id: string;
+  runId: string;
+  parentId: string | null;
+  kind: "agent" | "llm" | "tool" | "dispatch";
+  name: string;
+  agentId: string;
+  state: "running" | "done" | "failed";
+  startedAt: string;
+  endedAt?: string;
+  durationMs?: number;
+  firstTokenAt?: string;
+  ttftMs?: number;
+  modelId?: string;
+  providerId?: string;
+  remoteModelId?: string;
+  purpose?: string;
+  usage?: { input: number; output: number; estimated?: boolean };
+  simulated?: boolean;
+  request?: unknown;
+  output?: unknown;
+  error?: string;
+}

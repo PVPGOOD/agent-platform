@@ -1,0 +1,188 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-body);
+  font-size: var(--text-base);
+  font-weight: 400;
+  line-height: var(--leading-body);
+  letter-spacing: var(--tracking-body);
+}
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  letter-spacing: inherit;
+}
+button,
+a,
+input,
+select,
+textarea,
+summary {
+  -webkit-tap-highlight-color: transparent;
+}
+button,
+a,
+summary {
+  touch-action: manipulation;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+strong,
+b,
+h1,
+h2,
+h3,
+h4,
+th {
+  font-weight: 500;
+}
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+h1 {
+  font-family: var(--font-display);
+  font-size: var(--text-3xl);
+  line-height: var(--leading-display);
+  letter-spacing: var(--tracking-display);
+}
+h2 {
+  font-size: var(--text-lg);
+}
+h3 {
+  font-size: var(--text-base);
+}
+small {
+  font-size: var(--text-xs);
+}
+code,
+pre {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+code {
+  overflow-wrap: anywhere;
+}
+pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+legend {
+  margin-bottom: var(--space-3);
+  font-weight: 500;
+}
+svg {
+  flex-shrink: 0;
+}
+:where(button, a, summary, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--focus-outline) 62%, transparent);
+  outline-offset: 2px;
+}
+:where(input, select, textarea):focus:not(:focus-visible) {
+  outline: none;
+}
+::selection {
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+/* Kept in flow: an absolutely positioned 1px label can escape a scroll container and widen the page. */
+.sr-only {
+  display: inline-block;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.muted {
+  color: var(--text-secondary);
+}
+.caption {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+.numeric {
+  font-variant-numeric: tabular-nums;
+}
+.stack {
+  display: grid;
+  gap: var(--space-6);
+  min-width: 0;
+}
+.compact-stack {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+/* Grid children default to min-width:auto, which lets wide tables expand the page. */
+.stack > *,
+.compact-stack > * {
+  min-width: 0;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.wrap {
+  flex-wrap: wrap;
+}
+.spread {
+  justify-content: space-between;
+}
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+}
+.word-wrap {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+@media (max-width: 560px) {
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation: none !important;
+    transition-duration: 0ms !important;
+  }
+}

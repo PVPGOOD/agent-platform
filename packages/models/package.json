@@ -1,0 +1,22 @@
+{
+  "name": "@agent-platform/models",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "development": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "openai": "^6.0.0",
+    "@anthropic-ai/sdk": "^0.71.0",
+    "@google/genai": "^1.30.0"
+  }
+}

@@ -1,0 +1,268 @@
+import { now } from "@agent-platform/protocol";
+import type { AgentDefinition } from "@agent-platform/domains";
+import type {
+  ModelMessage,
+  ModelRequest,
+  ModelRouter,
+  ModelTool,
+  ModelToolCall,
+} from "@agent-platform/models";
+import type { ExecutionNode } from "@agent-platform/store";
+
+export interface ExecutionLedger {
+  modelCalls: number;
+  toolCalls: number;
+  outputTokens: number;
+  maxModelCalls: number;
+  maxToolCalls: number;
+  maxOutputTokens: number;
+}
+export interface ExecutionEnvironment {
+  runId: string;
+  parentId: string | null;
+  depth: number;
+  save(node: ExecutionNode): void;
+  tools: ModelTool[];
+  invoke(call: ModelToolCall, parentId: string, signal: AbortSignal): Promise<unknown>;
+  ledger: ExecutionLedger;
+}
+export interface AgentInput {
+  input: string;
+  context: string;
+  signal: AbortSignal;
+  messages?: ModelMessage[];
+  execution?: ExecutionEnvironment;
+}
+export interface AgentResult {
+  output: string;
+  modelId: string;
+}
+export type TraceSink = (stage: string, detail: string) => void;
+export class ExecutionBudgetError extends Error {}
+class OutputStartedError extends Error {}
+
+export class AgentRunner {
+  constructor(private readonly router: () => ModelRouter) {}
+  async run(agent: AgentDefinition, input: AgentInput, trace: TraceSink): Promise<AgentResult> {
+    const execution = input.execution;
+    if (execution && execution.depth > 2)
+      throw new ExecutionBudgetError("Subagent depth limit reached");
+    const root: ExecutionNode = {
+      id: crypto.randomUUID(),
+      runId: execution?.runId ?? "",
+      parentId: execution?.parentId ?? null,
+      kind: "agent",
+      name: agent.id,
+      agentId: agent.id,
+      state: "running",
+      startedAt: now(),
+      request: {
+        revision: agent.configRevision ?? null,
+        budget: agent.budget,
+        allowedTools: agent.allowedTools,
+        input: input.input,
+      },
+    };
+    const started = performance.now();
+    execution?.save(root);
+    trace("agent.config", JSON.stringify(root.request));
+    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(agent.budget.wallMs)]);
+    const candidates = this.router().options(agent.purpose);
+    const messages: ModelMessage[] = [
+      ...(input.messages ?? []),
+      { role: "user", content: input.input },
+    ];
+    const seenTools = new Set<string>();
+    try {
+      if (!candidates.length) throw new Error(`No available model configured for ${agent.id}`);
+      for (let turn = 0; turn < 8; turn++) {
+        signal.throwIfAborted();
+        let response:
+          { text: string; calls: ModelToolCall[]; modelId: string; nodeId: string } | undefined;
+        for (const { provider, model } of candidates) {
+          signal.throwIfAborted();
+          if (execution && ++execution.ledger.modelCalls > execution.ledger.maxModelCalls)
+            throw new ExecutionBudgetError("Run model-call budget exceeded");
+          trace(
+            "route",
+            `${agent.id}: ${agent.purpose} → ${model.modelId}; connection=${model.providerId}; remoteModel=${model.remoteModelId ?? model.modelId}`,
+          );
+          const tools =
+            execution?.tools.filter((tool) => agent.allowedTools.includes(tool.name)) ?? [];
+          const request: ModelRequest = {
+            modelId: model.remoteModelId ?? model.modelId,
+            purpose: agent.purpose,
+            system: agent.instruction,
+            input: input.input,
+            context: input.context,
+            messages: structuredClone(messages),
+            maxOutputTokens: agent.budget.maxOutputTokens,
+            ...(tools.length ? { tools } : {}),
+            ...(agent.temperature === undefined ? {} : { temperature: agent.temperature }),
+          };
+          const node: ExecutionNode = {
+            id: crypto.randomUUID(),
+            runId: root.runId,
+            parentId: root.id,
+            kind: "llm",
+            name: `${agent.purpose} · ${turn + 1}`,
+            agentId: agent.id,
+            state: "running",
+            startedAt: now(),
+            modelId: model.modelId,
+            providerId: model.providerId,
+            remoteModelId: request.modelId,
+            purpose: agent.purpose,
+            simulated: provider.simulated ?? false,
+            request,
+          };
+          execution?.save(node);
+          try {
+            const result = await this.generate(
+              provider,
+              request,
+              node,
+              agent,
+              signal,
+              execution,
+              trace,
+            );
+            response = { ...result, modelId: model.modelId, nodeId: node.id };
+            break;
+          } catch (error) {
+            if (signal.aborted) throw new Error("Agent aborted or timed out");
+            if (error instanceof ExecutionBudgetError) throw error;
+            trace(
+              "route.failed",
+              `Model ${model.modelId} failed; checking next configured candidate`,
+            );
+            if (error instanceof OutputStartedError)
+              throw new Error("Model stream failed after output started; no automatic fallback");
+          }
+        }
+        if (!response)
+          throw new Error(
+            "All configured model candidates failed; check credentials, model ID and provider availability",
+          );
+        if (!response.calls.length) {
+          if (!response.text.trim()) throw new Error("Model did not produce a complete answer");
+          root.state = "done";
+          root.output = response.text;
+          root.modelId = response.modelId;
+          return { output: response.text, modelId: response.modelId };
+        }
+        if (!execution) throw new Error("Tool execution is not configured");
+        messages.push({ role: "assistant", content: response.text, toolCalls: response.calls });
+        // Each tool is permission checked and traced before a continuation is allowed.
+        for (const call of response.calls) {
+          const signature = `${call.name}:${JSON.stringify(call.args)}`;
+          if (seenTools.has(signature))
+            throw new ExecutionBudgetError("Repeated identical tool call detected");
+          seenTools.add(signature);
+          if (++execution.ledger.toolCalls > execution.ledger.maxToolCalls)
+            throw new ExecutionBudgetError("Run tool-call budget exceeded");
+          const result = await execution.invoke(call, response.nodeId, signal);
+          const content = JSON.stringify(result);
+          if (content.length > 32_000)
+            throw new ExecutionBudgetError("Tool result exceeded context budget");
+          messages.push({ role: "tool", toolCallId: call.id, name: call.name, content });
+        }
+      }
+      throw new ExecutionBudgetError("Agent turn limit reached");
+    } catch (error) {
+      root.state = "failed";
+      root.error = error instanceof Error ? error.message : "Agent execution failed";
+      throw error;
+    } finally {
+      root.endedAt = now();
+      root.durationMs = Math.round(performance.now() - started);
+      execution?.save(root);
+    }
+  }
+
+  private async generate(
+    provider: import("@agent-platform/models").ModelProvider,
+    request: ModelRequest,
+    node: ExecutionNode,
+    agent: AgentDefinition,
+    signal: AbortSignal,
+    execution: ExecutionEnvironment | undefined,
+    trace: TraceSink,
+  ): Promise<{ text: string; calls: ModelToolCall[] }> {
+    const started = performance.now();
+    let text = "";
+    const calls: ModelToolCall[] = [];
+    let completed = false;
+    let outputTokens = 0;
+    let lastSave = 0;
+    try {
+      for await (const event of provider.stream(request, signal)) {
+        signal.throwIfAborted();
+        if (completed) throw new Error("Model emitted events after end");
+        if (event.type === "text_delta") text += event.text;
+        else if (event.type === "tool_call") {
+          if (calls.some((call) => call.id === event.call.id))
+            throw new Error("Duplicate tool call ID");
+          calls.push(event.call);
+        } else if (event.type === "first_token") {
+          node.firstTokenAt ??= new Date(event.at).toISOString();
+          node.ttftMs ??= Math.max(0, event.at - new Date(node.startedAt).getTime());
+          trace("model.first_token", JSON.stringify(event));
+        } else if (event.type === "usage") {
+          node.usage = {
+            input: event.input,
+            output: event.output,
+            estimated: provider.simulated ?? false,
+          };
+          outputTokens = event.output;
+          trace("model.usage", JSON.stringify(event));
+        } else if (event.type === "end") {
+          if (event.reason !== "stop" && event.reason !== "tool_use")
+            throw new Error(`Model did not complete: ${event.reason}`);
+          if (event.reason === "tool_use" && !calls.length)
+            throw new Error("Tool-use completion is missing calls");
+          completed = true;
+        } else trace("model.start", JSON.stringify(event));
+        if (
+          text.length + JSON.stringify(calls).length > agent.budget.maxOutputCharacters ||
+          outputTokens > agent.budget.maxOutputTokens ||
+          calls.length > 12
+        )
+          throw new ExecutionBudgetError("Agent output budget exceeded");
+        if (performance.now() - lastSave > 100) {
+          node.output = { text, toolCalls: [...calls] };
+          execution?.save(node);
+          lastSave = performance.now();
+        }
+      }
+      if (!completed) throw new Error("Model did not produce a complete answer");
+      node.state = "done";
+      node.output = { text, toolCalls: calls };
+      return { text, calls };
+    } catch (error) {
+      node.state = "failed";
+      node.error = signal.aborted
+        ? "Request aborted or timed out"
+        : error instanceof ExecutionBudgetError
+          ? error.message
+          : "Provider stream failed; raw upstream errors are not exposed";
+      node.output = { text, toolCalls: calls };
+      if (error instanceof ExecutionBudgetError) throw error;
+      if (text || calls.length || node.firstTokenAt) throw new OutputStartedError();
+      throw error;
+    } finally {
+      if (execution) {
+        execution.ledger.outputTokens += outputTokens || Math.ceil(text.length / 2);
+        if (execution.ledger.outputTokens > execution.ledger.maxOutputTokens) {
+          node.state = "failed";
+          node.error = "Aggregate Run output budget exceeded";
+        }
+      }
+      node.endedAt = now();
+      node.durationMs = Math.round(performance.now() - started);
+      execution?.save(node);
+      if (execution && execution.ledger.outputTokens > execution.ledger.maxOutputTokens)
+        throw new ExecutionBudgetError("Aggregate Run output budget exceeded");
+    }
+  }
+}

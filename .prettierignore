@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.data/
+docs/
+pnpm-lock.yaml

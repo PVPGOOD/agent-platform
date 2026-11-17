@@ -1,0 +1,110 @@
+import { hasRole, type Role } from "@agent-platform/protocol";
+export interface ToolContract {
+  name: string;
+  description: string;
+  requiredRole: Role;
+  risk: "read" | "write" | "external";
+  sideEffects: boolean;
+  idempotent: boolean;
+  scope: "conversation" | "cross_conversation" | "global";
+  timeoutMs: number;
+  capability?: string;
+}
+export interface ToolContext {
+  actorId: string;
+  role: Role;
+  conversationId: string;
+  runId: string;
+  allowedTools: readonly string[];
+  signal: AbortSignal;
+  traceParentId?: string;
+}
+export interface ToolDefinition {
+  contract: ToolContract;
+  inputSchema?: Record<string, unknown>;
+  // Adapters validate schemas before executing. MCP will be one adapter, not a separate model API.
+  parseInput(input: unknown): unknown;
+  handler(input: unknown, context: ToolContext): Promise<unknown>;
+}
+export interface ToolAudit {
+  tool: string;
+  runId: string;
+  actorId: string;
+  ok: boolean;
+  reason?: string;
+}
+export class ToolRegistry {
+  private readonly tools = new Map<string, ToolDefinition>();
+  constructor(
+    private readonly audit: (entry: ToolAudit) => void,
+    private readonly guard?: (
+      contract: ToolContract,
+      input: unknown,
+      context: ToolContext,
+    ) => Promise<boolean>,
+  ) {}
+  register(tool: ToolDefinition): void {
+    if (this.tools.has(tool.contract.name))
+      throw new Error(`Duplicate tool: ${tool.contract.name}`);
+    this.tools.set(tool.contract.name, tool);
+  }
+  visible(context: ToolContext): ToolContract[] {
+    return [...this.tools.values()]
+      .map((t) => t.contract)
+      .filter(
+        (t) => context.allowedTools.includes(t.name) && hasRole(context.role, t.requiredRole),
+      );
+  }
+  definitions(
+    context: ToolContext,
+  ): { name: string; description: string; inputSchema: Record<string, unknown> }[] {
+    return this.visible(context).map((contract) => ({
+      name: contract.name,
+      description: contract.description,
+      inputSchema: this.tools.get(contract.name)?.inputSchema ?? {
+        type: "object",
+        additionalProperties: false,
+      },
+    }));
+  }
+  async call(name: string, input: unknown, context: ToolContext): Promise<unknown> {
+    try {
+      context.signal.throwIfAborted();
+      const tool = this.tools.get(name);
+      if (!tool || !this.visible(context).some((t) => t.name === name))
+        throw new ToolPolicyError("Tool not authorized");
+      const parsed = tool.parseInput(input);
+      // Until concrete scope/confirmation implementations exist, fail closed.
+      if (tool.contract.scope !== "conversation" && context.role === "member")
+        throw new ToolPolicyError("Cross-conversation scope denied");
+      if (tool.contract.risk === "external")
+        throw new ToolPolicyError("Human confirmation required; not implemented in MVP");
+      if (context.role === "member") {
+        let allowed = false;
+        try {
+          allowed = Boolean(this.guard && (await this.guard(tool.contract, parsed, context)));
+        } catch {
+          throw new ToolPolicyError("Guard rejected or unavailable");
+        }
+        if (!allowed) throw new ToolPolicyError("Guard rejected or unavailable");
+      }
+      const signal = AbortSignal.any([
+        context.signal,
+        AbortSignal.timeout(tool.contract.timeoutMs),
+      ]);
+      const result = await tool.handler(parsed, { ...context, signal });
+      this.audit({ tool: name, runId: context.runId, actorId: context.actorId, ok: true });
+      return result;
+    } catch (error) {
+      this.audit({
+        tool: name,
+        runId: context.runId,
+        actorId: context.actorId,
+        ok: false,
+        reason: String(error),
+      });
+      throw error;
+    }
+  }
+}
+export class ToolPolicyError extends Error {}

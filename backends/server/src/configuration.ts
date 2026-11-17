@@ -1,0 +1,366 @@
+import {
+  providerCreateSchema,
+  providerPatchSchema,
+  providerDeleteSchema,
+  modelCreateSchema,
+  modelPatchSchema,
+  agentBindingSchema,
+  type ProviderView,
+  type ProviderProbe,
+  type ModelView,
+  type AgentBinding,
+  type AgentView,
+} from "@agent-platform/api-contracts";
+import {
+  AnthropicProvider,
+  GoogleProvider,
+  MockProvider,
+  ModelRouter,
+  OpenAIProvider,
+  type ModelProvider,
+} from "@agent-platform/models";
+import { chatAgent, type AgentDefinition } from "@agent-platform/domains";
+import type { PlatformStore } from "@agent-platform/store";
+import { CredentialVault } from "./credentials.js";
+import { HttpError } from "./errors.js";
+import { ProviderDiscovery } from "./provider-discovery.js";
+
+interface StoredProvider {
+  view: ProviderView;
+  encryptedKey?: string;
+}
+interface Configuration {
+  providers: StoredProvider[];
+  models: ModelView[];
+  binding: AgentBinding;
+}
+
+export class ConfigurationService {
+  private readonly discovery = new ProviderDiscovery();
+
+  probeProvider(input: ProviderProbe) {
+    return this.discovery.probe(input);
+  }
+  constructor(
+    private readonly store: PlatformStore,
+    private readonly vault: CredentialVault,
+  ) {
+    if (!store.settings.get("configuration"))
+      this.save({
+        providers: [
+          {
+            view: {
+              id: "mock",
+              name: "本地 Mock",
+              adapter: "mock",
+              enabled: true,
+              hasCredential: false,
+              revision: 1,
+            },
+          },
+        ],
+        models: [
+          {
+            id: "mock-chat",
+            name: "Mock Chat",
+            connectionId: "mock",
+            remoteModelId: "mock-chat",
+            contextWindow: 32768,
+            revision: 1,
+          },
+        ],
+        binding: {
+          revision: 1,
+          models: ["mock-chat"],
+          temperature: null,
+          budget: { ...chatAgent.budget },
+        },
+      });
+  }
+  private read(): Configuration {
+    return this.store.settings.get<Configuration>("configuration")!;
+  }
+  private save(config: Configuration): void {
+    this.store.settings.set("configuration", config);
+  }
+  providers(): ProviderView[] {
+    return this.read().providers.map((item) => item.view);
+  }
+  models(): ModelView[] {
+    return this.read().models;
+  }
+  agents(): AgentView[] {
+    return [
+      {
+        id: chatAgent.id,
+        name: "对话主 Agent",
+        description: "连接器会话主 Agent，支持只读工具循环与固定总结员 subagent 派发",
+        purpose: chatAgent.purpose,
+        binding: this.read().binding,
+      },
+    ];
+  }
+  createProvider(raw: unknown): ProviderView {
+    const input = providerCreateSchema.parse(raw);
+    const config = this.read();
+    const view: ProviderView = {
+      id: crypto.randomUUID(),
+      name: input.name,
+      adapter: input.adapter,
+      enabled: input.enabled,
+      hasCredential: Boolean(input.apiKey),
+      revision: 1,
+      ...(input.baseUrl ? { baseUrl: input.baseUrl } : {}),
+    };
+    config.providers.push({
+      view,
+      ...(input.apiKey ? { encryptedKey: this.vault.encrypt(input.apiKey) } : {}),
+    });
+    for (const model of input.models ?? [])
+      config.models.push({ ...model, id: crypto.randomUUID(), connectionId: view.id, revision: 1 });
+    this.save(config);
+    this.store.settings.audit("provider.created", { id: view.id, adapter: view.adapter });
+    return view;
+  }
+  patchProvider(id: string, raw: unknown): ProviderView {
+    const input = providerPatchSchema.parse(raw);
+    const config = this.read();
+    const provider = config.providers.find((item) => item.view.id === id);
+    if (!provider) throw new HttpError(404, "NOT_FOUND", "供应商不存在");
+    if (provider.view.revision !== input.revision)
+      throw new HttpError(409, "REVISION_CONFLICT", "配置已变化，请刷新后重试");
+    if (input.modelIds) {
+      const current = config.models.filter((model) => model.connectionId === id);
+      const known = new Set(current.map((model) => model.id));
+      const retained = new Set(input.modelIds);
+      if (input.modelIds.some((modelId) => !known.has(modelId)))
+        throw new HttpError(400, "MODEL_UNAVAILABLE", "选择包含不属于该连接的模型");
+      const removed = new Set(
+        current.filter((model) => !retained.has(model.id)).map((model) => model.id),
+      );
+      if (config.binding.models.some((modelId) => removed.has(modelId)))
+        throw new HttpError(409, "PROVIDER_IN_USE", "取消勾选的模型仍绑定到 Agent，请先解除绑定");
+      config.models = config.models.filter((model) => !removed.has(model.id));
+    }
+    if (input.name !== undefined) provider.view.name = input.name;
+    if (input.enabled !== undefined) provider.view.enabled = input.enabled;
+    if (input.baseUrl === null) delete provider.view.baseUrl;
+    else if (input.baseUrl !== undefined) provider.view.baseUrl = input.baseUrl;
+    if (provider.view.adapter === "openai-compatible" && !provider.view.baseUrl)
+      throw new HttpError(400, "MISSING_BASE_URL", "兼容接口需要 API 地址");
+    if (input.apiKey !== undefined) {
+      provider.encryptedKey = this.vault.encrypt(input.apiKey);
+      provider.view.hasCredential = true;
+    }
+    provider.view.revision++;
+    this.save(config);
+    this.store.settings.audit("provider.updated", { id, revision: provider.view.revision });
+    return provider.view;
+  }
+  deleteProvider(id: string, raw: unknown) {
+    const input = providerDeleteSchema.parse(raw);
+    const config = this.read();
+    const provider = config.providers.find((item) => item.view.id === id);
+    if (!provider) throw new HttpError(404, "NOT_FOUND", "供应商不存在");
+    if (id === "mock")
+      throw new HttpError(409, "PROVIDER_PROTECTED", "内置 Mock 连接不能删除，可以禁用");
+    const models = config.models.filter((model) => model.connectionId === id);
+    if (provider.view.revision !== input.revision || models.length !== input.modelCount)
+      throw new HttpError(409, "REVISION_CONFLICT", "连接或模型列表已变化，请刷新后重新确认");
+    if (models.some((model) => config.binding.models.includes(model.id)))
+      throw new HttpError(
+        409,
+        "PROVIDER_IN_USE",
+        "仍有模型绑定到 Agent，请先在 Agent 配置中解除绑定",
+      );
+    config.providers = config.providers.filter((item) => item.view.id !== id);
+    config.models = config.models.filter((model) => model.connectionId !== id);
+    this.save(config);
+    this.store.settings.audit("provider.deleted", { id, modelCount: models.length });
+    return { deleted: true as const };
+  }
+  createModel(raw: unknown): ModelView {
+    const input = modelCreateSchema.parse(raw);
+    const config = this.read();
+    const provider = config.providers.find((item) => item.view.id === input.connectionId);
+    if (!provider) throw new HttpError(400, "PROVIDER_NOT_FOUND", "供应商不存在");
+    const model: ModelView = { ...input, id: crypto.randomUUID(), revision: 1 };
+    config.models.push(model);
+    provider.view.revision++;
+    this.save(config);
+    return model;
+  }
+  bind(id: string, raw: unknown): AgentView {
+    if (id !== chatAgent.id) throw new HttpError(404, "NOT_FOUND", "Agent 不存在");
+    const input = agentBindingSchema.parse(raw);
+    const config = this.read();
+    if (input.revision !== config.binding.revision)
+      throw new HttpError(409, "REVISION_CONFLICT", "配置已变化，请刷新后重试");
+    for (const modelId of input.models) {
+      const model = config.models.find((item) => item.id === modelId);
+      if (
+        !model ||
+        !config.providers.some((item) => item.view.id === model.connectionId && item.view.enabled)
+      )
+        throw new HttpError(400, "MODEL_UNAVAILABLE", "模型不存在或供应商已禁用");
+    }
+    config.binding = { ...input, revision: input.revision + 1 };
+    this.save(config);
+    this.store.settings.audit("agent.binding.updated", { id, revision: config.binding.revision });
+    return this.agents()[0]!;
+  }
+  patchModel(id: string, raw: unknown): ModelView {
+    const input = modelPatchSchema.parse(raw);
+    const config = this.read();
+    const model = config.models.find((item) => item.id === id);
+    if (!model) throw new HttpError(404, "NOT_FOUND", "模型不存在");
+    if (model.revision !== input.revision)
+      throw new HttpError(409, "REVISION_CONFLICT", "模型配置已变化，请刷新后重试");
+    if (input.name !== undefined) model.name = input.name;
+    if (input.remoteModelId !== undefined && input.remoteModelId !== model.remoteModelId) {
+      model.remoteModelId = input.remoteModelId;
+      delete model.metadata;
+    }
+    if (input.contextWindow !== undefined) model.contextWindow = input.contextWindow;
+    if (input.metadata !== undefined) model.metadata = input.metadata;
+    model.revision++;
+    const provider = config.providers.find((item) => item.view.id === model.connectionId);
+    if (provider) provider.view.revision++;
+    this.save(config);
+    this.store.settings.audit("model.updated", { id, revision: model.revision });
+    return model;
+  }
+  agent(): AgentDefinition {
+    const binding = this.read().binding;
+    return {
+      ...chatAgent,
+      configRevision: binding.revision,
+      budget: binding.budget,
+      ...(binding.temperature === null ? {} : { temperature: binding.temperature }),
+    };
+  }
+  private provider(connection: StoredProvider): ModelProvider {
+    const view = connection.view;
+    if (view.adapter === "mock") return new MockProvider();
+    if (!connection.encryptedKey)
+      throw new HttpError(400, "MISSING_CREDENTIAL", "供应商未配置凭据");
+    const options = {
+      id: view.id,
+      apiKey: this.vault.decrypt(connection.encryptedKey),
+      ...(view.baseUrl ? { baseUrl: view.baseUrl } : {}),
+    };
+    if (view.adapter === "anthropic") return new AnthropicProvider(options);
+    if (view.adapter === "google") return new GoogleProvider(options);
+    return new OpenAIProvider(options, view.adapter === "openai-compatible");
+  }
+  router(): ModelRouter {
+    const config = this.read();
+    const providers = new Map(
+      config.providers
+        .filter((item) => item.view.enabled)
+        .map((item) => [item.view.id, this.provider(item)]),
+    );
+    return new ModelRouter(providers, {
+      mockDelayMs: 30,
+      routes: {
+        synth: config.binding.models,
+        extract: config.binding.models,
+        guard: config.binding.models,
+      },
+      models: config.models.map((model) => ({
+        modelId: model.id,
+        providerId: model.connectionId,
+        remoteModelId: model.remoteModelId,
+        contextWindow: model.contextWindow,
+        description: model.name,
+      })),
+    });
+  }
+  async refreshProviderModels(id: string, revision: number) {
+    const check = (config: Configuration) => {
+      const connection = config.providers.find((item) => item.view.id === id);
+      if (!connection) throw new HttpError(404, "NOT_FOUND", "供应商不存在");
+      if (connection.view.revision !== revision)
+        throw new HttpError(409, "REVISION_CONFLICT", "连接或模型配置已变化，请刷新后重试");
+      return connection;
+    };
+    const connection = check(this.read());
+    const { adapter, baseUrl } = connection.view;
+    const apiKey =
+      adapter === "mock"
+        ? undefined
+        : connection.encryptedKey && this.vault.decrypt(connection.encryptedKey);
+    const result = await this.discovery.probe({
+      adapter,
+      includeModels: true,
+      ...(baseUrl && { baseUrl }),
+      ...(apiKey && { apiKey }),
+    });
+    const config = this.read();
+    const current = check(config);
+    const existing = new Set(
+      config.models
+        .filter((model) => model.connectionId === id)
+        .map((model) => model.remoteModelId),
+    );
+    const additions = (result.models ?? []).filter((model) => !existing.has(model.remoteModelId));
+    if (additions.length) {
+      for (const model of additions)
+        config.models.push({ ...model, id: crypto.randomUUID(), connectionId: id, revision: 1 });
+      current.view.revision++;
+      this.save(config);
+      this.store.settings.audit("provider.models.refreshed", { id, added: additions.length });
+    }
+    return { added: additions.length, gateway: result.gateway };
+  }
+  async testProvider(
+    id: string,
+    remoteModelId: string,
+  ): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+    const config = this.read();
+    const connection = config.providers.find((item) => item.view.id === id);
+    if (!connection) throw new HttpError(404, "NOT_FOUND", "供应商不存在");
+    if (
+      !config.models.some(
+        (model) => model.connectionId === id && model.remoteModelId === remoteModelId,
+      )
+    )
+      throw new HttpError(400, "MODEL_UNAVAILABLE", "请选择此连接已保存的模型");
+    const started = Date.now();
+    try {
+      const provider = this.provider(connection);
+      let completed = false;
+      for await (const event of provider.stream(
+        {
+          modelId: remoteModelId,
+          purpose: "synth",
+          input: "Reply OK.",
+          system: "Connection test.",
+          maxOutputTokens: 128,
+        },
+        AbortSignal.timeout(20_000),
+      )) {
+        if (event.type === "end") completed = event.reason === "stop";
+      }
+      return {
+        ok: completed,
+        latencyMs: Date.now() - started,
+        message: completed ? "调用成功" : "连接成功但模型未完整生成",
+      };
+    } catch (error) {
+      const status =
+        typeof error === "object" && error !== null && "status" in error ? Number(error.status) : 0;
+      const message =
+        status === 401 || status === 403
+          ? "认证或权限失败，请检查 API key 和账号权限"
+          : status === 404
+            ? "接口或模型不存在，请检查 API 地址、协议和模型 ID"
+            : status === 429
+              ? "供应商限流或配额不足，请检查账号额度"
+              : status >= 500
+                ? "供应商服务暂时不可用"
+                : "调用失败或超时，请检查网络、API 地址及模型参数（不返回上游原始错误）";
+      return { ok: false, latencyMs: Date.now() - started, message };
+    }
+  }
+}

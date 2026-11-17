@@ -1,0 +1,80 @@
+export type Purpose =
+  | "scene"
+  | "extract"
+  | "quarantine"
+  | "memory"
+  | "plan"
+  | "synth"
+  | "math"
+  | "preview"
+  | "polish"
+  | "guard"
+  | "judge";
+export interface ModelRequest {
+  modelId: string;
+  purpose: Purpose;
+  input: string;
+  system: string;
+  context?: string;
+  maxOutputTokens: number;
+  temperature?: number;
+  messages?: ModelMessage[];
+  tools?: ModelTool[];
+}
+export interface ModelTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+export interface ModelToolCall {
+  id: string;
+  name: string;
+  args: unknown;
+  providerMetadata?: Record<string, unknown>;
+}
+export type ModelMessage =
+  | { role: "user"; content: string }
+  | { role: "assistant"; content: string; toolCalls?: ModelToolCall[] }
+  | { role: "tool"; content: string; toolCallId: string; name: string };
+export type ModelEvent =
+  | { type: "start"; requestId: string; at: number }
+  | { type: "first_token"; at: number }
+  | { type: "text_delta"; text: string }
+  | { type: "usage"; input: number; output: number }
+  | { type: "tool_call"; call: ModelToolCall }
+  | { type: "end"; reason: "stop" | "tool_use" | "length" | "error" | "aborted" };
+export interface ModelProvider {
+  id: string;
+  simulated?: boolean;
+  stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelEvent>;
+  health(): Promise<{ ok: boolean }>;
+}
+export interface ModelProfile {
+  modelId: string;
+  providerId: string;
+  remoteModelId?: string;
+  contextWindow: number;
+  description: string;
+}
+export interface ModelConfiguration {
+  models: ModelProfile[];
+  routes: Partial<Record<Purpose, string[]>>;
+  mockDelayMs: number;
+}
+export const defaultModelConfiguration: ModelConfiguration = {
+  models: [
+    {
+      modelId: "mock-chat",
+      providerId: "mock",
+      contextWindow: 32768,
+      description: "脚本化 mock，不调用外部模型",
+    },
+  ],
+  routes: {
+    scene: ["mock-chat"],
+    synth: ["mock-chat"],
+    guard: ["mock-chat"],
+    extract: ["mock-chat"],
+  },
+  mockDelayMs: 30,
+};

@@ -1,0 +1,72 @@
+import { z } from "zod";
+
+export const simulatorMessageSchema = z
+  .object({
+    userId: z.string().trim().min(1).max(100),
+    nickname: z.string().trim().min(1).max(100),
+    conversationId: z.string().trim().min(1).max(100),
+    text: z.string().trim().min(1).max(8000),
+    mentionBot: z.boolean().default(true),
+    quoteMessageId: z.string().optional(),
+  })
+  .strict();
+export const messageViewSchema = z.object({
+  id: z.string(),
+  externalId: z.string(),
+  conversationId: z.string(),
+  sender: z.string(),
+  text: z.string(),
+  self: z.boolean(),
+  sentAt: z.string(),
+  runId: z.string().optional(),
+});
+export const conversationViewSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  platform: z.string(),
+  connectorId: z.string(),
+  externalId: z.string(),
+});
+export const traceSchema = z.object({ stage: z.string(), at: z.string(), detail: z.string() });
+export const runViewSchema = z.object({
+  id: z.string(),
+  conversationKey: z.string(),
+  actorId: z.string(),
+  state: z.enum(["pending", "running", "done", "failed"]),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  modelId: z.string().optional(),
+  output: z.string().optional(),
+  error: z.string().optional(),
+  trace: z.array(traceSchema),
+  queueWaitMs: z.number().optional(),
+});
+export const deliveryViewSchema = z.object({
+  id: z.string(),
+  runId: z.string(),
+  state: z.string(),
+  messageId: z.string().optional(),
+  error: z.string().optional(),
+});
+export const healthSchema = z.object({
+  ok: z.boolean(),
+  connector: z.object({
+    connected: z.boolean(),
+    connectorId: z.string().nullable(),
+    error: z.string().nullable(),
+  }),
+});
+export const errorSchema = z.object({
+  error: z.object({
+    code: z.string(),
+    message: z.string(),
+    requestId: z.string(),
+    fieldErrors: z.record(z.string(), z.array(z.string())).optional(),
+  }),
+});
+export const pageSchema = <T extends z.ZodType>(item: T) =>
+  z.object({ items: z.array(item), nextCursor: z.string().nullable() });
+export type SimulatorMessage = z.input<typeof simulatorMessageSchema>;
+export type RunView = z.infer<typeof runViewSchema>;
+export type MessageView = z.infer<typeof messageViewSchema>;
+export type ConversationView = z.infer<typeof conversationViewSchema>;

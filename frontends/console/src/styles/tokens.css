@@ -1,0 +1,225 @@
+/*
+ * Design tokens — primitive ramps (tier 1) + semantic roles (tier 2).
+ * Components consume tier 2 only.
+ */
+:root {
+  /* ---------- tier 1: light neutrals (paper) ---------- */
+  --paper-0: #ffffff;
+  --paper-50: #fafaf8;
+  --paper-100: #f4f3f0;
+  --paper-150: #edebe7;
+  --paper-250: #e2dfda;
+  --paper-500: #8c8980;
+  --paper-600: #6d6960;
+  --paper-700: #5b574f;
+  --paper-900: #302e29;
+
+  /* ---------- tier 1: dark neutrals (ink) ---------- */
+  --ink-950: #121311;
+  --ink-900: #191a18;
+  --ink-850: #20211f;
+  --ink-800: #262724;
+  --ink-750: #30312c;
+  --ink-700: #343530;
+  --ink-650: #383a35;
+  --ink-450: #6f7168;
+  --ink-400: #96988f;
+  --ink-300: #b6b7b0;
+  --ink-50: #eeefeb;
+
+  /* ---------- tier 1: accents ---------- */
+  --violet-l-50: #f0eafa;
+  --violet-l-600: #6d48c7;
+  --violet-l-700: #5635a6;
+  --violet-d-50: #30263f;
+  --violet-d-300: #bea3ff;
+  --violet-d-250: #d2bfff;
+  --violet-d-950: #21152f;
+
+  --blue-l-50: #eaf1fd;
+  --blue-l-600: #2f6fd0;
+  --blue-l-700: #24579f;
+  --blue-d-50: #16273f;
+  --blue-d-300: #8ab4f8;
+  --blue-d-250: #a8c7fa;
+  --blue-d-950: #0f2035;
+
+  /* ---------- tier 1: status ---------- */
+  --green-l-50: #edf7f0;
+  --green-l-700: #21714a;
+  --green-d-50: #203329;
+  --green-d-300: #86cba1;
+  --amber-l-50: #fdf5e5;
+  --amber-l-700: #8d5c14;
+  --amber-d-50: #383023;
+  --amber-d-300: #ddbb78;
+  --red-l-50: #fdf0f1;
+  --red-l-700: #b43842;
+  --red-d-50: #3d252c;
+  --red-d-300: #f0a0a8;
+
+  /* ---------- tier 2: theme-independent ---------- */
+  color-scheme: light;
+  --font-body: "Inter Variable", "Microsoft YaHei", sans-serif;
+  --font-display: "Geist Variable", "Inter Variable", "Microsoft YaHei", sans-serif;
+  --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 15px;
+  --text-lg: 17px;
+  --text-xl: 20px;
+  --text-2xl: 22px;
+  --text-3xl: 28px;
+  --text-4xl: 34px;
+  --text-field: 14px;
+  --tracking-body: -0.01em;
+  --tracking-display: -0.03em;
+  --leading-body: 1.5;
+  --leading-display: 1.15;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  --radius-control: 14px;
+  --radius-panel: 16px;
+  --radius-surface: 24px;
+  --radius-pill: 999px;
+
+  --control-height-sm: 36px;
+  --control-height-md: 44px;
+  --control-height-lg: 50px;
+
+  --motion-fast: 120ms;
+  --motion-normal: 180ms;
+  --ease-settle: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-dropdown: 60;
+  --z-overlay: 80;
+  --z-modal: 90;
+  --z-skip: 100;
+
+  /* ---------- tier 2: light theme ---------- */
+  --background: var(--paper-50);
+  --surface: var(--paper-0);
+  --surface-raised: var(--paper-0);
+  --surface-muted: var(--paper-100);
+  --surface-hover: var(--paper-150);
+  --nav-selection: var(--accent-subtle);
+  --foreground: var(--paper-900);
+  --text-secondary: var(--paper-700);
+  --text-muted: var(--paper-600);
+  --border: var(--paper-250);
+  --border-subtle: var(--paper-150);
+  --border-strong: var(--paper-500);
+
+  --accent: var(--violet-l-600);
+  --accent-strong: var(--violet-l-700);
+  --accent-subtle: var(--violet-l-50);
+  --accent-foreground: var(--paper-0);
+
+  --success: var(--green-l-700);
+  --success-subtle: var(--green-l-50);
+  --warning: var(--amber-l-700);
+  --warning-subtle: var(--amber-l-50);
+  --danger: var(--red-l-700);
+  --danger-subtle: var(--red-l-50);
+
+  --control-on: var(--accent);
+  --control-glyph: var(--accent-foreground);
+  --control-track: var(--paper-500);
+  --control-thumb: var(--paper-0);
+  --control-thumb-on: var(--paper-0);
+
+  --focus-outline: var(--accent);
+  --focus-outline-offset: 3px;
+  --shadow-floating: 0 16px 48px color-mix(in oklab, var(--paper-900) 12%, transparent);
+  --overlay: color-mix(in oklab, var(--paper-900) 28%, transparent);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: var(--ink-950);
+  --surface: var(--ink-850);
+  --surface-raised: var(--ink-800);
+  --surface-muted: var(--ink-900);
+  --surface-hover: var(--ink-650);
+  --foreground: var(--ink-50);
+  --text-secondary: var(--ink-300);
+  --text-muted: var(--ink-400);
+  --border: var(--ink-700);
+  --border-subtle: var(--ink-750);
+  --border-strong: var(--ink-450);
+
+  --accent: var(--violet-d-300);
+  --accent-strong: var(--violet-d-250);
+  --accent-subtle: var(--violet-d-50);
+  --accent-foreground: var(--violet-d-950);
+
+  --success: var(--green-d-300);
+  --success-subtle: var(--green-d-50);
+  --warning: var(--amber-d-300);
+  --warning-subtle: var(--amber-d-50);
+  --danger: var(--red-d-300);
+  --danger-subtle: var(--red-d-50);
+
+  --control-track: var(--ink-450);
+  --control-thumb: var(--ink-50);
+  --control-thumb-on: var(--violet-d-950);
+
+  --shadow-floating: 0 16px 48px color-mix(in oklab, #000000 55%, transparent);
+  --overlay: color-mix(in oklab, #000000 62%, transparent);
+}
+
+:root[data-accent="neutral"] {
+  --accent: var(--paper-700);
+  --accent-strong: var(--paper-900);
+  --accent-subtle: var(--paper-150);
+  --accent-foreground: var(--paper-0);
+}
+
+:root[data-theme="dark"][data-accent="neutral"] {
+  --accent: var(--ink-300);
+  --accent-strong: var(--ink-50);
+  --accent-subtle: var(--ink-650);
+  --accent-foreground: var(--ink-950);
+  --control-thumb-on: var(--ink-950);
+}
+
+:root[data-accent="blue"] {
+  --accent: var(--blue-l-600);
+  --accent-strong: var(--blue-l-700);
+  --accent-subtle: var(--blue-l-50);
+  --accent-foreground: var(--paper-0);
+}
+
+:root[data-theme="dark"][data-accent="blue"] {
+  --accent: var(--blue-d-300);
+  --accent-strong: var(--blue-d-250);
+  --accent-subtle: var(--blue-d-50);
+  --accent-foreground: var(--blue-d-950);
+  --control-thumb-on: var(--blue-d-950);
+}
+
+@media (max-width: 560px) {
+  :root {
+    --text-field: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-normal: 0ms;
+  }
+}

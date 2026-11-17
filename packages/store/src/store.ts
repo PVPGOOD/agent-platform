@@ -1,0 +1,33 @@
+import { StoreDatabase } from "./database.js";
+import { ArchiveRepository } from "./archive.js";
+import { RunRepository } from "./runs.js";
+import { DeliveryRepository } from "./deliveries.js";
+import { SettingsRepository } from "./settings.js";
+import { ExecutionRepository } from "./executions.js";
+import type { DeliveryRecord, RunRecord } from "./records.js";
+
+export class PlatformStore {
+  private readonly database: StoreDatabase;
+  readonly archive: ArchiveRepository;
+  readonly runs: RunRepository;
+  readonly deliveries: DeliveryRepository;
+  readonly settings: SettingsRepository;
+  readonly executions: ExecutionRepository;
+  constructor(path: string) {
+    this.database = new StoreDatabase(path);
+    this.archive = new ArchiveRepository(this.database);
+    this.runs = new RunRepository(this.database);
+    this.deliveries = new DeliveryRepository(this.database);
+    this.settings = new SettingsRepository(this.database);
+    this.executions = new ExecutionRepository(this.database);
+  }
+  commitOutput(run: RunRecord, delivery: DeliveryRecord): void {
+    this.database.transaction(() => {
+      this.deliveries.save(delivery);
+      this.runs.write(run);
+    });
+  }
+  close(): void {
+    this.database.close();
+  }
+}

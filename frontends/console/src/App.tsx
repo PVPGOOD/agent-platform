@@ -1,0 +1,256 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ApiClient } from "@agent-platform/api-contracts";
+import {
+  Activity,
+  ArrowUpRight,
+  Bot,
+  KeyRound,
+  MessageSquare,
+  Moon,
+  PanelLeft,
+  Plug,
+  Settings2,
+  Sun,
+} from "lucide-react";
+import { Providers } from "./pages/Providers.js";
+import { Agents } from "./pages/Agents.js";
+import { Workbench } from "./pages/Workbench.js";
+import { Runs } from "./pages/Runs.js";
+import { Button } from "./components/ui/Button.js";
+import { Badge } from "./components/ui/Feedback.js";
+import { Dialog } from "./components/ui/Dialog.js";
+import { PasswordField, RadioGroup } from "./components/ui/Fields.js";
+import { ActionFeedback } from "./components/Layout.js";
+import { useResource } from "./hooks/useResource.js";
+import { useAction } from "./hooks/useAction.js";
+import { useAppearance } from "./hooks/useAppearance.js";
+
+const pages = [
+  { id: "simulator", label: "调试工作台", icon: MessageSquare },
+  { id: "runs", label: "执行记录", icon: Activity },
+  { id: "providers", label: "供应商与模型", icon: Plug },
+  { id: "agents", label: "Agent 配置", icon: Bot },
+] as const;
+type Page = (typeof pages)[number]["id"];
+const validPage = (value: string): Page =>
+  pages.find((page) => page.id === value)?.id ?? "simulator";
+
+export function App() {
+  const [page, setPage] = useState<Page>("simulator");
+  const [token, setToken] = useState("");
+  const { theme, accent, setTheme, setAccent } = useAppearance();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const api = useMemo(() => new ApiClient("/api/v1", token), [token]);
+  const health = useResource(
+    useCallback(() => api.health(), [api]),
+    3000,
+  );
+  useEffect(() => {
+    const updatePage = () => {
+      const hash = window.location.hash.slice(1);
+      if (pages.some((item) => item.id === hash)) setPage(validPage(hash));
+    };
+    updatePage();
+    window.addEventListener("hashchange", updatePage);
+    return () => window.removeEventListener("hashchange", updatePage);
+  }, []);
+  useEffect(() => {
+    document.title = `${pages.find((item) => item.id === page)?.label ?? "调试台"} · Agent platform`;
+  }, [page]);
+  const connected = Boolean(health.data?.connector.connected && !health.error);
+  return (
+    <div className="app-shell">
+      <a className="skip-link" href="#main-content">
+        跳转到主要内容
+      </a>
+      <aside className="sidebar" aria-label="工作空间导航">
+        <a href="#simulator" className="brand">
+          <PanelLeft size={24} strokeWidth={1.75} aria-hidden="true" />
+          <span>Agent platform</span>
+        </a>
+        <div className="workspace-label">
+          <span>本地工作空间</span>
+          <span className="caption">开发环境</span>
+        </div>
+        <nav className="app-nav" aria-label="主要导航">
+          {pages.map(({ id, label, icon: Icon }) => (
+            <a key={id} href={`#${id}`} aria-current={page === id ? "page" : undefined}>
+              <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
+              <span>{label}</span>
+            </a>
+          ))}
+        </nav>
+        <div className="sidebar-footer">
+          <div className="row spread">
+            <Button variant="ghost" onClick={() => setSettingsOpen(true)}>
+              <Settings2 size={16} strokeWidth={1.75} aria-hidden="true" />
+              控制台设置
+            </Button>
+            <Button
+              variant="ghost"
+              iconOnly
+              aria-label={theme === "light" ? "切换深色主题" : "切换浅色主题"}
+              onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+            >
+              {theme === "light" ? (
+                <Moon size={16} strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <Sun size={16} strokeWidth={1.75} aria-hidden="true" />
+              )}
+            </Button>
+          </div>
+          <p className="caption">文本对话基础版 · v0.1</p>
+        </div>
+      </aside>
+      <div className="app-body">
+        <header className="topbar">
+          <div className="breadcrumbs">
+            <span>工作空间</span>
+            <span aria-hidden="true">/</span>
+            <span>{pages.find((item) => item.id === page)?.label}</span>
+          </div>
+          <div className="row">
+            <Badge tone={health.error ? "danger" : connected ? "success" : "warning"}>
+              {health.loading
+                ? "检查连接中"
+                : health.error
+                  ? "平台未连接"
+                  : connected
+                    ? "连接器在线"
+                    : "连接器离线"}
+            </Badge>
+            <Button
+              variant="ghost"
+              iconOnly
+              aria-label="打开 API 认证设置"
+              onClick={() => setSettingsOpen(true)}
+            >
+              <KeyRound size={16} strokeWidth={1.75} aria-hidden="true" />
+            </Button>
+          </div>
+        </header>
+        <main
+          id="main-content"
+          className={`page-container ${page === "simulator" ? "page-container--workbench" : page === "providers" ? "page-container--providers" : ""}`}
+          tabIndex={-1}
+        >
+          {page === "simulator" && (
+            <Workbench
+              api={api}
+              connected={connected}
+              connectorId={health.data?.connector.connectorId ?? null}
+            />
+          )}
+          {page === "runs" && <Runs api={api} />}
+          {page === "providers" && <Providers api={api} />}
+          {page === "agents" && <Agents api={api} />}
+          {page !== "simulator" && (
+            <footer className="page-footer">
+              <span>数据来自当前平台服务</span>
+              <a href="/api/v1/openapi.json" target="_blank" rel="noreferrer">
+                API 契约
+                <ArrowUpRight size={12} strokeWidth={1.75} aria-hidden="true" />
+              </a>
+            </footer>
+          )}
+        </main>
+      </div>
+      {settingsOpen && (
+        <ConsoleSettings
+          theme={theme}
+          accent={accent}
+          setTheme={setTheme}
+          setAccent={setAccent}
+          setToken={(value) => {
+            setToken(value);
+            health.refresh();
+          }}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function ConsoleSettings({
+  theme,
+  accent,
+  setTheme,
+  setAccent,
+  setToken,
+  onClose,
+}: {
+  theme: string;
+  accent: string;
+  setTheme(value: string): void;
+  setAccent(value: string): void;
+  setToken(value: string): void;
+  onClose(): void;
+}) {
+  const [credential, setCredential] = useState("");
+  const action = useAction();
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="控制台设置"
+      description="外观只影响当前浏览器。API token 仅保存在当前页面内存中。"
+      busy={action.pending}
+    >
+      <div className="compact-stack">
+        <RadioGroup
+          label="主题"
+          name="theme"
+          value={theme}
+          options={[
+            { value: "light", label: "浅色" },
+            { value: "dark", label: "深色" },
+          ]}
+          onChange={setTheme}
+        />
+        <RadioGroup
+          label="强调色"
+          name="accent"
+          value={accent}
+          options={[
+            { value: "blue", label: "蓝色" },
+            { value: "neutral", label: "中性" },
+            { value: "violet", label: "紫色" },
+          ]}
+          onChange={setAccent}
+        />
+        <form
+          className="settings-auth compact-stack"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void action.execute(async () => {
+              await new ApiClient("/api/v1", credential).health();
+              setToken(credential);
+              setCredential("");
+            }, "认证已应用，页面数据将重新加载。");
+          }}
+        >
+          <PasswordField
+            label="API token"
+            value={credential}
+            onChange={(event) => {
+              setCredential(event.target.value);
+              action.reset();
+            }}
+            autoComplete="off"
+            description="仅在服务端配置了 API_TOKEN 时填写。留空可以恢复无 token 请求。"
+          />
+          <ActionFeedback error={action.error} success={action.success} />
+          <div className="form-actions">
+            <Button onClick={onClose} disabled={action.pending}>
+              关闭设置
+            </Button>
+            <Button type="submit" variant="primary" loading={action.pending}>
+              {action.pending ? "验证认证中" : "应用认证"}
+            </Button>
+          </div>
+        </form>
+      </div>
+    </Dialog>
+  );
+}

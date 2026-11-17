@@ -1,0 +1,37 @@
+{
+  "name": "agent-platform",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.2",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n connector,server,console \"corepack pnpm --filter @agent-platform/mock-connector dev\" \"corepack pnpm --filter @agent-platform/server dev\" \"corepack pnpm --filter @agent-platform/console dev\"",
+    "dev:console": "corepack pnpm --filter @agent-platform/console dev",
+    "dev:server": "corepack pnpm --filter @agent-platform/server dev",
+    "dev:connector": "corepack pnpm --filter @agent-platform/mock-connector dev",
+    "build:console": "corepack pnpm --filter @agent-platform/console... build",
+    "build:server": "corepack pnpm --filter @agent-platform/server... build",
+    "build": "corepack pnpm -r build",
+    "typecheck": "corepack pnpm -r typecheck && tsc -p tsconfig.tests.json",
+    "test": "node --conditions=development --import tsx --test tests/*.test.ts",
+    "format": "prettier --write \"frontends/**/*.{ts,tsx,css,html,json,md}\" \"backends/**/*.{ts,json,md}\" \"contracts/**/*.{ts,json,md}\" \"packages/**/*.{ts,json}\" \"tests/**/*.ts\" \"*.json\" \"*.yaml\" README.md",
+    "format:check": "prettier --check \"frontends/**/*.{ts,tsx,css,html,json,md}\" \"backends/**/*.{ts,json,md}\" \"contracts/**/*.{ts,json,md}\" \"packages/**/*.{ts,json}\" \"tests/**/*.ts\" \"*.json\" \"*.yaml\" README.md",
+    "check": "corepack pnpm build && corepack pnpm typecheck && corepack pnpm test"
+  },
+  "devDependencies": {
+    "@agent-platform/api-contracts": "workspace:*",
+    "@agent-platform/core": "workspace:*",
+    "@agent-platform/domains": "workspace:*",
+    "@agent-platform/models": "workspace:*",
+    "@agent-platform/protocol": "workspace:*",
+    "@agent-platform/store": "workspace:*",
+    "@agent-platform/tools": "workspace:*",
+    "@types/node": "^24.0.0",
+    "concurrently": "^9.2.0",
+    "prettier": "^3.6.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  }
+}

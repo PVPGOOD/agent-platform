@@ -1,0 +1,111 @@
+import { conversationKey, now, type MessageEvent } from "@agent-platform/protocol";
+import type { StoreDatabase } from "./database.js";
+import type { ArchivedMessage } from "./records.js";
+
+export class ArchiveRepository {
+  constructor(private readonly db: StoreDatabase) {}
+  ack(connectorId: string): number {
+    const row = this.db.sql.prepare("SELECT ack FROM connectors WHERE id=?").get(connectorId);
+    return row ? Number(row.ack) : 0;
+  }
+  ingest(connectorId: string, event: MessageEvent): ArchivedMessage | undefined {
+    return this.db.transaction(() => {
+      const previous = this.ack(connectorId);
+      if (event.seq <= previous) return undefined;
+      if (event.seq !== previous + 1)
+        throw new Error(`Event gap: expected ${previous + 1}, received ${event.seq}`);
+      this.db.sql
+        .prepare("INSERT INTO events VALUES (?,?,?)")
+        .run(connectorId, event.seq, JSON.stringify(event));
+      const archived: ArchivedMessage = {
+        id: crypto.randomUUID(),
+        connectorId,
+        conversationKey: conversationKey(connectorId, event.payload.message.conversation),
+        message: event.payload.message,
+        self: event.payload.self,
+        receivedAt: now(),
+      };
+      const inserted = this.db.sql
+        .prepare("INSERT OR IGNORE INTO messages VALUES (?,?,?,?,?)")
+        .run(
+          archived.id,
+          connectorId,
+          archived.message.messageId,
+          archived.conversationKey,
+          JSON.stringify(archived),
+        );
+      this.db.sql
+        .prepare(
+          "INSERT INTO connectors VALUES (?,?) ON CONFLICT(id) DO UPDATE SET ack=excluded.ack",
+        )
+        .run(connectorId, event.seq);
+      return inserted.changes ? archived : undefined;
+    });
+  }
+  messages(key?: string): ArchivedMessage[] {
+    const rows = key
+      ? this.db.sql
+          .prepare(
+            "SELECT data FROM (SELECT rowid,data FROM messages WHERE conversation_key=? ORDER BY rowid DESC LIMIT 200) ORDER BY rowid",
+          )
+          .all(key)
+      : this.db.sql
+          .prepare(
+            "SELECT data FROM (SELECT rowid,data FROM messages ORDER BY rowid DESC LIMIT 200) ORDER BY rowid",
+          )
+          .all();
+    return rows.map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
+  }
+  historyThrough(id: string, key: string): ArchivedMessage[] {
+    return this.db.sql
+      .prepare(
+        "SELECT data FROM (SELECT rowid,data FROM messages WHERE conversation_key=? AND rowid<=(SELECT rowid FROM messages WHERE id=?) ORDER BY rowid DESC LIMIT 30) ORDER BY rowid",
+      )
+      .all(key, id)
+      .map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
+  }
+  unprocessed(): ArchivedMessage[] {
+    return this.db.sql
+      .prepare(
+        "SELECT m.data FROM messages m LEFT JOIN runs r ON r.message_id=m.id WHERE r.id IS NULL",
+      )
+      .all()
+      .map((row) => JSON.parse(String(row.data)) as ArchivedMessage)
+      .filter((item) => !item.self);
+  }
+  conversations(): {
+    id: string;
+    name: string;
+    platform: string;
+    connectorId: string;
+    externalId: string;
+  }[] {
+    return this.db.sql
+      .prepare(
+        "SELECT conversation_key,data FROM messages GROUP BY conversation_key ORDER BY max(rowid) DESC LIMIT 500",
+      )
+      .all()
+      .map((row) => {
+        const archived = JSON.parse(String(row.data)) as ArchivedMessage;
+        return {
+          id: String(row.conversation_key),
+          name: archived.message.conversation.name ?? archived.message.conversation.conversationId,
+          platform: archived.message.conversation.platform,
+          connectorId: archived.connectorId,
+          externalId: archived.message.conversation.conversationId,
+        };
+      });
+  }
+  page(key: string, before?: number): { items: ArchivedMessage[]; nextCursor: string | null } {
+    const rows = this.db.sql
+      .prepare(
+        "SELECT rowid,data FROM messages WHERE conversation_key=? AND rowid<? ORDER BY rowid DESC LIMIT 51",
+      )
+      .all(key, before ?? Number.MAX_SAFE_INTEGER);
+    const visible = rows.slice(0, 50);
+    return {
+      items: visible.map((row) => JSON.parse(String(row.data)) as ArchivedMessage).reverse(),
+      nextCursor: rows.length > 50 ? String(visible.at(-1)!.rowid) : null,
+    };
+  }
+}

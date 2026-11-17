@@ -1,0 +1,104 @@
+import Fastify from "fastify";
+import fastifyStatic from "@fastify/static";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { timingSafeEqual } from "node:crypto";
+import { z } from "zod";
+import { AgentPlatform } from "@agent-platform/core";
+import { PlatformStore } from "@agent-platform/store";
+import { CredentialVault } from "./credentials.js";
+import { ConfigurationService } from "./configuration.js";
+import { ConnectorConnection } from "./connectors/connection.js";
+import { registerRoutes } from "./http/routes.js";
+import { HttpError } from "./errors.js";
+import { projectRoot, type ServerConfig } from "./config.js";
+
+export async function createApplication(config: ServerConfig) {
+  const app = Fastify({ bodyLimit: 65_536, logger: false, requestTimeout: 30_000 });
+  const store = new PlatformStore(config.databasePath);
+  const configuration = new ConfigurationService(store, new CredentialVault(config.keyPath));
+  let platform: AgentPlatform;
+  const connector = new ConnectorConnection(config.connectorUrl, config.connectorToken, store, {
+    event: (id, event) => platform.receive(id, event),
+    ready: (id) => platform.flush(id),
+  });
+  platform = new AgentPlatform(
+    store,
+    () => configuration.router(),
+    connector,
+    "bot",
+    () => configuration.agent(),
+  );
+  const localHosts = new Set(["127.0.0.1", "localhost", "[::1]", config.host]);
+  app.addHook("onRequest", async (request, reply) => {
+    if (!request.url.startsWith("/api/")) return;
+    const hostname = new URL(`http://${request.headers.host ?? "invalid"}`).hostname;
+    if (!localHosts.has(hostname)) throw new HttpError(403, "INVALID_HOST", "Host not allowed");
+    if (request.headers.origin) {
+      const origin = new URL(request.headers.origin);
+      if (
+        !localHosts.has(origin.hostname) ||
+        ![String(config.port), "5173"].includes(origin.port) ||
+        !["http:", "https:"].includes(origin.protocol)
+      )
+        throw new HttpError(403, "INVALID_ORIGIN", "Origin not allowed");
+    }
+    if (config.apiToken) {
+      const expected = Buffer.from(`Bearer ${config.apiToken}`);
+      const actual = Buffer.from(request.headers.authorization ?? "");
+      if (actual.length !== expected.length || !timingSafeEqual(actual, expected))
+        throw new HttpError(401, "UNAUTHORIZED", "需要有效的 API token");
+    }
+    reply.header("Cache-Control", "no-store");
+  });
+  app.setErrorHandler((error, request, reply) => {
+    if (error instanceof z.ZodError)
+      return reply.code(400).send({
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "请求参数不合法",
+          requestId: request.id,
+          fieldErrors: z.flattenError(error).fieldErrors,
+        },
+      });
+    if (error instanceof HttpError)
+      return reply
+        .code(error.status)
+        .send({ error: { code: error.code, message: error.message, requestId: request.id } });
+    const status =
+      typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      typeof error.statusCode === "number" &&
+      error.statusCode < 500
+        ? error.statusCode
+        : 500;
+    return reply.code(status).send({
+      error: {
+        code: status === 500 ? "INTERNAL_ERROR" : "BAD_REQUEST",
+        message: status === 500 ? "服务端处理失败，请查看运行状态" : "请求不合法",
+        requestId: request.id,
+      },
+    });
+  });
+  registerRoutes(app, { store, configuration, connector, config });
+  const consoleDist = resolve(projectRoot, "frontends/console/dist");
+  if (existsSync(consoleDist)) await app.register(fastifyStatic, { root: consoleDist });
+  app.setNotFoundHandler((request, reply) => {
+    if (!request.url.startsWith("/api/") && existsSync(consoleDist) && !request.url.includes("."))
+      return reply.sendFile("index.html");
+    return reply
+      .code(404)
+      .send({ error: { code: "NOT_FOUND", message: "接口不存在", requestId: request.id } });
+  });
+  app.addHook("onReady", async () => {
+    platform.recover();
+    connector.start();
+  });
+  app.addHook("onClose", async () => {
+    connector.stop();
+    await platform.stop();
+    store.close();
+  });
+  return { app, platform, store, connector, configuration };
+}

@@ -1,0 +1,30 @@
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { initialSchema } from "./migrations/001-initial.js";
+import { executionSchema } from "./migrations/002-execution-nodes.js";
+
+export class StoreDatabase {
+  readonly sql: DatabaseSync;
+  constructor(path: string) {
+    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+    this.sql = new DatabaseSync(path);
+    this.sql.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
+    this.transaction(() => this.sql.exec(initialSchema));
+    this.transaction(() => this.sql.exec(executionSchema));
+  }
+  transaction<T>(operation: () => T): T {
+    this.sql.exec("BEGIN IMMEDIATE");
+    try {
+      const result = operation();
+      this.sql.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.sql.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  close(): void {
+    this.sql.close();
+  }
+}

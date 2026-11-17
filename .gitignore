@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.data/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+/.idea/
+/.playwright-mcp/
+*.log

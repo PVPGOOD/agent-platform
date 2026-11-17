@@ -1,0 +1,222 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { compareModelRelease, isFastModel, modelGroup } from "@agent-platform/api-contracts";
+import { ProviderDiscovery } from "../backends/server/src/provider-discovery.js";
+
+test("compatible gateway discovery uses the model list and enriches only returned IDs", async (t) => {
+  const requests: Array<{
+    path: string | undefined;
+    method: string | undefined;
+    authorization: string | undefined;
+  }> = [];
+  const app = createServer((request, response) => {
+    requests.push({
+      path: request.url,
+      method: request.method,
+      authorization: request.headers.authorization,
+    });
+    if (request.url === "/api/v1/settings/public") {
+      response.setHeader("Content-Type", "application/json");
+      response.end(
+        JSON.stringify({
+          code: 0,
+          data: { site_name: "Fixture", api_base_url: "", registration_enabled: false },
+        }),
+      );
+    } else if (request.url === "/catalog") {
+      response.end(
+        JSON.stringify({
+          "openai/gpt-6-astra-fast": {
+            id: "openai/gpt-6-astra-fast",
+            name: "GPT Fast",
+            tool_call: true,
+            modalities: { input: ["text", "image"] },
+            limit: { context: 400000 },
+            release_date: "2026-09-03",
+            last_updated: "2026-10-04",
+          },
+          "anthropic/claude-missing": { id: "anthropic/claude-missing", name: "Not in gateway" },
+        }),
+      );
+    } else if (request.url === "/v1/models") {
+      response.end(
+        JSON.stringify({
+          data: [
+            { id: "gpt-6-astra-fast" },
+            { id: "custom/gemini-test" },
+            { id: "gpt-6-astra-fast" },
+          ],
+        }),
+      );
+    } else {
+      response.statusCode = 404;
+      response.end();
+    }
+  });
+  await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => app.close(() => resolve())));
+  const address = app.address();
+  assert.ok(address && typeof address === "object");
+  const root = `http://127.0.0.1:${address.port}`;
+  const discovery = new ProviderDiscovery((url, init) =>
+    fetch(String(url).startsWith("https://models.loveloli.de/") ? `${root}/catalog` : url, init),
+  );
+  const input = {
+    adapter: "openai-compatible" as const,
+    baseUrl: `${root}/v1/`,
+    apiKey: "fixture-key",
+  };
+  const connection = await discovery.probe({ ...input, includeModels: false });
+  assert.equal(connection.models, undefined);
+  assert.equal(connection.gateway, "sub2api");
+  const result = await discovery.probe({ ...input, includeModels: true });
+  assert.equal(result.catalogAvailable, true);
+  assert.equal(result.gateway, "sub2api");
+  assert.deepEqual(
+    requests.filter((request) => request.path === "/v1/models" || request.path === "/catalog"),
+    [
+      { path: "/v1/models", method: "GET", authorization: "Bearer fixture-key" },
+      { path: "/v1/models", method: "GET", authorization: "Bearer fixture-key" },
+      { path: "/catalog", method: "GET", authorization: undefined },
+    ],
+  );
+  assert.ok(
+    requests
+      .filter((request) => request.path !== "/v1/models")
+      .every((request) => !request.authorization),
+  );
+  assert.deepEqual(
+    result.models?.map((model) => model.remoteModelId),
+    ["custom/gemini-test", "gpt-6-astra-fast"],
+  );
+  const [gemini, fast] = result.models!;
+  assert.equal(modelGroup(gemini!), "Google / Gemini");
+  assert.equal(gemini?.metadata, undefined);
+  assert.equal(isFastModel(fast!), true);
+  assert.equal(fast?.metadata?.speed, "fast");
+  assert.equal(fast?.contextWindow, 400000);
+  assert.equal(fast?.metadata?.images, true);
+  assert.equal(fast?.metadata?.tools, true);
+  assert.equal(fast?.metadata?.releaseDate, "2026-09-03");
+  assert.equal(fast?.metadata?.lastUpdated, "2026-10-04");
+  assert.deepEqual(
+    [
+      gemini!,
+      {
+        remoteModelId: "gpt-old",
+        metadata: {
+          catalogId: "openai/gpt-old",
+          releaseDate: "2025-01-01",
+          lastUpdated: "2026-11-01",
+        },
+      },
+      fast!,
+    ]
+      .sort(compareModelRelease)
+      .map((model) => model.remoteModelId),
+    ["gpt-6-astra-fast", "gpt-old", "custom/gemini-test"],
+  );
+});
+
+test("catalog failure does not block model discovery", async () => {
+  const discovery = new ProviderDiscovery(async (url) =>
+    String(url).startsWith("https://models.loveloli.de/")
+      ? new Response(null, { status: 503 })
+      : Response.json({ data: [{ id: "claude-test" }] }),
+  );
+  const result = await discovery.probe({
+    adapter: "anthropic",
+    apiKey: "fixture-key",
+    includeModels: true,
+  });
+  assert.equal(result.catalogAvailable, false);
+  assert.equal(result.models?.[0]?.remoteModelId, "claude-test");
+});
+
+test("gateway variants reference a known base without changing the requested ID", async () => {
+  const catalog = {
+    "google/gemini-4-argon": {
+      id: "google/gemini-4-argon",
+      name: "Gemini 4 Argon",
+      tool_call: true,
+      last_updated: "2026-11-01",
+      limit: { context: 1000000 },
+    },
+    "google/gemini-4-argon-low": {
+      id: "google/gemini-4-argon-low",
+      name: "Exact low variant",
+      tool_call: false,
+    },
+    "anthropic/claude-opus-4-6": {
+      id: "anthropic/claude-opus-4-6",
+      name: "Claude Opus 4.6",
+      reasoning: true,
+    },
+  };
+  const discovery = new ProviderDiscovery(async (url) =>
+    String(url).startsWith("https://models.loveloli.de/")
+      ? Response.json(catalog)
+      : Response.json({
+          data: [
+            "google/gemini-4-argon-high",
+            "gemini-4-argon-low",
+            "gemini-4-argon-preview-high",
+            "claude-opus-4-6-thinking",
+            "claude-opus-4-6-low",
+            "claude-opus-4-6-medium",
+            "claude-opus-4-6(high)",
+            "claude-opus-4-6-high-fast",
+          ].map((id) => ({ id })),
+        }),
+  );
+  const result = await discovery.probe({
+    adapter: "openai-compatible",
+    baseUrl: "https://fixture.example/v1",
+    apiKey: "fixture-key",
+    includeModels: true,
+  });
+  const models = new Map(result.models?.map((item) => [item.remoteModelId, item]));
+  const high = models.get("google/gemini-4-argon-high");
+  assert.equal(high?.metadata?.catalogId, "google/gemini-4-argon");
+  assert.equal(high?.metadata?.match, "base-model");
+  assert.equal(high?.metadata?.tools, true);
+  assert.equal(high?.metadata?.lastUpdated, "2026-11-01");
+  assert.equal(high?.contextWindow, 1000000);
+  assert.equal(models.get("gemini-4-argon-low")?.metadata?.tools, false);
+  assert.equal(models.get("gemini-4-argon-low")?.metadata?.match, undefined);
+  assert.equal(models.get("gemini-4-argon-preview-high")?.metadata, undefined);
+  assert.equal(models.get("claude-opus-4-6-thinking")?.metadata?.match, "base-model");
+  assert.equal(models.get("claude-opus-4-6-low")?.name, "Claude Opus 4.6");
+  assert.equal(models.get("claude-opus-4-6-low")?.metadata?.effort, "low");
+  assert.equal(models.get("claude-opus-4-6-medium")?.metadata?.effort, "medium");
+  assert.equal(models.get("claude-opus-4-6(high)")?.metadata?.effort, "high");
+  assert.equal(models.get("claude-opus-4-6-high-fast")?.metadata?.effort, "high");
+  assert.equal(models.get("claude-opus-4-6-high-fast")?.metadata?.speed, "fast");
+});
+
+test("detects CLIProxyAPI and New API and leaves conflicting markers unidentified", async () => {
+  for (const expected of ["cliproxyapi", "newapi", "unknown"] as const) {
+    const discovery = new ProviderDiscovery(async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/relay/v1/models") return Response.json({ data: [] });
+      assert.equal(new Headers(init?.headers).has("authorization"), false);
+      assert.equal(init?.redirect, "error");
+      if (path === "/relay/" && expected !== "newapi")
+        return Response.json({ message: "CLI Proxy API Server" });
+      if (path === "/relay/api/status" && expected !== "cliproxyapi")
+        return Response.json({
+          success: true,
+          data: { system_name: "Fixture", version: "1.0", enable_drawing: true },
+        });
+      return new Response(null, { status: 404 });
+    });
+    const result = await discovery.probe({
+      adapter: "openai-compatible",
+      baseUrl: "https://fixture.example/relay/v1",
+      apiKey: "fixture-key",
+      includeModels: false,
+    });
+    assert.equal(result.gateway, expected);
+  }
+});

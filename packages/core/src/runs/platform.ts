@@ -1,0 +1,170 @@
+import { messageText, now, type MessageEvent } from "@agent-platform/protocol";
+import { chatAgent, type AgentDefinition } from "@agent-platform/domains";
+import type { ModelRouter } from "@agent-platform/models";
+import type {
+  PlatformStore,
+  ArchivedMessage,
+  DeliveryRecord,
+  RunRecord,
+} from "@agent-platform/store";
+import { AgentRunner } from "../agents/runner.js";
+import { createExecution } from "../agents/execution.js";
+import { assembleContext } from "../agents/context.js";
+import { decideScene } from "../scene/decide.js";
+import { DeliveryQueue, type Transport } from "../delivery/queue.js";
+
+export class AgentPlatform {
+  private readonly active = new Set<Promise<void>>();
+  private readonly queued = new Map<string, ArchivedMessage>();
+  private readonly abort = new AbortController();
+  private readonly runner: AgentRunner;
+  private readonly delivery: DeliveryQueue;
+
+  constructor(
+    readonly store: PlatformStore,
+    router: () => ModelRouter,
+    transport: Transport,
+    private readonly botUserId = "bot",
+    private readonly agent: () => AgentDefinition = () => chatAgent,
+  ) {
+    this.runner = new AgentRunner(router);
+    this.delivery = new DeliveryQueue(store, transport);
+  }
+  receive(connectorId: string, event: MessageEvent): number {
+    const message = this.store.archive.ingest(connectorId, event);
+    if (message && !message.self) {
+      this.queued.set(message.id, message);
+      this.pump();
+    }
+    return this.store.archive.ack(connectorId);
+  }
+  private pump(): void {
+    while (!this.abort.signal.aborted && this.active.size < 8 && this.queued.size) {
+      const message = this.queued.values().next().value;
+      if (!message) return;
+      this.queued.delete(message.id);
+      const task = this.execute(message)
+        .catch((error) =>
+          this.store.settings.audit("runtime.error", {
+            messageId: message.id,
+            error: String(error),
+          }),
+        )
+        .finally(() => {
+          this.active.delete(task);
+          this.pump();
+        });
+      this.active.add(task);
+    }
+  }
+  async idle(): Promise<void> {
+    while (this.active.size) await Promise.all([...this.active]);
+    await this.delivery.idle();
+  }
+  async stop(): Promise<void> {
+    this.abort.abort(new Error("Platform shutting down"));
+    await this.idle();
+  }
+  recover(): void {
+    this.delivery.recover();
+    for (const run of this.store.runs.unfinished()) {
+      if (this.delivery.hasPending(run)) continue;
+      run.state = "failed";
+      this.store.executions.interrupt(run.id);
+      run.error = "进程中断；基础版尚未实现节点检查点恢复";
+      this.store.runs.save(run);
+    }
+    for (const message of this.store.archive.unprocessed()) this.queued.set(message.id, message);
+    this.pump();
+  }
+  flush(connectorId: string): Promise<void> {
+    return this.delivery.flush(connectorId);
+  }
+  private trace(run: RunRecord, stage: string, detail: string): void {
+    run.trace.push({ stage, at: now(), detail });
+    this.store.runs.save(run);
+  }
+  private async execute(archived: ArchivedMessage): Promise<void> {
+    const run = this.store.runs.create(archived);
+    try {
+      run.state = "running";
+      const role = this.store.settings.role(archived.message);
+      this.trace(run, "identity", `连接器身份映射，角色=${role}`);
+      const recent = this.store.archive.historyThrough(archived.id, archived.conversationKey);
+      const quoteIds = archived.message.segments.flatMap((s) =>
+        s.type === "quote" ? [s.messageId] : [],
+      );
+      const scene = decideScene(
+        archived.message,
+        this.botUserId,
+        recent.some((m) => m.self && quoteIds.includes(m.message.messageId)),
+      );
+      this.trace(run, "scene", scene.reason);
+      if (!scene.respond) {
+        run.state = "done";
+        this.store.runs.save(run);
+        return;
+      }
+      const agent = this.agent();
+      const result = await this.runner.run(
+        agent,
+        {
+          input: messageText(archived.message),
+          context: assembleContext(archived, recent, role),
+          signal: this.abort.signal,
+          messages: recent
+            .filter((item) => item.id !== archived.id)
+            .slice(-30)
+            .map((item) => ({
+              role: item.self ? ("assistant" as const) : ("user" as const),
+              content: item.self
+                ? messageText(item.message)
+                : `[${item.message.sender.nickname ?? item.message.sender.userId}] ${messageText(item.message)}`,
+            })),
+          execution: createExecution(
+            this.store,
+            this.runner,
+            archived,
+            run.id,
+            run.actorId,
+            role,
+            this.abort.signal,
+            (stage, detail) => this.trace(run, stage, detail),
+            agent,
+          ),
+        },
+        (stage, detail) => this.trace(run, stage, detail),
+      );
+      run.modelId = result.modelId;
+      run.output = result.output;
+      const id = crypto.randomUUID();
+      const delivery: DeliveryRecord = {
+        id,
+        connectorId: archived.connectorId,
+        runId: run.id,
+        state: "pending",
+        action: {
+          v: 1,
+          kind: "action",
+          id,
+          ts: now(),
+          payload: {
+            type: "message.send",
+            conversation: archived.message.conversation,
+            segments: [
+              { type: "quote", messageId: archived.message.messageId },
+              { type: "text", text: result.output },
+            ],
+          },
+        },
+      };
+      this.store.commitOutput(run, delivery);
+      await this.delivery.flush(archived.connectorId);
+    } catch (error) {
+      run.state = "failed";
+      run.error = String(error);
+      this.store.runs.save(run);
+      this.store.settings.audit("run.failed", { runId: run.id, error: run.error });
+    }
+  }
+}
