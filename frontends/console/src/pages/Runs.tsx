@@ -39,6 +39,7 @@ export function Runs({ api }: { api: ApiClient }) {
   const resource = useResource(
     useCallback(() => api.runs(), [api]),
     1500,
+    { scope: api, key: "runs" },
   );
   const filtered =
     resource.data?.items.filter(
@@ -181,6 +182,7 @@ function RunDetail({ api, id }: { api: ApiClient; id: string }) {
   const resource = useResource(
     useCallback(() => api.run(id), [api, id]),
     1500,
+    { scope: api, key: `run:${id}` },
   );
   const run = resource.data;
   return (

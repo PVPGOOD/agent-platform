@@ -61,8 +61,16 @@ export function Workbench({
       };
     }, [api, selected, draftGroup, connectorId]),
     1000,
+    { scope: api, key: `workbench:${JSON.stringify([selected, draftGroup, connectorId])}` },
   );
-  const tools = useResource(useCallback(() => api.tools(), [api]));
+  const tools = useResource(
+    useCallback(() => api.tools(), [api]),
+    undefined,
+    {
+      scope: api,
+      key: "tools",
+    },
+  );
   const data = resource.data;
   const current = data?.conversation;
   const targetGroup = draftGroup ?? current?.externalId ?? "开发群";

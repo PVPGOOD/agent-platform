@@ -26,6 +26,8 @@ export function Agents({ api }: { api: ApiClient }) {
       ]);
       return { agents, models, providers };
     }, [api]),
+    undefined,
+    { scope: api, key: "agents" },
   );
   const [activeId, setActiveId] = useState<string | null>(null);
   const data = resource.data;

@@ -36,7 +36,7 @@ const validPage = (value: string): Page =>
   pages.find((page) => page.id === value)?.id ?? "simulator";
 
 export function App() {
-  const [page, setPage] = useState<Page>("simulator");
+  const [page, setPage] = useState<Page>(() => validPage(window.location.hash.slice(1)));
   const [token, setToken] = useState("");
   const { theme, accent, setTheme, setAccent } = useAppearance();
   const [settingsOpen, setSettingsOpen] = useState(false);

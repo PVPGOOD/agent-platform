@@ -29,6 +29,8 @@ export function Providers({ api }: { api: ApiClient }) {
       const [providers, models] = await Promise.all([api.providers(), api.models()]);
       return { providers, models };
     }, [api]),
+    undefined,
+    { scope: api, key: "providers" },
   );
   const [providerEditor, setProviderEditor] = useState<ProviderView | "new" | null>(null);
   const [modelEditor, setModelEditor] = useState<ModelView | "new" | null>(null);
