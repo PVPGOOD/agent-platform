@@ -1,0 +1,183 @@
+import { createHash } from "node:crypto";
+import type { McpCatalog, McpReview } from "@agent-platform/api-contracts";
+import type { PlatformStore } from "@agent-platform/store";
+import {
+  canImportMcpInput,
+  discoverMcpTools,
+  invokeMcpTool,
+  projectMcpInput,
+  ToolPolicyError,
+  type RemoteMcpTool,
+  type ToolCatalogEntry,
+} from "@agent-platform/tools";
+import { mcpEndpointsSchema } from "./config.js";
+import { HttpError } from "./errors.js";
+
+type Tool = McpCatalog["servers"][number]["tools"][number] & { fingerprint: string };
+type Server = { endpoint: string; revision: number; tools: Tool[] };
+const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const fingerprint = (tool: RemoteMcpTool) => hash(JSON.stringify(tool));
+
+export class McpExtensions {
+  private readonly endpoints: Map<string, URL>;
+  private readonly refreshing = new Set<string>();
+
+  constructor(
+    private readonly store: PlatformStore,
+    endpoints: Record<string, string>,
+    private readonly agentIds: readonly string[],
+  ) {
+    this.endpoints = new Map(
+      Object.entries(mcpEndpointsSchema.parse(endpoints)).map(([id, url]) => [id, new URL(url)]),
+    );
+  }
+
+  private state(id: string, endpoint: URL): Server {
+    const stored = this.store.settings.get<Server>(`mcp:${id}`);
+    return stored?.endpoint === endpoint.href
+      ? stored
+      : { endpoint: endpoint.href, revision: (stored?.revision ?? 0) + 1, tools: [] };
+  }
+
+  private save(id: string, state: Server): void {
+    this.store.settings.set(`mcp:${id}`, { ...state, revision: state.revision + 1 });
+  }
+
+  catalog(): McpCatalog {
+    return {
+      agentIds: [...this.agentIds],
+      servers: [...this.endpoints].map(([id, endpoint]) => {
+        const { revision, tools } = this.state(id, endpoint);
+        return { id, revision, tools: tools.map(({ fingerprint: _, ...tool }) => tool) };
+      }),
+    };
+  }
+
+  async refresh(id: string): Promise<McpCatalog> {
+    const endpoint = this.endpoints.get(id);
+    if (!endpoint) throw new HttpError(404, "MCP_SERVER_NOT_FOUND", "MCP 服务不存在");
+    if (this.refreshing.has(id))
+      throw new HttpError(409, "MCP_REFRESH_IN_PROGRESS", "该 MCP 服务正在刷新");
+    this.refreshing.add(id);
+    try {
+      const remote = await discoverMcpTools(endpoint);
+      const state = this.state(id, endpoint);
+      const tools = remote.map((tool): Tool => {
+        const digest = fingerprint(tool);
+        const toolId = `mcp_${hash(JSON.stringify([id, tool.name])).slice(0, 32)}`;
+        const previous = state.tools.find((entry) => entry.id === toolId);
+        const supported =
+          tool.name.length <= 128 &&
+          (tool.description?.length ?? 0) <= 1024 &&
+          canImportMcpInput(tool.inputSchema) &&
+          tool.annotations?.readOnlyHint !== false &&
+          tool.annotations?.destructiveHint !== true;
+        return {
+          id: toolId,
+          remoteName: tool.name.slice(0, 128),
+          description: tool.description?.slice(0, 1024) ?? "",
+          inputSchema: supported ? tool.inputSchema : {},
+          supported,
+          fingerprint: digest,
+          approval: supported && previous?.fingerprint === digest ? previous.approval : null,
+        };
+      });
+      this.save(id, { ...state, tools });
+      this.store.settings.audit("mcp.refresh", { id, count: tools.length });
+      return this.catalog();
+    } catch {
+      throw new HttpError(502, "MCP_DISCOVERY_FAILED", "MCP 工具发现失败，请检查服务和协议");
+    } finally {
+      this.refreshing.delete(id);
+    }
+  }
+
+  review(toolId: string, input: McpReview): McpCatalog {
+    for (const [id, endpoint] of this.endpoints) {
+      const state = this.state(id, endpoint);
+      const tool = state.tools.find((item) => item.id === toolId);
+      if (!tool) continue;
+      if (input.revision !== state.revision)
+        throw new HttpError(409, "REVISION_CONFLICT", "MCP 工具目录已变化，请重新加载");
+      if (input.approval) {
+        if (!tool.supported || !this.agentIds.includes(input.approval.agentId))
+          throw new HttpError(400, "MCP_APPROVAL_INVALID", "工具或 Agent 不支持此授权");
+        try {
+          projectMcpInput(tool.inputSchema, input.approval.allowedArguments);
+        } catch {
+          throw new HttpError(400, "MCP_ARGUMENTS_INVALID", "参数白名单必须包含全部必填字段");
+        }
+      }
+      tool.approval = input.approval;
+      this.save(id, state);
+      this.store.settings.audit("mcp.review", { id, toolId, approval: input.approval });
+      return this.catalog();
+    }
+    throw new HttpError(404, "MCP_TOOL_NOT_FOUND", "MCP 工具不存在");
+  }
+
+  tools(agentId: string): ToolCatalogEntry[] {
+    return [...this.endpoints].flatMap(([id, endpoint]) =>
+      this.state(id, endpoint).tools.flatMap((tool) => {
+        const approval = tool.approval;
+        if (!tool.supported || approval?.agentId !== agentId) return [];
+        const { modelSchema, parse } = projectMcpInput(tool.inputSchema, approval.allowedArguments);
+        const contract = {
+          name: tool.id,
+          description: `MCP ${id}/${tool.remoteName}：${tool.description}`,
+          requiredRole: "member",
+          risk: "read",
+          sideEffects: false,
+          idempotent: false,
+          scope: "conversation",
+          timeoutMs: 10_000,
+        } as const;
+        const verifyApproval = () => {
+          const state = this.state(id, endpoint);
+          const active = state.tools.find((item) => item.id === tool.id);
+          if (
+            active?.fingerprint !== tool.fingerprint ||
+            JSON.stringify(active.approval) !== JSON.stringify(approval)
+          )
+            throw new ToolPolicyError("MCP 工具授权已变更");
+          return { state, active };
+        };
+        return [
+          {
+            contract,
+            inputSchema: modelSchema,
+            assigned: true as const,
+            bind: () => ({
+              contract,
+              inputSchema: modelSchema,
+              parseInput: parse,
+              handler: async (args, { signal }) => {
+                verifyApproval();
+                try {
+                  return await invokeMcpTool(
+                    endpoint,
+                    tool.remoteName,
+                    args as Record<string, unknown>,
+                    signal,
+                    (remote) => {
+                      const { state, active } = verifyApproval();
+                      if (!remote || fingerprint(remote) !== tool.fingerprint) {
+                        active.approval = null;
+                        this.save(id, state);
+                        this.store.settings.audit("mcp.changed", { id, toolId: tool.id });
+                        throw new ToolPolicyError("MCP 工具已变化，请刷新后重新审核");
+                      }
+                    },
+                  );
+                } catch (error) {
+                  if (error instanceof ToolPolicyError) throw error;
+                  throw new Error("MCP 调用失败");
+                }
+              },
+            }),
+          },
+        ];
+      }),
+    );
+  }
+}

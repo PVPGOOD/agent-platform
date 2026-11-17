@@ -1,4 +1,5 @@
 export { AgentRunner } from "./agents/runner.js";
+export { agentToolCatalog } from "./agents/tool-catalog.js";
 export type { AgentInput, AgentResult, TraceSink } from "./agents/runner.js";
 export { decideScene } from "./scene/decide.js";
 export { AgentPlatform } from "./runs/platform.js";

@@ -4,16 +4,19 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import { AgentPlatform } from "@agent-platform/core";
+import { AgentPlatform, agentToolCatalog } from "@agent-platform/core";
 import { PlatformStore } from "@agent-platform/store";
 import { CredentialVault } from "./credentials.js";
 import { ConfigurationService } from "./configuration.js";
 import { ConnectorConnection } from "./connectors/connection.js";
 import { registerRoutes } from "./http/routes.js";
 import { HttpError } from "./errors.js";
+import { McpExtensions } from "./mcp.js";
 import { projectRoot, type ServerConfig } from "./config.js";
 
 export async function createApplication(config: ServerConfig) {
+  if (Object.keys(config.mcpEndpoints ?? {}).length && !config.apiToken.trim())
+    throw new Error("MCP_ENDPOINTS requires an API_TOKEN for tool approval");
   const app = Fastify({ bodyLimit: 65_536, logger: false, requestTimeout: 30_000 });
   const store = new PlatformStore(config.databasePath);
   const configuration = new ConfigurationService(store, new CredentialVault(config.keyPath));
@@ -22,12 +25,19 @@ export async function createApplication(config: ServerConfig) {
     event: (id, event) => platform.receive(id, event),
     ready: (id) => platform.flush(id),
   });
+  const mcp = new McpExtensions(
+    store,
+    config.mcpEndpoints ?? {},
+    configuration.agents().map(({ id }) => id),
+  );
+  const tools: typeof agentToolCatalog = (id) => [...agentToolCatalog(id), ...mcp.tools(id)];
   platform = new AgentPlatform(
     store,
     () => configuration.router(),
     connector,
     "bot",
     () => configuration.agent(),
+    tools,
   );
   const localHosts = new Set(["127.0.0.1", "localhost", "[::1]", config.host]);
   app.addHook("onRequest", async (request, reply) => {
@@ -81,7 +91,7 @@ export async function createApplication(config: ServerConfig) {
       },
     });
   });
-  registerRoutes(app, { store, configuration, connector, config });
+  registerRoutes(app, { store, configuration, connector, config, tools, mcp });
   const consoleDist = resolve(projectRoot, "frontends/console/dist");
   if (existsSync(consoleDist)) await app.register(fastifyStatic, { root: consoleDist });
   app.setNotFoundHandler((request, reply) => {

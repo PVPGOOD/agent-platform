@@ -19,7 +19,7 @@ import {
   OpenAIProvider,
   type ModelProvider,
 } from "@agent-platform/models";
-import { chatAgent, type AgentDefinition } from "@agent-platform/domains";
+import { chatAgentRegistration, type AgentDefinition } from "@agent-platform/domains";
 import type { PlatformStore } from "@agent-platform/store";
 import { CredentialVault } from "./credentials.js";
 import { HttpError } from "./errors.js";
@@ -73,7 +73,7 @@ export class ConfigurationService {
           revision: 1,
           models: ["mock-chat"],
           temperature: null,
-          budget: { ...chatAgent.budget },
+          budget: { ...chatAgentRegistration.agent.budget },
         },
       });
   }
@@ -92,10 +92,9 @@ export class ConfigurationService {
   agents(): AgentView[] {
     return [
       {
-        id: chatAgent.id,
-        name: "对话主 Agent",
-        description: "连接器会话主 Agent，支持只读工具循环与固定总结员 subagent 派发",
-        purpose: chatAgent.purpose,
+        id: chatAgentRegistration.agent.id,
+        ...chatAgentRegistration.configuration,
+        purpose: chatAgentRegistration.agent.purpose,
         binding: this.read().binding,
       },
     ];
@@ -191,7 +190,8 @@ export class ConfigurationService {
     return model;
   }
   bind(id: string, raw: unknown): AgentView {
-    if (id !== chatAgent.id) throw new HttpError(404, "NOT_FOUND", "Agent 不存在");
+    if (id !== chatAgentRegistration.agent.id)
+      throw new HttpError(404, "NOT_FOUND", "Agent 不存在");
     const input = agentBindingSchema.parse(raw);
     const config = this.read();
     if (input.revision !== config.binding.revision)
@@ -233,7 +233,7 @@ export class ConfigurationService {
   agent(): AgentDefinition {
     const binding = this.read().binding;
     return {
-      ...chatAgent,
+      ...chatAgentRegistration.agent,
       configRevision: binding.revision,
       budget: binding.budget,
       ...(binding.temperature === null ? {} : { temperature: binding.temperature }),

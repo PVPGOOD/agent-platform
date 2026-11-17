@@ -225,7 +225,23 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     assert.equal(execution.statusCode, 200);
     assert.ok(execution.json().nodes.some((node: { kind: string }) => node.kind === "llm"));
     assert.ok(!execution.body.includes("never-return-this-secret"));
-    assert.equal((await call("GET", "/tools")).json().length, 3);
+    const tools = (await call("GET", "/tools")).json();
+    assert.equal(tools.length, 3);
+    const request = execution
+      .json()
+      .nodes.find((node: { kind: string }) => node.kind === "llm").request;
+    assert.deepEqual(
+      tools.map(({ name, description, inputSchema }: (typeof request.tools)[number]) => ({
+        name,
+        description,
+        inputSchema,
+      })),
+      request.tools,
+    );
+    assert.deepEqual(
+      (await call("GET", "/agents")).json().map((item: { id: string }) => item.id),
+      ["chat.main"],
+    );
     assert.equal((await call("GET", "/openapi.json")).json().openapi, "3.1.0");
     const hostile = await instance.app.inject({
       method: "GET",

@@ -1,0 +1,202 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import { McpExtensions } from "../backends/server/src/mcp.js";
+import { createApplication } from "../backends/server/src/app.js";
+import { mcpCatalogSchema } from "@agent-platform/api-contracts";
+import { AgentPlatform, agentToolCatalog } from "@agent-platform/core";
+import { chatAgent } from "@agent-platform/domains";
+import { defaultModelConfiguration, ModelRouter, type ModelProvider } from "@agent-platform/models";
+import { PlatformStore } from "@agent-platform/store";
+import { event, temporaryDirectory } from "./helpers.js";
+
+test("MCP discovery, review and a guarded weather query use the same catalog", async () => {
+  let changed = false;
+  let newTool = false;
+  const outbound: unknown[] = [];
+  const server = createServer(async (request, response) => {
+    if (request.method !== "POST") return void response.writeHead(405).end();
+    const body: Buffer[] = [];
+    for await (const chunk of request) body.push(chunk);
+    const rpc = JSON.parse(Buffer.concat(body).toString()) as {
+      id?: number;
+      method: string;
+      params: { protocolVersion?: string; name?: string; arguments?: unknown; cursor?: string };
+    };
+    if (rpc.id === undefined) return void response.writeHead(202).end();
+    const forecast = {
+      name: "forecast_v7",
+      description: "Fixture forecast",
+      inputSchema: {
+        type: "object",
+        properties: {
+          city: { type: "string", maxLength: changed ? 30 : 32 },
+          notes: { type: "string" },
+        },
+        required: ["city"],
+      },
+    };
+    let result: unknown;
+    if (rpc.method === "initialize")
+      result = {
+        protocolVersion: rpc.params.protocolVersion,
+        serverInfo: { name: "fixture", version: "1" },
+        capabilities: { tools: {} },
+      };
+    else if (rpc.method === "tools/list")
+      result = rpc.params.cursor
+        ? {
+            tools: newTool
+              ? [{ ...forecast, name: "another_tool" }]
+              : [
+                  {
+                    ...forecast,
+                    name: "not_read_only",
+                    annotations: { destructiveHint: true },
+                  },
+                ],
+          }
+        : { tools: [forecast], nextCursor: "two" };
+    else if (rpc.method === "tools/call") {
+      outbound.push(rpc.params);
+      result = { content: [{ type: "text", text: "Mock weather: sunny" }] };
+    } else {
+      response.writeHead(500).end();
+      return;
+    }
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }));
+  });
+  const directory = await temporaryDirectory("mcp");
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const endpoints = { weather: `http://127.0.0.1:${address.port}/mcp` };
+  const application = await createApplication({
+    host: "127.0.0.1",
+    port: 3100,
+    connectorUrl: "ws://127.0.0.1:1/ws",
+    connectorToken: "",
+    databasePath: ":memory:",
+    apiToken: "test-api-token",
+    keyPath: join(directory, "key"),
+    mcpEndpoints: endpoints,
+  });
+  let toolId = "";
+  let args: Record<string, string> = { city: "Shanghai" };
+  let guardCalls = 0;
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    async health() {
+      return { ok: true };
+    },
+    async *stream(request) {
+      if (request.purpose === "guard") {
+        guardCalls++;
+        yield { type: "text_delta", text: '{"allow":true}' };
+      } else if (
+        request.tools?.some(({ name }) => name === toolId) &&
+        !request.messages?.some(({ role }) => role === "tool")
+      ) {
+        yield { type: "tool_call", call: { id: "query", name: toolId, args } };
+      } else {
+        const returned = request.messages?.find(({ role }) => role === "tool");
+        yield { type: "text_delta", text: returned?.content ?? "No extension assigned" };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  // Exercise the same persisted directory and runtime injection with a deterministic model.
+  const extensions = new McpExtensions(application.store, endpoints, [chatAgent.id]);
+  const platform = new AgentPlatform(
+    application.store,
+    () => new ModelRouter(new Map([[provider.id, provider]]), defaultModelConfiguration),
+    { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
+    "bot",
+    () => chatAgent,
+    (id) => [...agentToolCatalog(id), ...extensions.tools(id)],
+  );
+  try {
+    const inject = (method: "GET" | "POST" | "PUT", url: string, payload?: object) =>
+      application.app.inject({
+        method,
+        url: `/api/v1${url}`,
+        headers: { authorization: "Bearer test-api-token" },
+        ...(payload ? { payload } : {}),
+      });
+    assert.equal((await application.app.inject("/api/v1/mcp")).statusCode, 401);
+    const discovered = await inject("POST", "/mcp/weather/refresh");
+    assert.equal(discovered.statusCode, 200, discovered.body);
+    const [weather] = mcpCatalogSchema.parse(discovered.json()).servers;
+    const [tool, destructive] = weather!.tools;
+    toolId = tool!.id;
+    assert.equal(tool?.remoteName, "forecast_v7");
+    assert.equal(tool?.approval, null);
+    assert.equal(destructive?.supported, false);
+    assert.equal(extensions.tools("chat.main").length, 0);
+    assert.equal((await inject("GET", "/tools")).json().length, 3);
+    const approval = { readOnly: true, agentId: "chat.main", allowedArguments: ["city"] };
+    const route = `/mcp/tools/${toolId}`;
+    assert.equal(
+      (
+        await inject("PUT", `/mcp/tools/${destructive!.id}`, {
+          revision: weather!.revision,
+          approval,
+        })
+      ).statusCode,
+      400,
+    );
+    assert.equal(
+      (
+        await inject("PUT", route, {
+          revision: weather!.revision,
+          approval: { ...approval, allowedArguments: [] },
+        })
+      ).statusCode,
+      400,
+    );
+    assert.equal(
+      (await inject("PUT", route, { revision: weather!.revision, approval })).statusCode,
+      200,
+    );
+    assert.equal(
+      (await inject("PUT", route, { revision: weather!.revision, approval })).statusCode,
+      409,
+    );
+    assert.equal(extensions.tools("research.summarizer").length, 0);
+    assert.match((await inject("GET", "/tools")).body, new RegExp(toolId));
+
+    platform.receive("fixture", event(1, "weather"));
+    await platform.idle();
+    assert.match(application.store.runs.list()[0]!.output!, /Mock weather: sunny/);
+    assert.equal(guardCalls, 1);
+    assert.deepEqual(outbound, [{ name: "forecast_v7", arguments: { city: "Shanghai" } }]);
+
+    args = { city: "Shanghai", notes: "do not send this" };
+    platform.receive("fixture", event(2, "unexpected fields"));
+    await platform.idle();
+    assert.equal(outbound.length, 1);
+    args = { city: "Shanghai" };
+
+    changed = true;
+    platform.receive("fixture", event(3, "metadata changed upstream"));
+    await platform.idle();
+    assert.equal(outbound.length, 1);
+    assert.equal(application.store.runs.list()[0]?.state, "failed");
+    assert.equal(extensions.tools("chat.main").length, 0);
+    newTool = true;
+    const refreshed = mcpCatalogSchema.parse((await inject("POST", "/mcp/weather/refresh")).json());
+    assert.deepEqual(
+      refreshed.servers[0]?.tools.map(({ approval }) => approval),
+      [null, null],
+    );
+  } finally {
+    await platform.stop();
+    await application.app.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});

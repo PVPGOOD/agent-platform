@@ -13,6 +13,7 @@ import {
 import { modelViewSchema, modelPatchSchema, type ModelView } from "./models.js";
 import { agentViewSchema, type AgentBinding } from "./agents.js";
 import { executionViewSchema, toolViewSchema } from "./execution.js";
+import { mcpCatalogSchema, type McpReview } from "./mcp.js";
 import {
   conversationViewSchema,
   deliveryViewSchema,
@@ -141,6 +142,15 @@ export class ApiClient {
   }
   tools() {
     return this.request("/tools", z.array(toolViewSchema));
+  }
+  mcpCatalog() {
+    return this.request("/mcp", mcpCatalogSchema);
+  }
+  refreshMcp(id: string) {
+    return this.request(`/mcp/${encodeURIComponent(id)}/refresh`, mcpCatalogSchema, "POST");
+  }
+  reviewMcp(id: string, input: McpReview) {
+    return this.request(`/mcp/tools/${encodeURIComponent(id)}`, mcpCatalogSchema, "PUT", input);
   }
   deliveries() {
     return this.request("/deliveries", z.array(deliveryViewSchema));

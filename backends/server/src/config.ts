@@ -10,7 +10,27 @@ const envSchema = z.object({
   CONNECTOR_TOKEN: z.string().default("local-development-only"),
   DATABASE_PATH: z.string().default(".data/platform.sqlite"),
   API_TOKEN: z.string().default(""),
+  MCP_ENDPOINTS: z.string().default("{}"),
 });
+export const mcpEndpointsSchema = z
+  .record(
+    z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
+    z
+      .url()
+      .max(512)
+      .refine((value) => {
+        const url = new URL(value);
+        return (
+          !url.username &&
+          !url.password &&
+          !url.search &&
+          !url.hash &&
+          (url.protocol === "https:" ||
+            (url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname)))
+        );
+      }),
+  )
+  .refine((value) => Object.keys(value).length <= 8);
 export interface ServerConfig {
   host: string;
   port: number;
@@ -19,6 +39,7 @@ export interface ServerConfig {
   databasePath: string;
   apiToken: string;
   keyPath: string;
+  mcpEndpoints?: Record<string, string>;
 }
 export function readConfig(): ServerConfig {
   const env = envSchema.parse(process.env);
@@ -33,5 +54,6 @@ export function readConfig(): ServerConfig {
     databasePath,
     apiToken: env.API_TOKEN,
     keyPath: resolve(projectRoot, ".data/master.key"),
+    mcpEndpoints: mcpEndpointsSchema.parse(JSON.parse(env.MCP_ENDPOINTS)),
   };
 }

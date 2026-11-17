@@ -27,14 +27,17 @@ import {
   simulatorMessageSchema,
   executionViewSchema,
   toolViewSchema,
+  mcpCatalogSchema,
+  mcpReviewSchema,
 } from "@agent-platform/api-contracts";
 import { messageText } from "@agent-platform/protocol";
-import { builtinTools } from "@agent-platform/tools";
+import type { agentToolCatalog } from "@agent-platform/core";
 import type { PlatformStore } from "@agent-platform/store";
 import type { ConfigurationService } from "../configuration.js";
 import type { ConnectorConnection } from "../connectors/connection.js";
 import type { ServerConfig } from "../config.js";
 import { HttpError } from "../errors.js";
+import type { McpExtensions } from "../mcp.js";
 
 export function registerRoutes(
   app: FastifyInstance,
@@ -43,9 +46,11 @@ export function registerRoutes(
     configuration: ConfigurationService;
     connector: ConnectorConnection;
     config: ServerConfig;
+    tools: typeof agentToolCatalog;
+    mcp: McpExtensions;
   },
 ): void {
-  const { store, configuration, connector, config } = dependencies;
+  const { store, configuration, connector, config, tools, mcp } = dependencies;
   const paths: Record<string, Record<string, unknown>> = {};
   const schemaJson = (schema: z.ZodType) =>
     z.toJSONSchema(schema, { target: "draft-7", unrepresentable: "any" });
@@ -221,12 +226,21 @@ export function registerRoutes(
     return { runId, nodes: store.executions.list(runId) };
   });
   route("GET", "/tools", z.array(toolViewSchema), () =>
-    builtinTools({ read: () => [], delegate: async () => [] }).map((tool) => ({
+    tools(configuration.agent().id).map((tool) => ({
       name: tool.contract.name,
       description: tool.contract.description,
       risk: tool.contract.risk,
       inputSchema: tool.inputSchema,
     })),
+  );
+  route("GET", "/mcp", mcpCatalogSchema, () => mcp.catalog());
+  route("POST", "/mcp/:id/refresh", mcpCatalogSchema, (request) => mcp.refresh(id(request)));
+  route(
+    "PUT",
+    "/mcp/tools/:id",
+    mcpCatalogSchema,
+    (request) => mcp.review(id(request), mcpReviewSchema.parse(request.body)),
+    mcpReviewSchema,
   );
   route("GET", "/deliveries", z.array(deliveryViewSchema), () => store.deliveries.list());
   route(

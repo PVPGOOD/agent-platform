@@ -1,11 +1,17 @@
 import { z } from "zod";
 import type { ToolContext, ToolDefinition } from "./registry.js";
 
-export const builtinToolNames = ["conversation_read", "math_calculate", "agent_delegate"] as const;
-export function builtinTools(handlers: {
+export interface BuiltinToolHandlers {
   read(limit: number): unknown;
-  delegate(tasks: string[], context: ToolContext): Promise<unknown>;
-}): ToolDefinition[] {
+  delegate(template: string, tasks: string[], context: ToolContext): Promise<unknown>;
+}
+
+export interface ToolCatalogEntry extends Pick<ToolDefinition, "contract" | "inputSchema"> {
+  assigned?: true;
+  bind(handlers: BuiltinToolHandlers): ToolDefinition;
+}
+
+export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEntry[] {
   const readSchema = z.object({ limit: z.number().int().min(1).max(30).default(20) }).strict();
   const mathSchema = z
     .object({
@@ -16,7 +22,7 @@ export function builtinTools(handlers: {
     .strict();
   const delegateSchema = z
     .object({
-      template: z.literal("summarizer"),
+      template: z.enum(templates),
       tasks: z.array(z.string().min(1).max(4000)).min(1).max(4),
     })
     .strict();
@@ -24,23 +30,32 @@ export function builtinTools(handlers: {
     name: string,
     description: string,
     schema: S,
-    handler: (input: z.infer<S>, context: ToolContext) => Promise<unknown>,
-  ): ToolDefinition {
+    handler: (
+      input: z.infer<S>,
+      context: ToolContext,
+      handlers: BuiltinToolHandlers,
+    ) => Promise<unknown>,
+  ): ToolCatalogEntry {
     const { $schema: _dialect, ...inputSchema } = z.toJSONSchema(schema);
+    const contract: ToolDefinition["contract"] = {
+      name,
+      description,
+      requiredRole: "member",
+      risk: "read",
+      sideEffects: false,
+      idempotent: true,
+      scope: "conversation",
+      timeoutMs: 30_000,
+    };
     return {
-      contract: {
-        name,
-        description,
-        requiredRole: "member",
-        risk: "read",
-        sideEffects: false,
-        idempotent: true,
-        scope: "conversation",
-        timeoutMs: 30_000,
-      },
+      contract,
       inputSchema,
-      parseInput: (input) => schema.parse(input),
-      handler: (input, context) => handler(schema.parse(input), context),
+      bind: (handlers) => ({
+        contract,
+        inputSchema,
+        parseInput: (input) => schema.parse(input),
+        handler: (input, context) => handler(input as z.infer<S>, context, handlers),
+      }),
     };
   }
   return [
@@ -48,7 +63,7 @@ export function builtinTools(handlers: {
       "conversation_read",
       "读取当前连接器会话的近期原始消息，用于连续对话和指代查询。不能查询其他会话。",
       readSchema,
-      async (input) => handlers.read(input.limit),
+      async (input, _context, handlers) => handlers.read(input.limit),
     ),
     define(
       "math_calculate",
@@ -68,11 +83,15 @@ export function builtinTools(handlers: {
         return { ...input, result, verified: true };
       },
     ),
-    define(
-      "agent_delegate",
-      "并行派发 1 至 4 个独立总结任务到固定 summarizer 模板。只提供每个任务需要的资料，子 Agent 无工具、无进一步派发权限。",
-      delegateSchema,
-      (input, context) => handlers.delegate(input.tasks, context),
-    ),
+    ...(templates.length
+      ? [
+          define(
+            "agent_delegate",
+            "并行派发 1 至 4 个任务到已注册且获准的模板。只提供每个任务需要的资料，子 Agent 无进一步派发权限。",
+            delegateSchema,
+            (input, context, handlers) => handlers.delegate(input.template, input.tasks, context),
+          ),
+        ]
+      : []),
   ];
 }
