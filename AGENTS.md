@@ -94,6 +94,20 @@ corepack pnpm format           # 提交前格式化
 
 用例结构参考 `docs/13-测试与观测.md`；现有可执行用例在 `tests/`。
 
+**真实 Agent 质量回归**（与 `pnpm test` 分开，允许真实模型和 MCP 请求产生费用）：
+
+```powershell
+corepack pnpm test:regression --list
+corepack pnpm test:regression
+corepack pnpm test:regression --baseline .data/regression/before.json
+corepack pnpm test:regression --with-mcp --scenario fresh-web-search --tool "web-search=search/remote_tool_name"
+corepack pnpm test:regression --with-mcp --scenario domain-package-registry --tool "package-registry=registry/remote_tool_name"
+```
+
+- 用例放在 `tests/regression/scenarios.ts`。默认只跑工具盘点和自我介绍；计算、联网和领域工具用例需用 `--scenario` 显式选择。新增工具或修改 Agent 提示词时，优先用自然用户问题，不在输入里点名要测的工具。根据持久化执行记录判定有没有主动调用目标工具、守卫与执行是否成功、答案能否从本次结果核对；不要把模型自述或恰好答对当作调用证据。
+- 沿用控制台保存的主 Agent 模型绑定与回退顺序，使用隔离的 Mock 连接器与临时数据库，不读取实际会话。落到 Mock 模型不算真实质量通过。`--with-mcp` 使用已审核且已分配给 Agent 的工具，`--tool` 只映射测试期望，不改变模型提示词、可见权限或调用策略。缺少工具标记 `BLOCKED`，不记为模型失败，也不能当通过。
+- JSON 报告默认在 `.data/regression/`，可用 `--output` 指定基线路径。改动前后用相同的场景版本和绑定，比较工具可见性、调用序列、TTFT、Agent 耗时和端到端投递耗时。未记录的指标保留为空；单次线上延迟不视为稳定性能结论。用例失败退出码为 1；没有失败但存在阻塞时为 2。
+
 ### 5.3 前端验证（改 UI 必做）
 
 - 四个宽度：**390 / 768 / 1024 / 1440**；两种主题：**light / dark**；三种强调色：**blue / neutral / violet**。

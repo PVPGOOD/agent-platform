@@ -16,6 +16,7 @@
     "build": "corepack pnpm -r build",
     "typecheck": "corepack pnpm -r typecheck && tsc -p tsconfig.tests.json",
     "test": "node --conditions=development --import tsx --test tests/*.test.ts",
+    "test:regression": "node --conditions=development --import tsx tests/regression/run.ts",
     "format": "prettier --write \"frontends/**/*.{ts,tsx,css,html,json,md}\" \"backends/**/*.{ts,json,md}\" \"contracts/**/*.{ts,json,md}\" \"packages/**/*.{ts,json}\" \"tests/**/*.ts\" \"*.json\" \"*.yaml\" README.md",
     "format:check": "prettier --check \"frontends/**/*.{ts,tsx,css,html,json,md}\" \"backends/**/*.{ts,json,md}\" \"contracts/**/*.{ts,json,md}\" \"packages/**/*.{ts,json}\" \"tests/**/*.ts\" \"*.json\" \"*.yaml\" README.md",
     "check": "corepack pnpm build && corepack pnpm typecheck && corepack pnpm test"
