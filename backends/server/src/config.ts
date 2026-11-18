@@ -41,10 +41,14 @@ export interface ServerConfig {
   keyPath: string;
   mcpEndpoints?: Record<string, string>;
 }
+export function assertApiAccessConfig(host: string, apiToken: string): void {
+  if (!["127.0.0.1", "localhost", "::1"].includes(host) && apiToken.trim().length < 24)
+    throw new Error("Non-loopback HOST requires an API_TOKEN of at least 24 characters");
+}
+
 export function readConfig(): ServerConfig {
   const env = envSchema.parse(process.env);
-  if (!["127.0.0.1", "localhost", "::1"].includes(env.HOST) && env.API_TOKEN.length < 24)
-    throw new Error("Non-loopback HOST requires an API_TOKEN of at least 24 characters");
+  assertApiAccessConfig(env.HOST, env.API_TOKEN);
   const databasePath = resolve(projectRoot, env.DATABASE_PATH);
   return {
     host: env.HOST,

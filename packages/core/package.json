@@ -15,10 +15,11 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@agent-platform/protocol": "workspace:*",
+    "@agent-platform/domains": "workspace:*",
     "@agent-platform/models": "workspace:*",
+    "@agent-platform/protocol": "workspace:*",
     "@agent-platform/store": "workspace:*",
     "@agent-platform/tools": "workspace:*",
-    "@agent-platform/domains": "workspace:*"
+    "zod": "4.3.0"
   }
 }

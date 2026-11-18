@@ -10,7 +10,7 @@ import {
 } from "@agent-platform/api-contracts";
 import { PageHeader, Section, ActionFeedback } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
-import { Input } from "../components/ui/Fields.js";
+import { Checkbox, Input } from "../components/ui/Fields.js";
 import { ModelSelect } from "../components/ModelSelect.js";
 import { Badge, EmptyState, LoadError, Skeleton } from "../components/ui/Feedback.js";
 import { useResource } from "../hooks/useResource.js";
@@ -34,7 +34,10 @@ export function Agents({ api }: { api: ApiClient }) {
   const agents = data?.agents ?? [];
   const current = agents.find((agent) => agent.id === activeId) ?? agents[0];
   const mainAgents = agents.filter((agent) => agent.id.endsWith(".main"));
-  const otherAgents = agents.filter((agent) => !agent.id.endsWith(".main"));
+  const otherAgents = agents.filter(
+    (agent) => !agent.id.endsWith(".main") && agent.id !== "system.guard",
+  );
+  const guard = agents.find((agent) => agent.id === "system.guard");
   return (
     <>
       <PageHeader
@@ -68,11 +71,15 @@ export function Agents({ api }: { api: ApiClient }) {
                 {otherAgents.length ? (
                   otherAgents.map(renderAgent)
                 ) : (
-                  <p className="caption agent-nav-heading">
-                    暂无独立配置。总结员与守卫目前复用主 Agent 的模型列表。
-                  </p>
+                  <p className="caption agent-nav-heading">暂无其他可配置 Agent。</p>
                 )}
               </div>
+              {guard && (
+                <div className="model-group-nav" role="group" aria-label="安全配置">
+                  <p className="caption agent-nav-heading">安全配置</p>
+                  {renderAgent(guard)}
+                </div>
+              )}
             </nav>
             <div className="agent-settings-content">
               {agents.map((agent) => (
@@ -84,6 +91,9 @@ export function Agents({ api }: { api: ApiClient }) {
                     api={api}
                     refresh={resource.refresh}
                   />
+                  {agent.id === current.id && agent.id !== "system.guard" && (
+                    <AgentMcpEditor id={agent.id} api={api} />
+                  )}
                 </div>
               ))}
             </div>
@@ -120,6 +130,63 @@ export function Agents({ api }: { api: ApiClient }) {
   }
 }
 
+function AgentMcpEditor({ id, api }: { id: string; api: ApiClient }) {
+  const resource = useResource(useCallback(() => api.agentMcp(id), [api, id]));
+  const [draft, setDraft] = useState<string[] | null>(null);
+  const action = useAction();
+  const data = resource.data;
+  const selected = draft ?? data?.toolIds ?? [];
+  const choices = data
+    ? [
+        ...data.tools,
+        ...data.toolIds
+          .filter((toolId) => !data.tools.some((tool) => tool.id === toolId))
+          .map((toolId) => ({ id: toolId, name: toolId, server: "已移除", available: false })),
+      ]
+    : [];
+  return (
+    <Section title="MCP 工具" description="所有 Agent 共用工具目录，只使用此处勾选且可用的工具。">
+      <div className="surface-body compact-stack">
+        {resource.error && <LoadError message={resource.error} retry={resource.refresh} />}
+        {!data && resource.loading && <Skeleton rows={3} />}
+        {choices.map((tool) => (
+          <Checkbox
+            key={tool.id}
+            label={`${tool.name} · ${tool.server}${tool.available ? "" : "（不可用）"}`}
+            checked={selected.includes(tool.id)}
+            disabled={action.pending || (!tool.available && !selected.includes(tool.id))}
+            onChange={(event) =>
+              setDraft(
+                event.target.checked
+                  ? [...selected, tool.id]
+                  : selected.filter((value) => value !== tool.id),
+              )
+            }
+          />
+        ))}
+        {data && (
+          <Button
+            disabled={!draft || action.pending}
+            onClick={async () => {
+              const result = await action.execute(
+                () => api.saveAgentMcp(id, { revision: data.revision, toolIds: selected }),
+                "MCP 工具选择已保存",
+              );
+              if (result.ok) {
+                resource.refresh();
+                setDraft(result.value.toolIds);
+              }
+            }}
+          >
+            保存 MCP 工具选择
+          </Button>
+        )}
+        <ActionFeedback error={action.error} success={action.success} />
+      </div>
+    </Section>
+  );
+}
+
 function AgentEditor({
   agent,
   models,
@@ -141,7 +208,7 @@ function AgentEditor({
   useEffect(() => {
     setBinding(agent.binding);
     setSaved(agent.binding);
-  }, [agent.binding.revision]);
+  }, [agent.binding.revision, agent.inheritsModels && agent.binding.models.join("\0")]);
   const dirty = JSON.stringify(binding) !== JSON.stringify(saved);
   const available = models.filter((model) =>
     providers.some((provider) => provider.id === model.connectionId && provider.enabled),
@@ -190,8 +257,23 @@ function AgentEditor({
         action={<Badge>{agent.purpose}</Badge>}
       >
         <fieldset disabled={action.pending}>
+          {agent.id === "system.guard" && (
+            <div className="settings-group">
+              <h3>全局模型审核</h3>
+              <Checkbox
+                label="启用工具守卫模型"
+                checked={binding.guardEnabled ?? false}
+                onChange={(event) => update({ ...binding, guardEnabled: event.target.checked })}
+              />
+              <p>
+                默认关闭。关闭后 Mock、真实连接器和只读 MCP
+                不调用守卫模型；权限、工具白名单、参数校验和外部副作用限制不变。
+              </p>
+            </div>
+          )}
           <div className="settings-group">
             <h3>模型与回退</h3>
+            {agent.inheritsModels && <p>当前继承主 Agent 的模型顺序；保存后使用独立配置。</p>}
             <p>按顺序尝试可用模型。输出已经开始后发生中断，不会自动切换模型。</p>
             {binding.models.map((modelId, index) => (
               <div className="model-order" key={`${agent.id}-slot-${index}`}>

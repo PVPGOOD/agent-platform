@@ -1,4 +1,4 @@
-import { conversationKey, now, type MessageEvent } from "@agent-platform/protocol";
+import { conversationKey, identityKey, now, type MessageEvent } from "@agent-platform/protocol";
 import type { StoreDatabase } from "./database.js";
 import type { ArchivedMessage } from "./records.js";
 
@@ -34,6 +34,20 @@ export class ArchiveRepository {
           archived.conversationKey,
           JSON.stringify(archived),
         );
+      if (inserted.changes && !archived.self) {
+        const sender = archived.message.sender;
+        this.db.sql
+          .prepare(
+            `INSERT INTO observed_identities (id,platform,user_id,nickname) VALUES (?,?,?,?)
+             ON CONFLICT(id) DO UPDATE SET nickname=excluded.nickname`,
+          )
+          .run(
+            identityKey(sender),
+            sender.platform,
+            sender.userId,
+            sender.nickname ?? sender.userId,
+          );
+      }
       this.db.sql
         .prepare(
           "INSERT INTO connectors VALUES (?,?) ON CONFLICT(id) DO UPDATE SET ack=excluded.ack",
@@ -95,6 +109,66 @@ export class ArchiveRepository {
           externalId: archived.message.conversation.conversationId,
         };
       });
+  }
+  deleteMockConversation(key: string): "deleted" | "missing" | "forbidden" | "busy" {
+    return this.db.transaction(() => {
+      const sql = this.db.sql;
+      const row = sql
+        .prepare("SELECT data FROM messages WHERE conversation_key=? LIMIT 1")
+        .get(key);
+      if (!row) return "missing";
+      const sample = JSON.parse(String(row.data)) as ArchivedMessage;
+      const conversation = sample.message.conversation;
+      if (conversation.platform !== "mock" || !sample.connectorId.startsWith("mock-"))
+        return "forbidden";
+
+      const busy = sql
+        .prepare(
+          `SELECT 1 FROM messages m LEFT JOIN runs r ON r.message_id=m.id
+           WHERE m.conversation_key=? AND (
+             (r.id IS NULL AND json_extract(m.data,'$.self')=0)
+             OR json_extract(r.data,'$.state') IN ('pending','running')
+             OR EXISTS (
+               SELECT 1 FROM deliveries d WHERE json_extract(d.data,'$.runId')=r.id
+               AND (
+                 json_extract(d.data,'$.state') IN ('pending','sending')
+                 OR (json_extract(d.data,'$.state')='sent' AND NOT EXISTS (
+                   SELECT 1 FROM messages echo WHERE echo.conversation_key=m.conversation_key
+                   AND echo.external_id=json_extract(d.data,'$.messageId')
+                 ))
+               )
+             )
+           ) LIMIT 1`,
+        )
+        .get(key);
+      if (busy) return "busy";
+
+      const runs =
+        "SELECT r.id FROM runs r JOIN messages m ON m.id=r.message_id WHERE m.conversation_key=?";
+      sql.prepare(`DELETE FROM execution_nodes WHERE run_id IN (${runs})`).run(key);
+      sql
+        .prepare(`DELETE FROM deliveries WHERE json_extract(data,'$.runId') IN (${runs})`)
+        .run(key);
+      sql
+        .prepare(
+          `DELETE FROM tickets WHERE id IN (
+           SELECT json_extract(r.data,'$.ticketId') FROM runs r JOIN messages m ON m.id=r.message_id
+           WHERE m.conversation_key=?
+         )`,
+        )
+        .run(key);
+      sql.prepare(`DELETE FROM runs WHERE id IN (${runs})`).run(key);
+      sql.prepare("DELETE FROM messages WHERE conversation_key=?").run(key);
+      // Leave the connector's ACK watermark intact so acknowledged events cannot repopulate history.
+      sql
+        .prepare(
+          `DELETE FROM events WHERE connector_id=?
+         AND json_extract(data,'$.payload.message.conversation.platform')=?
+         AND json_extract(data,'$.payload.message.conversation.conversationId')=?`,
+        )
+        .run(sample.connectorId, conversation.platform, conversation.conversationId);
+      return "deleted";
+    });
   }
   page(key: string, before?: number): { items: ArchivedMessage[]; nextCursor: string | null } {
     const rows = this.db.sql

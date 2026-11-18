@@ -5,6 +5,7 @@ export const agentBindingSchema = z
     revision: z.number().int().positive(),
     models: z.array(z.string().min(1)).min(1).max(5),
     temperature: z.number().min(0).max(2).nullable(),
+    guardEnabled: z.boolean().optional(),
     budget: z
       .object({
         wallMs: z.number().int().min(100).max(300_000),
@@ -23,6 +24,7 @@ export const agentViewSchema = z.object({
   name: z.string(),
   description: z.string(),
   purpose: z.string(),
+  inheritsModels: z.boolean().optional(),
   binding: agentBindingSchema,
 });
 export type AgentBinding = z.infer<typeof agentBindingSchema>;

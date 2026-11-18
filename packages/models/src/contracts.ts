@@ -59,6 +59,7 @@ export interface ModelProfile {
 export interface ModelConfiguration {
   models: ModelProfile[];
   routes: Partial<Record<Purpose, string[]>>;
+  agentRoutes?: Record<string, string[]>;
   mockDelayMs: number;
 }
 export const defaultModelConfiguration: ModelConfiguration = {

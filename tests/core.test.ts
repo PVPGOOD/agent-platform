@@ -232,7 +232,7 @@ test("runner enforces output budgets", async () => {
 test("tools fail closed for external actions and missing guard", async () => {
   const audit: unknown[] = [];
   const registry = new ToolRegistry((entry) => audit.push(entry));
-  registry.register({
+  const tool = {
     contract: {
       name: "read",
       description: "read",
@@ -243,9 +243,10 @@ test("tools fail closed for external actions and missing guard", async () => {
       scope: "conversation",
       timeoutMs: 100,
     },
-    parseInput: (value) => value,
+    parseInput: (value: unknown) => value,
     handler: async () => "ok",
-  });
+  } as const;
+  registry.register(tool);
   const context: ToolContext = {
     actorId: "a",
     role: "member",
@@ -261,6 +262,26 @@ test("tools fail closed for external actions and missing guard", async () => {
     /authorized/,
   );
   assert.equal(audit.length, 3);
+  const withoutModel = new ToolRegistry(() => {}, undefined, false);
+  withoutModel.register(tool);
+  withoutModel.register({
+    ...tool,
+    contract: { ...tool.contract, name: "external", risk: "external" },
+  });
+  withoutModel.register({ ...tool, contract: { ...tool.contract, name: "write", risk: "write" } });
+  assert.equal(await withoutModel.call("read", {}, context), "ok");
+  await assert.rejects(
+    withoutModel.call("read", {}, { ...context, allowedTools: [] }),
+    /authorized/,
+  );
+  await assert.rejects(
+    withoutModel.call("external", {}, { ...context, allowedTools: ["external"] }),
+    /Human confirmation/,
+  );
+  await assert.rejects(
+    withoutModel.call("write", {}, { ...context, allowedTools: ["write"] }),
+    /Guard unavailable/,
+  );
 });
 test("mock executor never claims LSP verification", async () => {
   assert.equal((await new MockExecutor().diagnose()).verified, false);

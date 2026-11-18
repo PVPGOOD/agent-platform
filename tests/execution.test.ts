@@ -33,7 +33,12 @@ test("real calculator tool is guarded, traced and followed by a model continuati
     const tool = nodes.find((node) => node.kind === "tool" && node.name === "math_calculate");
     assert.equal((tool?.output as { result: number }).result, 19);
     assert.equal(nodes.filter((node) => node.kind === "llm" && node.purpose === "synth").length, 2);
-    assert.ok(nodes.some((node) => node.agentId === "system.guard" && node.kind === "llm"));
+    const guard = nodes.find((node) => node.agentId === "system.guard" && node.kind === "llm");
+    assert.ok(guard);
+    const guardInput = JSON.parse((guard.request as ModelRequest).input);
+    assert.equal(guardInput.contract.name, "math_calculate");
+    assert.equal(guardInput.contract.inputSchema.type, "object");
+    assert.match((guard.request as ModelRequest).system, /可选字段缺省不是拒绝理由/);
     assert.ok(
       nodes
         .filter((node) => node.kind === "llm")
@@ -113,34 +118,41 @@ test("continuous messages contain previous user and bot messages without future 
     store.close();
   }
 });
-test("guard denial stops the Run before a tool or delegated task can execute", async () => {
-  const fallback = new MockProvider(0);
-  const provider: ModelProvider = {
-    id: "mock",
-    health: () => fallback.health(),
-    async *stream(request, signal): AsyncIterable<ModelEvent> {
-      if (request.purpose === "guard") {
-        yield { type: "text_delta", text: '{"allow":false}' };
-        yield { type: "end", reason: "stop" };
-      } else yield* fallback.stream(request, signal);
-    },
-  };
-  const { platform, store } = setup(provider);
-  try {
-    platform.receive("mock", event(1, "计算 1 + 2"));
-    await platform.idle();
-    const run = store.runs.list()[0]!;
-    assert.equal(run.state, "failed");
-    assert.match(run.error!, /Guard/);
-    const tool = store.executions.list(run.id).find((node) => node.kind === "tool");
-    assert.equal(tool?.state, "failed");
-    assert.equal(tool?.output, undefined);
-    assert.equal(store.deliveries.list().length, 0);
-  } finally {
-    await platform.stop();
-    store.close();
-  }
-});
+for (const [output, error] of [
+  ['{"allow":false}', /Guard rejected/],
+  ['{"allow":"true"}', /Guard invalid response/],
+  [undefined, /Guard unavailable/],
+] as const) {
+  test(`${error.source} stops the Run before a tool can execute`, async () => {
+    const fallback = new MockProvider(0);
+    const provider: ModelProvider = {
+      id: "mock",
+      health: () => fallback.health(),
+      async *stream(request, signal): AsyncIterable<ModelEvent> {
+        if (request.purpose === "guard") {
+          if (output === undefined) throw new Error("fixture provider unavailable");
+          yield { type: "text_delta", text: output };
+          yield { type: "end", reason: "stop" };
+        } else yield* fallback.stream(request, signal);
+      },
+    };
+    const { platform, store } = setup(provider);
+    try {
+      platform.receive("mock", event(1, "计算 1 + 2"));
+      await platform.idle();
+      const run = store.runs.list()[0]!;
+      assert.equal(run.state, "failed");
+      assert.match(run.error!, error);
+      const tool = store.executions.list(run.id).find((node) => node.kind === "tool");
+      assert.equal(tool?.state, "failed");
+      assert.equal(tool?.output, undefined);
+      assert.equal(store.deliveries.list().length, 0);
+    } finally {
+      await platform.stop();
+      store.close();
+    }
+  });
+}
 test("tool allowlist cannot be expanded by a model-generated function call", async () => {
   const provider: ModelProvider = {
     id: "mock",

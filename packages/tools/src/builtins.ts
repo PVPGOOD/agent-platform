@@ -87,7 +87,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       ? [
           define(
             "agent_delegate",
-            "并行派发 1 至 4 个任务到已注册且获准的模板。只提供每个任务需要的资料，子 Agent 无进一步派发权限。",
+            "并行派发 1 至 4 个独立任务到同一模板（summarizer：离线摘要；web_research：联网取证；math：复杂推导；coding：复杂编程分析）。只提供完成派单所需信息，子 Agent 不再派发。",
             delegateSchema,
             (input, context, handlers) => handlers.delegate(input.template, input.tasks, context),
           ),

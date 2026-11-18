@@ -13,9 +13,20 @@ import {
 import { modelViewSchema, modelPatchSchema, type ModelView } from "./models.js";
 import { agentViewSchema, type AgentBinding } from "./agents.js";
 import { executionViewSchema, toolViewSchema } from "./execution.js";
-import { mcpCatalogSchema, type McpReview } from "./mcp.js";
+import {
+  agentMcpViewSchema,
+  mcpCatalogSchema,
+  searchMcpSchema,
+  type AgentMcpSelection,
+  type McpReview,
+  type SearchMcpPatch,
+  type SearchMcpCheck,
+} from "./mcp.js";
 import {
   conversationViewSchema,
+  conversationDeleteResultSchema,
+  identityRolePatchSchema,
+  identityViewSchema,
   deliveryViewSchema,
   errorSchema,
   healthSchema,
@@ -45,7 +56,8 @@ export class ApiClient {
     method = "GET",
     body?: unknown,
   ): Promise<T> {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const headers: Record<string, string> = {};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
     if (this.token) headers.Authorization = `Bearer ${this.token}`;
     const response = await fetch(`${this.base}${path}`, {
       method,
@@ -125,6 +137,24 @@ export class ApiClient {
   conversations() {
     return this.request("/conversations", z.array(conversationViewSchema));
   }
+  identities() {
+    return this.request("/identities", z.array(identityViewSchema));
+  }
+  updateIdentityRole(id: string, input: z.infer<typeof identityRolePatchSchema>) {
+    return this.request(
+      `/identities/${encodeURIComponent(id)}/role`,
+      identityViewSchema,
+      "PUT",
+      input,
+    );
+  }
+  deleteConversation(id: string) {
+    return this.request(
+      `/conversations/${encodeURIComponent(id)}`,
+      conversationDeleteResultSchema,
+      "DELETE",
+    );
+  }
   messages(id: string) {
     return this.request(
       `/conversations/${encodeURIComponent(id)}/messages`,
@@ -146,8 +176,29 @@ export class ApiClient {
   mcpCatalog() {
     return this.request("/mcp", mcpCatalogSchema);
   }
+  agentMcp(id: string) {
+    return this.request(`/agents/${encodeURIComponent(id)}/mcp`, agentMcpViewSchema);
+  }
+  saveAgentMcp(id: string, input: AgentMcpSelection) {
+    return this.request(`/agents/${encodeURIComponent(id)}/mcp`, agentMcpViewSchema, "PUT", input);
+  }
+  searchMcp() {
+    return this.request("/mcp/web-search", searchMcpSchema);
+  }
+  saveSearchMcp(input: SearchMcpPatch) {
+    return this.request("/mcp/web-search", searchMcpSchema, "PATCH", input);
+  }
+  checkSearchMcp(input: SearchMcpCheck = {}) {
+    return this.request("/mcp/web-search/check", searchMcpSchema, "POST", input);
+  }
   refreshMcp(id: string) {
     return this.request(`/mcp/${encodeURIComponent(id)}/refresh`, mcpCatalogSchema, "POST");
+  }
+  setMcpEnabled(id: string, revision: number, enabled: boolean) {
+    return this.request(`/mcp/${encodeURIComponent(id)}`, mcpCatalogSchema, "PATCH", {
+      revision,
+      enabled,
+    });
   }
   reviewMcp(id: string, input: McpReview) {
     return this.request(`/mcp/tools/${encodeURIComponent(id)}`, mcpCatalogSchema, "PUT", input);

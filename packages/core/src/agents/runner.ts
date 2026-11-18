@@ -24,6 +24,7 @@ export interface ExecutionEnvironment {
   save(node: ExecutionNode): void;
   tools: ModelTool[];
   invoke(call: ModelToolCall, parentId: string, signal: AbortSignal): Promise<unknown>;
+  validateOutput?(output: string): string;
   ledger: ExecutionLedger;
 }
 export interface AgentInput {
@@ -66,8 +67,9 @@ export class AgentRunner {
     const started = performance.now();
     execution?.save(root);
     trace("agent.config", JSON.stringify(root.request));
-    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(agent.budget.wallMs)]);
-    const candidates = this.router().options(agent.purpose);
+    const deadline = AbortSignal.timeout(agent.budget.wallMs);
+    const signal = AbortSignal.any([input.signal, deadline]);
+    const candidates = this.router().options(agent.purpose, agent.id);
     const messages: ModelMessage[] = [
       ...(input.messages ?? []),
       { role: "user", content: input.input },
@@ -130,7 +132,7 @@ export class AgentRunner {
             response = { ...result, modelId: model.modelId, nodeId: node.id };
             break;
           } catch (error) {
-            if (signal.aborted) throw new Error("Agent aborted or timed out");
+            signal.throwIfAborted();
             if (error instanceof ExecutionBudgetError) throw error;
             trace(
               "route.failed",
@@ -146,10 +148,11 @@ export class AgentRunner {
           );
         if (!response.calls.length) {
           if (!response.text.trim()) throw new Error("Model did not produce a complete answer");
+          const output = execution?.validateOutput?.(response.text) ?? response.text;
           root.state = "done";
-          root.output = response.text;
+          root.output = output;
           root.modelId = response.modelId;
-          return { output: response.text, modelId: response.modelId };
+          return { output, modelId: response.modelId };
         }
         if (!execution) throw new Error("Tool execution is not configured");
         messages.push({ role: "assistant", content: response.text, toolCalls: response.calls });
@@ -162,6 +165,7 @@ export class AgentRunner {
           if (++execution.ledger.toolCalls > execution.ledger.maxToolCalls)
             throw new ExecutionBudgetError("Run tool-call budget exceeded");
           const result = await execution.invoke(call, response.nodeId, signal);
+          signal.throwIfAborted();
           const content = JSON.stringify(result);
           if (content.length > 32_000)
             throw new ExecutionBudgetError("Tool result exceeded context budget");
@@ -170,9 +174,13 @@ export class AgentRunner {
       }
       throw new ExecutionBudgetError("Agent turn limit reached");
     } catch (error) {
+      const failure =
+        deadline.aborted && signal.reason === deadline.reason
+          ? new ExecutionBudgetError(`${agent.id} 超出执行时间预算（${agent.budget.wallMs} ms）`)
+          : error;
       root.state = "failed";
-      root.error = error instanceof Error ? error.message : "Agent execution failed";
-      throw error;
+      root.error = failure instanceof Error ? failure.message : "Agent execution failed";
+      throw failure;
     } finally {
       root.endedAt = now();
       root.durationMs = Math.round(performance.now() - started);

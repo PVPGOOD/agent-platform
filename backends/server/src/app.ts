@@ -12,25 +12,27 @@ import { ConnectorConnection } from "./connectors/connection.js";
 import { registerRoutes } from "./http/routes.js";
 import { HttpError } from "./errors.js";
 import { McpExtensions } from "./mcp.js";
-import { projectRoot, type ServerConfig } from "./config.js";
+import { SearchMcpConfiguration } from "./search-mcp.js";
+import { AgentMcp } from "./agent-mcp.js";
+import { assertApiAccessConfig, projectRoot, type ServerConfig } from "./config.js";
 
 export async function createApplication(config: ServerConfig) {
+  assertApiAccessConfig(config.host, config.apiToken);
   if (Object.keys(config.mcpEndpoints ?? {}).length && !config.apiToken.trim())
     throw new Error("MCP_ENDPOINTS requires an API_TOKEN for tool approval");
   const app = Fastify({ bodyLimit: 65_536, logger: false, requestTimeout: 30_000 });
   const store = new PlatformStore(config.databasePath);
-  const configuration = new ConfigurationService(store, new CredentialVault(config.keyPath));
+  const vault = new CredentialVault(config.keyPath);
+  const configuration = new ConfigurationService(store, vault);
+  const searchMcp = new SearchMcpConfiguration(store, vault);
   let platform: AgentPlatform;
   const connector = new ConnectorConnection(config.connectorUrl, config.connectorToken, store, {
     event: (id, event) => platform.receive(id, event),
     ready: (id) => platform.flush(id),
   });
-  const mcp = new McpExtensions(
-    store,
-    config.mcpEndpoints ?? {},
-    configuration.agents().map(({ id }) => id),
-  );
-  const tools: typeof agentToolCatalog = (id) => [...agentToolCatalog(id), ...mcp.tools(id)];
+  const mcp = new McpExtensions(store, config.mcpEndpoints ?? {});
+  const agentMcp = new AgentMcp(store, mcp, searchMcp);
+  const tools: typeof agentToolCatalog = (id) => [...agentToolCatalog(id), ...agentMcp.tools(id)];
   platform = new AgentPlatform(
     store,
     () => configuration.router(),
@@ -38,6 +40,8 @@ export async function createApplication(config: ServerConfig) {
     "bot",
     () => configuration.agent(),
     tools,
+    (definition) => configuration.agent(definition),
+    () => configuration.guardEnabled(),
   );
   const localHosts = new Set(["127.0.0.1", "localhost", "[::1]", config.host]);
   app.addHook("onRequest", async (request, reply) => {
@@ -91,7 +95,7 @@ export async function createApplication(config: ServerConfig) {
       },
     });
   });
-  registerRoutes(app, { store, configuration, connector, config, tools, mcp });
+  registerRoutes(app, { store, configuration, connector, config, tools, mcp, searchMcp, agentMcp });
   const consoleDist = resolve(projectRoot, "frontends/console/dist");
   if (existsSync(consoleDist)) await app.register(fastifyStatic, { root: consoleDist });
   app.setNotFoundHandler((request, reply) => {

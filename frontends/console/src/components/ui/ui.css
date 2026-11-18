@@ -17,6 +17,9 @@
 .ui-button:not(:disabled):not([aria-disabled="true"]):active {
   transform: scale(0.98);
 }
+.ui-button--rounded {
+  border-radius: var(--radius-compact);
+}
 .ui-button--primary {
   background: var(--accent);
   color: var(--accent-foreground);

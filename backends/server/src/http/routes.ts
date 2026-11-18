@@ -4,6 +4,9 @@ import {
   agentBindingSchema,
   agentViewSchema,
   conversationViewSchema,
+  conversationDeleteResultSchema,
+  identityRolePatchSchema,
+  identityViewSchema,
   deliveryViewSchema,
   errorSchema,
   healthSchema,
@@ -28,6 +31,12 @@ import {
   executionViewSchema,
   toolViewSchema,
   mcpCatalogSchema,
+  mcpSwitchSchema,
+  searchMcpSchema,
+  searchMcpPatchSchema,
+  searchMcpCheckSchema,
+  agentMcpSelectionSchema,
+  agentMcpViewSchema,
   mcpReviewSchema,
 } from "@agent-platform/api-contracts";
 import { messageText } from "@agent-platform/protocol";
@@ -38,6 +47,8 @@ import type { ConnectorConnection } from "../connectors/connection.js";
 import type { ServerConfig } from "../config.js";
 import { HttpError } from "../errors.js";
 import type { McpExtensions } from "../mcp.js";
+import type { SearchMcpConfiguration } from "../search-mcp.js";
+import type { AgentMcp } from "../agent-mcp.js";
 
 export function registerRoutes(
   app: FastifyInstance,
@@ -48,9 +59,11 @@ export function registerRoutes(
     config: ServerConfig;
     tools: typeof agentToolCatalog;
     mcp: McpExtensions;
+    searchMcp: SearchMcpConfiguration;
+    agentMcp: AgentMcp;
   },
 ): void {
-  const { store, configuration, connector, config, tools, mcp } = dependencies;
+  const { store, configuration, connector, config, tools, mcp, searchMcp, agentMcp } = dependencies;
   const paths: Record<string, Record<string, unknown>> = {};
   const schemaJson = (schema: z.ZodType) =>
     z.toJSONSchema(schema, { target: "draft-7", unrepresentable: "any" });
@@ -114,6 +127,20 @@ export function registerRoutes(
     z.object({ cursor: z.coerce.number().int().positive().safe().optional() }).parse(request.query)
       .cursor;
   route("GET", "/health", healthSchema, () => ({ ok: true, connector: connector.status() }));
+  route("GET", "/identities", z.array(identityViewSchema), () => store.settings.identities());
+  route(
+    "PUT",
+    "/identities/:id/role",
+    identityViewSchema,
+    (request) => {
+      const { revision, role } = identityRolePatchSchema.parse(request.body);
+      const result = store.settings.updateIdentityRole(id(request), revision, role);
+      if (result === "missing") throw new HttpError(404, "NOT_FOUND", "连接器尚未上报这个用户");
+      if (result === "conflict") throw new HttpError(409, "REVISION_CONFLICT", "身份角色已变化");
+      return result;
+    },
+    identityRolePatchSchema,
+  );
   route("GET", "/providers", z.array(providerViewSchema), () => configuration.providers());
   route(
     "POST",
@@ -188,6 +215,18 @@ export function registerRoutes(
   route("GET", "/conversations", z.array(conversationViewSchema), () =>
     store.archive.conversations(),
   );
+  route("DELETE", "/conversations/:id", conversationDeleteResultSchema, (request) => {
+    switch (store.archive.deleteMockConversation(id(request))) {
+      case "missing":
+        throw new HttpError(404, "NOT_FOUND", "会话不存在");
+      case "forbidden":
+        throw new HttpError(403, "NOT_MOCK_CONVERSATION", "仅支持删除 Mock 测试会话");
+      case "busy":
+        throw new HttpError(409, "CONVERSATION_BUSY", "会话仍在处理或等待回显，请稍后再删除。");
+      case "deleted":
+        return { deleted: true };
+    }
+  });
   route("GET", "/conversations/:id/messages", pageSchema(messageViewSchema), (request) => {
     const page = store.archive.page(id(request), cursor(request));
     return {
@@ -234,6 +273,36 @@ export function registerRoutes(
     })),
   );
   route("GET", "/mcp", mcpCatalogSchema, () => mcp.catalog());
+  route(
+    "PATCH",
+    "/mcp/:id",
+    mcpCatalogSchema,
+    (request) => mcp.setEnabled(id(request), mcpSwitchSchema.parse(request.body)),
+    mcpSwitchSchema,
+  );
+  route("GET", "/mcp/web-search", searchMcpSchema, () => searchMcp.view());
+  route("GET", "/agents/:id/mcp", agentMcpViewSchema, (request) => agentMcp.view(id(request)));
+  route(
+    "PUT",
+    "/agents/:id/mcp",
+    agentMcpViewSchema,
+    (request) => agentMcp.save(id(request), agentMcpSelectionSchema.parse(request.body)),
+    agentMcpSelectionSchema,
+  );
+  route(
+    "PATCH",
+    "/mcp/web-search",
+    searchMcpSchema,
+    (request) => searchMcp.patch(searchMcpPatchSchema.parse(request.body)),
+    searchMcpPatchSchema,
+  );
+  route(
+    "POST",
+    "/mcp/web-search/check",
+    searchMcpSchema,
+    (request) => searchMcp.check(searchMcpCheckSchema.parse(request.body)),
+    searchMcpCheckSchema,
+  );
   route("POST", "/mcp/:id/refresh", mcpCatalogSchema, (request) => mcp.refresh(id(request)));
   route(
     "PUT",

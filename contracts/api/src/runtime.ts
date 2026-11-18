@@ -1,5 +1,17 @@
 import { z } from "zod";
 
+export const identityRolePatchSchema = z.strictObject({
+  revision: z.number().int().positive(),
+  role: z.enum(["member", "admin", "owner"]),
+});
+export const identityViewSchema = identityRolePatchSchema.extend({
+  id: z.string(),
+  platform: z.string(),
+  userId: z.string(),
+  nickname: z.string(),
+});
+export type IdentityView = z.infer<typeof identityViewSchema>;
+
 export const simulatorMessageSchema = z
   .object({
     userId: z.string().trim().min(1).max(100),
@@ -27,6 +39,7 @@ export const conversationViewSchema = z.object({
   connectorId: z.string(),
   externalId: z.string(),
 });
+export const conversationDeleteResultSchema = z.object({ deleted: z.literal(true) });
 export const traceSchema = z.object({ stage: z.string(), at: z.string(), detail: z.string() });
 export const runViewSchema = z.object({
   id: z.string(),

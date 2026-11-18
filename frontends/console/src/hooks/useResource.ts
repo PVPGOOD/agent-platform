@@ -10,7 +10,8 @@ export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 401)
       return "需要 API 认证。请打开右上角的认证设置，输入服务端的 API token。";
-    if (error.status === 409) return "配置已被更新。请刷新数据后重新编辑，避免覆盖其他修改。";
+    if (error.code === "REVISION_CONFLICT")
+      return "配置已被更新。请刷新数据后重新编辑，避免覆盖其他修改。";
     return error.message;
   }
   return "请求未完成。请检查平台服务是否启动，并重试操作。";

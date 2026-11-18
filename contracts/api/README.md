@@ -8,4 +8,8 @@
 - 只能依赖跨端可运行的库，不导入后端实现、Node.js 内置模块、数据库或供应商 SDK。
 - 对外 DTO 不暴露数据库记录、密钥、加密内容或内部凭据引用。
 
+`DELETE /conversations/{id}` 删除指定 Mock 会话的平台归档和关联执行记录，返回 `{ "deleted": true }`。非 Mock 会话返回 403，不存在返回 404，尚在处理或等待回显返回 409。连接器续传日志不受影响。
+
+`GET /identities` 列出已上报的身份；`PUT /identities/{id}/role` 用 `revision` 和 `role` 更新平台角色。`system.guard` 使用同一 Agent 模型配置接口，支持 `guardEnabled`。
+
 在仓库根目录安装依赖后，可在本目录运行 `corepack pnpm build` 或 `corepack pnpm typecheck`。新增前端通过 `workspace:*` 依赖本包，不复制一份类型。

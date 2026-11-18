@@ -16,6 +16,8 @@ import { DeliveryQueue, type Transport } from "../delivery/queue.js";
 
 export class AgentPlatform {
   private readonly active = new Set<Promise<void>>();
+  private readonly waiting = new Set<string>();
+  private readonly ready = new Map<string, () => void>();
   private readonly queued = new Map<string, ArchivedMessage>();
   private readonly abort = new AbortController();
   private readonly runner: AgentRunner;
@@ -28,6 +30,9 @@ export class AgentPlatform {
     private readonly botUserId = "bot",
     private readonly agent: () => AgentDefinition = () => chatAgent,
     private readonly tools = agentToolCatalog,
+    private readonly configure: (definition: AgentDefinition) => AgentDefinition = (definition) =>
+      definition,
+    private readonly guardEnabled: () => boolean = () => true,
   ) {
     this.runner = new AgentRunner(router);
     this.delivery = new DeliveryQueue(store, transport);
@@ -41,7 +46,18 @@ export class AgentPlatform {
     return this.store.archive.ack(connectorId);
   }
   private pump(): void {
-    while (!this.abort.signal.aborted && this.active.size < 8 && this.queued.size) {
+    while (this.active.size - this.waiting.size < 8 && this.ready.size) {
+      const [id, resume] = this.ready.entries().next().value!;
+      this.ready.delete(id);
+      this.waiting.delete(id);
+      resume();
+    }
+    while (
+      !this.abort.signal.aborted &&
+      this.active.size < 12 &&
+      this.active.size - this.waiting.size < 8 &&
+      this.queued.size
+    ) {
       const message = this.queued.values().next().value;
       if (!message) return;
       this.queued.delete(message.id);
@@ -66,6 +82,20 @@ export class AgentPlatform {
   async stop(): Promise<void> {
     this.abort.abort(new Error("Platform shutting down"));
     await this.idle();
+  }
+  private async background<T>(run: RunRecord, work: () => Promise<T>): Promise<T> {
+    this.trace(run, "subagent.waiting", "主 Agent 等待子任务批次");
+    this.waiting.add(run.id);
+    this.pump();
+    try {
+      return await work();
+    } finally {
+      await new Promise<void>((resolve) => {
+        this.ready.set(run.id, resolve);
+        this.pump();
+      });
+      this.trace(run, "subagent.resumed", "子任务批次已结束，原 Run 继续");
+    }
   }
   recover(): void {
     this.delivery.recover();
@@ -108,6 +138,12 @@ export class AgentPlatform {
         return;
       }
       const configured = this.agent();
+      const guardEnabled = this.guardEnabled();
+      this.trace(
+        run,
+        "guard.policy",
+        guardEnabled ? "模型审核已启用" : "模型审核已关闭；代码校验仍生效",
+      );
       const catalog = this.tools(configured.id);
       const assigned = catalog.filter((tool) => tool.assigned).map((tool) => tool.contract.name);
       const agent = assigned.length
@@ -143,6 +179,12 @@ export class AgentPlatform {
             (stage, detail) => this.trace(run, stage, detail),
             agent,
             catalog,
+            {
+              catalogFor: this.tools,
+              configure: this.configure,
+              guardEnabled,
+              background: (work) => this.background(run, work),
+            },
           ),
         },
         (stage, detail) => this.trace(run, stage, detail),

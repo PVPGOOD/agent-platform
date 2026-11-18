@@ -10,6 +10,9 @@ test("the tool catalog advertises only registered templates allowed for the call
     [
       ["chat.main", "main"],
       ["research.summarizer", "subagent"],
+      ["research.web", "subagent"],
+      ["research.math", "subagent"],
+      ["coding.specialist", "subagent"],
       ["system.guard", "internal"],
     ],
   );

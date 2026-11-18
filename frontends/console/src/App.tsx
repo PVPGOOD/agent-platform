@@ -11,11 +11,13 @@ import {
   Plug,
   Settings2,
   Sun,
+  Wrench,
 } from "lucide-react";
 import { Providers } from "./pages/Providers.js";
 import { Agents } from "./pages/Agents.js";
 import { Workbench } from "./pages/Workbench.js";
 import { Runs } from "./pages/Runs.js";
+import { Tools } from "./pages/Tools.js";
 import { Button } from "./components/ui/Button.js";
 import { Badge } from "./components/ui/Feedback.js";
 import { Dialog } from "./components/ui/Dialog.js";
@@ -30,6 +32,7 @@ const pages = [
   { id: "runs", label: "执行记录", icon: Activity },
   { id: "providers", label: "供应商与模型", icon: Plug },
   { id: "agents", label: "Agent 配置", icon: Bot },
+  { id: "tools", label: "工具与 MCP", icon: Wrench },
 ] as const;
 type Page = (typeof pages)[number]["id"];
 const validPage = (value: string): Page =>
@@ -144,6 +147,7 @@ export function App() {
           {page === "runs" && <Runs api={api} />}
           {page === "providers" && <Providers api={api} />}
           {page === "agents" && <Agents api={api} />}
+          {page === "tools" && <Tools api={api} />}
           {page !== "simulator" && (
             <footer className="page-footer">
               <span>数据来自当前平台服务</span>

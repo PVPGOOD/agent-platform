@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { initialSchema } from "./migrations/001-initial.js";
 import { executionSchema } from "./migrations/002-execution-nodes.js";
+import { identitySchema } from "./migrations/003-observed-identities.js";
 
 export class StoreDatabase {
   readonly sql: DatabaseSync;
@@ -12,6 +13,7 @@ export class StoreDatabase {
     this.sql.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
     this.transaction(() => this.sql.exec(initialSchema));
     this.transaction(() => this.sql.exec(executionSchema));
+    this.transaction(() => this.sql.exec(identitySchema));
   }
   transaction<T>(operation: () => T): T {
     this.sql.exec("BEGIN IMMEDIATE");

@@ -111,30 +111,20 @@ test("live search requires an approved tool and a citation from its actual resul
   const mapping = parseToolMappings(["web-search=search/query"]);
   const toolView = {
     id: "mcp_query",
-    remoteName: "query",
-    description: "",
-    inputSchema: {},
-    supported: true,
-    approval: null,
+    name: "query",
+    server: "search",
+    available: false,
   };
   const catalog = {
-    agentIds: ["chat.main"],
-    servers: [{ id: "search", revision: 1, tools: [toolView] }],
+    revision: 1,
+    toolIds: [],
+    tools: [toolView],
   };
   assert.ok("reason" in resolveTool("web-search", "chat.main", mapping, catalog));
   const approved = {
     ...catalog,
-    servers: [
-      {
-        ...catalog.servers[0]!,
-        tools: [
-          {
-            ...toolView,
-            approval: { readOnly: true as const, agentId: "chat.main", allowedArguments: [] },
-          },
-        ],
-      },
-    ],
+    toolIds: [toolView.id],
+    tools: [{ ...toolView, available: true }],
   };
   const target = resolveTool("web-search", "chat.main", mapping, approved);
   if ("reason" in target) assert.fail(target.reason);

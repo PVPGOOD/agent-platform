@@ -38,10 +38,11 @@ export class ToolRegistry {
   constructor(
     private readonly audit: (entry: ToolAudit) => void,
     private readonly guard?: (
-      contract: ToolContract,
+      contract: ToolContract & { inputSchema?: Record<string, unknown> },
       input: unknown,
       context: ToolContext,
     ) => Promise<boolean>,
+    private readonly guardEnabled = true,
   ) {}
   register(tool: ToolDefinition): void {
     if (this.tools.has(tool.contract.name))
@@ -79,14 +80,32 @@ export class ToolRegistry {
         throw new ToolPolicyError("Cross-conversation scope denied");
       if (tool.contract.risk === "external")
         throw new ToolPolicyError("Human confirmation required; not implemented in MVP");
-      if (context.role === "member") {
-        let allowed = false;
+      if (
+        context.role === "member" &&
+        !this.guardEnabled &&
+        (tool.contract.risk !== "read" || tool.contract.sideEffects)
+      ) {
+        throw new ToolPolicyError("Guard unavailable: 模型审核关闭，成员不能调用有副作用的工具");
+      }
+      if (context.role === "member" && this.guardEnabled) {
+        if (!this.guard) throw new ToolPolicyError("Guard unavailable: 守卫未配置");
+        let allowed: boolean;
         try {
-          allowed = Boolean(this.guard && (await this.guard(tool.contract, parsed, context)));
-        } catch {
-          throw new ToolPolicyError("Guard rejected or unavailable");
+          allowed = await this.guard(
+            {
+              ...tool.contract,
+              ...(tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
+            },
+            parsed,
+            context,
+          );
+        } catch (error) {
+          context.signal.throwIfAborted();
+          if (error instanceof ToolPolicyError) throw error;
+          throw new ToolPolicyError("Guard unavailable: 守卫调用未完成", { cause: error });
         }
-        if (!allowed) throw new ToolPolicyError("Guard rejected or unavailable");
+        context.signal.throwIfAborted();
+        if (allowed !== true) throw new ToolPolicyError(`Guard rejected: 守卫拒绝了工具 ${name}`);
       }
       const signal = AbortSignal.any([
         context.signal,

@@ -19,8 +19,12 @@ export class ModelRouter {
     }
     throw new Error(`No available model configured for purpose: ${purpose}`);
   }
-  options(purpose: Purpose): { provider: ModelProvider; model: ModelProfile }[] {
-    return (this.config.routes[purpose] ?? []).flatMap((id) => {
+  options(purpose: Purpose, agentId?: string): { provider: ModelProvider; model: ModelProfile }[] {
+    return (
+      (agentId ? this.config.agentRoutes?.[agentId] : undefined) ??
+      this.config.routes[purpose] ??
+      []
+    ).flatMap((id) => {
       const model = this.config.models.find((item) => item.modelId === id);
       const provider = model && this.providers.get(model.providerId);
       return model && provider ? [{ model, provider }] : [];

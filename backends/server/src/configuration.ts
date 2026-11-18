@@ -19,7 +19,11 @@ import {
   OpenAIProvider,
   type ModelProvider,
 } from "@agent-platform/models";
-import { chatAgentRegistration, type AgentDefinition } from "@agent-platform/domains";
+import {
+  chatAgentRegistration,
+  configurableAgents,
+  type AgentDefinition,
+} from "@agent-platform/domains";
 import type { PlatformStore } from "@agent-platform/store";
 import { CredentialVault } from "./credentials.js";
 import { HttpError } from "./errors.js";
@@ -33,6 +37,7 @@ interface Configuration {
   providers: StoredProvider[];
   models: ModelView[];
   binding: AgentBinding;
+  specialistBindings?: Record<string, AgentBinding>;
 }
 
 export class ConfigurationService {
@@ -89,15 +94,36 @@ export class ConfigurationService {
   models(): ModelView[] {
     return this.read().models;
   }
+  private views(config: Configuration): AgentView[] {
+    return configurableAgents.map(({ agent, configuration, kind }) => {
+      const binding = kind === "main" ? config.binding : config.specialistBindings?.[agent.id];
+      return {
+        id: agent.id,
+        ...configuration,
+        purpose: agent.purpose,
+        inheritsModels: !binding,
+        binding: {
+          ...(binding ?? {
+            revision: 1,
+            models: config.binding.models,
+            temperature: null,
+            budget: agent.budget,
+          }),
+          ...(kind === "internal" ? { guardEnabled: binding?.guardEnabled ?? false } : {}),
+        },
+      };
+    });
+  }
   agents(): AgentView[] {
-    return [
-      {
-        id: chatAgentRegistration.agent.id,
-        ...chatAgentRegistration.configuration,
-        purpose: chatAgentRegistration.agent.purpose,
-        binding: this.read().binding,
-      },
-    ];
+    return this.views(this.read());
+  }
+  guardEnabled(): boolean {
+    return this.read().specialistBindings?.["system.guard"]?.guardEnabled ?? false;
+  }
+  private boundModelIds(config: Configuration): string[] {
+    return [config.binding, ...Object.values(config.specialistBindings ?? {})].flatMap(
+      ({ models }) => models,
+    );
   }
   createProvider(raw: unknown): ProviderView {
     const input = providerCreateSchema.parse(raw);
@@ -137,7 +163,7 @@ export class ConfigurationService {
       const removed = new Set(
         current.filter((model) => !retained.has(model.id)).map((model) => model.id),
       );
-      if (config.binding.models.some((modelId) => removed.has(modelId)))
+      if (this.boundModelIds(config).some((modelId) => removed.has(modelId)))
         throw new HttpError(409, "PROVIDER_IN_USE", "取消勾选的模型仍绑定到 Agent，请先解除绑定");
       config.models = config.models.filter((model) => !removed.has(model.id));
     }
@@ -166,7 +192,7 @@ export class ConfigurationService {
     const models = config.models.filter((model) => model.connectionId === id);
     if (provider.view.revision !== input.revision || models.length !== input.modelCount)
       throw new HttpError(409, "REVISION_CONFLICT", "连接或模型列表已变化，请刷新后重新确认");
-    if (models.some((model) => config.binding.models.includes(model.id)))
+    if (models.some((model) => this.boundModelIds(config).includes(model.id)))
       throw new HttpError(
         409,
         "PROVIDER_IN_USE",
@@ -190,11 +216,13 @@ export class ConfigurationService {
     return model;
   }
   bind(id: string, raw: unknown): AgentView {
-    if (id !== chatAgentRegistration.agent.id)
-      throw new HttpError(404, "NOT_FOUND", "Agent 不存在");
     const input = agentBindingSchema.parse(raw);
     const config = this.read();
-    if (input.revision !== config.binding.revision)
+    const current = this.views(config).find((entry) => entry.id === id);
+    if (!current) throw new HttpError(404, "NOT_FOUND", "Agent 不存在");
+    if (id !== "system.guard" && input.guardEnabled !== undefined)
+      throw new HttpError(400, "INVALID_GUARD_CONFIG", "仅工具守卫支持审核开关");
+    if (input.revision !== current.binding.revision)
       throw new HttpError(409, "REVISION_CONFLICT", "配置已变化，请刷新后重试");
     for (const modelId of input.models) {
       const model = config.models.find((item) => item.id === modelId);
@@ -204,10 +232,18 @@ export class ConfigurationService {
       )
         throw new HttpError(400, "MODEL_UNAVAILABLE", "模型不存在或供应商已禁用");
     }
-    config.binding = { ...input, revision: input.revision + 1 };
+    const binding = {
+      ...input,
+      revision: input.revision + 1,
+      ...(id === "system.guard"
+        ? { guardEnabled: input.guardEnabled ?? current.binding.guardEnabled ?? false }
+        : {}),
+    };
+    if (id === chatAgentRegistration.agent.id) config.binding = binding;
+    else (config.specialistBindings ??= {})[id] = binding;
     this.save(config);
-    this.store.settings.audit("agent.binding.updated", { id, revision: config.binding.revision });
-    return this.agents()[0]!;
+    this.store.settings.audit("agent.binding.updated", { id, revision: binding.revision });
+    return { ...current, binding, inheritsModels: false };
   }
   patchModel(id: string, raw: unknown): ModelView {
     const input = modelPatchSchema.parse(raw);
@@ -230,10 +266,15 @@ export class ConfigurationService {
     this.store.settings.audit("model.updated", { id, revision: model.revision });
     return model;
   }
-  agent(): AgentDefinition {
-    const binding = this.read().binding;
+  agent(definition = chatAgentRegistration.agent): AgentDefinition {
+    const config = this.read();
+    const binding =
+      definition.id === chatAgentRegistration.agent.id
+        ? config.binding
+        : config.specialistBindings?.[definition.id];
+    if (!binding) return definition;
     return {
-      ...chatAgentRegistration.agent,
+      ...definition,
       configRevision: binding.revision,
       budget: binding.budget,
       ...(binding.temperature === null ? {} : { temperature: binding.temperature }),
@@ -266,7 +307,14 @@ export class ConfigurationService {
         synth: config.binding.models,
         extract: config.binding.models,
         guard: config.binding.models,
+        math: config.binding.models,
       },
+      agentRoutes: Object.fromEntries(
+        Object.entries(config.specialistBindings ?? {}).map(([id, binding]) => [
+          id,
+          binding.models,
+        ]),
+      ),
       models: config.models.map((model) => ({
         modelId: model.id,
         providerId: model.connectionId,

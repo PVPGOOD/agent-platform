@@ -240,7 +240,45 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     );
     assert.deepEqual(
       (await call("GET", "/agents")).json().map((item: { id: string }) => item.id),
-      ["chat.main"],
+      [
+        "chat.main",
+        "research.summarizer",
+        "research.web",
+        "research.math",
+        "coding.specialist",
+        "system.guard",
+      ],
+    );
+    const guard = (await call("GET", "/agents"))
+      .json()
+      .find((entry: { id: string }) => entry.id === "system.guard");
+    assert.equal(guard.binding.guardEnabled, false);
+    const guardPath = "/agents/system.guard/model-binding";
+    const enabled = await call("PUT", guardPath, { ...guard.binding, guardEnabled: true });
+    assert.equal(enabled.statusCode, 200);
+    assert.equal(instance.configuration.guardEnabled(), true);
+    assert.equal((await call("PUT", guardPath, guard.binding)).statusCode, 409);
+    assert.equal(
+      (await call("PUT", guardPath, { ...enabled.json().binding, guardEnabled: false })).statusCode,
+      200,
+    );
+    assert.equal(instance.configuration.guardEnabled(), false);
+    const [alice] = (await call("GET", "/identities")).json();
+    assert.equal(alice.userId, "alice");
+    assert.equal(alice.nickname, "Alice");
+    assert.equal(alice.role, "member");
+    const identityPath = `/identities/${encodeURIComponent(alice.id)}/role`;
+    assert.equal(
+      (await call("PUT", identityPath, { revision: alice.revision, role: "admin" })).json().role,
+      "admin",
+    );
+    assert.equal(
+      (await call("PUT", identityPath, { revision: alice.revision, role: "owner" })).statusCode,
+      409,
+    );
+    assert.equal(
+      (await call("PUT", "/identities/unknown/role", { revision: 1, role: "owner" })).statusCode,
+      404,
     );
     assert.equal((await call("GET", "/openapi.json")).json().openapi, "3.1.0");
     const hostile = await instance.app.inject({
@@ -265,6 +303,39 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     await waitFor(() => instance.store.runs.list().length === 2);
     await instance.platform.idle();
     assert.equal(instance.store.deliveries.list().length, 1);
+    const key = conversations[0].id as string;
+    const connectorId = conversations[0].connectorId as string;
+    const path = `/conversations/${encodeURIComponent(key)}`;
+    const messagesInArchive = instance.store.archive.messages(key);
+    const mockAck = instance.store.archive.ack(connectorId);
+    const sample = messagesInArchive[0]!.message;
+    const outside = instance.store.archive.ingest("fixture-external", {
+      v: 1,
+      kind: "event",
+      seq: 1,
+      ts: sample.sentAt,
+      payload: {
+        type: "message.created",
+        message: { ...sample, conversation: { ...sample.conversation, platform: "qq" } },
+        self: true,
+      },
+    })!;
+    const running = instance.store.runs.forMessage(messagesInArchive[0]!.id)!;
+    instance.store.runs.save({ ...running, state: "running" });
+    assert.equal((await call("DELETE", path)).json().error.code, "CONVERSATION_BUSY");
+    instance.store.runs.save(running);
+    assert.equal(
+      (await call("DELETE", `/conversations/${encodeURIComponent(outside.conversationKey)}`))
+        .statusCode,
+      403,
+    );
+    assert.deepEqual((await call("DELETE", path)).json(), { deleted: true });
+    assert.equal((await call("DELETE", path)).statusCode, 404);
+    assert.deepEqual((await call("GET", `${path}/messages`)).json().items, []);
+    assert.equal(instance.store.archive.ack(connectorId), mockAck);
+    assert.equal(instance.store.archive.messages(outside.conversationKey).length, 1);
+    assert.equal(instance.store.deliveries.list().length, 0);
+    assert.equal((await call("GET", `/runs/${running.id}/execution`)).statusCode, 404);
   } finally {
     await instance.app.close();
     await mock.close();
@@ -295,7 +366,36 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
       ).statusCode,
       200,
     );
-    assert.equal(restarted.store.runs.list().length, 2);
+    assert.equal(restarted.store.runs.list().length, 0);
+    assert.equal(
+      restarted.store.settings.identities().find((item) => item.userId === "alice")?.role,
+      "admin",
+    );
+    assert.equal(restarted.configuration.guardEnabled(), false);
+    assert.deepEqual(
+      restarted.store.archive.conversations().map((entry) => entry.platform),
+      ["qq"],
+    );
+    const fresh = await restarted.app.inject({
+      method: "POST",
+      url: "/api/v1/simulator/messages",
+      headers: { authorization: "Bearer test-api-token" },
+      payload: {
+        userId: "alice",
+        nickname: "Alice",
+        conversationId: "test-group",
+        text: "删除后重新开始",
+        mentionBot: false,
+      },
+    });
+    assert.equal(fresh.statusCode, 201);
+    await waitFor(() =>
+      restarted.store.archive.conversations().some((entry) => entry.platform === "mock"),
+    );
+    const recreated = restarted.store.archive
+      .conversations()
+      .find((entry) => entry.platform === "mock")!;
+    assert.equal(restarted.store.archive.messages(recreated.id).length, 1);
     assert.equal(restarted.configuration.agents()[0]?.binding.revision, 4);
   } finally {
     await restarted.app.close();

@@ -14,7 +14,13 @@ import { mcpEndpointsSchema } from "./config.js";
 import { HttpError } from "./errors.js";
 
 type Tool = McpCatalog["servers"][number]["tools"][number] & { fingerprint: string };
-type Server = { endpoint: string; revision: number; tools: Tool[] };
+type Server = {
+  endpoint: string;
+  revision: number;
+  tools: Tool[];
+  enabled?: boolean;
+  status?: "ok" | "unavailable";
+};
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const fingerprint = (tool: RemoteMcpTool) => hash(JSON.stringify(tool));
 
@@ -25,7 +31,6 @@ export class McpExtensions {
   constructor(
     private readonly store: PlatformStore,
     endpoints: Record<string, string>,
-    private readonly agentIds: readonly string[],
   ) {
     this.endpoints = new Map(
       Object.entries(mcpEndpointsSchema.parse(endpoints)).map(([id, url]) => [id, new URL(url)]),
@@ -45,12 +50,33 @@ export class McpExtensions {
 
   catalog(): McpCatalog {
     return {
-      agentIds: [...this.agentIds],
       servers: [...this.endpoints].map(([id, endpoint]) => {
-        const { revision, tools } = this.state(id, endpoint);
-        return { id, revision, tools: tools.map(({ fingerprint: _, ...tool }) => tool) };
+        const { revision, tools, enabled, status } = this.state(id, endpoint);
+        return {
+          id,
+          revision,
+          enabled: enabled ?? true,
+          status: status ?? "unchecked",
+          tools: tools.map(({ fingerprint: _, approval, ...tool }) => ({
+            ...tool,
+            approval: approval
+              ? { readOnly: true, allowedArguments: approval.allowedArguments }
+              : null,
+          })),
+        };
       }),
     };
+  }
+
+  setEnabled(id: string, input: { revision: number; enabled: boolean }): McpCatalog {
+    const endpoint = this.endpoints.get(id);
+    if (!endpoint) throw new HttpError(404, "MCP_SERVER_NOT_FOUND", "MCP 服务不存在");
+    const state = this.state(id, endpoint);
+    if (state.revision !== input.revision)
+      throw new HttpError(409, "REVISION_CONFLICT", "MCP 工具目录已变化，请重新加载");
+    this.save(id, { ...state, enabled: input.enabled });
+    this.store.settings.audit("mcp.switched", { id, enabled: input.enabled });
+    return this.catalog();
   }
 
   async refresh(id: string): Promise<McpCatalog> {
@@ -82,10 +108,11 @@ export class McpExtensions {
           approval: supported && previous?.fingerprint === digest ? previous.approval : null,
         };
       });
-      this.save(id, { ...state, tools });
+      this.save(id, { ...state, tools, status: "ok" });
       this.store.settings.audit("mcp.refresh", { id, count: tools.length });
       return this.catalog();
     } catch {
+      this.save(id, { ...this.state(id, endpoint), status: "unavailable" });
       throw new HttpError(502, "MCP_DISCOVERY_FAILED", "MCP 工具发现失败，请检查服务和协议");
     } finally {
       this.refreshing.delete(id);
@@ -100,7 +127,7 @@ export class McpExtensions {
       if (input.revision !== state.revision)
         throw new HttpError(409, "REVISION_CONFLICT", "MCP 工具目录已变化，请重新加载");
       if (input.approval) {
-        if (!tool.supported || !this.agentIds.includes(input.approval.agentId))
+        if (!tool.supported)
           throw new HttpError(400, "MCP_APPROVAL_INVALID", "工具或 Agent 不支持此授权");
         try {
           projectMcpInput(tool.inputSchema, input.approval.allowedArguments);
@@ -116,11 +143,13 @@ export class McpExtensions {
     throw new HttpError(404, "MCP_TOOL_NOT_FOUND", "MCP 工具不存在");
   }
 
-  tools(agentId: string): ToolCatalogEntry[] {
-    return [...this.endpoints].flatMap(([id, endpoint]) =>
-      this.state(id, endpoint).tools.flatMap((tool) => {
+  tools(): ToolCatalogEntry[] {
+    return [...this.endpoints].flatMap(([id, endpoint]) => {
+      const server = this.state(id, endpoint);
+      if (server.enabled === false) return [];
+      return server.tools.flatMap((tool) => {
         const approval = tool.approval;
-        if (!tool.supported || approval?.agentId !== agentId) return [];
+        if (!tool.supported || !approval) return [];
         const { modelSchema, parse } = projectMcpInput(tool.inputSchema, approval.allowedArguments);
         const contract = {
           name: tool.id,
@@ -136,6 +165,7 @@ export class McpExtensions {
           const state = this.state(id, endpoint);
           const active = state.tools.find((item) => item.id === tool.id);
           if (
+            state.enabled === false ||
             active?.fingerprint !== tool.fingerprint ||
             JSON.stringify(active.approval) !== JSON.stringify(approval)
           )
@@ -177,7 +207,7 @@ export class McpExtensions {
             }),
           },
         ];
-      }),
-    );
+      });
+    });
   }
 }

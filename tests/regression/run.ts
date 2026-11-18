@@ -72,6 +72,16 @@ async function main() {
         ...(values["with-mcp"]
           ? Object.keys(config.mcpEndpoints ?? {}).map((id) => `mcp:${id}`)
           : []),
+        ...(values["with-mcp"]
+          ? [
+              "builtin-search:configuration",
+              "agent-mcp:chat.main",
+              "agent-mcp:research.web",
+              "agent-mcp:research.summarizer",
+              "agent-mcp:research.math",
+              "agent-mcp:coding.specialist",
+            ]
+          : []),
       ];
       const lookup = source.prepare("SELECT data FROM settings WHERE key = ?");
       for (const key of keys) {
@@ -134,7 +144,7 @@ async function main() {
       results: [],
       blocked: [],
     };
-    const catalog = report.withMcp ? await api.mcpCatalog() : null;
+    const catalog = report.withMcp ? await api.agentMcp(agent.id) : null;
     for (const scenario of selected) {
       const target = scenario.capability
         ? resolveTool(scenario.capability, scenario.agentId, mappings, catalog)

@@ -1,12 +1,92 @@
 import { z } from "zod";
 
+export const searchProviders = ["exa", "tavily"] as const;
+const keyChange = z
+  .string()
+  .trim()
+  .min(1)
+  .max(512)
+  .regex(/^[\x21-\x7e]+$/);
+export const maxSearchKeys = 5;
+const credentialId = z.string().min(1).max(64);
+const credentialEdit = z
+  .object({
+    id: credentialId.optional(),
+    key: keyChange.optional(),
+  })
+  .strict()
+  .refine(({ id, key }) => Boolean(id || key));
+export const searchMcpPatchSchema = z
+  .object({
+    revision: z.number().int().positive(),
+    enabled: z.boolean(),
+    credentials: z
+      .partialRecord(z.enum(searchProviders), z.array(credentialEdit).max(maxSearchKeys))
+      .optional(),
+  })
+  .strict();
+export const searchMcpSchema = z.object({
+  revision: z.number().int().positive(),
+  enabled: z.boolean(),
+  providers: z.record(
+    z.enum(searchProviders),
+    z.object({
+      credentials: z.array(
+        z.object({
+          id: credentialId,
+          status: z.enum(["unchecked", "ok", "auth", "limited", "unavailable"]),
+          checkedAt: z.iso.datetime().nullable(),
+        }),
+      ),
+    }),
+  ),
+  tool: z.object({ name: z.string(), description: z.string() }),
+});
+export type SearchMcpView = z.infer<typeof searchMcpSchema>;
+export type SearchMcpPatch = z.infer<typeof searchMcpPatchSchema>;
+export const searchMcpCheckSchema = z
+  .object({
+    provider: z.enum(searchProviders).optional(),
+    credentialId: credentialId.optional(),
+  })
+  .strict()
+  .refine((input) => !input.credentialId || Boolean(input.provider))
+  .default({});
+export type SearchMcpCheck = z.output<typeof searchMcpCheckSchema>;
+export const mcpSwitchSchema = z
+  .object({
+    revision: z.number().int().positive(),
+    enabled: z.boolean(),
+  })
+  .strict();
+export const agentMcpSelectionSchema = z
+  .object({
+    revision: z.number().int().positive(),
+    toolIds: z
+      .array(z.string().min(1).max(64))
+      .max(32)
+      .refine((ids) => new Set(ids).size === ids.length),
+  })
+  .strict();
+export const agentMcpViewSchema = agentMcpSelectionSchema.extend({
+  tools: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      server: z.string(),
+      available: z.boolean(),
+    }),
+  ),
+});
+export type AgentMcpSelection = z.infer<typeof agentMcpSelectionSchema>;
+export type AgentMcpView = z.infer<typeof agentMcpViewSchema>;
+
 export const mcpReviewSchema = z
   .object({
     revision: z.number().int().positive(),
     approval: z
       .object({
         readOnly: z.literal(true),
-        agentId: z.string().min(1),
         allowedArguments: z.array(z.string().min(1).max(48)).max(16),
       })
       .strict()
@@ -15,11 +95,12 @@ export const mcpReviewSchema = z
   .strict();
 
 export const mcpCatalogSchema = z.object({
-  agentIds: z.array(z.string()),
   servers: z.array(
     z.object({
       id: z.string(),
       revision: z.number().int().positive(),
+      enabled: z.boolean().default(true),
+      status: z.enum(["unchecked", "ok", "unavailable"]).default("unchecked"),
       tools: z.array(
         z.object({
           id: z.string(),

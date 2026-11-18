@@ -1,0 +1,420 @@
+import { useCallback, useState } from "react";
+import {
+  maxSearchKeys,
+  searchProviders,
+  type ApiClient,
+  type McpCatalog,
+  type SearchMcpView,
+  type SearchMcpCheck,
+} from "@agent-platform/api-contracts";
+import { ActionFeedback, PageHeader, Section } from "../components/Layout.js";
+import { Button } from "../components/ui/Button.js";
+import { Badge, LoadError, Skeleton } from "../components/ui/Feedback.js";
+import { Checkbox, PasswordField } from "../components/ui/Fields.js";
+import { useAction } from "../hooks/useAction.js";
+import { useResource } from "../hooks/useResource.js";
+
+const statusText = {
+  unchecked: "未检查",
+  ok: "可用",
+  auth: "认证失败",
+  limited: "配额不足或限流",
+  unavailable: "不可用",
+} as const;
+
+const searchProviderNames = { exa: "Exa", tavily: "Tavily" } as const;
+
+type SearchProvider = (typeof searchProviders)[number];
+type KeyDraft = { rowId: string; id?: string; key: string };
+
+export function Tools({ api }: { api: ApiClient }) {
+  const resource = useResource(
+    useCallback(async () => {
+      const [search, catalog, tools] = await Promise.all([
+        api.searchMcp(),
+        api.mcpCatalog(),
+        api.tools(),
+      ]);
+      return { search, catalog, tools };
+    }, [api]),
+  );
+  const data = resource.data;
+  return (
+    <>
+      <PageHeader
+        title="工具与 MCP"
+        description="查看已注册的工具，配置联网搜索并管理外部 MCP 的授权。"
+      />
+      <div className="stack">
+        {resource.error && <LoadError message={resource.error} retry={resource.refresh} />}
+        {!data && resource.loading && <Skeleton rows={5} />}
+        {data && (
+          <>
+            <SearchSettings
+              key={data.search.revision}
+              view={data.search}
+              api={api}
+              refresh={resource.refresh}
+            />
+            <Section title="主 Agent 工具列表" description="实际调用仍受角色权限和守卫检查。">
+              <div className="surface-body compact-stack">
+                {!data.tools.length && <p>当前没有已注册的工具。</p>}
+                {data.tools.map((tool) => (
+                  <div className="word-wrap" key={tool.name}>
+                    <code>{tool.name}</code>
+                    <p className="caption">{tool.description}</p>
+                  </div>
+                ))}
+              </div>
+            </Section>
+            <Section
+              title="外部 MCP"
+              description="地址由服务端配置。在此审核工具；到 Agent 配置页选择要使用的工具。"
+            >
+              <div className="surface-body stack">
+                {!data.catalog.servers.length && <p>暂无外部 MCP 服务。</p>}
+                {data.catalog.servers.map((server) => (
+                  <RemoteServer
+                    key={`${server.id}:${server.revision}`}
+                    server={server}
+                    api={api}
+                    refresh={resource.refresh}
+                  />
+                ))}
+              </div>
+            </Section>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+function SearchSettings({
+  view,
+  api,
+  refresh,
+}: {
+  view: SearchMcpView;
+  api: ApiClient;
+  refresh(): void;
+}) {
+  const [enabled, setEnabled] = useState(view.enabled);
+  const [draft, setDraft] = useState<Record<SearchProvider, KeyDraft[]>>(() => {
+    const rows = (provider: SearchProvider) =>
+      view.providers[provider].credentials.map(({ id }) => ({
+        rowId: id,
+        id,
+        key: "",
+      }));
+    return { exa: rows("exa"), tavily: rows("tavily") };
+  });
+  const [healthSummary, setHealthSummary] = useState<string | null>(null);
+  const action = useAction();
+  const changed = (provider: SearchProvider) =>
+    draft[provider].length !== view.providers[provider].credentials.length ||
+    draft[provider].some(
+      (row, index) =>
+        row.id !== view.providers[provider].credentials[index]?.id || Boolean(row.key.trim()),
+    );
+  const dirty = enabled !== view.enabled || searchProviders.some(changed);
+  const incomplete = searchProviders.some((provider) =>
+    draft[provider].some((row) => !row.id && !row.key.trim()),
+  );
+  async function check(input: SearchMcpCheck) {
+    setHealthSummary(null);
+    const result = await action.execute(() => api.checkSearchMcp(input), "");
+    if (!result.ok) return;
+    const statuses = searchProviders
+      .filter((provider) => !input.provider || input.provider === provider)
+      .flatMap((provider) =>
+        result.value.providers[provider].credentials.flatMap((entry, index) =>
+          !input.credentialId || entry.id === input.credentialId
+            ? [
+                `${searchProviderNames[provider]} ${index + 1}：${entry.status === "ok" ? "正常" : statusText[entry.status]}`,
+              ]
+            : [],
+        ),
+      );
+    setHealthSummary(
+      statuses.length ? `健康检查结果：${statuses.join("；")}` : "没有已保存的密钥可检查。",
+    );
+    refresh();
+  }
+  return (
+    <Section
+      title="混合联网搜索"
+      description="Exa 与 Tavily 并行检索；供应商失败时保留另一家的结果。密钥加密保存，不会回显。"
+      action={
+        <Badge tone={view.enabled ? "success" : "neutral"}>
+          {view.enabled ? "已启用" : "已关闭"}
+        </Badge>
+      }
+    >
+      <form
+        className="surface-body compact-stack"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          setHealthSummary(null);
+          const result = await action.execute(
+            () =>
+              api.saveSearchMcp({
+                revision: view.revision,
+                enabled,
+                credentials: Object.fromEntries(
+                  searchProviders.filter(changed).map((provider) => [
+                    provider,
+                    draft[provider].map((row) => ({
+                      ...(row.id ? { id: row.id } : {}),
+                      ...(row.key.trim() ? { key: row.key.trim() } : {}),
+                    })),
+                  ]),
+                ),
+              }),
+            "搜索配置已保存",
+          );
+          if (result.ok) refresh();
+        }}
+      >
+        <fieldset disabled={action.pending} className="compact-stack">
+          <Checkbox
+            label="将 web_search 设为可选工具"
+            checked={enabled}
+            onChange={(event) => setEnabled(event.target.checked)}
+          />
+          {searchProviders.map((id) => {
+            const label = searchProviderNames[id];
+            const saved = view.providers[id].credentials;
+            const update = (rows: KeyDraft[]) =>
+              setDraft((current) => ({ ...current, [id]: rows }));
+            return (
+              <div className="compact-stack" key={id}>
+                <div className="row">
+                  <strong>{label}</strong>
+                  <Badge>{saved.length ? `已保存 ${saved.length} 条` : "未配置"}</Badge>
+                </div>
+                {draft[id].map((row, index) => {
+                  const credential = saved.find((entry) => entry.id === row.id);
+                  const name = `${label} API Key ${index + 1}`;
+                  return (
+                    <div className="compact-stack" key={row.rowId}>
+                      <PasswordField
+                        label={name}
+                        autoComplete="off"
+                        maxLength={512}
+                        placeholder={credential ? "****************" : "输入密钥"}
+                        description={credential ? "留空保留；输入新密钥可替换。" : undefined}
+                        value={row.key}
+                        onChange={(event) =>
+                          update(
+                            draft[id].map((entry) =>
+                              entry.rowId === row.rowId
+                                ? { ...entry, key: event.target.value }
+                                : entry,
+                            ),
+                          )
+                        }
+                      />
+                      {credential && (
+                        <div className="row">
+                          <Badge
+                            tone={
+                              credential.status === "ok"
+                                ? "success"
+                                : credential.status === "unchecked"
+                                  ? "neutral"
+                                  : "warning"
+                            }
+                          >
+                            {statusText[credential.status]}
+                          </Badge>
+                          {credential.checkedAt && (
+                            <span className="caption">
+                              上次检查：{new Date(credential.checkedAt).toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div className="row">
+                        {credential && (
+                          <Button
+                            aria-label={`检查 ${name}`}
+                            onClick={() => check({ provider: id, credentialId: credential.id })}
+                          >
+                            检查此密钥
+                          </Button>
+                        )}
+                        <Button
+                          aria-label={`移除 ${name}`}
+                          onClick={() =>
+                            update(draft[id].filter((entry) => entry.rowId !== row.rowId))
+                          }
+                        >
+                          移除
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+                <div className="row">
+                  <Button
+                    disabled={draft[id].length >= maxSearchKeys}
+                    onClick={() => update([...draft[id], { rowId: crypto.randomUUID(), key: "" }])}
+                  >
+                    添加 {label} 密钥
+                  </Button>
+                  <Button disabled={!saved.length} onClick={() => check({ provider: id })}>
+                    检查 {label} 全部
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+          <div className="row">
+            <Button type="submit" variant="primary" disabled={!dirty || incomplete}>
+              保存配置
+            </Button>
+            <Button
+              disabled={!searchProviders.some((id) => view.providers[id].credentials.length)}
+              onClick={() => check({})}
+            >
+              检查全部密钥
+            </Button>
+          </div>
+        </fieldset>
+        <p className="caption">
+          每家最多 {maxSearchKeys}{" "}
+          条。新增、替换和移除在保存后生效；健康检查只检查已保存的密钥，每条发送一次测试搜索。
+        </p>
+        <ActionFeedback error={action.error} success={action.success} />
+        {healthSummary && <p role="status">{healthSummary}</p>}
+      </form>
+    </Section>
+  );
+}
+
+function RemoteServer({
+  server,
+  api,
+  refresh,
+}: {
+  server: McpCatalog["servers"][number];
+  api: ApiClient;
+  refresh(): void;
+}) {
+  const action = useAction();
+  async function run(task: () => Promise<McpCatalog>, message: string) {
+    await action.execute(task, message);
+    refresh();
+  }
+  return (
+    <div className="compact-stack word-wrap">
+      <div className="row">
+        <strong>{server.id}</strong>
+        <Badge>{server.enabled ? "已启用" : "已关闭"}</Badge>
+        <Badge>{statusText[server.status]}</Badge>
+      </div>
+      <div className="row">
+        <Button
+          disabled={action.pending}
+          onClick={() =>
+            run(() => api.setMcpEnabled(server.id, server.revision, !server.enabled), "开关已保存")
+          }
+        >
+          {server.enabled ? "停用服务" : "启用服务"}
+        </Button>
+        <Button
+          disabled={action.pending}
+          onClick={() => run(() => api.refreshMcp(server.id), "工具发现已完成")}
+        >
+          刷新工具与健康
+        </Button>
+      </div>
+      <ActionFeedback error={action.error} success={action.success} />
+      {!server.tools.length && <p className="caption">尚未发现工具。</p>}
+      {server.tools.map((tool) => (
+        <RemoteTool
+          key={tool.id}
+          tool={tool}
+          disabled={action.pending}
+          save={(approval) =>
+            run(
+              () => api.reviewMcp(tool.id, { revision: server.revision, approval }),
+              "工具审核已保存",
+            )
+          }
+        />
+      ))}
+    </div>
+  );
+}
+
+function RemoteTool({
+  tool,
+  disabled,
+  save,
+}: {
+  tool: McpCatalog["servers"][number]["tools"][number];
+  disabled: boolean;
+  save(approval: McpCatalog["servers"][number]["tools"][number]["approval"]): Promise<void>;
+}) {
+  const [reviewed, setReviewed] = useState(Boolean(tool.approval));
+  const required = Array.isArray(tool.inputSchema.required)
+    ? tool.inputSchema.required.filter((item): item is string => typeof item === "string")
+    : [];
+  const fields =
+    tool.inputSchema.properties && typeof tool.inputSchema.properties === "object"
+      ? Object.keys(tool.inputSchema.properties)
+      : [];
+  const [allowed, setAllowed] = useState(tool.approval?.allowedArguments ?? required);
+  return (
+    <details>
+      <summary>
+        {tool.remoteName} · {tool.approval ? "已授权" : tool.supported ? "未授权" : "不支持"}
+      </summary>
+      <div className="compact-stack">
+        <p className="caption">{tool.description || "无描述"}</p>
+        {tool.supported && (
+          <>
+            <fieldset className="compact-stack" disabled={disabled}>
+              <legend>允许发送到该服务的参数</legend>
+              {fields.map((field) => (
+                <Checkbox
+                  key={field}
+                  label={`${field}${required.includes(field) ? "（必填）" : ""}`}
+                  checked={allowed.includes(field)}
+                  disabled={required.includes(field)}
+                  onChange={(event) =>
+                    setAllowed(
+                      event.target.checked
+                        ? [...allowed, field]
+                        : allowed.filter((value) => value !== field),
+                    )
+                  }
+                />
+              ))}
+              <Checkbox
+                label="我已审核此工具为只读，并允许发送所选参数"
+                checked={reviewed}
+                onChange={(event) => setReviewed(event.target.checked)}
+              />
+            </fieldset>
+            <div className="row">
+              <Button
+                disabled={disabled || !reviewed}
+                onClick={() => save({ readOnly: true, allowedArguments: allowed })}
+              >
+                保存审核
+              </Button>
+              {tool.approval && (
+                <Button disabled={disabled} onClick={() => save(null)}>
+                  撤销授权
+                </Button>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </details>
+  );
+}

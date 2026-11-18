@@ -110,14 +110,23 @@ test("MCP discovery, review and a guarded weather query use the same catalog", a
     },
   };
   // Exercise the same persisted directory and runtime injection with a deterministic model.
-  const extensions = new McpExtensions(application.store, endpoints, [chatAgent.id]);
+  const extensions = new McpExtensions(application.store, endpoints);
   const platform = new AgentPlatform(
     application.store,
     () => new ModelRouter(new Map([[provider.id, provider]]), defaultModelConfiguration),
     { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
     "bot",
     () => chatAgent,
-    (id) => [...agentToolCatalog(id), ...extensions.tools(id)],
+    (id) => [
+      ...agentToolCatalog(id),
+      ...extensions
+        .tools()
+        .filter((entry) =>
+          application.store.settings
+            .get<{ toolIds: string[] }>(`agent-mcp:${id}`)
+            ?.toolIds.includes(entry.contract.name),
+        ),
+    ],
   );
   try {
     const inject = (method: "GET" | "POST" | "PUT", url: string, payload?: object) =>
@@ -136,9 +145,9 @@ test("MCP discovery, review and a guarded weather query use the same catalog", a
     assert.equal(tool?.remoteName, "forecast_v7");
     assert.equal(tool?.approval, null);
     assert.equal(destructive?.supported, false);
-    assert.equal(extensions.tools("chat.main").length, 0);
+    assert.equal(extensions.tools().length, 0);
     assert.equal((await inject("GET", "/tools")).json().length, 3);
-    const approval = { readOnly: true, agentId: "chat.main", allowedArguments: ["city"] };
+    const approval = { readOnly: true, allowedArguments: ["city"] };
     const route = `/mcp/tools/${toolId}`;
     assert.equal(
       (
@@ -166,7 +175,16 @@ test("MCP discovery, review and a guarded weather query use the same catalog", a
       (await inject("PUT", route, { revision: weather!.revision, approval })).statusCode,
       409,
     );
-    assert.equal(extensions.tools("research.summarizer").length, 0);
+    assert.equal((await inject("GET", "/tools")).json().length, 3);
+    const selection = { revision: 1, toolIds: [toolId] };
+    assert.equal((await inject("PUT", "/agents/chat.main/mcp", selection)).statusCode, 200);
+    const unselected = (await inject("GET", "/agents/research.summarizer/mcp")).json();
+    assert.deepEqual(unselected.toolIds, []);
+    assert.ok(
+      unselected.tools.some(
+        (entry: { id: string; available: boolean }) => entry.id === toolId && entry.available,
+      ),
+    );
     assert.match((await inject("GET", "/tools")).body, new RegExp(toolId));
 
     platform.receive("fixture", event(1, "weather"));
@@ -186,7 +204,7 @@ test("MCP discovery, review and a guarded weather query use the same catalog", a
     await platform.idle();
     assert.equal(outbound.length, 1);
     assert.equal(application.store.runs.list()[0]?.state, "failed");
-    assert.equal(extensions.tools("chat.main").length, 0);
+    assert.equal(extensions.tools().length, 0);
     newTool = true;
     const refreshed = mcpCatalogSchema.parse((await inject("POST", "/mcp/weather/refresh")).json());
     assert.deepEqual(
