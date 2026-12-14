@@ -39,17 +39,24 @@ export const conversationViewSchema = z.object({
   connectorId: z.string(),
   externalId: z.string(),
 });
+export const conversationPatchSchema = z.strictObject({
+  name: z.string().trim().min(1).max(100),
+});
 export const conversationDeleteResultSchema = z.object({ deleted: z.literal(true) });
 const tokenCount = z.number().int().nonnegative();
 export const conversationUsageSchema = z.object({
   totalTokens: tokenCount.nullable(),
+  totalInputTokens: tokenCount.nullable(),
+  totalOutputTokens: tokenCount.nullable(),
   missingCalls: tokenCount,
   estimated: z.boolean(),
   cachedInputTokens: tokenCount.nullable(),
   cacheReportedInputTokens: tokenCount.nullable(),
   missingCacheCalls: tokenCount,
   contextTokens: tokenCount.nullable(),
+  latestOutputTokens: tokenCount.nullable(),
   contextEstimated: z.boolean(),
+  contextBudget: tokenCount.positive().nullable(),
   contextWindow: tokenCount.positive().nullable(),
 });
 export const traceSchema = z.object({ stage: z.string(), at: z.string(), detail: z.string() });
@@ -95,3 +102,4 @@ export type SimulatorMessage = z.input<typeof simulatorMessageSchema>;
 export type RunView = z.infer<typeof runViewSchema>;
 export type MessageView = z.infer<typeof messageViewSchema>;
 export type ConversationView = z.infer<typeof conversationViewSchema>;
+export type ConversationPatch = z.infer<typeof conversationPatchSchema>;

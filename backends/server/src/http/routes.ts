@@ -4,6 +4,7 @@ import {
   agentBindingSchema,
   agentViewSchema,
   conversationViewSchema,
+  conversationPatchSchema,
   conversationUsageSchema,
   conversationDeleteResultSchema,
   identityRolePatchSchema,
@@ -293,17 +294,33 @@ export function registerRoutes(
     memoryPatchSchema,
   );
   route("GET", "/conversations/:id/usage", conversationUsageSchema, (request) => {
-    const usage = store.executions.conversationUsage(id(request), configuration.agent().id);
+    const main = configuration.agent();
+    const usage = store.executions.conversationUsage(id(request), main.id);
     if (!usage) throw new HttpError(404, "NOT_FOUND", "会话不存在");
     const { modelId, contextWindow, ...counts } = usage;
+    const nativeWindow =
+      contextWindow ??
+      configuration.models().find((model) => model.id === modelId)?.contextWindow ??
+      null;
+    const configuredCap = main.budget.maxContextTokens ?? 256_000;
     return {
       ...counts,
-      contextWindow:
-        contextWindow ??
-        configuration.models().find((model) => model.id === modelId)?.contextWindow ??
-        null,
+      contextWindow: nativeWindow,
+      contextBudget: nativeWindow != null ? Math.min(nativeWindow, configuredCap) : configuredCap,
     };
   });
+  route(
+    "PATCH",
+    "/conversations/:id",
+    conversationViewSchema,
+    (request) => {
+      const { name } = conversationPatchSchema.parse(request.body);
+      const updated = store.archive.renameConversation(id(request), name);
+      if (!updated) throw new HttpError(404, "NOT_FOUND", "会话不存在");
+      return updated;
+    },
+    conversationPatchSchema,
+  );
   route("DELETE", "/conversations/:id", conversationDeleteResultSchema, (request) => {
     switch (store.archive.deleteMockConversation(id(request))) {
       case "missing":

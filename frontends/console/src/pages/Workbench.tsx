@@ -5,6 +5,7 @@ import {
   ChevronRight,
   CornerUpLeft,
   MessageSquare,
+  Pencil,
   Send,
   Wrench,
   X,
@@ -12,7 +13,7 @@ import {
 import type { ApiClient, ConversationView, MessageView } from "@agent-platform/api-contracts";
 import { ActionFeedback } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
-import { Checkbox, Input, Textarea } from "../components/ui/Fields.js";
+import { Checkbox, Input } from "../components/ui/Fields.js";
 import { Dialog } from "../components/ui/Dialog.js";
 import { Alert, Badge, EmptyState, LoadError, Skeleton } from "../components/ui/Feedback.js";
 import { useResource } from "../hooks/useResource.js";
@@ -20,6 +21,7 @@ import { useAction } from "../hooks/useAction.js";
 import { formatPercent, formatTokens, number, time } from "../lib/format.js";
 import { AnswerMarkdown } from "./workbench/AnswerMarkdown.js";
 import { ExecutionInspector } from "./workbench/ExecutionInspector.js";
+import { PendingRunBubble } from "./workbench/PendingRunBubble.js";
 import {
   ConversationDirectory,
   draftKey,
@@ -28,7 +30,7 @@ import {
 import { IdentityManager } from "./workbench/IdentityManager.js";
 
 const newConversationId = () =>
-  `新对话-${Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) =>
+  `新对话-${Array.from(crypto.getRandomValues(new Uint8Array(2)), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("")}`;
 
@@ -54,6 +56,10 @@ export function Workbench({
   const [inspectedRun, setInspectedRun] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [newGroup, setNewGroup] = useState("");
+  const [renameTarget, setRenameTarget] = useState<ConversationView | LocalConversation | null>(
+    null,
+  );
+  const [renameValue, setRenameValue] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ConversationView | LocalConversation | null>(
     null,
   );
@@ -64,6 +70,7 @@ export function Workbench({
   const inspectorTrigger = useRef<HTMLButtonElement | null>(null);
   const initialized = useRef<string | null>(null);
   const action = useAction();
+  const renaming = useAction();
   const deletion = useAction();
   const directory = useResource(
     useCallback(() => api.conversations(), [api]),
@@ -164,6 +171,27 @@ export function Workbench({
     inspectorTrigger.current = trigger;
     setInspectedRun(runId);
   }
+  async function renameConversation(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!renameTarget || !renameValue.trim()) return;
+    const nextName = renameValue.trim();
+    const target = renameTarget;
+    if ("id" in target) {
+      const result = await renaming.execute(
+        () => api.renameConversation(target.id, nextName),
+        "会话名称已更新。",
+      );
+      if (!result.ok) return;
+      directory.refresh();
+    } else {
+      const updated: LocalConversation = { connectorId: target.connectorId, externalId: nextName };
+      setDrafts((items) =>
+        items.map((item) => (draftKey(item) === draftKey(target) ? updated : item)),
+      );
+      if (activeDraft && draftKey(activeDraft) === draftKey(target)) setActiveDraft(updated);
+    }
+    setRenameTarget(null);
+  }
   async function deleteConversation() {
     if (!deleteTarget) return;
     const target = deleteTarget;
@@ -185,9 +213,20 @@ export function Workbench({
       (panel?.querySelector<HTMLButtonElement>('[aria-pressed="true"]') ?? panel)?.focus();
     });
   }
-  const pending = data?.runs.filter((run) => ["pending", "running"].includes(run.state)) ?? [];
+  const pending =
+    data?.runs.filter(
+      (run) =>
+        ["pending", "running"].includes(run.state) &&
+        !data.messages.some((message) => message.self && message.runId === run.id),
+    ) ?? [];
   const runById = (id: string | undefined) =>
     id ? data?.runs.find((run) => run.id === id) : undefined;
+  const scrollIfNearBottom = useCallback(() => {
+    const element = log.current;
+    if (!element) return;
+    if (element.scrollHeight - element.scrollTop - element.clientHeight < 240)
+      element.scrollTop = element.scrollHeight;
+  }, []);
   useEffect(() => {
     const element = log.current;
     if (!element || !data) return;
@@ -197,9 +236,8 @@ export function Workbench({
       element.scrollTop = element.scrollHeight;
       return;
     }
-    if (element.scrollHeight - element.scrollTop - element.clientHeight < 240)
-      element.scrollTop = element.scrollHeight;
-  }, [data?.messages.length, selectionKey]);
+    scrollIfNearBottom();
+  }, [data?.messages.length, pending.length, selectionKey, scrollIfNearBottom]);
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!writable || !targetGroup || action.pending || !text.trim() || !user.trim()) return;
@@ -231,9 +269,7 @@ export function Workbench({
   }
   return (
     <>
-      <div className="workbench-top">
-        <h1>调试工作台</h1>
-      </div>
+      <h1 className="sr-only">调试工作台</h1>
       <div className={`workbench ${inspectedRun ? "workbench--inspecting" : ""}`}>
         <ConversationDirectory
           panelRef={directoryPanel}
@@ -252,8 +288,13 @@ export function Workbench({
             if (draftKey(draft) !== selectionKey) switchConversation("", draft);
           }}
           onCreate={() => {
-            setNewGroup("");
+            setNewGroup(newConversationId());
             setCreating(true);
+          }}
+          onRename={(target) => {
+            renaming.reset();
+            setRenameTarget(target);
+            setRenameValue("id" in target ? target.name : target.externalId);
           }}
           onDelete={(target) => {
             deletion.reset();
@@ -264,31 +305,48 @@ export function Workbench({
         <section className="surface conversation-panel" aria-label="连接器会话">
           <div className="workbench-header">
             <div className="workbench-conversation">
-              <p className="caption">当前会话</p>
               <h2 className="word-wrap">
-                {current?.name ?? (emptyDraft ? "新测试会话" : (targetGroup ?? "未选择会话"))}
+                {current?.name ?? (emptyDraft ? "新对话" : (targetGroup ?? "未选择会话"))}
               </h2>
+              {(current || activeDraft) && (
+                <Button
+                  variant="ghost"
+                  shape="rounded"
+                  iconOnly
+                  aria-label="重命名当前会话"
+                  title="重命名会话"
+                  onClick={() => {
+                    const target = current ?? activeDraft;
+                    if (!target) return;
+                    renaming.reset();
+                    setRenameTarget(target);
+                    setRenameValue(current ? current.name : activeDraft!.externalId);
+                  }}
+                >
+                  <Pencil size={14} strokeWidth={1.75} aria-hidden="true" />
+                </Button>
+              )}
             </div>
             {targetGroup && (
               <dl className="workbench-token-usage">
                 <div
-                  title={`累计已记录的模型输入与输出，含守卫和子 Agent。${counts?.totalTokens == null ? "" : `原值：${number(counts.totalTokens)} token。`}`}
+                  title={`最近一次主 Agent 输入 token / 工作上下文上限。${counts ? `原值：${counts.contextTokens == null ? "未记录" : number(counts.contextTokens)} / ${counts.contextBudget == null ? "未记录" : number(counts.contextBudget)}${counts.contextWindow != null ? `（模型原生窗口 ${formatTokens(counts.contextWindow)}）` : ""}。` : ""}`}
                 >
-                  <dt>累计 token</dt>
+                  <dt>上下文</dt>
                   <dd className="numeric">
                     {metricStatus ??
-                      (counts?.totalTokens != null
-                        ? `${counts.estimated ? "约 " : ""}${formatTokens(counts.totalTokens)}${counts.missingCalls ? "（部分）" : ""}`
-                        : "未记录")}
+                      `${counts?.contextTokens == null ? "未记录" : `${counts.contextEstimated ? "约 " : ""}${formatTokens(counts.contextTokens)}`} / ${counts?.contextBudget == null ? "未记录" : formatTokens(counts.contextBudget)}`}
                   </dd>
                 </div>
                 <div
-                  title={`最近一次主 Agent 输入 token / 模型配置上限。${counts ? `原值：${counts.contextTokens == null ? "未记录" : number(counts.contextTokens)} / ${counts.contextWindow == null ? "未记录" : number(counts.contextWindow)}。` : ""}`}
+                  title={`模型实际消耗累计（含守卫与子 Agent）。${counts?.totalTokens == null ? "" : `总计 ${number(counts.totalTokens)} = 输入 ${number(counts.totalInputTokens ?? 0)} + 输出 ${number(counts.totalOutputTokens ?? 0)}${counts.latestOutputTokens != null ? `；最近一次输出 ${number(counts.latestOutputTokens)}` : ""}。`}`}
                 >
-                  <dt>当前 / 最大上下文</dt>
+                  <dt>模型实际用量</dt>
                   <dd className="numeric">
                     {metricStatus ??
-                      `${counts?.contextTokens == null ? "未记录" : `${counts.contextEstimated ? "约 " : ""}${formatTokens(counts.contextTokens)}`} / ${counts?.contextWindow == null ? "未记录" : formatTokens(counts.contextWindow)}`}
+                      (counts?.totalInputTokens != null && counts?.totalOutputTokens != null
+                        ? `${counts.estimated ? "约 " : ""}入 ${formatTokens(counts.totalInputTokens)} · 出 ${formatTokens(counts.totalOutputTokens)}${counts.missingCalls ? "（部分）" : ""}`
+                        : "未记录")}
                   </dd>
                 </div>
                 <div
@@ -308,18 +366,9 @@ export function Workbench({
                 </div>
               </dl>
             )}
-            <div className="workbench-source">
-              <Badge
-                tone={sourceId && sourceId === connectorId && connected ? "success" : "neutral"}
-              >
-                {sourceId
-                  ? sourceId === connectorId && connected
-                    ? "连接器已连接"
-                    : "未连接此连接器"
-                  : "未选择会话"}
-              </Badge>
-              <span className="caption word-wrap">{sourceId ?? "从会话列表选择"}</span>
-            </div>
+            {sourceId && (sourceId !== connectorId || !connected) && (
+              <Badge tone="neutral">只读会话</Badge>
+            )}
           </div>
           {resource.error && (
             <div className="workbench-feedback">
@@ -443,13 +492,14 @@ export function Workbench({
               )
             )}
             {pending.map((run) => (
-              <div className="workbench-pending" key={run.id}>
-                <Badge tone="accent">执行中</Badge>
-                <span className="caption">{run.id.slice(0, 8)}</span>
-                <Button variant="ghost" onClick={(event) => inspect(run.id, event.currentTarget)}>
-                  查看
-                </Button>
-              </div>
+              <PendingRunBubble
+                key={run.id}
+                api={api}
+                run={run}
+                inspected={run.id === inspectedRun}
+                onInspect={inspect}
+                onProgress={scrollIfNearBottom}
+              />
             ))}
           </div>
           <form className="workbench-composer" onSubmit={(event) => void send(event)}>
@@ -470,8 +520,9 @@ export function Workbench({
                 {quote.text.slice(0, 120)}
               </Alert>
             )}
-            <Textarea
-              label="输入消息"
+            <textarea
+              aria-label="输入消息"
+              className="ui-input ui-textarea"
               value={text}
               onChange={(event) => {
                 setText(event.target.value);
@@ -491,13 +542,14 @@ export function Workbench({
               ref={composer}
             />
             <div className="composer-options">
-              <span className="row caption">
-                <Bot size={16} strokeWidth={1.75} aria-hidden="true" />
-                chat.main
-              </span>
+              <Checkbox
+                label="@ Agent"
+                checked={mention}
+                onChange={(event) => setMention(event.target.checked)}
+              />
               <details className="composer-tools">
                 <summary>
-                  <Wrench size={16} strokeWidth={1.75} aria-hidden="true" />
+                  <Wrench size={14} strokeWidth={1.75} aria-hidden="true" />
                   {tools.data?.length ?? 0} 个工具
                 </summary>
                 <div className="composer-tool-list">
@@ -510,53 +562,45 @@ export function Workbench({
                   {tools.error && <LoadError message={tools.error} retry={tools.refresh} />}
                 </div>
               </details>
-              <Checkbox
-                label="@ Agent"
-                checked={mention}
-                onChange={(event) => setMention(event.target.checked)}
-              />
-              <span className="caption numeric">{text.length} / 8,000</span>
+              <details className="composer-identity">
+                <summary>身份 · {nickname.trim() || user.trim() || "未填写"}</summary>
+                <div className="composer-identity-panel">
+                  <Input
+                    label="测试发言人 ID"
+                    value={user}
+                    onChange={(event) => setUser(event.target.value)}
+                    maxLength={100}
+                    required
+                    description="仅用于 mock 连接器入站，不改变平台身份映射。"
+                  />
+                  <Input
+                    label="显示昵称"
+                    value={nickname}
+                    onChange={(event) => setNickname(event.target.value)}
+                    maxLength={100}
+                  />
+                  <Button shape="rounded" onClick={() => setManagingIdentities(true)}>
+                    管理平台角色
+                  </Button>
+                </div>
+              </details>
+              {text.length > 0 && (
+                <span className="caption numeric">{number(text.length)} / 8,000</span>
+              )}
               <Button
                 type="submit"
                 variant="primary"
                 loading={action.pending}
                 disabled={!writable || !text.trim() || !user.trim()}
               >
-                <Send size={16} strokeWidth={1.75} aria-hidden="true" />
-                {action.pending ? "发送中" : "发送消息"}
+                <Send size={15} strokeWidth={1.75} aria-hidden="true" />
+                {action.pending ? "发送中" : "发送"}
               </Button>
             </div>
-            <details className="composer-identity">
-              <summary>测试身份 · {nickname.trim() || user.trim() || "未填写"}</summary>
-              <Input
-                label="测试发言人 ID"
-                value={user}
-                onChange={(event) => setUser(event.target.value)}
-                maxLength={100}
-                required
-                description="仅用于 mock 连接器入站，不改变平台身份映射。"
-              />
-              <Input
-                label="显示昵称"
-                value={nickname}
-                onChange={(event) => setNickname(event.target.value)}
-                maxLength={100}
-              />
-              <Button shape="rounded" onClick={() => setManagingIdentities(true)}>
-                管理平台角色
-              </Button>
-            </details>
             <ActionFeedback error={action.error} success={null} />
-            {action.success && (
-              <p className="caption" role="status">
-                {action.success}
-              </p>
-            )}
             {!writable && (
               <p className="caption">
-                {selectionKey
-                  ? "仅当前在线的 Mock 连接器支持网页测试输入。"
-                  : "选择或新建测试会话后可输入消息。"}
+                {selectionKey ? "当前会话为只读模式。" : "选择或新建会话后可输入消息。"}
               </p>
             )}
           </form>
@@ -622,6 +666,40 @@ export function Workbench({
               <Button onClick={() => setCreating(false)}>取消</Button>
               <Button variant="primary" type="submit" disabled={!canCreate}>
                 进入会话
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+      {renameTarget && (
+        <Dialog
+          open
+          busy={renaming.pending}
+          onClose={() => setRenameTarget(null)}
+          title="重命名会话"
+          description="修改当前会话在控制台中的显示名称。"
+        >
+          <form className="compact-stack" onSubmit={(event) => void renameConversation(event)}>
+            <Input
+              label="会话名称"
+              data-dialog-initial-focus
+              value={renameValue}
+              onChange={(event) => setRenameValue(event.target.value)}
+              maxLength={100}
+              required
+            />
+            <ActionFeedback error={renaming.error} success={null} />
+            <div className="form-actions">
+              <Button onClick={() => setRenameTarget(null)} disabled={renaming.pending}>
+                取消
+              </Button>
+              <Button
+                variant="primary"
+                type="submit"
+                loading={renaming.pending}
+                disabled={!renameValue.trim()}
+              >
+                保存名称
               </Button>
             </div>
           </form>

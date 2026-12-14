@@ -31,6 +31,7 @@ import {
 } from "./mcp.js";
 import {
   conversationViewSchema,
+  conversationPatchSchema,
   conversationUsageSchema,
   conversationDeleteResultSchema,
   identityRolePatchSchema,
@@ -144,6 +145,14 @@ export class ApiClient {
   }
   conversations() {
     return this.request("/conversations", z.array(conversationViewSchema));
+  }
+  renameConversation(id: string, name: string) {
+    return this.request(
+      `/conversations/${encodeURIComponent(id)}`,
+      conversationViewSchema,
+      "PATCH",
+      conversationPatchSchema.parse({ name }),
+    );
   }
   memories(conversation: string) {
     return this.request(
