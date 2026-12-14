@@ -14,6 +14,7 @@ import { HttpError } from "./errors.js";
 import { McpExtensions } from "./mcp.js";
 import { SearchMcpConfiguration } from "./search-mcp.js";
 import { GitHubMcpConfiguration } from "./github-mcp.js";
+import { WebFetchMcpConfiguration } from "./web-fetch-mcp.js";
 import { BuiltinMcpRegistry } from "./builtin-mcp.js";
 import { AgentMcp } from "./agent-mcp.js";
 import { assertApiAccessConfig, projectRoot, type ServerConfig } from "./config.js";
@@ -27,7 +28,9 @@ export async function createApplication(config: ServerConfig) {
   const vault = new CredentialVault(config.keyPath);
   const configuration = new ConfigurationService(store, vault);
   const searchMcp = new SearchMcpConfiguration(store, vault);
-  const builtinMcps = new BuiltinMcpRegistry().register(new GitHubMcpConfiguration(store, vault));
+  const builtinMcps = new BuiltinMcpRegistry()
+    .register(new GitHubMcpConfiguration(store, vault))
+    .register(new WebFetchMcpConfiguration(store));
   let platform: AgentPlatform;
   const connector = new ConnectorConnection(config.connectorUrl, config.connectorToken, store, {
     event: (id, event) => platform.receive(id, event),
