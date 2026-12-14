@@ -11,6 +11,7 @@ import {
   type SearchMcpCheck,
 } from "@agent-platform/api-contracts";
 import { ActionFeedback, PageHeader, Section } from "../components/Layout.js";
+import { InfoFeedsPreviewPanel } from "../components/InfoFeedsPreview.js";
 import { Button } from "../components/ui/Button.js";
 import { Badge, LoadError, Skeleton } from "../components/ui/Feedback.js";
 import { Checkbox, Input, PasswordField } from "../components/ui/Fields.js";
@@ -108,6 +109,9 @@ export function Tools({ api, section }: { api: ApiClient; section: string }) {
                     api={api}
                     refresh={resource.refresh}
                   />
+                  {builtin.id === "info-feeds" && active === "info-feeds" && (
+                    <InfoFeedsPreviewPanel api={api} enabled={builtin.enabled} />
+                  )}
                 </div>
               ))}
               <div hidden={active !== "catalog"}>

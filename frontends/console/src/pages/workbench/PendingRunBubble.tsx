@@ -4,6 +4,7 @@ import type { ApiClient, ExecutionNodeView, RunView } from "@agent-platform/api-
 import { useResource } from "../../hooks/useResource.js";
 import { formatDuration } from "../../lib/format.js";
 import { AnswerMarkdown } from "./AnswerMarkdown.js";
+import { summarizeToolRequest, ToolCallTraceItem } from "./ToolCallTraceItem.js";
 
 interface LiveLlmOutput {
   text: string;
@@ -35,19 +36,6 @@ function readLlmOutput(node: ExecutionNodeView | undefined): LiveLlmOutput {
   };
 }
 
-function summarizeToolArgs(request: unknown): string {
-  if (!request || typeof request !== "object") return "";
-  const rec = request as Record<string, unknown>;
-  const args =
-    rec.args && typeof rec.args === "object" ? (rec.args as Record<string, unknown>) : rec;
-  if (typeof args.owner === "string" && typeof args.repo === "string")
-    return `${args.owner}/${args.repo}`;
-  if (typeof args.owner === "string") return args.owner;
-  if (typeof args.query === "string") return args.query.slice(0, 48);
-  if (typeof args.slot === "string") return args.slot;
-  return "";
-}
-
 function summarizeSubagentTask(request: unknown): string {
   if (typeof request === "string") return request.slice(0, 72);
   if (!request || typeof request !== "object") return "";
@@ -62,7 +50,7 @@ function describeStatus(run: RunView, nodes: ExecutionNodeView[], mainAgentId: s
   if (runningTools.length > 1)
     return `并发调用 ${runningTools.length} 个工具（${runningTools.at(-1)!.name}）…`;
   if (runningTools.length === 1) {
-    const target = summarizeToolArgs(runningTools[0]!.request);
+    const target = summarizeToolRequest(runningTools[0]!.request);
     return target
       ? `正在调用 ${runningTools[0]!.name}（${target}）…`
       : `正在调用 ${runningTools[0]!.name}…`;
@@ -244,22 +232,15 @@ export function PendingRunBubble({
             </summary>
             <ul className="live-trace-list">
               {toolNodes.map((node) => {
-                const arg = summarizeToolArgs(node.request);
                 const toolElapsed =
                   node.durationMs ?? Math.max(0, nowMs - new Date(node.startedAt).getTime());
                 return (
-                  <li key={node.id} className="live-trace-row">
-                    <code>{node.name}</code>
-                    {arg && <span className="live-trace-arg">{arg}</span>}
-                    <span className="caption numeric">
-                      {node.state === "running"
-                        ? "执行中"
-                        : node.state === "done"
-                          ? "已完成"
-                          : "失败"}{" "}
-                      · {formatDuration(toolElapsed)}
-                    </span>
-                  </li>
+                  <ToolCallTraceItem
+                    key={node.id}
+                    node={node}
+                    elapsedMs={toolElapsed}
+                    showStateLabel
+                  />
                 );
               })}
             </ul>
