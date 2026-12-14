@@ -8,6 +8,10 @@
 - 只能依赖跨端可运行的库，不导入后端实现、Node.js 内置模块、数据库或供应商 SDK。
 - 对外 DTO 不暴露数据库记录、密钥、加密内容或内部凭据引用。
 
+供应商连接支持 `adapter: "deepseek"`。测试连接、拉取模型和生成均可省略 `baseUrl`，默认使用 DeepSeek 官方地址；仍需要 API key。模型 ID 从供应商模型列表导入。
+
+`POST /providers/{id}/check-key` 用服务端已保存的密钥请求供应商模型列表，返回与连接预检相同的结果，不发起生成请求。供应商拒绝认证和限流分别返回 `PROVIDER_KEY_REJECTED`、`PROVIDER_RATE_LIMITED`。
+
 `PATCH /conversations/{id}` 使用 `{ "name": "..." }` 重命名会话，返回更新后的会话视图；不存在返回 404。
 
 `DELETE /conversations/{id}` 删除指定 Mock 会话的平台归档、关联执行记录和记忆，返回 `{ "deleted": true }`。非 Mock 会话返回 403，不存在返回 404，尚在处理或等待回显返回 409。连接器续传日志不受影响。

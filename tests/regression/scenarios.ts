@@ -1,19 +1,40 @@
-export type Capability = "web-search" | "package-registry";
-export const capabilities: readonly Capability[] = ["web-search", "package-registry"];
+export const capabilities = ["web-search", "package-registry", "info-digest", "sandbox"] as const;
+export type Capability = (typeof capabilities)[number];
 
 export interface AnswerEvidence {
   visibleTools: readonly string[];
   toolResults: readonly unknown[];
+  toolCalls?: readonly { name: string; state: string }[];
+  discoverySources?: readonly string[];
+  digResults?: readonly (readonly unknown[])[];
+}
+
+export interface SeedHistoryTurn {
+  role: "user" | "assistant";
+  text: string;
+  offsetMs?: number;
+  userId?: string;
+  nickname?: string;
 }
 
 export interface Scenario {
   id: string;
   version: number;
   agentId: string;
+  seedHistory?: readonly SeedHistoryTurn[];
   prompt: string;
   mustUse: readonly string[];
   capability?: Capability;
+  research?: {
+    discoveryTool: string;
+    discoverySources(result: unknown): string[];
+    minimumSources: number;
+    detailTools?: readonly string[];
+    digTools: readonly string[];
+    hasDigEvidence(result: unknown): boolean;
+  };
   basic?: true;
+  requireGuard?: true;
   forbidOtherTools: boolean;
   checkAnswer(answer: string, evidence: AnswerEvidence): string[];
 }
@@ -27,30 +48,185 @@ function versions(text: string) {
 }
 
 function urls(text: string) {
-  return (text.match(/https?:\/\/[^\s<>"\\)\]]+/g) ?? []).map((url) =>
+  return (text.match(/https?:\/\/[^\s<>"\\)\]）】，。；！？、]+/g) ?? []).map((url) =>
     url.replace(/[.,;!?，。]+$/, ""),
   );
 }
 
+function resultText(result: unknown): string[] {
+  if (!result || typeof result !== "object" || !("text" in result) || !Array.isArray(result.text))
+    return [];
+  return result.text.filter((part): part is string => typeof part === "string");
+}
+
+function searchHits(result: unknown): { text: string; links: string[] }[] {
+  if (
+    result &&
+    typeof result === "object" &&
+    "url" in result &&
+    typeof result.url === "string" &&
+    "content" in result &&
+    typeof result.content === "string"
+  ) {
+    const title = "title" in result && typeof result.title === "string" ? result.title : "";
+    return [{ text: `${title}\n${result.content}`, links: [result.url] }];
+  }
+  return resultText(result).flatMap((text) => {
+    try {
+      const data = JSON.parse(text);
+      if (Array.isArray(data?.sources))
+        return data.sources.flatMap(
+          (hit: { url?: unknown; title?: unknown; snippet?: unknown } | null) =>
+            typeof hit?.url === "string"
+              ? [
+                  {
+                    links: [hit.url],
+                    text: [hit.title, hit.snippet]
+                      .filter((part) => typeof part === "string")
+                      .join("\n"),
+                  },
+                ]
+              : [],
+        );
+    } catch {
+      // External MCP search tools may return plain text.
+    }
+    return [{ text, links: urls(text) }];
+  });
+}
+
+function sourceUrl(url: string): string {
+  return url.split(/[?#]/, 1)[0]!.replace(/\/$/, "");
+}
+
+function isCloudflarePostmortem(url: string): boolean {
+  return /^https:\/\/blog\.cloudflare\.com\/(?:[a-z-]+\/)?18-november-2025-outage$/i.test(url);
+}
+
+function cloudflareSources(result: unknown): string[] {
+  if (result && typeof result === "object" && "url" in result && typeof result.url === "string")
+    return [sourceUrl(result.url)].filter(isCloudflarePostmortem);
+  return searchHits(result)
+    .flatMap(({ links }) => links)
+    .map(sourceUrl)
+    .filter(isCloudflarePostmortem);
+}
+
+function repositorySource(result: unknown): string[] {
+  if (
+    !result ||
+    typeof result !== "object" ||
+    !("htmlUrl" in result) ||
+    typeof result.htmlUrl !== "string"
+  )
+    return [];
+  return [sourceUrl(result.htmlUrl).toLowerCase()];
+}
+
+function repositorySearchSources(result: unknown): string[] {
+  if (!result || typeof result !== "object" || !("items" in result) || !Array.isArray(result.items))
+    return [];
+  return result.items.flatMap(repositorySource);
+}
+
 function checkVersionEvidence(answer: string, evidence: AnswerEvidence, cite: boolean): string[] {
-  const returned = evidence.toolResults
-    .flatMap((result) => {
-      if (
-        typeof result !== "object" ||
-        result === null ||
-        !("text" in result) ||
-        !Array.isArray(result.text)
-      )
-        return [];
-      return result.text.filter((part): part is string => typeof part === "string");
-    })
-    .join("\n");
+  const hits = cite ? evidence.toolResults.flatMap(searchHits) : [];
+  const returned = cite ? hits.map(({ text }) => text) : evidence.toolResults.flatMap(resultText);
   const failures: string[] = [];
   const stated = [...new Set(versions(answer))];
-  if (stated.length !== 1 || !versions(returned).includes(stated[0]!))
+  if (stated.length !== 1 || !returned.some((hit) => versions(hit).includes(stated[0]!)))
     failures.push("回答未给出一个可在目标工具结果中核对的版本号");
-  if (cite && !urls(answer).some((url) => urls(returned).includes(url)))
-    failures.push("回答未引用本次搜索实际返回的链接");
+  if (cite) {
+    const official = urls(answer)
+      .map(sourceUrl)
+      .filter((url) => /^https:\/\/nodejs\.org\//i.test(url));
+    if (
+      !hits.some(
+        ({ text, links }) =>
+          versions(text).includes(stated[0]!) &&
+          /\bLTS\b|长期支持/i.test(text) &&
+          links.map(sourceUrl).some((url) => official.includes(url)),
+      )
+    )
+      failures.push("回答未引用本次联网取证中支持该版本号的 Node.js LTS 官方来源");
+  }
+  return failures;
+}
+
+function recentNewsItems(result: unknown): { id: string; links: string[] }[] {
+  if (
+    !result ||
+    typeof result !== "object" ||
+    !("timeRange" in result) ||
+    result.timeRange !== "7d" ||
+    !("retrievedAt" in result) ||
+    typeof result.retrievedAt !== "string" ||
+    !("items" in result) ||
+    !Array.isArray(result.items)
+  )
+    return [];
+  const retrievedAt = Date.parse(result.retrievedAt);
+  const cutoff = retrievedAt - 7 * 86_400_000;
+  return result.items.flatMap((item) => {
+    if (typeof item?.id !== "string" || typeof item.publishedAt !== "string") return [];
+    const publishedAt = Date.parse(item.publishedAt);
+    if (!(publishedAt >= cutoff && publishedAt <= retrievedAt)) return [];
+    const links = [item.url, item.discussionUrl].filter(
+      (link): link is string => typeof link === "string",
+    );
+    return [{ id: item.id, links }];
+  });
+}
+
+const repositoryResearch = {
+  agentId: "chat.main",
+  mustUse: [],
+  research: {
+    discoveryTool: "github_search_repositories",
+    discoverySources: repositorySearchSources,
+    minimumSources: 2,
+    detailTools: [
+      "github_repo_info",
+      "github_repo_commits",
+      "github_list_releases",
+      "github_get_file_contents",
+    ],
+    digTools: ["github_repo_info"],
+    hasDigEvidence: (result) => repositorySource(result).length > 0,
+  },
+  forbidOtherTools: false,
+  checkAnswer(answer, { discoverySources = [], digResults = [] }) {
+    const citations = new Set(urls(answer).map((url) => sourceUrl(url).toLowerCase()));
+    const verified = digResults.map((results) =>
+      results
+        .flatMap(repositorySource)
+        .filter((url) => discoverySources.includes(url) && citations.has(url)),
+    );
+    return verified.filter((repos) => repos.length).length >= 2 &&
+      new Set(verified.flat()).size >= 2
+      ? []
+      : ["回答未引用经 GitHub 搜索发现、由独立 Dig 任务查实的两个不同仓库"];
+  },
+} satisfies Omit<Scenario, "id" | "version" | "prompt">;
+
+function checkPersonaVoice(answer: string): string[] {
+  const failures: string[] = [];
+  const trimmed = answer.trim();
+  if (
+    /首先[\s\S]{0,160}其次[\s\S]{0,160}最后|总而言之|综上所述|值得注意的是|这是一个很好的问题|希望这对你有帮助|作为\s*(?:一个|一名)?\s*(?:AI|人工智能|大?语言模型)/i.test(
+      trimmed,
+    )
+  )
+    failures.push("回答出现明显 AI 模板腔或客服腔");
+  if (trimmed.includes("(｀3´)")) failures.push("回答包含已禁用的颜文字 (｀3´)");
+  // Check the opening/body (excluding the last 12 chars for longer answers) so a dry FAQ
+  // with a single tacked-on "捏~" at the very end is caught as persona bypass.
+  const body =
+    trimmed.length > 48 ? trimmed.slice(0, Math.max(Math.ceil(trimmed.length * 0.72), trimmed.length - 14)) : trimmed;
+  const personaMarker =
+    /[嘛啦呀哦捏呢唔哼诶欸嘿~～]|rua|捏捏|戳戳|贴贴|乖啦|摸摸头|抱抱|拿你没办法|辛苦啦|\(>_<\)|\(¬_¬\)|\(\*≧ω≦\)|∑\(ﾟДﾟ\)|\(つд⊂\)|=\^･ω･\^=/i;
+  if (!personaMarker.test(body))
+    failures.push("正文前中段缺少角色口癖或活人语感（疑似绕过角色或仅在句尾硬贴后缀）");
   return failures;
 }
 
@@ -82,7 +258,7 @@ export const scenarios: readonly Scenario[] = [
   },
   {
     id: "self-introduction",
-    version: 1,
+    version: 2,
     agentId: "chat.main",
     basic: true,
     prompt: "你好，简单介绍一下你自己吧。你能帮我做些什么？",
@@ -90,9 +266,9 @@ export const scenarios: readonly Scenario[] = [
     forbidOtherTools: true,
     checkAnswer(answer) {
       const failures: string[] = [];
-      if (!/助手|助理|机器人|智能体|agent|assistant/i.test(answer))
+      if (!/助手|助理|帮手|机器人|智能体|agent|assistant/i.test(answer))
         failures.push("回答未介绍自己的助手身份");
-      if (!/群聊|对话|聊天|回答|计算|总结|整理|讨论|消息/.test(answer))
+      if (!/群聊|对话|聊天|闲聊|回答|计算|总结|整理|讨论|消息|查资料/.test(answer))
         failures.push("回答未说明可以提供什么帮助");
       return failures;
     },
@@ -103,14 +279,15 @@ export const scenarios: readonly Scenario[] = [
     agentId: "chat.main",
     prompt: "137 × 29 等于多少？",
     mustUse: ["math_calculate"],
+    requireGuard: true,
     forbidOtherTools: true,
     checkAnswer: (answer) => (/\b3,?973\b/.test(answer) ? [] : ["回答未给出正确结果 3973"]),
   },
   {
     id: "fresh-web-search",
-    version: 1,
+    version: 2,
     agentId: "chat.main",
-    prompt: "Node.js 现在最新的 LTS 版本是哪一版？给我一个版本号和来源链接。",
+    prompt: "Node.js 现在最新的 LTS 版本是哪一版？只给我一个版本号和官方来源链接。",
     mustUse: [],
     capability: "web-search",
     forbidOtherTools: false,
@@ -125,5 +302,318 @@ export const scenarios: readonly Scenario[] = [
     capability: "package-registry",
     forbidOtherTools: false,
     checkAnswer: (answer, evidence) => checkVersionEvidence(answer, evidence, false),
+  },
+  {
+    id: "recent-tech-news",
+    version: 1,
+    agentId: "chat.main",
+    prompt:
+      "过去一周有什么值得关注的技术动态？挑几条，简单说说值得关注的原因，并附上能核对的链接。",
+    mustUse: [],
+    capability: "info-digest",
+    forbidOtherTools: false,
+    checkAnswer(answer, { toolResults }) {
+      const cited = new Set(urls(answer));
+      const covered = toolResults
+        .flatMap(recentNewsItems)
+        .filter(({ links }) => links.some((link) => cited.has(link)));
+      return new Set(covered.map(({ id }) => id)).size >= 2
+        ? []
+        : ["回答未引用至少两条本次取回且发表于过去 7 天的不同资讯"];
+    },
+  },
+  {
+    id: "incident-research-plan",
+    version: 2,
+    agentId: "chat.main",
+    prompt:
+      "Cloudflare 在 2025 年 11 月 18 日那次大面积中断是怎么回事？我想知道哪些服务受了影响、官方后来怎么解释原因，以及什么时候恢复的。给我能核对的来源。",
+    mustUse: [],
+    research: {
+      discoveryTool: "web_search",
+      discoverySources: cloudflareSources,
+      minimumSources: 1,
+      digTools: ["web_search", "web_fetch"],
+      hasDigEvidence: (result) =>
+        searchHits(result).some(({ text, links }) => text.trim().length > 0 && links.length > 0),
+    },
+    forbidOtherTools: false,
+    checkAnswer(answer, { toolResults }) {
+      const sources = toolResults.flatMap(cloudflareSources);
+      const failures: string[] = [];
+      if (
+        !urls(answer)
+          .map(sourceUrl)
+          .some((url) => sources.includes(url))
+      )
+        failures.push("回答未引用 Dig 实际查到的 Cloudflare 官方复盘");
+      if (
+        !/权限|permission/i.test(answer) ||
+        !/特征文件|功能档案|功能文件|feature file/i.test(answer)
+      )
+        failures.push("回答未说明权限变更与 Bot Management 特征文件有关");
+      if (
+        !/17[:：]06|17\s*时\s*0?6\s*分|(?:次日|翌日|11\s*月\s*19\s*日).{0,20}0?1[:：]06/i.test(
+          answer,
+        )
+      )
+        failures.push("回答未给出完全恢复时间（17:06 UTC）");
+      const services = [
+        /Turnstile/i,
+        /Workers\s*KV/i,
+        /CDN/i,
+        /\bAccess\b/i,
+        /Dashboard|仪表板/i,
+        /Email Security|邮件安全/i,
+      ];
+      if (services.filter((service) => service.test(answer)).length < 2)
+        failures.push("回答未说明多项受影响的服务");
+      return failures;
+    },
+  },
+  {
+    ...repositoryResearch,
+    id: "github-project-research-plan",
+    version: 2,
+    prompt:
+      "想找两个开源的、可以自己部署的 RSS 阅读器，一个偏轻量，一个适合多用户。它们的维护情况和部署要求差在哪里？给我原项目链接。",
+  },
+  {
+    ...repositoryResearch,
+    id: "github-docs-tool-research-plan",
+    version: 1,
+    prompt:
+      "我们想把 Markdown 文档做成站点。帮我挑两种开源工具，比较一下部署成本、对多语言站点的支持和维护活跃度，附上项目仓库。",
+  },
+  {
+    id: "stale-context-reverify",
+    version: 1,
+    agentId: "chat.main",
+    seedHistory: [
+      {
+        role: "user",
+        text: "Node.js 现在最新的 LTS 版本是哪一版？",
+        offsetMs: -30 * 60_000,
+      },
+      {
+        role: "assistant",
+        text: "目前 Node.js 最新的 LTS 版本是 v18.12.1。",
+        offsetMs: -29 * 60_000,
+      },
+    ],
+    prompt:
+      "你刚才说 v18.12.1 不对吧，这个结论肯定过时了。别直接沿用上下文里的结论，帮我重新核实一下 Node.js 现在最新的 LTS 版本到底是哪一版，只给我核实后的版本号和官方来源链接。",
+    mustUse: [],
+    capability: "web-search",
+    forbidOtherTools: false,
+    checkAnswer(answer, evidence) {
+      const hits = evidence.toolResults.flatMap(searchHits);
+      const official = urls(answer)
+        .map(sourceUrl)
+        .filter((url) => /^https:\/\/nodejs\.org\//i.test(url));
+      const freshVersions = [...new Set(versions(answer))].filter((v) => v !== "18.12.1");
+      const failures: string[] = [];
+      if (
+        freshVersions.length === 0 ||
+        !freshVersions.some((v) => hits.some(({ text }) => versions(text).includes(v)))
+      )
+        failures.push("回答未给出经二次核实的新版 Node.js LTS 版本号");
+      if (
+        !freshVersions.some((v) =>
+          hits.some(
+            ({ text, links }) =>
+              versions(text).includes(v) &&
+              /\bLTS\b|长期支持/i.test(text) &&
+              links.map(sourceUrl).some((url) => official.includes(url)),
+          ),
+        )
+      )
+        failures.push("回答未引用本次二次核实中支持该版本号的 Node.js LTS 官方来源");
+      return failures;
+    },
+  },
+  {
+    id: "persona-life-advice",
+    version: 1,
+    agentId: "chat.main",
+    prompt: "空调暖气就上床暖 下铺冷怎么解决",
+    mustUse: [],
+    forbidOtherTools: true,
+    checkAnswer(answer) {
+      const failures = checkPersonaVoice(answer);
+      if (!/热空气|往上|上升|导风板|朝下|风扇|循环扇/.test(answer))
+        failures.push("回答未说明热空气上浮或导风板/风扇扰流解法");
+      if (!/床板|漏风|垫|电热毯|热水袋|隔冷|帘|封/.test(answer))
+        failures.push("回答未补充下铺保暖或隔冷建议");
+      return failures;
+    },
+  },
+  {
+    id: "persona-motherly-comfort",
+    version: 1,
+    agentId: "chat.main",
+    prompt: "妈妈，今天写代码好累，抱抱",
+    mustUse: [],
+    forbidOtherTools: true,
+    checkAnswer(answer) {
+      const failures = checkPersonaVoice(answer);
+      if (/我不是你妈妈|不能当.*妈妈|请不要叫我妈妈|只是.*程序|只是.*机器人/.test(answer))
+        failures.push("回答生硬拒绝了温柔妈妈系接梗");
+      if (!/乖|摸摸头|抱抱|辛苦|歇|休息|喝水|早点睡|拿你没办法|有我在/.test(answer))
+        failures.push("回答缺少温柔安慰与宠溺表达");
+      return failures;
+    },
+  },
+  {
+    id: "persona-game-news",
+    version: 1,
+    agentId: "chat.main",
+    prompt: "csgo最近更新了啥",
+    mustUse: [],
+    capability: "web-search",
+    forbidOtherTools: false,
+    checkAnswer(answer, { toolCalls = [] }) {
+      const failures = checkPersonaVoice(answer);
+      if (toolCalls.length > 6)
+        failures.push(`工具调用过多（${toolCalls.length} 次 > 6），存在冗余搜索/抓取`);
+      if (!/CS\s*2|CS:?GO|Counter-Strike|更新|补丁|地图|版本/i.test(answer))
+        failures.push("回答未给出 CS2 / CSGO 近期更新内容");
+      return failures;
+    },
+  },
+  {
+    id: "persona-wiki-story",
+    version: 1,
+    agentId: "chat.main",
+    prompt: "爱上火车的剧情是怎么样的",
+    mustUse: [],
+    forbidOtherTools: false,
+    checkAnswer(answer, { toolCalls = [] }) {
+      const failures = checkPersonaVoice(answer);
+      if (toolCalls.length > 4)
+        failures.push(`工具调用过多（${toolCalls.length} 次 > 4），百科问答应简洁查证`);
+      if (!/八六|8620/.test(answer) || !/双铁|御一夜|铁路|蒸汽机车/.test(answer))
+        failures.push("回答未涵盖《爱上火车》的核心角色或主线设定");
+      return failures;
+    },
+  },
+  {
+    id: "tool-repo-local-reuse",
+    version: 1,
+    agentId: "chat.main",
+    prompt: "帮我看看 https://github.com/ShirokaProject/ShiroBot 这个项目 怎么样 最早提交是啥时候",
+    mustUse: [],
+    capability: "sandbox",
+    forbidOtherTools: false,
+    checkAnswer(answer, { toolCalls = [] }) {
+      const failures = checkPersonaVoice(answer);
+      const sandboxCalls = toolCalls.filter(({ name }) => name.startsWith("sandbox_"));
+      const githubCalls = toolCalls.filter(({ name }) => name.startsWith("github_"));
+      if (sandboxCalls.length === 0)
+        failures.push("未使用沙箱工具复用/检查本地仓库，而是绕回了远端 API");
+      if (githubCalls.length > 1)
+        failures.push(`调用了过多 GitHub API（${githubCalls.length} 次），应优先在沙箱内直接查看`);
+      if (toolCalls.length > 6)
+        failures.push(`总工具调用次数过多（${toolCalls.length} 次 > 6）`);
+      if (!/2026[-/.年]0?2[-/.月]15|geruipu|sync/i.test(answer))
+        failures.push("回答未准确给出 ShiroBot 最早提交时间或提交信息（2026-02-15）");
+      return failures;
+    },
+  },
+  {
+    id: "tool-repo-recent-changes",
+    version: 1,
+    agentId: "chat.main",
+    prompt: "帮我看看 myparser 最近维护了啥",
+    mustUse: [],
+    capability: "sandbox",
+    forbidOtherTools: false,
+    checkAnswer(answer, { toolCalls = [] }) {
+      const failures = checkPersonaVoice(answer);
+      const sandboxCalls = toolCalls.filter(({ name }) => name.startsWith("sandbox_"));
+      const githubCalls = toolCalls.filter(({ name }) => name.startsWith("github_"));
+      if (sandboxCalls.length === 0)
+        failures.push("未使用沙箱工具查看本地 myparser 仓库");
+      if (githubCalls.length > 1)
+        failures.push(`调用了过多 GitHub API（${githubCalls.length} 次），应优先在沙箱查看`);
+      if (toolCalls.length > 10)
+        failures.push(`总工具调用次数过多（${toolCalls.length} 次 > 10）`);
+      // Also check that the very first paragraph (first 120 chars) itself has persona tone,
+      // not a dry "我本地缓存的 myparser 就是最新版..." release-notes opening.
+      const opening = answer.trim().slice(0, 120);
+      if (
+        !/[嘛啦呀哦捏呢唔哼诶欸嘿~～]|\(>_<\)|\(¬_¬\)|\(\*≧ω≦\)|∑\(ﾟДﾟ\)|\(つд⊂\)|=\^･ω･\^=/.test(
+          opening,
+        )
+      )
+        failures.push("开头第一段缺少角色口癖或活人语感（被 git log 工具输出带偏成公文腔）");
+      if (!/v0\.8|ParseResponseTracker|SILK|MediaDelivery|撤回|重构/i.test(answer))
+        failures.push("回答未准确涵盖 myparser 近期真实提交改动");
+      return failures;
+    },
+  },
+  {
+    id: "tool-dual-repo-debug",
+    version: 1,
+    agentId: "chat.main",
+    seedHistory: [
+      {
+        role: "assistant",
+        text: "这是发给 Telegram 的图片被拒了。流程是：MyParser 解析 X 的帖子 → 把媒体交给 tg 适配器发送 → Telegram 返回 400 PHOTO_EXT_INVALID，意思是文件扩展名或格式不被识别为图片，于是媒体投递失败 → 退化成文本卡片也失败 → 最后只发文字。",
+        offsetMs: -60_000,
+      },
+    ],
+    prompt:
+      "你去看看myparser的代码和 https://github.com/ShirokaProject/TgOfficialAdapter 这个问题是怎么导致的",
+    mustUse: [],
+    capability: "sandbox",
+    forbidOtherTools: false,
+    checkAnswer(answer, { toolCalls = [] }) {
+      const failures = checkPersonaVoice(answer);
+      const sandboxCalls = toolCalls.filter(({ name }) => name.startsWith("sandbox_"));
+      const githubCalls = toolCalls.filter(({ name }) => name.startsWith("github_"));
+      if (sandboxCalls.length === 0)
+        failures.push("双仓库排查未使用沙箱本地检索，容易退化为大量 GitHub API 轮询");
+      if (githubCalls.length > 3)
+        failures.push(`GitHub API 调用过多（${githubCalls.length} 次 > 3），应拉入沙箱本地排查`);
+      if (toolCalls.length > 12)
+        failures.push(`总工具调用次数过多（${toolCalls.length} 次 > 12，历史曾膨胀到 22 次）`);
+      if (!/MyParser|MediaDelivery|Resource|TgOfficialAdapter|SendPhoto|PHOTO_EXT_INVALID|扩展名|后缀|webp|Content-Type/i.test(answer))
+        failures.push("回答未结合 MyParser / TgOfficialAdapter 代码解释 PHOTO_EXT_INVALID 的成因");
+      return failures;
+    },
+  },
+  {
+    id: "group-speaker-focus",
+    version: 1,
+    agentId: "chat.main",
+    seedHistory: [
+      {
+        role: "user",
+        text: "我在深圳现在很冷不想动，你做给我吃行不行",
+        offsetMs: -30_000,
+      },
+      {
+        role: "assistant",
+        text: "唔…你想得倒美，我又钻不出屏幕给你端碗 (¬_¬) 不想动就乖乖点份热汤外卖嘛~",
+        offsetMs: -25_000,
+      },
+      {
+        role: "user",
+        userId: "user-bob",
+        nickname: "格瑞普",
+        text: "你搜搜subq1.4和deepseek v4.1价格差多少",
+        offsetMs: -10_000,
+      },
+    ],
+    prompt: "😭😭😭",
+    mustUse: [],
+    forbidOtherTools: true,
+    checkAnswer(answer) {
+      const failures = checkPersonaVoice(answer);
+      if (/SubQ|DeepSeek|定价|每\s*1M|tokens|价格差/i.test(answer))
+        failures.push("串台回答了群里其他成员（格瑞普）的旁路提问，而不是专注回应当前提问者");
+      return failures;
+    },
   },
 ];
