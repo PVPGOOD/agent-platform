@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { createApplication } from "./app.js";
 import { projectRoot, readConfig } from "./config.js";
 
@@ -7,6 +8,10 @@ try {
 } catch (error) {
   if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 }
+// Provider HTTPS calls use the platform's trusted roots as well as Node's existing CA bundle.
+setDefaultCACertificates([
+  ...new Set([...getCACertificates("default"), ...getCACertificates("system")]),
+]);
 const config = readConfig();
 const { app } = await createApplication(config);
 await app.listen({ host: config.host, port: config.port });

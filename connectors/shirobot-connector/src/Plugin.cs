@@ -439,7 +439,7 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
         return built.Count > 0 ? built : null;
     }
 
-    private static List<MessageSegment> ToShiroBotSegments(
+    private List<MessageSegment> ToShiroBotSegments(
         IReadOnlyList<ProtocolSegment> segments,
         bool useMarkdown)
     {
@@ -477,10 +477,13 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
                     // QuoteSegment 保持顺序；不打断后续正文合并
                     result.Add(new QuoteSegment(seg.MessageId));
                     break;
-                case "media" when !string.IsNullOrWhiteSpace(seg.Url ?? seg.LocalPath):
+                case "media" when !string.IsNullOrWhiteSpace(seg.MediaId ?? seg.Url ?? seg.LocalPath):
                 {
                     FlushText();
-                    var uri = seg.LocalPath ?? seg.Url!;
+                    var cachedPath = !string.IsNullOrWhiteSpace(seg.MediaId)
+                        ? _mediaCache?.TryGet(seg.MediaId)?.LocalPath
+                        : null;
+                    var uri = cachedPath ?? seg.LocalPath ?? seg.Url!;
                     MessageSegment mediaSeg = seg.Kind switch
                     {
                         "image" => new ImageSegment(uri) { FileName = seg.FileName, Summary = seg.Summary },

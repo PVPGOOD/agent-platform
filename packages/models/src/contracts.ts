@@ -22,6 +22,7 @@ export interface ModelRequest {
   reasoningEffort?: ReasoningEffort;
   messages?: ModelMessage[];
   tools?: ModelTool[];
+  toolChoice?: "auto" | "none";
 }
 export interface ModelTool {
   name: string;

@@ -138,7 +138,7 @@ export const githubListReleasesSchema = z.toJSONSchema(githubListReleasesInput, 
 
 export const githubSearchRepositoriesName = "github_search_repositories";
 export const githubSearchRepositoriesDescription =
-  "使用 GitHub 搜索语法检索仓库（如 'org:ShirokaProject parser' 或 'topic:mcp language:typescript'）。";
+  "按功能、主题或组织浅查候选仓库。优先用核心关键词或 topic: 标签，可加 archived:false 和按 stars 排序；避免把待核实的部署、功能或维护条件全部写成必匹配关键词。已有想到的候选可用 repo:owner/name 确认入口。项目比较时，把查到的 owner/repo 交给 Dig 查详情与维护。";
 export const githubSearchRepositoriesInput = z.strictObject({
   query: z.string().trim().min(1).max(256).describe("GitHub 仓库搜索查询语句"),
   sort: z

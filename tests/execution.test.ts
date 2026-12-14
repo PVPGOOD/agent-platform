@@ -121,7 +121,10 @@ test("continuous messages contain previous user and bot messages without future 
         (message) => message.role === "assistant" && message.content.includes("星河"),
       ),
     );
-    assert.match(second.messages?.at(-1)?.content ?? "", /Alice \(uid:alice\)\] 项目叫什么？$/);
+    assert.match(
+      second.messages?.at(-1)?.content ?? "",
+      /^\[当前回复对象 \| .*Alice \(uid:alice\)\][\s\S]*\n项目叫什么？$/,
+    );
   } finally {
     await platform.stop();
     store.close();
@@ -169,7 +172,7 @@ test("explicit replies recover older quotes without widening or crossing convers
     assert.ok(request.messages?.every((message) => message.content !== oldText));
     assert.match(
       request.messages?.at(-1)?.content ?? "",
-      /Alice \(uid:alice\)\] 继续说说这条旧摘要$/,
+      /^\[当前回复对象 \| .*Alice \(uid:alice\)\][\s\S]*\n继续说说这条旧摘要$/,
     );
     const archived = store.archive
       .messages()

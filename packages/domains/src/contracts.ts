@@ -12,6 +12,7 @@ export interface AgentDefinition {
   configRevision?: number;
   responseSegment?: ResponseSegmentConfig | undefined;
   allowedTools: readonly string[];
+  maxToolRounds?: number;
   budget: {
     wallMs: number;
     maxOutputTokens: number;

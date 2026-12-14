@@ -1,8 +1,42 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { compareModelRelease, isFastModel, modelGroup } from "@agent-platform/api-contracts";
+import {
+  compareModelRelease,
+  isFastModel,
+  modelGroup,
+  providerProbeSchema,
+} from "@agent-platform/api-contracts";
 import { ProviderDiscovery } from "../backends/server/src/provider-discovery.js";
+
+test("official DeepSeek discovery verifies a key with the models endpoint and handles rejection", async () => {
+  let status = 200;
+  const discovery = new ProviderDiscovery(async (url, init) => {
+    if (String(url).startsWith("https://models.loveloli.de/"))
+      return new Response(null, { status: 503 });
+    assert.equal(String(url), "https://api.deepseek.com/models");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-key");
+    return Response.json({ data: [{ id: "deepseek-flash" }] }, { status });
+  });
+  const input = providerProbeSchema.parse({
+    adapter: "deepseek",
+    apiKey: "fixture-key",
+    includeModels: false,
+  });
+  const accepted = await discovery.probe(input);
+  assert.equal(accepted.gateway, undefined);
+  assert.equal(accepted.models, undefined);
+  const result = await discovery.probe({ ...input, includeModels: true });
+  assert.deepEqual(
+    result.models?.map(({ remoteModelId }) => remoteModelId),
+    ["deepseek-flash"],
+  );
+  assert.equal(modelGroup(result.models![0]!), "DeepSeek");
+  status = 401;
+  await assert.rejects(() => discovery.probe(input), { code: "PROVIDER_KEY_REJECTED" });
+  status = 429;
+  await assert.rejects(() => discovery.probe(input), { code: "PROVIDER_RATE_LIMITED" });
+});
 
 test("compatible gateway discovery uses the model list and enriches only returned IDs", async (t) => {
   const requests: Array<{

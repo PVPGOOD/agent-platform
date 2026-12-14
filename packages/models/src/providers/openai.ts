@@ -6,11 +6,19 @@ import type {
 import type { ModelEvent, ModelProvider, ModelRequest, ModelToolCall } from "../contracts.js";
 import { messages, parseArguments, start, type ConnectionOptions } from "./shared.js";
 
-type ChatUsage = OpenAI.CompletionUsage & { prompt_cache_hit_tokens?: number };
+type ChatUsage = OpenAI.CompletionUsage & {
+  prompt_cache_hit_tokens?: number;
+  cache_read_input_tokens?: number;
+};
 type ChatChunk = OpenAI.Chat.Completions.ChatCompletionChunk & {
   usage?: ChatUsage | null;
   usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number };
 };
+type ChatMessage = OpenAI.Chat.Completions.ChatCompletionMessageParam & {
+  reasoning_content?: string;
+};
+
+export const deepSeekBaseUrl = "https://api.deepseek.com";
 
 function tokenCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -21,7 +29,7 @@ export class OpenAIProvider implements ModelProvider {
   private readonly client: OpenAI;
   constructor(
     options: ConnectionOptions,
-    private readonly compatible = false,
+    private readonly chatProtocol: boolean | "deepseek" = false,
   ) {
     this.id = options.id;
     this.client = new OpenAI({
@@ -38,21 +46,37 @@ export class OpenAIProvider implements ModelProvider {
   async *stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelEvent> {
     yield start();
     let first = true;
-    if (this.compatible) {
-      const history: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
-        { role: "system", content: request.system },
-      ];
-      for (const message of messages(request)) {
+    if (this.chatProtocol) {
+      const historyMessages = messages(request);
+      const replayReasoning =
+        this.chatProtocol === "deepseek" &&
+        request.reasoningEffort !== "none" &&
+        Boolean(
+          request.tools?.length ||
+          historyMessages.some(
+            (message) => message.role === "assistant" && message.toolCalls?.length,
+          ),
+        );
+      const history: ChatMessage[] = [{ role: "system", content: request.system }];
+      for (const message of historyMessages) {
         if (message.role === "tool")
           history.push({
             role: "tool",
             content: message.content,
             tool_call_id: message.toolCallId,
           });
-        else if (message.role === "assistant")
+        else if (message.role === "assistant") {
+          const metadata = message.toolCalls?.[0]?.providerMetadata;
           history.push({
             role: "assistant",
             content: message.content || null,
+            ...(replayReasoning && {
+              reasoning_content:
+                metadata?.deepSeekConnectionId === this.id &&
+                typeof metadata.deepSeekReasoning === "string"
+                  ? metadata.deepSeekReasoning
+                  : "",
+            }),
             ...(message.toolCalls?.length
               ? {
                   tool_calls: message.toolCalls.map((call) => ({
@@ -63,7 +87,7 @@ export class OpenAIProvider implements ModelProvider {
                 }
               : {}),
           });
-        else if (message.attachments?.length) {
+        } else if (message.attachments?.length) {
           const parts: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [];
           if (message.content) parts.push({ type: "text", text: message.content });
           for (const att of message.attachments) {
@@ -102,6 +126,7 @@ export class OpenAIProvider implements ModelProvider {
                     parameters: tool.inputSchema,
                   },
                 })),
+                ...(request.toolChoice ? { tool_choice: request.toolChoice } : {}),
               }
             : {}),
           ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
@@ -114,6 +139,7 @@ export class OpenAIProvider implements ModelProvider {
       const pending = new Map<number, { id: string; name: string; args: string }>();
       let stopped = false;
       let toolUse = false;
+      let reasoningContent = "";
       let usage: { input: number; output: number } | undefined;
       let cache: { input: number; read: number } | undefined;
       for await (const event of stream) {
@@ -130,20 +156,23 @@ export class OpenAIProvider implements ModelProvider {
             : typeof delta?.reasoning === "string"
               ? delta.reasoning
               : "";
-        if (reasoning) yield { type: "thinking_delta", text: reasoning };
-        if (choice?.delta.content || choice?.delta.tool_calls?.length) {
+        if (reasoning) {
+          if (replayReasoning) reasoningContent += reasoning;
+          yield { type: "thinking_delta", text: reasoning };
+        }
+        if (delta?.content || delta?.tool_calls?.length) {
           if (first) {
             first = false;
             yield { type: "first_token", at: Date.now() };
           }
         }
-        if (choice?.delta.content) yield { type: "text_delta", text: choice.delta.content };
-        for (const delta of choice?.delta.tool_calls ?? []) {
-          const item = pending.get(delta.index) ?? { id: "", name: "", args: "" };
-          item.id += delta.id ?? "";
-          item.name += delta.function?.name ?? "";
-          item.args += delta.function?.arguments ?? "";
-          pending.set(delta.index, item);
+        if (delta?.content) yield { type: "text_delta", text: delta.content };
+        for (const toolDelta of delta?.tool_calls ?? []) {
+          const item = pending.get(toolDelta.index) ?? { id: "", name: "", args: "" };
+          item.id += toolDelta.id ?? "";
+          item.name += toolDelta.function?.name ?? "";
+          item.args += toolDelta.function?.arguments ?? "";
+          pending.set(toolDelta.index, item);
         }
         const { usage: counts, usageMetadata: gemini } = event as ChatChunk;
         const input = counts?.prompt_tokens;
@@ -159,12 +188,15 @@ export class OpenAIProvider implements ModelProvider {
         const read = [
           counts?.prompt_tokens_details?.cached_tokens,
           counts?.prompt_cache_hit_tokens,
+          counts?.cache_read_input_tokens,
         ].find((value) => tokenCount(input) && tokenCount(value) && value <= input);
         if (tokenCount(input) && read !== undefined) cache = { input, read };
         if (choice?.finish_reason === "stop") stopped = true;
         else if (choice?.finish_reason === "tool_calls") {
           stopped = true;
           toolUse = true;
+        } else if (choice?.finish_reason === "length") {
+          throw new Error("Provider output hit max_tokens length limit");
         } else if (choice?.finish_reason) throw new Error("Provider completion was interrupted");
       }
       if (usage)
@@ -173,12 +205,26 @@ export class OpenAIProvider implements ModelProvider {
           ...usage,
           ...(cache?.input === usage.input ? { cachedInput: cache.read } : {}),
         };
+      // Reasoning belongs to the assistant turn, not to each of its parallel calls.
+      let firstCall = true;
       for (const call of pending.values()) {
         if (!call.id || !call.name) throw new Error("Incomplete tool call");
         yield {
           type: "tool_call",
-          call: { id: call.id, name: call.name, args: parseArguments(call.args) },
+          call: {
+            id: call.id,
+            name: call.name,
+            args: parseArguments(call.args),
+            ...(replayReasoning &&
+              firstCall && {
+                providerMetadata: {
+                  deepSeekConnectionId: this.id,
+                  deepSeekReasoning: reasoningContent,
+                },
+              }),
+          },
         };
+        firstCall = false;
       }
       yield { type: "end", reason: stopped ? (toolUse ? "tool_use" : "stop") : "error" };
     } else {
@@ -253,6 +299,7 @@ export class OpenAIProvider implements ModelProvider {
                   parameters: tool.inputSchema,
                   strict: false,
                 })),
+                ...(request.toolChoice ? { tool_choice: request.toolChoice } : {}),
               }
             : {}),
           ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
@@ -324,5 +371,11 @@ export class OpenAIProvider implements ModelProvider {
         };
       yield { type: "end", reason: completed ? (toolUse ? "tool_use" : "stop") : "error" };
     }
+  }
+}
+
+export class DeepSeekProvider extends OpenAIProvider {
+  constructor(options: ConnectionOptions) {
+    super({ ...options, baseUrl: options.baseUrl ?? deepSeekBaseUrl }, "deepseek");
   }
 }

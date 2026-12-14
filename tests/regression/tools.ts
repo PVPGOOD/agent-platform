@@ -1,6 +1,14 @@
 import type { AgentMcpView } from "@agent-platform/api-contracts";
 import { capabilities, type Capability } from "./scenarios.js";
 
+const builtinTools: Partial<Record<Capability, readonly string[]>> = {
+  "web-search": ["web_search", "web_fetch"],
+  "info-digest": ["info_digest"],
+  sandbox: ["sandbox_status", "sandbox_exec", "sandbox_git_insights"],
+};
+
+export type ToolTarget = { id: string; selector: string; alternatives?: string[] };
+
 export function parseToolMappings(values: readonly string[]) {
   const mappings = new Map<string, string>();
   for (const value of values) {
@@ -17,14 +25,26 @@ export function resolveTool(
   agentId: string,
   mappings: ReadonlyMap<string, string>,
   catalog: AgentMcpView | null,
-): { id: string; selector: string } | { reason: string } {
+): ToolTarget | { reason: string } {
   if (!catalog) return { reason: "未启用 --with-mcp" };
   const selector = mappings.get(capability);
-  if (!selector) return { reason: `未映射能力 ${capability}（使用 --tool）` };
-  const tool = catalog.tools.find(
-    ({ id, name, server, available }) =>
-      `${server}/${name}` === selector && available && catalog.toolIds.includes(id),
+  const builtins = builtinTools[capability];
+  const approved = catalog.tools.filter(
+    ({ id, available }) => available && catalog.toolIds.includes(id),
   );
-  if (tool) return { id: tool.id, selector };
-  return { reason: `${selector} 未获批或未分配给 ${agentId}` };
+  if (selector) {
+    const tool = approved.find(({ server, name }) => `${server}/${name}` === selector);
+    if (tool) return { id: tool.id, selector };
+  } else {
+    const [id, ...alternatives] =
+      builtins?.filter((id) => approved.some((tool) => tool.id === id)) ?? [];
+    if (id) return { id, selector: id, ...(alternatives.length ? { alternatives } : {}) };
+  }
+  return {
+    reason: selector
+      ? `${selector} 未获批或未分配给 ${agentId}`
+      : builtins
+        ? `内置 ${builtins.join(" / ")} 未启用或未分配给 ${agentId}（可用 --tool 指定替代工具）`
+        : `未映射能力 ${capability}（使用 --tool）`,
+  };
 }

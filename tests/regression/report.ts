@@ -1,13 +1,115 @@
 import type { ExecutionNode, RunRecord } from "@agent-platform/store";
 import type { ModelRequest } from "@agent-platform/models";
 import type { Scenario } from "./scenarios.js";
+import type { ToolTarget } from "./tools.js";
+
+function checkResearchPlan(
+  plan: NonNullable<Scenario["research"]>,
+  nodes: ExecutionNode[],
+  mainCalls: ExecutionNode[],
+) {
+  const mainTurns = mainCalls.filter(({ state }) => state === "done").map(({ id }) => id);
+  const mainTurn = (node: ExecutionNode) => mainTurns.indexOf(node.parentId ?? "");
+  const discoveries = nodes.filter(
+    (node) =>
+      node.kind === "tool" &&
+      node.name === plan.discoveryTool &&
+      node.state === "done" &&
+      mainTurn(node) >= 0,
+  );
+  const dispatches = nodes.filter(
+    (node) =>
+      node.kind === "dispatch" &&
+      node.name === "agent_delegate" &&
+      mainTurn(node) >= 0 &&
+      nodes.some(({ parentId, agentId }) => parentId === node.id && agentId === "research.dig"),
+  );
+  const firstDispatch = dispatches[0];
+  const sources = new Set<string>();
+  let discoveryTurn = -1;
+  for (let turn = 0; turn < (firstDispatch ? mainTurn(firstDispatch) : mainTurns.length); turn++) {
+    for (const node of discoveries.filter((node) => mainTurn(node) === turn))
+      for (const url of plan.discoverySources(node.output)) sources.add(url);
+    if (discoveryTurn === -1 && sources.size >= plan.minimumSources) discoveryTurn = turn;
+  }
+  const children = dispatches.flatMap((dispatch) =>
+    nodes
+      .filter(
+        ({ parentId, kind, agentId }) =>
+          parentId === dispatch.id && kind === "agent" && agentId === "research.dig",
+      )
+      .map((child) => {
+        const turns = new Set(
+          nodes
+            .filter(({ parentId, kind }) => parentId === child.id && kind === "llm")
+            .map(({ id }) => id),
+        );
+        const results = nodes.filter(
+          ({ parentId, kind, name, state }) =>
+            kind === "tool" &&
+            plan.digTools.includes(name) &&
+            state === "done" &&
+            turns.has(parentId ?? ""),
+        );
+        const evidence = results.filter(({ output }) => plan.hasDigEvidence(output));
+        const request = child.request as { input?: string } | undefined;
+        return {
+          dispatchId: dispatch.id,
+          task: request?.input,
+          state: child.state,
+          error: child.error ?? null,
+          verified: dispatch.state === "done" && child.state === "done" && evidence.length > 0,
+          results: evidence,
+        };
+      }),
+  );
+  const verified = children.filter(({ verified }) => verified);
+  const failures: string[] = [];
+  if (discoveryTurn < 0) failures.push(`主 Agent 未通过 ${plan.discoveryTool} 找到足够的候选来源`);
+  if (!firstDispatch) failures.push("主 Agent 未启动 Dig 子任务");
+  else if (
+    nodes.some(
+      (node) =>
+        node.kind === "tool" &&
+        node.state === "done" &&
+        plan.detailTools?.includes(node.name) &&
+        mainTurn(node) >= 0 &&
+        mainTurn(node) < mainTurn(firstDispatch),
+    )
+  )
+    failures.push("主 Agent 在派发前已深入查仓库详情");
+  const firstBatch = children.filter(({ dispatchId }) => dispatchId === firstDispatch?.id);
+  if (new Set(firstBatch.map(({ task }) => task?.trim()).filter(Boolean)).size < 2)
+    failures.push("首批 Dig 派单没有并行分配至少两个独立任务");
+  if (firstBatch.filter(({ verified }) => verified).length < 2)
+    failures.push(`首批 Dig 中少于两个任务成功调用 ${plan.digTools.join(" / ")} 并交回结果`);
+  const lastDispatch = dispatches.at(-1);
+  if (!lastDispatch || mainTurn(lastDispatch) >= mainTurns.length - 1)
+    failures.push("未在 Dig 返回后继续由主 Agent 综合回答");
+  return {
+    failures,
+    toolResults: verified.flatMap(({ results }) => results.map(({ output }) => output)),
+    discoverySources: [...sources],
+    digResults: verified.map(({ results }) => results.map(({ output }) => output)),
+    trace: {
+      discoveryTurn: discoveryTurn < 0 ? null : discoveryTurn + 1,
+      discoverySources: [...sources],
+      dispatchTurns: dispatches.map((node) => mainTurn(node) + 1),
+      children: children.map(({ results, dispatchId: _, ...child }) => ({
+        ...child,
+        evidenceCalls: results.length,
+      })),
+    },
+  };
+}
 
 export function evaluate(
   scenario: Scenario,
   run: RunRecord,
   nodes: ExecutionNode[],
   deliveryMs: number | null,
-  target?: { id: string; selector: string },
+  target?: ToolTarget,
+  guardEnabled = false,
 ) {
   const root = nodes.find(({ kind, parentId }) => kind === "agent" && parentId === null);
   const calls = nodes.filter(({ kind }) => kind === "llm");
@@ -17,11 +119,12 @@ export function evaluate(
     (firstRequest?.request as ModelRequest | undefined)?.tools?.map(({ name }) => name) ?? [];
   const tools = nodes
     .filter(({ kind }) => kind === "tool" || kind === "dispatch")
-    .map(({ id, agentId, name, state, durationMs, kind }) => ({
+    .map(({ id, agentId, name, state, durationMs, kind, error }) => ({
       agentId,
       name,
       kind,
       state,
+      error: error ?? null,
       durationMs: durationMs ?? null,
       guard:
         nodes.find(
@@ -37,31 +140,71 @@ export function evaluate(
   if (!calls.some((call) => call.state === "done" && call.simulated === false))
     failures.push("没有成功的真实模型请求");
   if (calls.some((call) => call.simulated !== false)) failures.push("执行使用了 Mock 或来源未记录");
-  const required = [...scenario.mustUse, ...(target ? [target.id] : [])];
+  const required = scenario.mustUse.map((name) => [name]);
+  if (target) required.push([target.id, ...(target.alternatives ?? [])]);
+  const evidenceTools = required.flat();
   if (scenario.capability && !target) failures.push(`未解析预期能力：${scenario.capability}`);
-  for (const name of required) {
-    const executed = tools.find((tool) => tool.name === name && tool.state === "done");
-    if (!executed) failures.push(`未成功调用必用工具：${name}`);
-    if (tools.some((tool) => tool.name === name && tool.guard === "failed"))
-      failures.push(`守卫请求失败：${name}`);
-    else if (executed && executed.guard !== "done")
-      failures.push(`未记录成功的 member 守卫：${name}`);
+  for (const names of required) {
+    const matching = tools.filter((tool) => names.includes(tool.name));
+    const executed = matching.filter(({ state }) => state === "done");
+    if (!executed.length) failures.push(`未成功调用必用工具：${names.join(" / ")}`);
+    for (const tool of matching.filter(({ guard }) => guard === "failed"))
+      failures.push(`守卫请求失败：${tool.name}`);
+    if (guardEnabled || scenario.requireGuard)
+      for (const tool of executed.filter(({ guard }) => guard !== "done"))
+        failures.push(`未记录成功的 member 守卫：${tool.name}`);
   }
   if (scenario.forbidOtherTools) {
     for (const tool of tools)
-      if (!required.includes(tool.name)) failures.push(`调用了非预期工具：${tool.name}`);
+      if (!evidenceTools.includes(tool.name)) failures.push(`调用了非预期工具：${tool.name}`);
   }
+  const research = scenario.research
+    ? checkResearchPlan(scenario.research, nodes, mainCalls)
+    : null;
+  if (research) failures.push(...research.failures);
   if (answer)
     failures.push(
       ...scenario.checkAnswer(answer, {
         visibleTools,
-        toolResults: nodes
-          .filter(
-            (node) => node.kind === "tool" && node.state === "done" && required.includes(node.name),
-          )
-          .map((node) => node.output),
+        toolCalls: tools.map(({ name, state }) => ({ name, state })),
+        ...(research
+          ? { discoverySources: research.discoverySources, digResults: research.digResults }
+          : {}),
+        toolResults:
+          research?.toolResults ??
+          nodes
+            .filter(
+              (node) =>
+                node.kind === "tool" && node.state === "done" && evidenceTools.includes(node.name),
+            )
+            .map((node) => node.output),
       }),
     );
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let outputGenMs = 0;
+  let cachedInputTokens = 0;
+  let cacheMeasuredInputTokens = 0;
+  let cacheMeasuredCalls = 0;
+  for (const call of calls) {
+    if (!call.usage) continue;
+    inputTokens += call.usage.input;
+    outputTokens += call.usage.output;
+    if (call.usage.output > 0 && typeof call.durationMs === "number" && call.durationMs > 0) {
+      outputGenMs += call.durationMs;
+    }
+    if (typeof call.usage.cachedInput === "number") {
+      cacheMeasuredCalls++;
+      cacheMeasuredInputTokens += call.usage.input;
+      cachedInputTokens += call.usage.cachedInput;
+    }
+  }
+  const cacheHitRate =
+    cacheMeasuredInputTokens > 0
+      ? Number((cachedInputTokens / cacheMeasuredInputTokens).toFixed(4))
+      : null;
+  const outputTokensPerSec =
+    outputTokens > 0 && outputGenMs > 0 ? Number((outputTokens / (outputGenMs / 1000)).toFixed(1)) : null;
   return {
     id: scenario.id,
     version: scenario.version,
@@ -69,15 +212,24 @@ export function evaluate(
     passed: failures.length === 0,
     failures,
     runState: run.state,
+    runError: root?.error ?? null,
     answer,
     finalModelId: run.modelId ?? null,
     target: target ?? null,
+    guardEnabled,
     visibleTools,
     tools,
+    ...(research ? { research: research.trace } : {}),
     metrics: {
       deliveryMs,
       agentMs: root?.durationMs ?? null,
       firstModelTokenMs: mainCalls[0]?.ttftMs ?? null,
+      inputTokens,
+      outputTokens,
+      outputTokensPerSec,
+      cachedInputTokens: cacheMeasuredCalls > 0 ? cachedInputTokens : null,
+      cacheMeasuredInputTokens: cacheMeasuredCalls > 0 ? cacheMeasuredInputTokens : null,
+      cacheHitRate,
       modelCalls: calls.map((call) => ({
         agentId: call.agentId,
         purpose: call.purpose ?? null,

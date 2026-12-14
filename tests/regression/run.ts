@@ -4,6 +4,8 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { ApiClient } from "@agent-platform/api-contracts";
+import { configurableAgents } from "@agent-platform/domains";
+import { conversationKey } from "@agent-platform/protocol";
 import { PlatformStore } from "@agent-platform/store";
 import { createMockConnector } from "../../backends/mock-connector/src/app.js";
 import { createApplication } from "../../backends/server/src/app.js";
@@ -63,7 +65,7 @@ async function main() {
   let connector: ReturnType<typeof createMockConnector> | undefined;
   let application: Awaited<ReturnType<typeof createApplication>> | undefined;
   try {
-    // Copy only encrypted configuration (and optionally reviewed MCP metadata), never chats.
+    // Copy configuration and optional reviewed MCP metadata, never chats or the shared Docker workspace.
     const source = new DatabaseSync(config.databasePath, { readOnly: true });
     const isolated = new PlatformStore(databasePath);
     try {
@@ -75,11 +77,13 @@ async function main() {
         ...(values["with-mcp"]
           ? [
               "builtin-search:configuration",
-              "agent-mcp:chat.main",
-              "agent-mcp:research.web",
-              "agent-mcp:research.summarizer",
-              "agent-mcp:research.math",
-              "agent-mcp:coding.specialist",
+              "builtin-github:configuration",
+              "builtin-web-fetch:configuration",
+              "builtin-info-feeds:configuration",
+              "builtin-sandbox:configuration",
+              ...configurableAgents
+                .filter(({ kind }) => kind === "main" || kind === "subagent")
+                .map(({ agent }) => `agent-mcp:${agent.id}`),
             ]
           : []),
       ];
@@ -111,6 +115,7 @@ async function main() {
       mcpEndpoints: values["with-mcp"] ? (config.mcpEndpoints ?? {}) : {},
     });
     const active = application;
+    const guardEnabled = active.configuration.guardEnabled();
     const [configuredAgent] = active.configuration.agents();
     if (!configuredAgent || selected.some(({ agentId }) => agentId !== configuredAgent.id))
       throw new Error("场景指定的 Agent 不是当前连接器可路由的主 Agent");
@@ -145,20 +150,93 @@ async function main() {
       blocked: [],
     };
     const catalog = report.withMcp ? await api.agentMcp(agent.id) : null;
+    const digCatalog =
+      report.withMcp && selected.some(({ research }) => research)
+        ? await api.agentMcp("research.dig")
+        : null;
     for (const scenario of selected) {
       const target = scenario.capability
         ? resolveTool(scenario.capability, scenario.agentId, mappings, catalog)
         : undefined;
-      if (target && "reason" in target) {
-        report.blocked.push({ id: scenario.id, agentId: scenario.agentId, reason: target.reason });
-        console.log(`BLOCKED ${scenario.id}  ${target.reason}`);
+      const missing = scenario.research
+        ? [
+            { id: scenario.agentId, tools: [scenario.research.discoveryTool], catalog },
+            { id: "research.dig", tools: scenario.research.digTools, catalog: digCatalog },
+          ].filter(
+            ({ tools, catalog }) =>
+              !catalog?.tools.some(
+                ({ id, available }) =>
+                  available && tools.includes(id) && catalog.toolIds.includes(id),
+              ),
+          )
+        : [];
+      const reason =
+        scenario.requireGuard && !guardEnabled
+          ? "未启用工具守卫"
+          : target && "reason" in target
+            ? target.reason
+            : missing.length
+              ? report.withMcp
+                ? missing
+                    .map(({ id, tools }) => `${id} 缺少已启用并分配的 ${tools.join(" / ")}`)
+                    .join("；")
+                : "未启用 --with-mcp"
+              : undefined;
+      if (reason) {
+        report.blocked.push({ id: scenario.id, agentId: scenario.agentId, reason });
+        console.log(`BLOCKED ${scenario.id}  ${reason}`);
         continue;
       }
       const conversationId = `regression-${scenario.id}-${crypto.randomUUID()}`;
+      let seededSelfCount = 0;
+      if (scenario.seedHistory?.length) {
+        const connectorId = active.connector.status().connectorId;
+        if (!connectorId) throw new Error("连接器未上报 connectorId");
+        const conversation = {
+          platform: "mock",
+          conversationId,
+          kind: "group" as const,
+          name: conversationId,
+        };
+        const convKey = conversationKey(connectorId, conversation);
+        const seedDb = new DatabaseSync(databasePath);
+        try {
+          const insert = seedDb.prepare("INSERT INTO messages VALUES (?,?,?,?,?)");
+          for (const turn of scenario.seedHistory) {
+            const isSelf = turn.role === "assistant";
+            if (isSelf) seededSelfCount++;
+            const sentAt = new Date(Date.now() + (turn.offsetMs ?? 0)).toISOString();
+            const messageId = crypto.randomUUID();
+            const archived = {
+              id: crypto.randomUUID(),
+              connectorId,
+              conversationKey: convKey,
+              message: {
+                messageId,
+                conversation,
+                sender: isSelf
+                  ? { platform: "mock", userId: "bot", nickname: "Agent" }
+                  : {
+                      platform: "mock",
+                      userId: turn.userId ?? conversationId,
+                      nickname: turn.nickname ?? "Regression",
+                    },
+                segments: [{ type: "text" as const, text: turn.text }],
+                sentAt,
+              },
+              self: isSelf,
+              receivedAt: sentAt,
+            };
+            insert.run(archived.id, connectorId, messageId, convKey, JSON.stringify(archived));
+          }
+        } finally {
+          seedDb.close();
+        }
+      }
       const started = performance.now();
       const message = await api.simulate({
         conversationId,
-        userId: "regression-member",
+        userId: conversationId,
         nickname: "Regression",
         text: scenario.prompt,
         mentionBot: true,
@@ -182,27 +260,39 @@ async function main() {
         .list()
         .some((entry) => entry.runId === run.id && entry.state === "sent");
       if (sent)
-        await waitFor(() =>
-          active.store.archive.messages(run.conversationKey).some((item) => item.self),
+        await waitFor(
+          () =>
+            active.store.archive.messages(run.conversationKey).filter((item) => item.self).length >
+            seededSelfCount,
         );
       const result = evaluate(
         scenario,
         run,
         active.store.executions.list(run.id),
         sent ? Math.round(performance.now() - started) : null,
-        target,
+        target && "id" in target ? target : undefined,
+        guardEnabled,
       );
       const previous = baseline?.results.find(({ id }) => id === result.id);
       const sameConfig =
         baseline?.withMcp === report.withMcp &&
+        previous?.guardEnabled === result.guardEnabled &&
         JSON.stringify(baseline.binding) === JSON.stringify(report.binding) &&
         JSON.stringify(previous?.target ?? null) === JSON.stringify(result.target);
       report.results.push({
         ...result,
         ...(previous ? { comparison: compare(result, previous, sameConfig) } : {}),
       });
+      const cacheLabel =
+        result.metrics.cacheHitRate === null
+          ? "n/a"
+          : `${(result.metrics.cacheHitRate * 100).toFixed(1)}%`;
+      const tpsLabel =
+        result.metrics.outputTokensPerSec === null
+          ? "n/a"
+          : `${result.metrics.outputTokensPerSec} tok/s`;
       console.log(
-        `${result.passed ? "PASS" : "FAIL"} ${scenario.id}  TTFT=${result.metrics.firstModelTokenMs ?? "n/a"}ms  delivery=${result.metrics.deliveryMs ?? "n/a"}ms`,
+        `${result.passed ? "PASS" : "FAIL"} ${scenario.id}  TTFT=${result.metrics.firstModelTokenMs ?? "n/a"}ms  delivery=${result.metrics.deliveryMs ?? "n/a"}ms  cache=${cacheLabel}  ${tpsLabel}`,
       );
       for (const failure of result.failures) console.log(`  ${failure}`);
     }

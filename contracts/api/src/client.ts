@@ -100,6 +100,13 @@ export class ApiClient {
   probeProvider(input: ProviderProbe) {
     return this.request("/providers/probe", providerProbeResultSchema, "POST", input);
   }
+  checkProviderKey(id: string) {
+    return this.request(
+      `/providers/${encodeURIComponent(id)}/check-key`,
+      providerProbeResultSchema,
+      "POST",
+    );
+  }
   patchProvider(id: string, input: ProviderPatch) {
     return this.request(`/providers/${encodeURIComponent(id)}`, providerViewSchema, "PATCH", input);
   }
@@ -220,9 +227,10 @@ export class ApiClient {
       "DELETE",
     );
   }
-  messages(id: string) {
+  messages(id: string, cursor?: string) {
+    const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
     return this.request(
-      `/conversations/${encodeURIComponent(id)}/messages`,
+      `/conversations/${encodeURIComponent(id)}/messages${query}`,
       pageSchema(messageViewSchema),
     );
   }
@@ -276,7 +284,7 @@ export class ApiClient {
     );
   }
   infoFeedsPreview(params?: {
-    category?: "all" | "daily_digests" | "ai" | "engineering" | "papers" | "official_blogs";
+    category?: "all" | "daily_digests" | "ai" | "engineering" | "papers" | "official_blogs" | "security";
     timeRange?: "24h" | "7d" | "30d";
     refresh?: boolean;
   }) {

@@ -25,7 +25,7 @@ test("composeChatInstruction keeps hard constraints first and appends persona + 
     enabled: true,
   });
   assert.ok(enabled.startsWith(base));
-  assert.ok(enabled.includes("[角色与表达风格]"));
+  assert.ok(enabled.includes("[永久角色契约"));
   assert.ok(enabled.includes("ATRI"));
   assert.ok(enabled.includes("[参考语感片段"));
   assert.ok(enabled.includes("[流式完整片段契约]"));

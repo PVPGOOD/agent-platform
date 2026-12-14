@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { basename } from "node:path";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -13,7 +14,7 @@ const execFileAsync = promisify(execFile);
 
 export const sandboxExecName = "sandbox_exec";
 export const sandboxExecDescription =
-  "在隔离的 1c1g Alpine Linux 容器（/workspace 持久化卷，预装 git、rg、tree、jq、curl、node、bash 及 TypeScript / Tree-sitter 解析器）中执行命令。当用户询问某个 GitHub 仓库的代码实现、架构、类大小、最近 diff 或维护历史时：1) 先用 sandbox_status 确认 /workspace 中是否已存在该仓库；2) 若已存在，直接 git -C /workspace/<dir> pull --ff-only 拉最新并在容器内本地分析，无需再重复调用 GitHub 远程代码接口；3) 若不存在，优先用 git clone --filter=blob:none <repoUrl>（保留完整 .git 历史且省流量）拉到 /workspace，再组合 sandbox_repo_topology、sandbox_code_inspect、sandbox_git_insights 与 rg 深入分析，不要先调 web_search。";
+  "在隔离的 Alpine 沙箱（/workspace）中运行 Bash/Shell 命令、patch、git、Python、Node.js 等任意开发与脚本命令（允许在 /workspace 内修改、修补、编译与测试文件）。适合批量解析、复现计算、直接请求官方包仓/版本接口（Node.js releases JSON、npm、Maven Central、PyPI、NuGet、Cargo 等）、以及全仓代码、依赖图或完整 Git 历史分析；优先把相关处理合在一个有边界的脚本中，用退出状态和实际输出核实结果。找候选仓库、看 README、查发布记录等单点数据优先使用 GitHub 只读接口。";
 
 const relativeCwd = z
   .string()
@@ -53,7 +54,7 @@ export const sandboxExecSchema = (() => {
 
 export const sandboxStatusName = "sandbox_status";
 export const sandboxStatusDescription =
-  "查看 Alpine 沙箱容器的运行状态与 /workspace 中已缓存的 git 仓库清单（含目录名、remoteUrl、分支与最新 commit）。新对话中遇到任何仓库问题前优先调用它：若目标仓库已在 /workspace 中，直接 git pull 拉最新并用容器工具分析即可，无需重复 clone 或走远程 GitHub API。";
+  "查看 Alpine 沙箱容器状态与 /workspace 中已缓存的 git 仓库清单（目录名、remoteUrl、分支和最新 commit）。当用户问到常提项目（如 myparser、ShiroBot、moshiro 等）或涉及最早提交、提交历史、代码结构、文件修改时，优先先调用它确认是否已在本地缓存：已缓存就直接用 sandbox_git_insights / sandbox_repo_topology / sandbox_code_inspect / sandbox_exec 本地分析，不必再去调 GitHub API；未缓存且仓库体积较小（≤5MB）的常提项目可直接 clone 到 /workspace 本地分析。";
 export const sandboxStatusInput = z.strictObject({});
 export const sandboxStatusSchema = (() => {
   const { $schema: _, ...rest } = z.toJSONSchema(sandboxStatusInput, { io: "input" });
@@ -120,7 +121,7 @@ export const sandboxCodeInspectSchema = (() => {
 
 export const sandboxGitInsightsName = "sandbox_git_insights";
 export const sandboxGitInsightsDescription =
-  "分析沙箱 /workspace 中 git 仓库的完整 .git 历史（检测到浅克隆时自动 unshallow）：支持 overview（最早维护时间/首条 commit、最新提交、维护跨度、提交总数与主要作者）、authors（贡献者排行与占比）、activity（按月提交频率曲线）、hotspots（改动最频繁文件 Top N）、file_history（单文件/目录创建与演进历史）。";
+  "直接基于沙箱 /workspace 里的本地 .git 分析完整历史（检测到浅克隆时自动 unshallow，无需调用 GitHub API）：支持 overview（最早提交/维护起始时间、最新提交、维护跨度、提交总数与主要作者）、authors（贡献者排行）、activity（按月提交频率）、hotspots（高频改动文件）、file_history（单文件演进历史）。问项目最早提交、提交统计或维护历史时，优先直接对 /workspace 里的仓库调本工具。";
 export const sandboxGitInsightsInput = z.strictObject({
   cwd: relativeCwd.describe("必填：/workspace 下的相对 git 仓库目录，例如 'moshiro'"),
   action: z
@@ -148,14 +149,133 @@ export const sandboxGitInsightsSchema = (() => {
   return rest;
 })();
 
+export const sandboxReadFileName = "sandbox_read_file";
+export const sandboxReadFileDescription =
+  "读取 Alpine 沙箱 /workspace 内的指定文本文件（支持按行号范围读取，带行号输出）。适合查看待修改文件或检查补丁结果。";
+export const sandboxReadFileInput = z.strictObject({
+  path: relativeCwd.min(1).describe("必填：/workspace 下的相对文件路径，例如 'uploads/app.ts'"),
+  startLine: z.number().int().min(1).optional().describe("可选：起始行号（从 1 开始）"),
+  endLine: z.number().int().min(1).optional().describe("可选：结束行号（含）"),
+});
+export const sandboxReadFileSchema = (() => {
+  const { $schema: _, ...rest } = z.toJSONSchema(sandboxReadFileInput, { io: "input" });
+  return rest;
+})();
+
+export const sandboxWriteFileName = "sandbox_write_file";
+export const sandboxWriteFileDescription =
+  "在 Alpine 沙箱 /workspace 内创建或覆盖写入文件（自动创建父目录，严格限制在 /workspace 内）。适合生成新脚本、配置文件或完整输出文件。";
+export const sandboxWriteFileInput = z.strictObject({
+  path: relativeCwd.min(1).describe("必填：/workspace 下的相对文件路径，例如 'outputs/fixed.py'"),
+  content: z.string().max(500_000).describe("要写入的完整文本内容"),
+});
+export const sandboxWriteFileSchema = (() => {
+  const { $schema: _, ...rest } = z.toJSONSchema(sandboxWriteFileInput, { io: "input" });
+  return rest;
+})();
+
+export const sandboxPatchFileName = "sandbox_patch_file";
+export const sandboxPatchFileDescription =
+  "对 Alpine 沙箱 /workspace 内的现有文件执行精确补丁修改：支持 exact search/replace（edits 数组，原子校验全部目标存在后再写入）或标准 unifiedDiff 补丁。修改完成后可配合 sandbox_exec 运行测试或 sandbox_export_file 上传回连接器。";
+export const sandboxPatchFileInput = z
+  .strictObject({
+    path: relativeCwd.min(1).describe("必填：/workspace 下的相对文件路径"),
+    edits: z
+      .array(
+        z.strictObject({
+          target: z.string().min(1).describe("要替换的原文本（精确匹配）"),
+          replacement: z.string().describe("替换后的新文本"),
+        }),
+      )
+      .min(1)
+      .max(50)
+      .optional()
+      .describe("精确查找替换列表（与 unifiedDiff 二选一）"),
+    unifiedDiff: z
+      .string()
+      .min(1)
+      .max(200_000)
+      .optional()
+      .describe("可选：标准 unified diff 补丁内容（与 edits 二选一）"),
+  })
+  .refine((v) => Boolean(v.edits?.length) !== Boolean(v.unifiedDiff), {
+    message: "edits 与 unifiedDiff 必须且只能提供其中一个",
+  });
+export const sandboxPatchFileSchema = (() => {
+  const { $schema: _, ...rest } = z.toJSONSchema(sandboxPatchFileInput, { io: "input" });
+  return rest;
+})();
+
+export const sandboxImportFileName = "sandbox_import_file";
+export const sandboxImportFileDescription =
+  "从连接器（如 ShiroBot QQ 连接器）下载用户发送的附件/文件到 Alpine 沙箱 /workspace 中，便于模型直接在容器内查看、分析、打补丁或运行脚本。";
+export const sandboxImportFileInput = z.strictObject({
+  mediaId: z
+    .string()
+    .trim()
+    .min(16)
+    .max(512)
+    .describe("必填：连接器媒体 ID（16–40 位十六进制）或附件下载链接（如 /api/v1/media/<id>）"),
+  targetPath: relativeCwd
+    .min(1)
+    .describe("必填：保存到 /workspace 下的相对路径，例如 'uploads/input.txt'"),
+});
+export const sandboxImportFileSchema = (() => {
+  const { $schema: _, ...rest } = z.toJSONSchema(sandboxImportFileInput, { io: "input" });
+  return rest;
+})();
+
+export const sandboxExportFileName = "sandbox_export_file";
+export const sandboxExportFileDescription =
+  "将 Alpine 沙箱 /workspace 中修改或生成的文件上传到连接器（如 ShiroBot QQ 连接器），默认直接发送到当前聊天群/会话（sendToChat=true），并返回 mediaId 与下载链接。提示：QQ 发图片（kind='image'）仅支持 PNG/JPG/GIF/WEBP（SVG 可先在容器内转成 PNG 再用 kind='image'，或直接用 kind='file' 作为文件发送）。";
+export const sandboxExportFileInput = z.strictObject({
+  path: relativeCwd.min(1).describe("必填：/workspace 下要上传的相对文件路径"),
+  fileName: z.string().trim().min(1).max(160).optional().describe("可选：导出文件名，默认取原文件名"),
+  mimeType: z.string().trim().min(3).max(120).optional().describe("可选：MIME 类型，默认自动推断"),
+  kind: z
+    .enum(["file", "image", "audio", "video"])
+    .default("file")
+    .describe("媒体类型：file（默认）/ image / audio / video"),
+  sendToChat: z
+    .boolean()
+    .default(true)
+    .describe("是否将上传的文件/图片直接发送到当前聊天群/会话，默认 true"),
+});
+export const sandboxExportFileSchema = (() => {
+  const { $schema: _, ...rest } = z.toJSONSchema(sandboxExportFileInput, { io: "input" });
+  return rest;
+})();
+
 export const sandboxToolNames = [
   sandboxExecName,
   sandboxStatusName,
+  sandboxReadFileName,
+  sandboxWriteFileName,
+  sandboxPatchFileName,
+  sandboxImportFileName,
+  sandboxExportFileName,
   sandboxRepoTopologyName,
   sandboxCodeInspectName,
   sandboxGitInsightsName,
 ] as const;
 export type SandboxToolName = (typeof sandboxToolNames)[number];
+
+export interface SandboxMediaBridge {
+  baseUrl: string;
+  token: string;
+  publicBasePath?: string;
+  sendMedia?: (
+    conversationKey: string,
+    media: {
+      mediaId: string;
+      url?: string;
+      fileName: string;
+      mimeType: string;
+      size: number;
+      kind: "file" | "image" | "audio" | "video";
+    },
+  ) => Promise<{ sent: boolean; messageId?: string; error?: string }>;
+}
 
 export interface SandboxOptions {
   image: string;
@@ -165,25 +285,82 @@ export interface SandboxOptions {
   memoryMb: number;
   proxyUrl?: string;
   timeoutSeconds: number;
+  media?: SandboxMediaBridge;
 }
 
 export interface DockerRunResult {
   exitCode: number;
   stdout: string;
   stderr: string;
+  stdoutBuffer?: Buffer;
 }
 
 export type DockerRunner = (
   args: string[],
   timeoutMs: number,
   signal?: AbortSignal,
+  input?: Buffer,
 ) => Promise<DockerRunResult>;
 
 async function defaultDockerRunner(
   args: string[],
   timeoutMs: number,
   signal?: AbortSignal,
+  input?: Buffer,
 ): Promise<DockerRunResult> {
+  if (input !== undefined || args.includes("cat")) {
+    return new Promise<DockerRunResult>((resolve) => {
+      const child = spawn("docker", args, {
+        windowsHide: true,
+        ...(signal ? { signal } : {}),
+      });
+      const outChunks: Buffer[] = [];
+      const errChunks: Buffer[] = [];
+      let totalOut = 0;
+      const maxOut = 22 * 1024 * 1024;
+      let killedByTimeout = false;
+      const timer = setTimeout(() => {
+        killedByTimeout = true;
+        child.kill("SIGKILL");
+      }, timeoutMs);
+      child.stdout.on("data", (chunk: Buffer) => {
+        if (totalOut < maxOut) {
+          outChunks.push(chunk);
+          totalOut += chunk.length;
+        }
+      });
+      child.stderr.on("data", (chunk: Buffer) => errChunks.push(chunk));
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        resolve({ exitCode: 1, stdout: "", stderr: err.message });
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        const outBuf = Buffer.concat(outChunks);
+        const errText = Buffer.concat(errChunks).toString("utf8");
+        if (killedByTimeout) {
+          resolve({
+            exitCode: 124,
+            stdout: outBuf.toString("utf8"),
+            stderr: `${errText}\nCommand timed out after ${Math.round(timeoutMs / 1000)}s`.trim(),
+            stdoutBuffer: outBuf,
+          });
+          return;
+        }
+        resolve({
+          exitCode: typeof code === "number" ? code : 1,
+          stdout: outBuf.toString("utf8"),
+          stderr: errText,
+          stdoutBuffer: outBuf,
+        });
+      });
+      if (input !== undefined) {
+        child.stdin.end(input);
+      } else {
+        child.stdin.end();
+      }
+    });
+  }
   try {
     const { stdout, stderr } = await execFileAsync("docker", args, {
       timeout: timeoutMs,
@@ -546,6 +723,325 @@ export class DockerSandboxClient {
     }
     return JSON.parse(res.stdout) as unknown;
   }
+
+  async readFile(
+    rawInput: z.infer<typeof sandboxReadFileInput>,
+    options: SandboxOptions,
+    signal?: AbortSignal,
+  ) {
+    const input = sandboxReadFileInput.parse(rawInput);
+    await this.ensureRunning(options, signal);
+    const cleanPath = input.path.replace(/^\/+|\/+$/g, "");
+    const target = `/workspace/${cleanPath}`;
+    const script = [
+      'const fs=require("node:fs");',
+      "const [target, sRaw, eRaw] = process.argv.slice(1);",
+      'const raw = fs.readFileSync(target, "utf8");',
+      'const lines = raw.split(/\\r?\\n/);',
+      "const start = Math.max(1, Number(sRaw) || 1);",
+      "const end = Math.min(lines.length, Number(eRaw) || lines.length);",
+      "const sliced = lines.slice(start - 1, end).map((line, i) => `${start + i}: ${line}`).join('\\n');",
+      "console.log(JSON.stringify({ path: target, totalLines: lines.length, startLine: start, endLine: end, content: sliced }));",
+    ].join(" ");
+    const res = await this.runDocker(
+      [
+        "exec",
+        "-w",
+        "/workspace",
+        options.containerName,
+        "node",
+        "-e",
+        script,
+        "--",
+        target,
+        String(input.startLine ?? ""),
+        String(input.endLine ?? ""),
+      ],
+      15_000,
+      signal,
+    );
+    if (res.exitCode !== 0) {
+      throw new Error(`读取沙箱文件失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`);
+    }
+    const parsed = JSON.parse(res.stdout) as {
+      path: string;
+      totalLines: number;
+      startLine: number;
+      endLine: number;
+      content: string;
+    };
+    const out = truncateOutput(parsed.content);
+    return {
+      path: cleanPath,
+      totalLines: parsed.totalLines,
+      startLine: parsed.startLine,
+      endLine: parsed.endLine,
+      content: out.value,
+      truncated: out.truncated,
+    };
+  }
+
+  async writeBytes(
+    cleanPath: string,
+    bytes: Buffer,
+    options: SandboxOptions,
+    signal?: AbortSignal,
+  ): Promise<{ path: string; bytes: number }> {
+    await this.ensureRunning(options, signal);
+    const target = `/workspace/${cleanPath}`;
+    const script = [
+      'const fs=require("node:fs"), path=require("node:path");',
+      "const target = process.argv[1];",
+      "fs.mkdirSync(path.dirname(target), { recursive: true });",
+      "const chunks = [];",
+      'process.stdin.on("data", (c) => chunks.push(c));',
+      'process.stdin.on("end", () => { const buf = Buffer.concat(chunks); fs.writeFileSync(target, buf); console.log(JSON.stringify({ path: target, bytes: buf.length })); });',
+    ].join(" ");
+    const res = await this.runDocker(
+      ["exec", "-i", "-w", "/workspace", options.containerName, "node", "-e", script, "--", target],
+      20_000,
+      signal,
+      bytes,
+    );
+    if (res.exitCode !== 0) {
+      throw new Error(`写入沙箱文件失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`);
+    }
+    return { path: cleanPath, bytes: bytes.length };
+  }
+
+  async writeFile(
+    rawInput: z.infer<typeof sandboxWriteFileInput>,
+    options: SandboxOptions,
+    signal?: AbortSignal,
+  ) {
+    const input = sandboxWriteFileInput.parse(rawInput);
+    const cleanPath = input.path.replace(/^\/+|\/+$/g, "");
+    const written = await this.writeBytes(
+      cleanPath,
+      Buffer.from(input.content, "utf8"),
+      options,
+      signal,
+    );
+    return { written: true, ...written };
+  }
+
+  async patchFile(
+    rawInput: z.infer<typeof sandboxPatchFileInput>,
+    options: SandboxOptions,
+    signal?: AbortSignal,
+  ) {
+    const input = sandboxPatchFileInput.parse(rawInput);
+    await this.ensureRunning(options, signal);
+    const cleanPath = input.path.replace(/^\/+|\/+$/g, "");
+    const target = `/workspace/${cleanPath}`;
+
+    if (input.unifiedDiff) {
+      const res = await this.runDocker(
+        ["exec", "-i", "-w", "/workspace", options.containerName, "patch", "-p0", "--forward", target],
+        20_000,
+        signal,
+        Buffer.from(input.unifiedDiff, "utf8"),
+      );
+      if (res.exitCode !== 0) {
+        throw new Error(
+          `应用 unifiedDiff 补丁失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`,
+        );
+      }
+      return {
+        patched: true,
+        path: cleanPath,
+        mode: "unifiedDiff" as const,
+        output: truncateOutput(res.stdout.trim()).value,
+      };
+    }
+
+    const script = [
+      'const fs=require("node:fs");',
+      "const target = process.argv[1];",
+      "const chunks = [];",
+      'process.stdin.on("data", (c) => chunks.push(c));',
+      'process.stdin.on("end", () => {',
+      '  const edits = JSON.parse(Buffer.concat(chunks).toString("utf8"));',
+      '  let text = fs.readFileSync(target, "utf8");',
+      "  for (let i = 0; i < edits.length; i++) {",
+      "    if (!text.includes(edits[i].target)) {",
+      '      console.error(`Edit #${i + 1} target not found`);',
+      "      process.exit(2);",
+      "    }",
+      "  }",
+      "  let replacements = 0;",
+      "  for (const edit of edits) {",
+      "    const parts = text.split(edit.target);",
+      "    replacements += parts.length - 1;",
+      "    text = parts.join(edit.replacement);",
+      "  }",
+      '  fs.writeFileSync(target, text, "utf8");',
+      "  console.log(JSON.stringify({ patched: true, appliedEdits: edits.length, replacements, bytes: Buffer.byteLength(text, 'utf8') }));",
+      "});",
+    ].join(" ");
+    const res = await this.runDocker(
+      ["exec", "-i", "-w", "/workspace", options.containerName, "node", "-e", script, "--", target],
+      20_000,
+      signal,
+      Buffer.from(JSON.stringify(input.edits), "utf8"),
+    );
+    if (res.exitCode !== 0) {
+      throw new Error(`修补沙箱文件失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`);
+    }
+    const parsed = JSON.parse(res.stdout) as {
+      patched: true;
+      appliedEdits: number;
+      replacements: number;
+      bytes: number;
+    };
+    return { ...parsed, path: cleanPath, mode: "edits" as const };
+  }
+
+  async importFile(
+    rawInput: z.infer<typeof sandboxImportFileInput>,
+    options: SandboxOptions,
+    signal?: AbortSignal,
+    request: typeof fetch = fetch,
+  ) {
+    const input = sandboxImportFileInput.parse(rawInput);
+    if (!options.media) {
+      throw new Error("当前未配置连接器媒体上传下载通道");
+    }
+    const match = /([a-f0-9]{16,40})\/?$/i.exec(input.mediaId);
+    if (!match?.[1]) {
+      throw new Error("无效的 mediaId（需为 16–40 位十六进制 ID 或 /media/<id> 链接）");
+    }
+    const mediaId = match[1].toLowerCase();
+    const url = `${options.media.baseUrl.replace(/\/+$/, "")}/media/${mediaId}`;
+    const response = await request(url, {
+      headers: { Authorization: `Bearer ${options.media.token}` },
+      ...(signal ? { signal } : {}),
+    });
+    if (!response.ok) {
+      throw new Error(`从连接器下载文件失败（HTTP ${response.status}）`);
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length > 20 * 1024 * 1024) {
+      throw new Error("文件超过 20MB 导入上限");
+    }
+    const cleanPath = input.targetPath.replace(/^\/+|\/+$/g, "");
+    const written = await this.writeBytes(cleanPath, bytes, options, signal);
+    return {
+      imported: true,
+      mediaId,
+      path: written.path,
+      size: written.bytes,
+      mimeType: response.headers.get("content-type") ?? "application/octet-stream",
+    };
+  }
+
+  async exportFile(
+    rawInput: z.input<typeof sandboxExportFileInput>,
+    options: SandboxOptions,
+    signal?: AbortSignal,
+    request: typeof fetch = fetch,
+    conversationKey?: string,
+  ) {
+    const input = sandboxExportFileInput.parse(rawInput);
+    if (!options.media) {
+      throw new Error("当前未配置连接器媒体上传下载通道");
+    }
+    await this.ensureRunning(options, signal);
+    const cleanPath = input.path.replace(/^\/+|\/+$/g, "");
+    const target = `/workspace/${cleanPath}`;
+    const res = await this.runDocker(
+      ["exec", "-w", "/workspace", options.containerName, "cat", target],
+      20_000,
+      signal,
+    );
+    if (res.exitCode !== 0) {
+      throw new Error(`读取待上传文件失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`);
+    }
+    const bytes = res.stdoutBuffer ?? Buffer.from(res.stdout, "utf8");
+    if (bytes.length > 20 * 1024 * 1024) {
+      throw new Error("文件超过 20MB 上传上限");
+    }
+    const fileName = input.fileName ?? (basename(cleanPath) || "output.bin");
+    const mimeType = input.mimeType ?? guessMimeFromFileName(fileName);
+    const uploadUrl = `${options.media.baseUrl.replace(/\/+$/, "")}/media`;
+    const response = await request(uploadUrl, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${options.media.token}`,
+        "Content-Type": mimeType,
+        "X-File-Name": encodeURIComponent(fileName),
+        "X-Media-Kind": input.kind,
+      },
+      body: new Uint8Array(bytes),
+      ...(signal ? { signal } : {}),
+    });
+    if (!response.ok) {
+      throw new Error(`上传文件到连接器失败（HTTP ${response.status}）`);
+    }
+    const uploaded = (await response.json()) as {
+      mediaId: string;
+      url?: string;
+      fileName?: string;
+      mimeType?: string;
+      size?: number;
+      kind?: string;
+    };
+    const publicBase = (options.media.publicBasePath ?? "/api/v1/media/").replace(/\/+$/, "");
+    const resolvedFileName = uploaded.fileName ?? fileName;
+    const resolvedMimeType = uploaded.mimeType ?? mimeType;
+    const resolvedSize = uploaded.size ?? bytes.length;
+    const resolvedKind = (uploaded.kind ?? input.kind) as "file" | "image" | "audio" | "video";
+    let sentToChat = false;
+    let messageId: string | undefined;
+    let sendError: string | undefined;
+    if (input.sendToChat && options.media.sendMedia && conversationKey) {
+      try {
+        const res = await options.media.sendMedia(conversationKey, {
+          mediaId: uploaded.mediaId,
+          ...(uploaded.url ? { url: uploaded.url } : {}),
+          fileName: resolvedFileName,
+          mimeType: resolvedMimeType,
+          size: resolvedSize,
+          kind: resolvedKind,
+        });
+        sentToChat = res.sent;
+        messageId = res.messageId;
+        sendError = res.error;
+      } catch (err) {
+        sendError = err instanceof Error ? err.message : "发送媒体到聊天失败";
+      }
+    }
+    return {
+      exported: true,
+      sentToChat,
+      ...(messageId ? { messageId } : {}),
+      ...(sendError ? { sendError } : {}),
+      path: cleanPath,
+      mediaId: uploaded.mediaId,
+      fileName: resolvedFileName,
+      mimeType: resolvedMimeType,
+      size: resolvedSize,
+      kind: resolvedKind,
+      connectorUrl: uploaded.url,
+      downloadUrl: `${publicBase}/${uploaded.mediaId}`,
+    };
+  }
+}
+
+function guessMimeFromFileName(fileName: string): string {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith(".json")) return "application/json";
+  if (lower.endsWith(".md")) return "text/markdown; charset=utf-8";
+  if (lower.endsWith(".txt") || lower.endsWith(".log") || lower.endsWith(".diff") || lower.endsWith(".patch"))
+    return "text/plain; charset=utf-8";
+  if (lower.endsWith(".csv")) return "text/csv; charset=utf-8";
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html; charset=utf-8";
+  if (lower.endsWith(".pdf")) return "application/pdf";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".zip")) return "application/zip";
+  return "application/octet-stream";
 }
 
 export async function callSandboxMcp(
@@ -554,6 +1050,7 @@ export async function callSandboxMcp(
   name: SandboxToolName,
   rawArgs: unknown,
   signal?: AbortSignal,
+  conversationKey?: string,
 ): Promise<unknown> {
   const server = new McpServer({ name: "builtin-sandbox", version: "1.0.0" });
   server.registerTool(
@@ -568,6 +1065,50 @@ export async function callSandboxMcp(
     { description: sandboxStatusDescription, inputSchema: sandboxStatusInput },
     async () => ({
       content: [{ type: "text", text: JSON.stringify(await client.status(options, signal)) }],
+    }),
+  );
+  server.registerTool(
+    sandboxReadFileName,
+    { description: sandboxReadFileDescription, inputSchema: sandboxReadFileInput },
+    async (args) => ({
+      content: [{ type: "text", text: JSON.stringify(await client.readFile(args, options, signal)) }],
+    }),
+  );
+  server.registerTool(
+    sandboxWriteFileName,
+    { description: sandboxWriteFileDescription, inputSchema: sandboxWriteFileInput },
+    async (args) => ({
+      content: [{ type: "text", text: JSON.stringify(await client.writeFile(args, options, signal)) }],
+    }),
+  );
+  server.registerTool(
+    sandboxPatchFileName,
+    { description: sandboxPatchFileDescription, inputSchema: sandboxPatchFileInput },
+    async (args) => ({
+      content: [{ type: "text", text: JSON.stringify(await client.patchFile(args, options, signal)) }],
+    }),
+  );
+  server.registerTool(
+    sandboxImportFileName,
+    { description: sandboxImportFileDescription, inputSchema: sandboxImportFileInput },
+    async (args) => ({
+      content: [
+        { type: "text", text: JSON.stringify(await client.importFile(args, options, signal)) },
+      ],
+    }),
+  );
+  server.registerTool(
+    sandboxExportFileName,
+    { description: sandboxExportFileDescription, inputSchema: sandboxExportFileInput },
+    async (args) => ({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            await client.exportFile(args, options, signal, fetch, conversationKey),
+          ),
+        },
+      ],
     }),
   );
   server.registerTool(

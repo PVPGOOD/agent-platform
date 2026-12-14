@@ -256,10 +256,28 @@ export class AgentPlatform {
         if (!name || name === uid) return uid;
         return `${name} (uid:${uid.slice(0, 8)})`;
       };
+      const isGroup = archived.message.conversation.kind !== "private";
+      const formatHistoryTag = (msg: ArchivedMessage["message"]) => {
+        if (!isGroup) return "";
+        const mentions = msg.segments.flatMap((seg) => (seg.type === "mention" ? [seg.user] : []));
+        if (mentions.some((u) => u.userId === this.botUserId)) return "";
+        if (mentions.length > 0) {
+          const targets = mentions.map((u) => `@${u.nickname?.trim() || u.userId.slice(0, 8)}`).join(" ");
+          return ` -> ${targets}`;
+        }
+        return " [群内闲聊]";
+      };
       const userInput = [messageText(archived.message), ...media.textBlocks]
         .filter(Boolean)
         .join("\n\n");
-      const currentUserMessage = `[${formatLocalTime(archived.message.sentAt)} ${formatSpeaker(archived.message.sender)}] ${userInput.trim()}`;
+      const currentSpeaker = formatSpeaker(archived.message.sender);
+      const currentName = archived.message.sender.nickname?.trim() || archived.message.sender.userId;
+      const quoteHint = quoted[0]
+        ? `\n（引用 ${quoted[0].self ? "你" : formatSpeaker(quoted[0].message.sender)}：「${messageText(quoted[0].message).replace(/\s+/g, " ").trim().slice(0, 120)}」）`
+        : "";
+      const currentUserMessage = isGroup
+        ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n（请仅专注回应本条来自「${currentName}」的消息；群内其他成员的 [群内闲聊] 或发给别人的提问仅作背景，绝不串台替别人回答）\n${userInput.trim()}`
+        : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint} ${userInput.trim()}`;
       const result = await this.runner.run(
         agent,
         {
@@ -285,7 +303,7 @@ export class AgentPlatform {
               role: item.self ? ("assistant" as const) : ("user" as const),
               content: item.self
                 ? wrapHistoryAssistantSegments(messageText(item.message), segmentConfig)
-                : `[${formatLocalTime(item.message.sentAt)} ${formatSpeaker(item.message.sender)}] ${messageText(item.message)}`,
+                : `[${formatLocalTime(item.message.sentAt)} ${formatSpeaker(item.message.sender)}${formatHistoryTag(item.message)}] ${messageText(item.message)}`,
             })),
           execution: createExecution(
             this.store,

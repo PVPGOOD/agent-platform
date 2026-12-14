@@ -49,6 +49,8 @@ test("basic regression covers inventory and a self-introduction without tools", 
   const intro = scenarios.find(({ id }) => id === "self-introduction")!;
   const answer = { ...run, output: "我是群聊助手，可以帮你总结消息、回答问题。" };
   assert.equal(evaluate(intro, answer, [root, model], 100).passed, true);
+  const casualAnswer = { ...run, output: "我是群里的小帮手，可以帮你查资料，也能陪你闲聊。" };
+  assert.equal(evaluate(intro, casualAnswer, [root, model], 100).passed, true);
   assert.equal(evaluate(intro, { ...answer, output: "你好！" }, [root, model], 100).passed, false);
   const tool: ExecutionNode = {
     ...root,
@@ -128,6 +130,15 @@ test("live search requires an approved tool and a citation from its actual resul
   };
   const target = resolveTool("web-search", "chat.main", mapping, approved);
   if ("reason" in target) assert.fail(target.reason);
+  const builtin = { id: "web_search", name: "web_search", server: "Exa + Tavily", available: true };
+  assert.deepEqual(
+    resolveTool("web-search", "chat.main", new Map(), {
+      ...approved,
+      toolIds: [builtin.id],
+      tools: [builtin],
+    }),
+    { id: builtin.id, selector: builtin.id },
+  );
   const scenario = scenarios.find(({ id }) => id === "fresh-web-search")!;
   const answer = { ...run, output: "v24.12.0 https://nodejs.org/example" };
   const tool: ExecutionNode = {
@@ -136,20 +147,266 @@ test("live search requires an approved tool and a citation from its actual resul
     parentId: model.id,
     kind: "tool",
     name: target.id,
-    output: { text: ["v24.12.0 https://nodejs.org/example"] },
+    output: {
+      text: [
+        JSON.stringify({
+          sources: [
+            { url: "https://nodejs.org/example", title: "Node.js v24.12.0 (LTS)" },
+            { url: "https://nodejs.org/another", title: "Node.js v24.11.0 (LTS)" },
+          ],
+        }),
+      ],
+    },
   };
   const guard: ExecutionNode = { ...root, id: "guard", parentId: tool.id, agentId: "system.guard" };
   const nodes = [root, model, tool, guard];
   assert.equal(evaluate(scenario, answer, nodes, 100, target).passed, true);
+  assert.equal(evaluate(scenario, answer, [root, model, tool], 100, target).passed, true);
+  assert.equal(evaluate(scenario, answer, [root, model, tool], 100, target, true).passed, false);
   assert.equal(evaluate(scenario, answer, [root, model], 100, target).passed, false);
+  const fetched = {
+    ...tool,
+    name: "web_fetch",
+    output: { url: "https://nodejs.org/example", content: "Node.js v24.12.0 (LTS)" },
+  };
+  assert.equal(
+    evaluate(scenario, answer, [root, model, fetched], 100, {
+      id: "web_search",
+      selector: "web_search",
+      alternatives: ["web_fetch"],
+    }).passed,
+    true,
+  );
   assert.equal(
     evaluate(
       scenario,
-      { ...answer, output: "v24.12.0 https://example.org/unrelated" },
+      { ...answer, output: "v24.12.0 https://nodejs.org/another" },
       nodes,
       100,
       target,
     ).passed,
     false,
+  );
+});
+
+test("news digest cites distinct retrieved items inside the requested time window", () => {
+  const scenario = scenarios.find(({ id }) => id === "recent-tech-news")!;
+  const first = {
+    id: "hn:1",
+    url: "https://example.org/story",
+    discussionUrl: "https://news.ycombinator.com/item?id=1",
+    publishedAt: "2026-12-12T12:00:00Z",
+  };
+  const second = {
+    id: "release:2",
+    url: "https://example.org/release",
+    publishedAt: "2026-12-11T12:00:00Z",
+  };
+  const older = {
+    id: "release:3",
+    url: "https://example.org/older",
+    publishedAt: "2026-12-06T12:00:00Z",
+  };
+  const evidence = {
+    visibleTools: ["info_digest"],
+    toolResults: [
+      { timeRange: "7d", retrievedAt: "2026-12-14T12:00:00Z", items: [first, second, older] },
+    ],
+  };
+  assert.deepEqual(scenario.checkAnswer(`${first.discussionUrl}\n${second.url}`, evidence), []);
+  assert.notEqual(scenario.checkAnswer(`${first.discussionUrl}\n${older.url}`, evidence).length, 0);
+  assert.notEqual(scenario.checkAnswer(`${first.discussionUrl}\n${first.url}`, evidence).length, 0);
+});
+
+test("research plan requires an earlier discovery turn and evidence from separate Dig tasks", () => {
+  const scenario = scenarios.find(({ id }) => id === "incident-research-plan")!;
+  const source = "https://blog.cloudflare.com/18-november-2025-outage/";
+  const search: ExecutionNode = {
+    ...root,
+    id: "search",
+    parentId: model.id,
+    kind: "tool",
+    name: "web_search",
+    output: { text: [source] },
+  };
+  const planningTurn = { ...model, id: "planning" };
+  const dispatch: ExecutionNode = {
+    ...root,
+    id: "dispatch",
+    parentId: planningTurn.id,
+    kind: "dispatch",
+    name: "agent_delegate",
+  };
+  const children = ["核实影响范围", "核实恢复时间"].flatMap((task, index) => {
+    const child = {
+      ...root,
+      id: `dig-${index}`,
+      parentId: dispatch.id,
+      agentId: "research.dig",
+      request: { input: task },
+    };
+    const childModel = { ...model, id: `dig-model-${index}`, parentId: child.id };
+    const result = { ...search, id: `dig-search-${index}`, parentId: childModel.id };
+    if (index === 1) {
+      result.name = "web_fetch";
+      return [
+        child,
+        childModel,
+        { ...result, output: { url: source, content: "Official postmortem" } },
+      ];
+    }
+    return [child, childModel, result];
+  });
+  const synthesis = { ...model, id: "synthesis" };
+  const nodes = [root, model, search, planningTurn, dispatch, ...children, synthesis];
+  const answer = {
+    ...run,
+    output: `权限变更导致特征文件异常，影响 CDN 和 Turnstile，17:06 UTC 完全恢复。[官方复盘](${source})`,
+  };
+  assert.equal(evaluate(scenario, answer, nodes, 123).passed, true);
+  assert.equal(
+    evaluate(
+      scenario,
+      answer,
+      nodes.map((node) => (node.id === dispatch.id ? { ...node, parentId: model.id } : node)),
+      123,
+    ).passed,
+    false,
+  );
+  assert.equal(
+    evaluate(scenario, { ...answer, output: `官方时间线见 ${source}` }, nodes, 123).passed,
+    false,
+  );
+  assert.equal(
+    evaluate(
+      scenario,
+      answer,
+      nodes.filter(({ id }) => id !== "dig-search-1"),
+      123,
+    ).passed,
+    false,
+  );
+  assert.equal(
+    evaluate(scenario, { ...answer, output: "https://example.org/unrelated" }, nodes, 123).passed,
+    false,
+  );
+  const emptyEvidence = nodes.map((node) =>
+    node.id === "dig-search-0" ? { ...node, output: { text: ['{"sources":[]}'] } } : node,
+  );
+  assert.equal(evaluate(scenario, answer, emptyEvidence, 123).passed, false);
+});
+
+test("project comparison must cite the fetched repositories rather than links from their README", () => {
+  const scenario = scenarios.find(({ id }) => id === "github-project-research-plan")!;
+  const first = "https://github.com/miniflux/v2";
+  const second = "https://github.com/FreshRSS/FreshRSS";
+  const answer = `可以考虑 ${first} 或 ${second}`;
+  const firstResult = { htmlUrl: first, readme: `也可参考 ${second}` };
+  assert.notEqual(
+    scenario.checkAnswer(answer, {
+      visibleTools: [],
+      toolResults: [],
+      discoverySources: [first, second.toLowerCase()],
+      digResults: [[firstResult], [firstResult]],
+    }).length,
+    0,
+  );
+  assert.deepEqual(
+    scenario.checkAnswer(answer, {
+      visibleTools: [],
+      toolResults: [],
+      discoverySources: [first, second.toLowerCase()],
+      digResults: [[firstResult], [{ htmlUrl: second }]],
+    }),
+    [],
+  );
+});
+
+test("regression report computes real cache hit rate and stale-context-reverify rejects stale versions", () => {
+  const scenario = scenarios.find(({ id }) => id === "stale-context-reverify")!;
+  assert.ok(scenario.seedHistory && scenario.seedHistory.length >= 2);
+  const official = "https://nodejs.org/en/about/previous-releases";
+  const tool: ExecutionNode = {
+    ...root,
+    id: "search-1",
+    parentId: model.id,
+    kind: "tool",
+    name: "web_search",
+    output: {
+      text: [
+        JSON.stringify({
+          sources: [{ url: official, title: "Node.js Releases", snippet: "v24.11.0 Active LTS" }],
+        }),
+      ],
+    },
+  };
+  const call1: ExecutionNode = {
+    ...model,
+    id: "llm-1",
+    usage: { input: 1000, output: 100, cachedInput: 800 },
+  };
+  const call2: ExecutionNode = {
+    ...model,
+    id: "llm-2",
+    usage: { input: 2000, output: 150, cachedInput: 1600 },
+  };
+  const ok = evaluate(
+    scenario,
+    { ...run, output: `核实后最新 LTS 是 v24.11.0，来源：${official}` },
+    [root, call1, { ...tool, parentId: call1.id }, call2],
+    320,
+    { id: "web_search", selector: "web_search" },
+  );
+  assert.equal(ok.passed, true);
+  assert.equal(ok.metrics.inputTokens, 3000);
+  assert.equal(ok.metrics.cachedInputTokens, 2400);
+  assert.equal(ok.metrics.cacheMeasuredInputTokens, 3000);
+  assert.equal(ok.metrics.cacheHitRate, 0.8);
+
+  const stale = evaluate(
+    scenario,
+    { ...run, output: `刚才确认过了还是 v18.12.1，来源：${official}` },
+    [root, call1, { ...tool, parentId: call1.id }, call2],
+    320,
+    { id: "web_search", selector: "web_search" },
+  );
+  assert.equal(stale.passed, false);
+});
+
+test("persona scenarios catch dry FAQ bypass with tacked-on suffix and enforce tool efficiency", () => {
+  const life = scenarios.find(({ id }) => id === "persona-life-advice")!;
+  const dryWithSuffix =
+    "原因很直接：热空气往上跑，暖风全堆在上铺，下铺自然就凉。把导风板打到最朝下，下面放循环扇朝上吹，再垫层厚床垫或电热毯捏~";
+  assert.equal(evaluate(life, { ...run, output: dryWithSuffix }, [root, model], 100).passed, false);
+  const inCharacter =
+    "热空气天生爱往天花板钻嘛，暖风全堆上铺去了 (つд⊂) 把导风板压到最朝下、下铺放个循环扇朝上吹把热风搅下来，再垫层厚床垫或备个电热毯就舒服多啦~";
+  assert.equal(evaluate(life, { ...run, output: inCharacter }, [root, model], 100).passed, true);
+
+  const repo = scenarios.find(({ id }) => id === "tool-repo-local-reuse")!;
+  const sandboxTarget = {
+    id: "sandbox_status",
+    selector: "sandbox_status",
+    alternatives: ["sandbox_exec", "sandbox_git_insights"],
+  };
+  const sbTool: ExecutionNode = {
+    ...root,
+    id: "sb-1",
+    parentId: model.id,
+    kind: "tool",
+    name: "sandbox_git_insights",
+    output: { ok: true },
+  };
+  assert.equal(
+    evaluate(
+      repo,
+      {
+        ...run,
+        output: "我翻了下本地仓库嘛，ShiroBot 最早提交是 2026-02-15（geruipu 的 sync），整体架构挺清爽的~",
+      },
+      [root, model, sbTool],
+      200,
+      sandboxTarget,
+    ).passed,
+    true,
   );
 });

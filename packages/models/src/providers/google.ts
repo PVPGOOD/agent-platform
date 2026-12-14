@@ -1,4 +1,4 @@
-import { GoogleGenAI, type Content } from "@google/genai";
+import { FunctionCallingConfigMode, GoogleGenAI, type Content } from "@google/genai";
 import type { ModelEvent, ModelProvider, ModelRequest } from "../contracts.js";
 import { messages, start, type ConnectionOptions } from "./shared.js";
 
@@ -74,6 +74,18 @@ export class GoogleProvider implements ModelProvider {
                   })),
                 },
               ],
+              ...(request.toolChoice
+                ? {
+                    toolConfig: {
+                      functionCallingConfig: {
+                        mode:
+                          request.toolChoice === "none"
+                            ? FunctionCallingConfigMode.NONE
+                            : FunctionCallingConfigMode.AUTO,
+                      },
+                    },
+                  }
+                : {}),
             }
           : {}),
         ...(request.temperature === undefined ? {} : { temperature: request.temperature }),

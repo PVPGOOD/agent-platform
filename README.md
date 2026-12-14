@@ -5,7 +5,7 @@
 ## 主要能力
 
 - 多人群聊闭环：连接器接入、发言判断、持久化归档与投递恢复。
-- 多供应商路由：支持 OpenAI、Anthropic、Google GenAI 与本地 Mock，支持思考流、推理强度与缓存统计。
+- 多供应商路由：支持 OpenAI、Anthropic、Google GenAI、DeepSeek、本地 Mock 与兼容网关，支持思考流、推理强度与缓存统计。
 - 人设与流式分段：可配置主 Agent 人设、Few-Shot 语感片段及 `<msg>...</msg>` 实时分段气泡。
 - 记忆与 MCP：跨会话用户长记忆、群记忆与 1h KV Cache 压缩；内置联网搜索、只读 GitHub MCP 与高并发 `research.dig` 子 Agent。
 

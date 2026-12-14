@@ -1,7 +1,14 @@
 import { z } from "zod";
 import { modelCreateSchema } from "./models.js";
 
-export const adapterSchema = z.enum(["mock", "openai", "anthropic", "google", "openai-compatible"]);
+export const adapterSchema = z.enum([
+  "mock",
+  "openai",
+  "anthropic",
+  "google",
+  "deepseek",
+  "openai-compatible",
+]);
 const baseUrl = z.url().refine((value) => {
   const url = URL.parse(value);
   return Boolean(

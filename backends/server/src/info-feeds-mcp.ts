@@ -45,6 +45,7 @@ const toolsetLabels: Record<InfoFeedToolsetId, string> = {
   ai_blogs: "AI 官方技术博客（OpenAI / Anthropic / Google DeepMind & AI / Hugging Face）",
   papers: "AI 论文与前沿（Hugging Face Daily Papers / arXiv AI+ML+NLP）",
   engineering_blogs: "工程技术博客（Simon Willison / Cloudflare / GitHub / .NET / Rust / Vercel）",
+  security: "CVE 与安全情报（CISA KEV / GitHub Security Advisories / CISA 公告 / BleepingComputer / THN）",
 };
 
 const toolSpecs: readonly {
@@ -100,6 +101,7 @@ export class InfoFeedsMcpConfiguration implements BuiltinMcpPlugin {
           ai_blogs: true,
           papers: true,
           engineering_blogs: true,
+          security: true,
         },
         customRssUrls: "",
         cacheTtlSeconds: 600,
@@ -208,7 +210,7 @@ export class InfoFeedsMcpConfiguration implements BuiltinMcpPlugin {
   }
 
   async preview(params?: {
-    category?: "all" | "daily_digests" | "ai" | "engineering" | "papers" | "official_blogs";
+    category?: "all" | "daily_digests" | "ai" | "engineering" | "papers" | "official_blogs" | "security";
     timeRange?: "24h" | "7d" | "30d";
     refresh?: boolean;
   }) {

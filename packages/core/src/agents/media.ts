@@ -124,12 +124,16 @@ const RECENT_MEDIA_WINDOW_MS = 2 * 60 * 1000;
 const MEDIA_REFERENCE_RE =
   /(?:图|截图|照片|相片|画面|壁纸|表情|视频|封面|文件|文档|附件|日志|报错|代码图|pdf|txt|上面|这张|那张|这图|那图|看看这个|看下这个|啥情况|什么情况|什么歌|这是啥|这是什么|发了啥|发了什么|帮我看|帮我认|ocr|识图)/i;
 
+const MEDIA_CREATE_RE = /(?:画|绘制|生成|创作|做一张|画一张|画一下|来一张|写一个).{0,12}(?:图|画|照片|svg|壁纸|头像|海报)/i;
+const MEDIA_DEICTIC_RE = /(?:这张|那张|这图|那图|上图|上面|刚才|刚刚|发的那|帮我看|帮我认|ocr|识图|看看这个|看下这个)/i;
+
 function shouldFallbackRecentMedia(current: ArchivedMessage): boolean {
   const text = current.message.segments
     .flatMap((seg) => (seg.type === "text" ? [seg.text] : []))
     .join(" ")
     .trim();
   if (!text) return true;
+  if (MEDIA_CREATE_RE.test(text) && !MEDIA_DEICTIC_RE.test(text)) return false;
   return MEDIA_REFERENCE_RE.test(text);
 }
 

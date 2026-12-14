@@ -16,6 +16,7 @@ import { useAction } from "../../hooks/useAction.js";
 import { formatDuration } from "../../lib/format.js";
 import { fieldErrors } from "../../lib/validation.js";
 import { DiscoveredModels } from "./DiscoveredModels.js";
+import { ProviderIcon, providerTypes } from "./provider-types.js";
 
 const gatewayLabels = {
   cliproxyapi: "CLIProxyAPI",
@@ -97,8 +98,8 @@ export function ProviderEditor({
     }
     setProbeNotice(
       (includeModels
-        ? `连接成功，拉取到 ${result.value.models?.length ?? 0} 个模型。${result.value.catalogAvailable === false ? "公共能力目录暂不可用，仍可导入。" : ""}`
-        : `模型列表接口可访问 · ${formatDuration(result.value.latencyMs)}（未进行模型生成）`) +
+        ? `已找到 ${result.value.models?.length ?? 0} 个模型，勾选后随连接一起保存。${result.value.catalogAvailable === false ? "公共能力目录暂不可用，仍可导入。" : ""}`
+        : `${adapter === "mock" ? "本地 Mock 可用" : "密钥校验通过"} · ${formatDuration(result.value.latencyMs)}（仅检查模型列表）`) +
         (gateway ? ` 网关：${gatewayLabels[gateway]}。` : ""),
     );
   }
@@ -151,7 +152,7 @@ export function ProviderEditor({
       open
       onClose={onClose}
       title={provider ? "编辑供应商连接" : "添加供应商"}
-      description="按实际接口协议选择类型。官方服务可留空 API 地址。"
+      description="选择供应商接口。可先验证密钥，再选要加入目录的模型。"
       busy={busy}
       wide={(provider ? savedModels.length : models?.length) ? "expanded" : !provider}
     >
@@ -171,13 +172,13 @@ export function ProviderEditor({
                 required
                 maxLength={100}
                 defaultValue={provider?.name ?? ""}
-                placeholder="例如：主力 OpenAI 账号"
+                placeholder={`例如：${providerTypes[adapter].label}`}
                 error={errors.name}
               />
               {provider ? (
                 <div className="compact-stack">
                   <p className="caption">接口类型</p>
-                  <p>{adapter}</p>
+                  <p>{providerTypes[adapter].label}</p>
                 </div>
               ) : (
                 <RadioGroup
@@ -188,13 +189,15 @@ export function ProviderEditor({
                     setAdapter(value as ProviderView["adapter"]);
                     connectionChanged();
                   }}
-                  options={[
-                    { value: "openai-compatible", label: "OpenAI 兼容" },
-                    { value: "openai", label: "OpenAI" },
-                    { value: "anthropic", label: "Anthropic" },
-                    { value: "google", label: "Google" },
-                    { value: "mock", label: "本地 Mock" },
-                  ]}
+                  options={Object.entries(providerTypes).map(([value, type]) => ({
+                    value,
+                    label: (
+                      <span className="model-group-brand">
+                        <ProviderIcon adapter={value as ProviderView["adapter"]} />
+                        {type.label}
+                      </span>
+                    ),
+                  }))}
                 />
               )}
               <Input
@@ -205,14 +208,16 @@ export function ProviderEditor({
                 placeholder={
                   adapter === "openai-compatible"
                     ? "https://gateway.example/v1"
-                    : "留空使用官方地址"
+                    : adapter === "deepseek"
+                      ? "https://api.deepseek.com"
+                      : "留空使用官方地址"
                 }
                 required={adapter === "openai-compatible"}
                 onChange={connectionChanged}
                 description={
                   adapter === "openai-compatible"
                     ? "兼容接口使用 Chat Completions，请填写服务提供的基础地址。"
-                    : "OpenAI 使用 Responses，Anthropic 和 Google 使用各自官方协议。"
+                    : `可留空使用官方地址 · ${providerTypes[adapter].protocol}`
                 }
                 error={errors.baseUrl}
               />
@@ -258,7 +263,7 @@ export function ProviderEditor({
                       void discover(event.currentTarget.form, false);
                     }}
                   >
-                    测试连接
+                    {adapter === "mock" ? "检查连接" : "检查密钥"}
                   </Button>
                   <Button
                     disabled={busy || probe.pending}

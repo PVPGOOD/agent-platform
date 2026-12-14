@@ -7,7 +7,14 @@ import { Badge, LoadError, Skeleton } from "./ui/Feedback.js";
 import { useResource } from "../hooks/useResource.js";
 import { dateTime } from "../lib/format.js";
 
-type FeedCategory = "all" | "daily_digests" | "ai" | "official_blogs" | "papers" | "engineering";
+type FeedCategory =
+  | "all"
+  | "daily_digests"
+  | "ai"
+  | "official_blogs"
+  | "papers"
+  | "engineering"
+  | "security";
 
 const categoryTabs: Array<{ id: FeedCategory; label: string }> = [
   { id: "all", label: "全部精选" },
@@ -16,6 +23,7 @@ const categoryTabs: Array<{ id: FeedCategory; label: string }> = [
   { id: "ai", label: "AI 综合" },
   { id: "papers", label: "论文前沿" },
   { id: "engineering", label: "工程与社区" },
+  { id: "security", label: "CVE 与安全" },
 ];
 
 const toolsetTitles: Record<string, string> = {
@@ -24,6 +32,7 @@ const toolsetTitles: Record<string, string> = {
   ai_blogs: "AI 官方技术博客",
   papers: "AI 论文前沿",
   engineering_blogs: "工程技术博客",
+  security: "CVE 与安全情报",
 };
 
 export function InfoFeedsPreviewPanel({ api, enabled }: { api: ApiClient; enabled: boolean }) {
