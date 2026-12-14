@@ -43,8 +43,8 @@ import {
   searchMcpSchema,
   searchMcpPatchSchema,
   searchMcpCheckSchema,
-  githubMcpSchema,
-  githubMcpPatchSchema,
+  builtinMcpViewSchema,
+  builtinMcpPatchSchema,
   agentMcpSelectionSchema,
   agentMcpViewSchema,
   mcpReviewSchema,
@@ -58,7 +58,7 @@ import type { ServerConfig } from "../config.js";
 import { HttpError } from "../errors.js";
 import type { McpExtensions } from "../mcp.js";
 import type { SearchMcpConfiguration } from "../search-mcp.js";
-import type { GitHubMcpConfiguration } from "../github-mcp.js";
+import type { BuiltinMcpRegistry } from "../builtin-mcp.js";
 import type { AgentMcp } from "../agent-mcp.js";
 
 export function registerRoutes(
@@ -71,11 +71,11 @@ export function registerRoutes(
     tools: typeof agentToolCatalog;
     mcp: McpExtensions;
     searchMcp: SearchMcpConfiguration;
-    githubMcp: GitHubMcpConfiguration;
+    builtinMcps: BuiltinMcpRegistry;
     agentMcp: AgentMcp;
   },
 ): void {
-  const { store, configuration, connector, config, tools, mcp, searchMcp, githubMcp, agentMcp } =
+  const { store, configuration, connector, config, tools, mcp, searchMcp, builtinMcps, agentMcp } =
     dependencies;
   const paths: Record<string, Record<string, unknown>> = {};
   const schemaJson = (schema: z.ZodType) =>
@@ -420,15 +420,17 @@ export function registerRoutes(
     (request) => searchMcp.check(searchMcpCheckSchema.parse(request.body)),
     searchMcpCheckSchema,
   );
-  route("GET", "/mcp/github", githubMcpSchema, () => githubMcp.view());
+  route("GET", "/mcp/builtins", z.array(builtinMcpViewSchema), () => builtinMcps.list());
   route(
     "PATCH",
-    "/mcp/github",
-    githubMcpSchema,
-    (request) => githubMcp.patch(githubMcpPatchSchema.parse(request.body)),
-    githubMcpPatchSchema,
+    "/mcp/builtins/:id",
+    builtinMcpViewSchema,
+    (request) => builtinMcps.patch(id(request), builtinMcpPatchSchema.parse(request.body)),
+    builtinMcpPatchSchema,
   );
-  route("POST", "/mcp/github/check", githubMcpSchema, () => githubMcp.check());
+  route("POST", "/mcp/builtins/:id/check", builtinMcpViewSchema, (request) =>
+    builtinMcps.check(id(request)),
+  );
   route("POST", "/mcp/:id/refresh", mcpCatalogSchema, (request) => mcp.refresh(id(request)));
   route(
     "PUT",

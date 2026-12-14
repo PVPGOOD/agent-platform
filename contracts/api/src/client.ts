@@ -23,11 +23,11 @@ import {
 } from "./memory.js";
 import {
   agentMcpViewSchema,
-  githubMcpSchema,
+  builtinMcpViewSchema,
   mcpCatalogSchema,
   searchMcpSchema,
   type AgentMcpSelection,
-  type GitHubMcpPatch,
+  type BuiltinMcpPatch,
   type McpReview,
   type SearchMcpPatch,
   type SearchMcpCheck,
@@ -255,14 +255,24 @@ export class ApiClient {
   checkSearchMcp(input: SearchMcpCheck = {}) {
     return this.request("/mcp/web-search/check", searchMcpSchema, "POST", input);
   }
-  githubMcp() {
-    return this.request("/mcp/github", githubMcpSchema);
+  builtinMcps() {
+    return this.request("/mcp/builtins", z.array(builtinMcpViewSchema));
   }
-  saveGithubMcp(input: GitHubMcpPatch) {
-    return this.request("/mcp/github", githubMcpSchema, "PATCH", input);
+  saveBuiltinMcp(id: string, input: BuiltinMcpPatch) {
+    return this.request(
+      `/mcp/builtins/${encodeURIComponent(id)}`,
+      builtinMcpViewSchema,
+      "PATCH",
+      input,
+    );
   }
-  checkGithubMcp() {
-    return this.request("/mcp/github/check", githubMcpSchema, "POST", {});
+  checkBuiltinMcp(id: string) {
+    return this.request(
+      `/mcp/builtins/${encodeURIComponent(id)}/check`,
+      builtinMcpViewSchema,
+      "POST",
+      {},
+    );
   }
   refreshMcp(id: string) {
     return this.request(`/mcp/${encodeURIComponent(id)}/refresh`, mcpCatalogSchema, "POST");

@@ -14,6 +14,7 @@ import { HttpError } from "./errors.js";
 import { McpExtensions } from "./mcp.js";
 import { SearchMcpConfiguration } from "./search-mcp.js";
 import { GitHubMcpConfiguration } from "./github-mcp.js";
+import { BuiltinMcpRegistry } from "./builtin-mcp.js";
 import { AgentMcp } from "./agent-mcp.js";
 import { assertApiAccessConfig, projectRoot, type ServerConfig } from "./config.js";
 
@@ -26,14 +27,14 @@ export async function createApplication(config: ServerConfig) {
   const vault = new CredentialVault(config.keyPath);
   const configuration = new ConfigurationService(store, vault);
   const searchMcp = new SearchMcpConfiguration(store, vault);
-  const githubMcp = new GitHubMcpConfiguration(store, vault);
+  const builtinMcps = new BuiltinMcpRegistry().register(new GitHubMcpConfiguration(store, vault));
   let platform: AgentPlatform;
   const connector = new ConnectorConnection(config.connectorUrl, config.connectorToken, store, {
     event: (id, event) => platform.receive(id, event),
     ready: (id) => platform.flush(id),
   });
   const mcp = new McpExtensions(store, config.mcpEndpoints ?? {});
-  const agentMcp = new AgentMcp(store, mcp, searchMcp, githubMcp);
+  const agentMcp = new AgentMcp(store, mcp, searchMcp, builtinMcps);
   const tools: typeof agentToolCatalog = (id) => [...agentToolCatalog(id), ...agentMcp.tools(id)];
   platform = new AgentPlatform(
     store,
@@ -105,7 +106,7 @@ export async function createApplication(config: ServerConfig) {
     tools,
     mcp,
     searchMcp,
-    githubMcp,
+    builtinMcps,
     agentMcp,
   });
   const consoleDist = resolve(projectRoot, "frontends/console/dist");
