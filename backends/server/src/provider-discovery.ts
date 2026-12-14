@@ -5,6 +5,7 @@ import {
   type ProviderProbe,
   type ProviderProbeResult,
 } from "@agent-platform/api-contracts";
+import { deepSeekBaseUrl } from "@agent-platform/models";
 import { HttpError } from "./errors.js";
 
 const catalogUrl = "https://models.loveloli.de/models.json";
@@ -227,6 +228,7 @@ export class ProviderDiscovery {
       openai: "https://api.openai.com/v1",
       anthropic: "https://api.anthropic.com/v1",
       google: "https://generativelanguage.googleapis.com/v1beta",
+      deepseek: deepSeekBaseUrl,
     };
     const base =
       input.baseUrl ??
@@ -251,12 +253,22 @@ export class ProviderDiscovery {
         const response = await this.request(url, { headers, signal, redirect: "error" });
         if (!response.ok) {
           void response.body?.cancel().catch(() => {});
+          if (response.status === 401 || response.status === 403)
+            throw new HttpError(
+              502,
+              "PROVIDER_KEY_REJECTED",
+              "供应商拒绝认证，请检查 API key 与权限",
+            );
+          if (response.status === 429)
+            throw new HttpError(
+              502,
+              "PROVIDER_RATE_LIMITED",
+              "供应商限流或配额不足，暂时无法验证密钥",
+            );
           throw new HttpError(
             502,
             "MODEL_LIST_FAILED",
-            response.status === 401 || response.status === 403
-              ? "上游认证或权限检查失败，请检查 API key"
-              : `上游模型列表返回 HTTP ${response.status}，请检查 API 地址及协议`,
+            `上游模型列表返回 HTTP ${response.status}，请检查 API 地址及协议`,
           );
         }
         const json = await readJson(response);

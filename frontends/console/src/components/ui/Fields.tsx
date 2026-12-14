@@ -140,7 +140,7 @@ export function RadioGroup({
   label: string;
   name: string;
   value: string;
-  options: { value: string; label: string }[];
+  options: { value: string; label: ReactNode }[];
   onChange(value: string): void;
   disabled?: boolean;
 }) {

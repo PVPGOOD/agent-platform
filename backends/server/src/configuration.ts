@@ -13,10 +13,12 @@ import {
 } from "@agent-platform/api-contracts";
 import {
   AnthropicProvider,
+  DeepSeekProvider,
   GoogleProvider,
   MockProvider,
   ModelRouter,
   OpenAIProvider,
+  deepSeekBaseUrl,
   type ModelProvider,
 } from "@agent-platform/models";
 import {
@@ -324,6 +326,12 @@ export class ConfigurationService {
     };
     if (view.adapter === "anthropic") return new AnthropicProvider(options);
     if (view.adapter === "google") return new GoogleProvider(options);
+    if (
+      view.adapter === "deepseek" ||
+      (view.adapter === "openai-compatible" &&
+        URL.parse(view.baseUrl ?? "")?.origin === deepSeekBaseUrl)
+    )
+      return new DeepSeekProvider(options);
     return new OpenAIProvider(options, view.adapter === "openai-compatible");
   }
   router(): ModelRouter {
@@ -356,6 +364,26 @@ export class ConfigurationService {
       })),
     });
   }
+  checkProviderKey(id: string) {
+    const connection = this.read().providers.find((item) => item.view.id === id);
+    if (!connection) throw new HttpError(404, "NOT_FOUND", "供应商不存在");
+    if (!connection.encryptedKey)
+      throw new HttpError(400, "MISSING_CREDENTIAL", "此供应商未保存 API key");
+    return this.probeStoredProvider(connection, false);
+  }
+  private probeStoredProvider(connection: StoredProvider, includeModels: boolean) {
+    const { adapter, baseUrl } = connection.view;
+    const apiKey =
+      adapter === "mock"
+        ? undefined
+        : connection.encryptedKey && this.vault.decrypt(connection.encryptedKey);
+    return this.discovery.probe({
+      adapter,
+      includeModels,
+      ...(baseUrl && { baseUrl }),
+      ...(apiKey && { apiKey }),
+    });
+  }
   async refreshProviderModels(id: string, revision: number) {
     const check = (config: Configuration) => {
       const connection = config.providers.find((item) => item.view.id === id);
@@ -364,18 +392,7 @@ export class ConfigurationService {
         throw new HttpError(409, "REVISION_CONFLICT", "连接或模型配置已变化，请刷新后重试");
       return connection;
     };
-    const connection = check(this.read());
-    const { adapter, baseUrl } = connection.view;
-    const apiKey =
-      adapter === "mock"
-        ? undefined
-        : connection.encryptedKey && this.vault.decrypt(connection.encryptedKey);
-    const result = await this.discovery.probe({
-      adapter,
-      includeModels: true,
-      ...(baseUrl && { baseUrl }),
-      ...(apiKey && { apiKey }),
-    });
+    const result = await this.probeStoredProvider(check(this.read()), true);
     const config = this.read();
     const current = check(config);
     const existing = new Set(
@@ -417,6 +434,7 @@ export class ConfigurationService {
           input: "Reply OK.",
           system: "Connection test.",
           maxOutputTokens: 128,
+          ...(provider instanceof DeepSeekProvider && { reasoningEffort: "none" }),
         },
         AbortSignal.timeout(20_000),
       )) {

@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import {
   AnthropicProvider,
+  DeepSeekProvider,
   GoogleProvider,
   OpenAIProvider,
   type ModelProvider,
@@ -11,14 +12,17 @@ import {
   type ModelEvent,
 } from "@agent-platform/models";
 
-async function fixture(events: unknown[], work: (url: string, bodies: unknown[]) => Promise<void>) {
+async function fixture(
+  events: unknown[] | ((requestIndex: number) => unknown[]),
+  work: (url: string, bodies: unknown[]) => Promise<void>,
+) {
   const bodies: unknown[] = [];
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk as Buffer));
     bodies.push(JSON.parse(Buffer.concat(chunks).toString()) as unknown);
     response.writeHead(200, { "Content-Type": "text/event-stream" });
-    for (const event of events) {
+    for (const event of typeof events === "function" ? events(bodies.length - 1) : events) {
       const type =
         typeof event === "object" && event !== null && "type" in event
           ? String(event.type)
@@ -134,6 +138,127 @@ test("OpenAI-compatible streamed tool arguments are assembled and continuations 
     },
   );
 });
+
+test("DeepSeek Chat Completions replays streamed reasoning once for the originating tool turn", async () => {
+  await fixture(
+    (index) =>
+      index === 0
+        ? [
+            { choices: [{ delta: { reasoning_content: "Look " }, finish_reason: null }] },
+            {
+              choices: [
+                {
+                  delta: {
+                    reasoning_content: "it up.",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "calculate-1",
+                        function: { name: "math_calculate", arguments: '{"a":' },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            },
+            {
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      { index: 0, function: { arguments: "2}" } },
+                      {
+                        index: 1,
+                        id: "calculate-2",
+                        function: { name: "math_calculate", arguments: '{"a":3}' },
+                      },
+                    ],
+                  },
+                  finish_reason: "tool_calls",
+                },
+              ],
+            },
+          ]
+        : [
+            { choices: [{ delta: { content: "Two and three." }, finish_reason: "stop" }] },
+            {
+              choices: [],
+              usage: { prompt_tokens: 22, completion_tokens: 5, prompt_cache_hit_tokens: 12 },
+            },
+          ],
+    async (url, bodies) => {
+      const provider = new DeepSeekProvider({ id: "deepseek", apiKey: "fixture", baseUrl: url });
+      const first = await collect(provider, { ...request, reasoningEffort: "high" });
+      const calls = first.filter((event) => event.type === "tool_call").map(({ call }) => call);
+      assert.deepEqual(
+        calls.map(({ args }) => args),
+        [{ a: 2 }, { a: 3 }],
+      );
+      assert.deepEqual(calls[0]?.providerMetadata, {
+        deepSeekConnectionId: "deepseek",
+        deepSeekReasoning: "Look it up.",
+      });
+      assert.equal(calls[1]?.providerMetadata, undefined);
+      assert.deepEqual(first.at(-1), { type: "end", reason: "tool_use" });
+
+      const input: ModelRequest = {
+        ...request,
+        reasoningEffort: "high",
+        messages: [
+          { role: "user", content: "Earlier question" },
+          { role: "assistant", content: "Earlier answer" },
+          { role: "user", content: "Calculate" },
+          { role: "assistant", content: "", toolCalls: calls },
+          ...calls.map((call, index) => ({
+            role: "tool" as const,
+            name: call.name,
+            toolCallId: call.id,
+            content: String(index + 2),
+          })),
+        ],
+      };
+      const continuation = await collect(provider, input);
+      const callMessages = bodies[1] as {
+        reasoning_effort: string;
+        messages: { reasoning_content?: string; tool_call_id?: string }[];
+      };
+      assert.equal(callMessages.reasoning_effort, "high");
+      assert.equal(callMessages.messages[2]?.reasoning_content, "");
+      assert.equal(callMessages.messages.at(-3)?.reasoning_content, "Look it up.");
+      assert.equal(callMessages.messages.at(-1)?.tool_call_id, "calculate-2");
+      assert.deepEqual(
+        continuation.find(({ type }) => type === "usage"),
+        {
+          type: "usage",
+          input: 22,
+          output: 5,
+          cachedInput: 12,
+        },
+      );
+      assert.deepEqual(continuation.at(-1), { type: "end", reason: "stop" });
+
+      const otherConnection = new DeepSeekProvider({
+        id: "other",
+        apiKey: "fixture",
+        baseUrl: url,
+      });
+      await collect(otherConnection, input);
+      await collect(provider, { ...input, reasoningEffort: "none" });
+      const { tools: _, ...finalTurn } = input;
+      await collect(provider, finalTurn);
+      const fallback = bodies[2] as typeof callMessages;
+      const nonThinking = bodies[3] as typeof callMessages;
+      const final = bodies[4] as typeof callMessages & { tools?: unknown };
+      assert.equal(fallback.messages.at(-3)?.reasoning_content, "");
+      assert.equal(nonThinking.reasoning_effort, "none");
+      assert.equal(nonThinking.messages.at(-3)?.reasoning_content, undefined);
+      assert.equal(final.tools, undefined);
+      assert.equal(final.messages.at(-3)?.reasoning_content, "Look it up.");
+    },
+  );
+});
+
 test("OpenAI-compatible usage normalizes gateway cache counters without guessing missing readings", async (t) => {
   const prompt = { prompt_tokens: 64, completion_tokens: 8 };
   const gemini = { usageMetadata: { promptTokenCount: 64, cachedContentTokenCount: 24 } };

@@ -48,6 +48,7 @@ export function modelGroup(model: Pick<ModelView, "remoteModelId" | "metadata">)
   const id = (model.metadata?.catalogId ?? model.remoteModelId).toLowerCase().split("/").at(-1)!;
   if (/^gemini(?:[.-]|$)/.test(id)) return "Google / Gemini";
   if (/^claude(?:[.-]|$)/.test(id)) return "Anthropic / Claude";
+  if (/^deepseek(?:[.-]|$)/.test(id)) return "DeepSeek";
   if (/^(?:gpt|chatgpt|o[1-9])(?:[.-]|$)/.test(id)) return "OpenAI / GPT";
   if (id === "mock-chat") return "本地 Mock";
   return "其他模型";

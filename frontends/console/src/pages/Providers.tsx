@@ -15,14 +15,8 @@ import { ModelEditor } from "./providers/ModelEditor.js";
 import { modelFamilies } from "../lib/model-families.js";
 import { ModelBrandIcon } from "../components/ModelBrandIcon.js";
 import { CatalogFamily } from "./providers/CatalogFamily.js";
+import { ProviderIcon, providerTypes } from "./providers/provider-types.js";
 
-export const adapterLabels: Record<ProviderView["adapter"], string> = {
-  mock: "本地 Mock",
-  openai: "OpenAI Responses",
-  anthropic: "Anthropic Messages",
-  google: "Google GenAI",
-  "openai-compatible": "兼容 Chat Completions",
-};
 export function Providers({ api }: { api: ApiClient }) {
   const resource = useResource(
     useCallback(async () => {
@@ -110,7 +104,10 @@ export function Providers({ api }: { api: ApiClient }) {
                     aria-pressed={provider.id === currentProvider.id}
                     onClick={() => setActiveProvider(provider.id)}
                   >
-                    <span className="word-wrap">{provider.name}</span>
+                    <span className="model-group-brand word-wrap">
+                      <ProviderIcon adapter={provider.adapter} />
+                      {provider.name}
+                    </span>
                     <span className="caption model-group-count">
                       {provider.enabled ? "已启用" : "已禁用"}
                     </span>
@@ -276,6 +273,7 @@ function ProviderRow({
 }) {
   const toggle = useAction();
   const test = useAction();
+  const checkKey = useAction();
   const remove = useAction();
   const sync = useAction();
   const [deleteSnapshot, setDeleteSnapshot] = useState<{
@@ -283,8 +281,10 @@ function ProviderRow({
     modelCount: number;
   } | null>(null);
   const [testModelId, setTestModelId] = useState("");
+  const [keyCheckRevision, setKeyCheckRevision] = useState<number>();
   const testModel = models.find((model) => model.id === testModelId) ?? models[0];
-  const busy = toggle.pending || test.pending || sync.pending;
+  const busy = toggle.pending || test.pending || sync.pending || checkKey.pending;
+  const providerType = providerTypes[provider.adapter];
   const toggleLabel = provider.enabled ? "禁用" : "启用";
   const [result, setResult] = useState<{
     ok: boolean;
@@ -297,7 +297,7 @@ function ProviderRow({
     <article className="provider-row">
       <div className="provider-summary">
         <div className="provider-identity">
-          <Plug size={20} strokeWidth={1.75} aria-hidden="true" />
+          <ProviderIcon adapter={provider.adapter} size={20} />
           <div className="word-wrap">
             <div className="inline-heading">
               <h3>{provider.name}</h3>
@@ -306,7 +306,7 @@ function ProviderRow({
               </Badge>
             </div>
             <p className="caption">
-              <span>{adapterLabels[provider.adapter]}</span>
+              <span>{providerType.label}</span>
               <span aria-hidden="true">·</span>
               <LockKeyhole size={12} strokeWidth={1.75} aria-hidden="true" />
               <span>{provider.hasCredential ? "密钥已保存" : "不使用密钥"}</span>
@@ -321,6 +321,22 @@ function ProviderRow({
             <Pencil size={16} strokeWidth={1.75} aria-hidden="true" />
             编辑
           </Button>
+          {provider.hasCredential && provider.adapter !== "mock" && (
+            <Button
+              loading={checkKey.pending}
+              disabled={busy}
+              onClick={() => {
+                setKeyCheckRevision(provider.revision);
+                void checkKey.execute(
+                  () => api.checkProviderKey(provider.id),
+                  "密钥校验通过（仅检查模型列表）。",
+                );
+              }}
+            >
+              <LockKeyhole size={16} strokeWidth={1.75} aria-hidden="true" />
+              检查密钥
+            </Button>
+          )}
           <Button
             loading={sync.pending}
             disabled={busy}
@@ -378,6 +394,11 @@ function ProviderRow({
           )}
         </div>
       </div>
+      {keyCheckRevision === provider.revision && (checkKey.error || checkKey.success) && (
+        <div className="provider-test">
+          <ActionFeedback error={checkKey.error} success={checkKey.success} />
+        </div>
+      )}
       {sync.error && (
         <div className="provider-test">
           <ActionFeedback error={sync.error} success={null} />
