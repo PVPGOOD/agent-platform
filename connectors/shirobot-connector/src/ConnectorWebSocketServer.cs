@@ -16,6 +16,7 @@ public sealed class ConnectorWebSocketServer : IAsyncDisposable
     private readonly string _connectorId;
     private readonly int _maxTextLength;
     private readonly EventJournal _journal;
+    private readonly MediaCache _mediaCache;
     private readonly Func<IncomingSendAction, CancellationToken, Task<ResultPayload>> _onAction;
     private readonly Action<string> _logInfo;
     private readonly Action<string> _logWarn;
@@ -38,6 +39,7 @@ public sealed class ConnectorWebSocketServer : IAsyncDisposable
         string connectorId,
         int maxTextLength,
         EventJournal journal,
+        MediaCache mediaCache,
         Func<IncomingSendAction, CancellationToken, Task<ResultPayload>> onAction,
         Action<string> logInfo,
         Action<string> logWarn)
@@ -47,10 +49,13 @@ public sealed class ConnectorWebSocketServer : IAsyncDisposable
         _connectorId = connectorId;
         _maxTextLength = Math.Clamp(maxTextLength, 500, 20000);
         _journal = journal;
+        _mediaCache = mediaCache;
         _onAction = onAction;
         _logInfo = logInfo;
         _logWarn = logWarn;
     }
+
+    public string MediaBaseUrl => _listenUrl.TrimEnd('/') + "/media/";
 
     public void Start()
     {
@@ -95,8 +100,7 @@ public sealed class ConnectorWebSocketServer : IAsyncDisposable
 
             if (!context.Request.IsWebSocketRequest)
             {
-                context.Response.StatusCode = 426;
-                context.Response.Close();
+                _ = Task.Run(() => HandleHttpRequestAsync(context, ct), ct);
                 continue;
             }
 
@@ -142,7 +146,7 @@ public sealed class ConnectorWebSocketServer : IAsyncDisposable
                         Typing: false,
                         Quote: true,
                         Mention: true,
-                        Segments: ["text", "mention", "quote"],
+                        Segments: ["text", "mention", "quote", "media"],
                         MaxTextLength: _maxTextLength,
                         HistoryFetch: false),
                     LastAckSeq: 0));
@@ -327,6 +331,57 @@ public sealed class ConnectorWebSocketServer : IAsyncDisposable
         catch
         {
             // Ignore close errors.
+        }
+    }
+
+    private async Task HandleHttpRequestAsync(HttpListenerContext context, CancellationToken ct)
+    {
+        try
+        {
+            var path = context.Request.Url?.AbsolutePath ?? "";
+            const string marker = "/media/";
+            var idx = path.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (!string.Equals(context.Request.HttpMethod, "GET", StringComparison.OrdinalIgnoreCase) || idx < 0)
+            {
+                context.Response.StatusCode = 426;
+                context.Response.Close();
+                return;
+            }
+
+            var authHeader = context.Request.Headers["Authorization"] ?? "";
+            var provided = authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+                ? authHeader["Bearer ".Length..].Trim()
+                : "";
+            if (!ConstantTimeEquals(provided, _token))
+            {
+                context.Response.StatusCode = 401;
+                context.Response.Close();
+                return;
+            }
+
+            var mediaId = path[(idx + marker.Length)..].Trim('/');
+            var cached = _mediaCache.TryGet(mediaId);
+            if (cached is null)
+            {
+                context.Response.StatusCode = 404;
+                context.Response.Close();
+                return;
+            }
+
+            context.Response.StatusCode = 200;
+            context.Response.ContentType = cached.MimeType;
+            context.Response.ContentLength64 = new FileInfo(cached.LocalPath).Length;
+            context.Response.AddHeader("Cache-Control", "private, max-age=3600");
+            context.Response.AddHeader(
+                "Content-Disposition",
+                $"inline; filename*=UTF-8''{Uri.EscapeDataString(cached.FileName)}");
+            await using var file = File.OpenRead(cached.LocalPath);
+            await file.CopyToAsync(context.Response.OutputStream, ct);
+            context.Response.Close();
+        }
+        catch
+        {
+            try { context.Response.Abort(); } catch { }
         }
     }
 

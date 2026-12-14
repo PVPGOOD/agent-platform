@@ -20,6 +20,7 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
 
     private readonly SemaphoreSlim _serverLock = new(1, 1);
     private EventJournal? _journal;
+    private MediaCache? _mediaCache;
     private ConnectorWebSocketServer? _server;
 
     protected override void ConfigureRoutes()
@@ -32,6 +33,7 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
     protected override async Task LoadAsync()
     {
         _journal = new EventJournal(Path.Combine(Context.PluginDirectory, "connector-journal"));
+        _mediaCache = new MediaCache(Path.Combine(Context.PluginDirectory, "media"));
         await ApplyServerConfigAsync(Settings);
     }
 
@@ -56,6 +58,8 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
     protected override async Task OnUnloadAsync()
     {
         await StopServerAsync();
+        _mediaCache?.Dispose();
+        _mediaCache = null;
         _serverLock.Dispose();
     }
 
@@ -65,7 +69,7 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
         try
         {
             await StopServerLockedAsync();
-            if (!config.Enabled || _journal is null) return;
+            if (!config.Enabled || _journal is null || _mediaCache is null) return;
 
             var server = new ConnectorWebSocketServer(
                 listenUrl: config.ListenUrl,
@@ -73,6 +77,7 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
                 connectorId: string.IsNullOrWhiteSpace(config.ConnectorId) ? "shirobot-qq" : config.ConnectorId.Trim(),
                 maxTextLength: config.MaxTextLength,
                 journal: _journal,
+                mediaCache: _mediaCache,
                 onAction: HandleOutboundActionAsync,
                 logInfo: msg => BotLog.Info(msg),
                 logWarn: msg => BotLog.Warning(msg));
@@ -137,7 +142,7 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
             return;
         }
 
-        var protocolMessage = ToProtocolMessage(message);
+        var protocolMessage = await ToProtocolMessageAsync(message);
         var frame = _journal.Append(protocolMessage, self: false, instanceId: message.InstanceId);
         await _server.BroadcastAsync(frame);
     }
@@ -235,7 +240,7 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
         return Context.GetAdapterInstances().FirstOrDefault()?.Id;
     }
 
-    private static ProtocolMessage ToProtocolMessage(MessageEvent message)
+    private async Task<ProtocolMessage> ToProtocolMessageAsync(MessageEvent message)
     {
         var platform = string.IsNullOrWhiteSpace(message.Platform) ? "qq" : message.Platform;
         var kind = message.Channel.Type switch
@@ -277,14 +282,16 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
                     segments.Add(new ProtocolSegment("quote", MessageId: quote.MessageId));
                     break;
                 case ImageSegment img:
-                    segments.Add(new ProtocolSegment(
-                        "unknown",
-                        Raw: new { segmentType = "image", summary = img.Summary ?? "[图片]", fileName = img.FileName }));
+                    segments.Add(await ResolveMediaSegmentAsync("image", img, img.Summary, null, null));
                     break;
                 case AudioSegment audio:
-                    segments.Add(new ProtocolSegment(
-                        "unknown",
-                        Raw: new { segmentType = "audio", transcript = audio.Transcript }));
+                    segments.Add(await ResolveMediaSegmentAsync("audio", audio, null, audio.Transcript, null));
+                    break;
+                case VideoSegment video:
+                    segments.Add(await ResolveMediaSegmentAsync("video", video, null, null, null));
+                    break;
+                case FileSegment file:
+                    segments.Add(await ResolveMediaSegmentAsync("file", file, null, null, file.FileSize));
                     break;
                 default:
                     segments.Add(new ProtocolSegment("unknown", Raw: new { segmentType = seg.GetType().Name }));
@@ -308,6 +315,70 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
             SentAt: message.Timestamp.ToUniversalTime().ToString("O"));
     }
 
+    private async Task<ProtocolSegment> ResolveMediaSegmentAsync(
+        string kind,
+        ResourceSegment resource,
+        string? summary,
+        string? transcript,
+        long? declaredSize)
+    {
+        var resolvedUrl = resource.Uri;
+        if (!IsDirectUrl(resolvedUrl) && !string.IsNullOrWhiteSpace(resource.ResourceId))
+        {
+            try
+            {
+                resolvedUrl = await Context.Message.GetResourceUrlAsync(resource.ResourceId);
+            }
+            catch (Exception ex)
+            {
+                BotLog.Warning($"解析 {kind} 资源下载链接失败（{resource.ResourceId}）：{ex.Message}");
+            }
+        }
+
+        CachedMedia? cached = null;
+        if (Settings.DownloadMedia && _mediaCache is not null && !string.IsNullOrWhiteSpace(resolvedUrl))
+        {
+            try
+            {
+                cached = await _mediaCache.DownloadAsync(
+                    kind,
+                    resolvedUrl,
+                    resource.FileName,
+                    Settings.MaxMediaDownloadMb,
+                    Settings.MediaRetentionHours,
+                    CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                BotLog.Warning($"下载 {kind} 媒体缓存失败：{ex.Message}");
+            }
+        }
+
+        var downloadUrl = cached is not null && _server is not null
+            ? _server.MediaBaseUrl + cached.MediaId
+            : (IsDirectUrl(resolvedUrl) ? resolvedUrl : null);
+
+        return new ProtocolSegment(
+            Type: "media",
+            Kind: kind,
+            MediaId: cached?.MediaId,
+            Url: downloadUrl,
+            SourceUrl: IsDirectUrl(resolvedUrl) ? resolvedUrl : null,
+            FileName: cached?.FileName ?? resource.FileName,
+            MimeType: cached?.MimeType,
+            Size: cached?.Size ?? declaredSize,
+            LocalPath: cached?.LocalPath,
+            Summary: summary,
+            Transcript: transcript);
+    }
+
+    private static bool IsDirectUrl(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        return Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+               (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps || uri.IsFile);
+    }
+
     private static List<MessageSegment> ToShiroBotSegments(IReadOnlyList<ProtocolSegment> segments)
     {
         var result = new List<MessageSegment>(segments.Count);
@@ -324,6 +395,19 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
                 case "quote" when !string.IsNullOrWhiteSpace(seg.MessageId):
                     result.Add(new QuoteSegment(seg.MessageId));
                     break;
+                case "media" when !string.IsNullOrWhiteSpace(seg.Url ?? seg.LocalPath):
+                {
+                    var uri = seg.LocalPath ?? seg.Url!;
+                    MessageSegment mediaSeg = seg.Kind switch
+                    {
+                        "image" => new ImageSegment(uri) { FileName = seg.FileName, Summary = seg.Summary },
+                        "audio" => new AudioSegment(uri) { FileName = seg.FileName },
+                        "video" => new VideoSegment(uri) { FileName = seg.FileName },
+                        _ => new FileSegment(uri) { FileName = seg.FileName },
+                    };
+                    result.Add(mediaSeg);
+                    break;
+                }
             }
         }
 

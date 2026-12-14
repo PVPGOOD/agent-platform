@@ -104,4 +104,36 @@ public sealed class ConnectorConfig
         GroupOrder = 20,
         Order = 60)]
     public int MaxTextLength { get; set; } = 4500;
+
+    [ConfigField(
+        "是否自动将收到的图片、音频、视频与文件下载到本地缓存目录，并提供稳定下载接口（防止 QQ 临时资源链接过期）。",
+        Label = "自动下载媒体文件",
+        Type = "boolean",
+        Group = "media",
+        GroupLabel = "媒体与文件",
+        GroupOrder = 30,
+        Order = 10)]
+    public bool DownloadMedia { get; set; } = true;
+
+    [ConfigField(
+        "单个图片/音频/视频/文件允许下载的最大体积（MB）。",
+        Label = "单文件大小上限 (MB)",
+        Min = 1,
+        Max = 100,
+        Group = "media",
+        GroupLabel = "媒体与文件",
+        GroupOrder = 30,
+        Order = 20)]
+    public int MaxMediaDownloadMb { get; set; } = 20;
+
+    [ConfigField(
+        "本地媒体缓存保留时长（小时），超期文件会在新文件写入时自动清理。",
+        Label = "缓存保留时长 (小时)",
+        Min = 1,
+        Max = 720,
+        Group = "media",
+        GroupLabel = "媒体与文件",
+        GroupOrder = 30,
+        Order = 30)]
+    public int MediaRetentionHours { get; set; } = 72;
 }

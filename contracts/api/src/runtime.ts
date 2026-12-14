@@ -22,6 +22,17 @@ export const simulatorMessageSchema = z
     quoteMessageId: z.string().optional(),
   })
   .strict();
+export const messageAttachmentSchema = z.object({
+  kind: z.enum(["image", "audio", "video", "file"]),
+  mediaId: z.string().optional(),
+  fileName: z.string().optional(),
+  mimeType: z.string().optional(),
+  size: z.number().int().nonnegative().optional(),
+  summary: z.string().optional(),
+  transcript: z.string().optional(),
+  downloadUrl: z.string().optional(),
+});
+export type MessageAttachmentView = z.infer<typeof messageAttachmentSchema>;
 export const messageViewSchema = z.object({
   id: z.string(),
   externalId: z.string(),
@@ -31,6 +42,7 @@ export const messageViewSchema = z.object({
   self: z.boolean(),
   sentAt: z.string(),
   runId: z.string().optional(),
+  attachments: z.array(messageAttachmentSchema).optional(),
 });
 export const conversationViewSchema = z.object({
   id: z.string(),

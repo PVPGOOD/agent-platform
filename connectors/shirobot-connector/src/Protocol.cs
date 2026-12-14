@@ -33,6 +33,16 @@ public sealed record ProtocolSegment(
     string? Text = null,
     ProtocolUserRef? User = null,
     string? MessageId = null,
+    string? Kind = null,
+    string? MediaId = null,
+    string? Url = null,
+    string? SourceUrl = null,
+    string? FileName = null,
+    string? MimeType = null,
+    long? Size = null,
+    string? LocalPath = null,
+    string? Summary = null,
+    string? Transcript = null,
     object? Raw = null);
 
 public sealed record ProtocolMessage(

@@ -357,6 +357,25 @@ export function registerRoutes(
         self: item.self,
         sentAt: item.message.sentAt,
         ...(() => {
+          const attachments = item.message.segments
+            .filter((seg) => seg.type === "media")
+            .map((seg) => ({
+              kind: seg.kind,
+              ...(seg.mediaId ? { mediaId: seg.mediaId } : {}),
+              ...(seg.fileName ? { fileName: seg.fileName } : {}),
+              ...(seg.mimeType ? { mimeType: seg.mimeType } : {}),
+              ...(seg.size !== undefined ? { size: seg.size } : {}),
+              ...(seg.summary ? { summary: seg.summary } : {}),
+              ...(seg.transcript ? { transcript: seg.transcript } : {}),
+              ...(seg.mediaId
+                ? { downloadUrl: `/api/v1/media/${encodeURIComponent(seg.mediaId)}` }
+                : seg.sourceUrl || seg.url
+                  ? { downloadUrl: seg.sourceUrl ?? seg.url }
+                  : {}),
+            }));
+          return attachments.length ? { attachments } : {};
+        })(),
+        ...(() => {
           const runId = item.self
             ? store.deliveries.runForMessage(
                 item.connectorId,
@@ -371,6 +390,33 @@ export function registerRoutes(
     };
   });
   route("GET", "/runs", pageSchema(runViewSchema), (request) => store.runs.page(cursor(request)));
+  app.get("/api/v1/media/:mediaId", async (request, reply) => {
+    const mediaId = z
+      .object({ mediaId: z.string().regex(/^[a-f0-9]{16,40}$/) })
+      .parse(request.params).mediaId;
+    const base = config.connectorUrl
+      .replace(/^ws:/i, "http:")
+      .replace(/^wss:/i, "https:")
+      .replace(/\/+$/, "");
+    const targetUrl = `${base}/media/${encodeURIComponent(mediaId)}`;
+    const upstream = await fetch(targetUrl, {
+      headers: { authorization: `Bearer ${config.connectorToken}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!upstream.ok) {
+      throw new HttpError(
+        upstream.status === 404 ? 404 : 502,
+        upstream.status === 404 ? "MEDIA_NOT_FOUND" : "MEDIA_FETCH_FAILED",
+        upstream.status === 404 ? "媒体文件不存在或已过期" : "无法从连接器拉取媒体文件",
+      );
+    }
+    const contentType = upstream.headers.get("content-type") ?? "application/octet-stream";
+    const disposition = upstream.headers.get("content-disposition");
+    reply.header("Content-Type", contentType);
+    if (disposition) reply.header("Content-Disposition", disposition);
+    reply.header("Cache-Control", "private, max-age=3600");
+    return Buffer.from(await upstream.arrayBuffer());
+  });
   route("GET", "/runs/:id", runViewSchema, (request) => {
     const run = store.runs.get(id(request));
     if (!run) throw new HttpError(404, "NOT_FOUND", "Run 不存在");
