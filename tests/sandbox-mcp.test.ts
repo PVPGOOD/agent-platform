@@ -80,7 +80,7 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
   try {
     const initial = registry.list().find((item) => item.id === "sandbox")!;
     assert.equal(initial.enabled, false);
-    assert.equal(initial.tools.length, 2);
+    assert.equal(initial.tools.length, 5);
     assert.equal(registry.tools().length, 0);
 
     const enabled = registry.patch("sandbox", {
@@ -89,13 +89,166 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
       values: { memoryMb: 1024, proxyUrl: "http://host.docker.internal:7897" },
     });
     assert.equal(enabled.enabled, true);
-    assert.equal(registry.tools().length, 2);
+    assert.equal(registry.tools().length, 5);
 
     const checked = await registry.check("sandbox");
     assert.equal(checked.status, "ok");
     assert.ok(checked.statusSummary?.includes("agent-platform-sandbox:alpine"));
   } finally {
     store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SANDBOX_TOPOLOGY_SCRIPT generates tree, dotnet dependency edges and Mermaid graph", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { SANDBOX_TOPOLOGY_SCRIPT } = await import("@agent-platform/tools");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-platform-topology-"));
+  try {
+    fs.mkdirSync(path.join(dir, "src", "Core"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "src", "Plugin"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "node_modules", "ignored-pkg"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "README.md"), "# Demo");
+    fs.writeFileSync(
+      path.join(dir, "src", "Core", "Core.csproj"),
+      `<Project><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>`,
+    );
+    fs.writeFileSync(
+      path.join(dir, "src", "Plugin", "Plugin.csproj"),
+      `<Project><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup><ItemGroup><ProjectReference Include="..\\Core\\Core.csproj" /><PackageReference Include="ShiroBot.SDK" Version="1.0.6" /></ItemGroup></Project>`,
+    );
+    fs.writeFileSync(path.join(dir, "src", "Plugin", "Plugin.cs"), "public class Plugin {}");
+
+    const stdout = execFileSync(
+      process.execPath,
+      ["-e", SANDBOX_TOPOLOGY_SCRIPT, "--", "4", "100", "true"],
+      { cwd: dir, encoding: "utf8" },
+    );
+    const report = JSON.parse(stdout) as {
+      docs: string[];
+      entryPoints: string[];
+      modules: Array<{ name: string; kind: string; internalDeps: string[] }>;
+      edges: Array<{ from: string; to: string }>;
+      mermaid: string;
+      tree: string;
+    };
+
+    assert.ok(report.docs.includes("README.md"));
+    assert.ok(report.entryPoints.includes("src/Plugin/Plugin.cs"));
+    assert.equal(report.modules.length, 2);
+    assert.deepEqual(report.edges, [{ from: "Plugin", to: "Core" }]);
+    assert.match(report.mermaid, /flowchart LR/);
+    assert.match(report.mermaid, /n_Plugin --> n_Core/);
+    assert.ok(!report.tree.includes("ignored-pkg"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SANDBOX_CODE_INSPECT_SCRIPT ranks largest TypeScript classes and finds references", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { SANDBOX_CODE_INSPECT_SCRIPT } = await import("@agent-platform/tools");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-platform-code-inspect-"));
+  try {
+    fs.writeFileSync(path.join(dir, "small.ts"), `export class SmallBox {\n  value = 1;\n}\n`);
+    fs.writeFileSync(
+      path.join(dir, "big.ts"),
+      `import { SmallBox } from "./small";\nexport class MegaService {\n  box = new SmallBox();\n${"  step() { return 1; }\n".repeat(12)}}\n`,
+    );
+
+    const stdout = execFileSync(
+      process.execPath,
+      [
+        "-e",
+        SANDBOX_CODE_INSPECT_SCRIPT,
+        "--",
+        JSON.stringify({
+          action: "largest_symbols",
+          kind: "class",
+          language: "typescript",
+          limit: 5,
+        }),
+      ],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        env: { ...process.env, NODE_PATH: path.resolve(process.cwd(), "node_modules") },
+      },
+    );
+    const report = JSON.parse(stdout) as {
+      items: Array<{ name: string; kind: string; lines: number }>;
+    };
+    assert.equal(report.items[0]?.name, "MegaService");
+    assert.ok((report.items[0]?.lines ?? 0) > (report.items[1]?.lines ?? 0));
+
+    const refStdout = execFileSync(
+      process.execPath,
+      [
+        "-e",
+        SANDBOX_CODE_INSPECT_SCRIPT,
+        "--",
+        JSON.stringify({ action: "references", query: "SmallBox", language: "typescript" }),
+      ],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        env: { ...process.env, NODE_PATH: path.resolve(process.cwd(), "node_modules") },
+      },
+    );
+    const refReport = JSON.parse(refStdout) as { totalMatches: number };
+    assert.ok(refReport.totalMatches >= 3);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SANDBOX_GIT_INSIGHTS_SCRIPT reports earliest commit, authors and hotspots", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { SANDBOX_GIT_INSIGHTS_SCRIPT } = await import("@agent-platform/tools");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-platform-git-insights-"));
+  try {
+    const runGit = (args: string[], env?: NodeJS.ProcessEnv) =>
+      execFileSync("git", args, {
+        cwd: dir,
+        encoding: "utf8",
+        env: { ...process.env, ...env },
+      });
+    runGit(["init"]);
+    runGit(["config", "user.name", "Alice"]);
+    runGit(["config", "user.email", "alice@example.com"]);
+    fs.writeFileSync(path.join(dir, "README.md"), "# Init\n");
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "chore: initial commit"], {
+      GIT_AUTHOR_DATE: "2025-03-01T10:00:00Z",
+      GIT_COMMITTER_DATE: "2025-03-01T10:00:00Z",
+    });
+    fs.writeFileSync(path.join(dir, "README.md"), "# Updated\n");
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "docs: update readme"], {
+      GIT_AUTHOR_DATE: "2025-06-15T10:00:00Z",
+      GIT_COMMITTER_DATE: "2025-06-15T10:00:00Z",
+    });
+
+    const stdout = execFileSync(
+      process.execPath,
+      [
+        "-e",
+        SANDBOX_GIT_INSIGHTS_SCRIPT,
+        "--",
+        JSON.stringify({ action: "overview", unshallow: false }),
+      ],
+      { cwd: dir, encoding: "utf8" },
+    );
+    const report = JSON.parse(stdout) as {
+      totalCommits: number;
+      firstCommit: { date: string; subject: string };
+      maintenanceSpanDays: number;
+    };
+    assert.equal(report.totalCommits, 2);
+    assert.ok(report.firstCommit.date.startsWith("2025-03-01"));
+    assert.equal(report.firstCommit.subject, "chore: initial commit");
+    assert.ok(report.maintenanceSpanDays >= 100);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

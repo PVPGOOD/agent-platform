@@ -16,7 +16,7 @@ const execFileAsync = promisify(execFile);
 
 export const webFetchName = "web_fetch";
 export const webFetchDescription =
-  "抓取指定公开网页（如项目官网、在线文档、技术博客或 JSON 接口）的正文内容与关键链接。默认自动模式先走快速 HTTP 抓取，遇到需要 JS 渲染的 SPA 官网时自动回退无头浏览器渲染；拿到页面关键链接后可继续抓取子文档页面。";
+  "抓取指定公开网页（如项目官网、官方定价页 pricing、发布公告、在线文档或技术博客）的完整正文内容与关键链接。默认自动模式先走快速 HTTP 抓取，遇到 JS 渲染的 SPA 页面或反爬拦截时自动回退无头浏览器渲染；在 web_search / info_digest / info_search 挖到官方一手链接但摘要不全时，优先用本工具深入核实完整表格、价格与日期。";
 
 export const webFetchInput = z.strictObject({
   url: z

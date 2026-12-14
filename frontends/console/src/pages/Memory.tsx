@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import type { ApiClient, MemoryView } from "@agent-platform/api-contracts";
-import { BookOpen, Pencil, Plus, RefreshCw, Search, Trash2, User } from "lucide-react";
+import { BookOpen, ChevronDown, Pencil, Plus, RefreshCw, Search, Trash2, User } from "lucide-react";
 import { ActionFeedback, PageHeader, Section } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
 import { Dialog } from "../components/ui/Dialog.js";
@@ -78,20 +78,28 @@ export function Memory({ api }: { api: ApiClient }) {
             <nav className="surface memory-nav" aria-label="会话列表">
               <div className="model-group-nav" role="group" aria-label="选择会话">
                 <p className="caption agent-nav-heading">会话范围</p>
-                {items.map((item) => (
-                  <Button
-                    key={item.id}
-                    variant="ghost"
-                    shape="rounded"
-                    aria-pressed={item.id === current.id}
-                    onClick={() => setSelection(item.id)}
-                  >
-                    <span className="agent-nav-identity word-wrap">
-                      <span>{item.name}</span>
-                      <span className="caption">{item.platform}</span>
-                    </span>
-                  </Button>
-                ))}
+                {items.map((item) => {
+                  const hasDuplicateName =
+                    items.filter((other) => other.name === item.name).length > 1;
+                  const shortId = item.id.slice(-6);
+                  return (
+                    <Button
+                      key={item.id}
+                      variant="ghost"
+                      shape="rounded"
+                      aria-pressed={item.id === current.id}
+                      onClick={() => setSelection(item.id)}
+                    >
+                      <span className="agent-nav-identity word-wrap">
+                        <span>{item.name}</span>
+                        <span className="caption">
+                          {item.platform}
+                          {hasDuplicateName ? ` · #${shortId}` : ""}
+                        </span>
+                      </span>
+                    </Button>
+                  );
+                })}
               </div>
             </nav>
             <div className="memory-content stack">
@@ -126,6 +134,8 @@ function MemoryPanel({ api, id }: { api: ApiClient; id: string }) {
     { scope: api, key: `memory:${id}` },
   );
   const [tab, setTab] = useState<MemoryTab>("all");
+  const [selectedMember, setSelectedMember] = useState<string>("all");
+  const [collapsedMembers, setCollapsedMembers] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
   const [editor, setEditor] = useState<
     MemoryView | MemoryTier | { tier: "member"; subject: string } | null
@@ -173,7 +183,7 @@ function MemoryPanel({ api, id }: { api: ApiClient; id: string }) {
   const renderRow = (item: MemoryView, hideSubject = false) => {
     const tier = tierOf(item);
     return (
-      <article className="memory-row" key={item.id}>
+      <article className="memory-card" key={item.id}>
         <div className="memory-row-head">
           <div className="inline-heading">
             <h3 className="word-wrap">{item.slot}</h3>
@@ -189,7 +199,7 @@ function MemoryPanel({ api, id }: { api: ApiClient; id: string }) {
               title="编辑与版本历史"
               onClick={() => openEditor(item)}
             >
-              <Pencil size={15} strokeWidth={1.75} aria-hidden="true" />
+              <Pencil size={14} strokeWidth={1.75} aria-hidden="true" />
             </Button>
             <Button
               variant="ghost"
@@ -203,7 +213,7 @@ function MemoryPanel({ api, id }: { api: ApiClient; id: string }) {
                 setDeleteTarget(item);
               }}
             >
-              <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" />
+              <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
             </Button>
           </div>
         </div>
@@ -238,6 +248,15 @@ function MemoryPanel({ api, id }: { api: ApiClient; id: string }) {
         });
     }
   }
+  const allMemberGroups = [...memberGroups.values()];
+  const activeMemberFilter =
+    selectedMember !== "all" && memberGroups.has(selectedMember) ? selectedMember : "all";
+  const visibleMemberGroups =
+    activeMemberFilter === "all"
+      ? allMemberGroups
+      : allMemberGroups.filter((group) => group.subject === activeMemberFilter);
+  const toggleMemberCollapse = (subject: string) =>
+    setCollapsedMembers((prev) => ({ ...prev, [subject]: !prev[subject] }));
 
   return (
     <>
@@ -289,31 +308,77 @@ function MemoryPanel({ api, id }: { api: ApiClient; id: string }) {
         ) : visible.length ? (
           tab === "member" ? (
             <div className="memory-user-groups" aria-busy={resource.loading}>
-              {[...memberGroups.values()].map((group) => (
-                <div className="memory-user-group" key={group.subject}>
-                  <div className="memory-user-header">
-                    <div className="inline-heading">
-                      <User size={15} strokeWidth={1.75} aria-hidden="true" />
-                      <span className="memory-user-name word-wrap">{group.label}</span>
-                      <span className="caption numeric">{number(group.items.length)} 条</span>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      shape="rounded"
-                      onClick={() => openEditor({ tier: "member", subject: group.subject })}
+              {allMemberGroups.length > 1 && (
+                <div className="memory-member-pills" role="group" aria-label="按成员筛选">
+                  <button
+                    type="button"
+                    className="memory-member-pill"
+                    aria-pressed={activeMemberFilter === "all"}
+                    onClick={() => setSelectedMember("all")}
+                  >
+                    <span>全部成员</span>
+                    <span className="caption numeric">{number(allMemberGroups.length)}</span>
+                  </button>
+                  {allMemberGroups.map((group) => (
+                    <button
+                      key={group.subject}
+                      type="button"
+                      className="memory-member-pill"
+                      aria-pressed={activeMemberFilter === group.subject}
+                      onClick={() => setSelectedMember(group.subject)}
                     >
-                      <Plus size={14} strokeWidth={1.75} aria-hidden="true" />
-                      新增
-                    </Button>
-                  </div>
-                  <div className="memory-list">
-                    {group.items.map((item) => renderRow(item, true))}
-                  </div>
+                      <User size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <span>{group.label}</span>
+                      <span className="caption numeric">{number(group.items.length)}</span>
+                    </button>
+                  ))}
                 </div>
-              ))}
+              )}
+              {visibleMemberGroups.map((group) => {
+                const collapsed = Boolean(collapsedMembers[group.subject]);
+                return (
+                  <div className="memory-user-group" key={group.subject}>
+                    <div className="memory-user-header">
+                      <button
+                        type="button"
+                        className="memory-user-toggle"
+                        aria-expanded={!collapsed}
+                        onClick={() => toggleMemberCollapse(group.subject)}
+                      >
+                        <ChevronDown
+                          size={15}
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                          className={
+                            collapsed
+                              ? "memory-chevron memory-chevron--collapsed"
+                              : "memory-chevron"
+                          }
+                        />
+                        <User size={15} strokeWidth={1.75} aria-hidden="true" />
+                        <span className="memory-user-name word-wrap">{group.label}</span>
+                        <span className="caption numeric">{number(group.items.length)} 条</span>
+                      </button>
+                      <Button
+                        variant="ghost"
+                        shape="rounded"
+                        onClick={() => openEditor({ tier: "member", subject: group.subject })}
+                      >
+                        <Plus size={14} strokeWidth={1.75} aria-hidden="true" />
+                        新增
+                      </Button>
+                    </div>
+                    {!collapsed && (
+                      <div className="memory-grid">
+                        {group.items.map((item) => renderRow(item, true))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           ) : (
-            <div className="memory-list" aria-busy={resource.loading}>
+            <div className="memory-grid memory-grid--standalone" aria-busy={resource.loading}>
               {visible.map((item) => renderRow(item))}
             </div>
           )

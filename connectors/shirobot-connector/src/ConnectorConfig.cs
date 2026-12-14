@@ -106,6 +106,16 @@ public sealed class ConnectorConfig
     public int MaxTextLength { get; set; } = 4500;
 
     [ConfigField(
+        "当目标适配器支持原生 Markdown 时，优先使用 Markdown 渲染回复；若目标不支持或发送失败，自动回退为纯文本。",
+        Label = "优先使用 Markdown 回复",
+        Type = "boolean",
+        Group = "routing",
+        GroupLabel = "消息路由",
+        GroupOrder = 20,
+        Order = 70)]
+    public bool PreferMarkdownReply { get; set; } = true;
+
+    [ConfigField(
         "是否自动将收到的图片、音频、视频与文件下载到本地缓存目录，并提供稳定下载接口（防止 QQ 临时资源链接过期）。",
         Label = "自动下载媒体文件",
         Type = "boolean",

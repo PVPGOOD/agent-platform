@@ -174,8 +174,9 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
             ? Channel.Direct(action.Conversation.ConversationId)
             : Channel.Group(action.Conversation.ConversationId);
 
-        var segments = ToShiroBotSegments(action.Segments);
-        if (segments.Count == 0)
+        var target = new ChannelReference(instanceId, channel);
+        var plainSegments = ToShiroBotSegments(action.Segments, useMarkdown: false);
+        if (plainSegments.Count == 0)
         {
             return new ResultPayload(
                 false,
@@ -184,10 +185,31 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
 
         try
         {
-            var sent = await Context.Message.SendMessageAsync(
-                new ChannelReference(instanceId, channel),
-                segments,
-                ct);
+            SentMessage sent;
+            var markdownSegments = Settings.PreferMarkdownReply
+                ? TryBuildMarkdownSegments(target, action.Segments)
+                : null;
+
+            if (markdownSegments is not null)
+            {
+                var outgoing = new OutgoingMessage
+                {
+                    Segments = markdownSegments,
+                    AllowedFallbacks = MessageFallbackOptions.MarkdownAsText,
+                };
+                sent = await Context.Message.SendMessageAsync(target, outgoing, ct);
+                if (!sent.IsSuccess)
+                {
+                    BotLog.Warning(
+                        $"Markdown 回复发送失败（{sent.ErrorMessage ?? "unknown"}），自动回退纯文本重试。");
+                    sent = await Context.Message.SendMessageAsync(target, plainSegments, ct);
+                }
+            }
+            else
+            {
+                sent = await Context.Message.SendMessageAsync(target, plainSegments, ct);
+            }
+
             if (!sent.IsSuccess)
             {
                 return new ResultPayload(
@@ -265,6 +287,9 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
             {
                 case TextSegment text:
                     segments.Add(new ProtocolSegment("text", Text: text.Text));
+                    break;
+                case MarkdownSegment markdown:
+                    segments.Add(new ProtocolSegment("text", Text: markdown.Content));
                     break;
                 case MentionSegment mention:
                 {
@@ -379,24 +404,82 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps || uri.IsFile);
     }
 
-    private static List<MessageSegment> ToShiroBotSegments(IReadOnlyList<ProtocolSegment> segments)
+    private List<MessageSegment>? TryBuildMarkdownSegments(
+        ChannelReference target,
+        IReadOnlyList<ProtocolSegment> segments)
+    {
+        MessageCapabilities capabilities;
+        try
+        {
+            capabilities = Context.Message.GetMessageCapabilities(target);
+        }
+        catch
+        {
+            return null;
+        }
+
+        if (!capabilities.NativeFeatures.HasFlag(MessageFeatures.Markdown))
+        {
+            return null;
+        }
+
+        var hasText = segments.Any(s => s.Type == "text" && !string.IsNullOrWhiteSpace(s.Text));
+        if (!hasText)
+        {
+            return null;
+        }
+
+        var hasNonTextBody = segments.Any(s => s.Type != "text" && s.Type != "quote");
+        if (hasNonTextBody && !capabilities.CanMixMarkdown)
+        {
+            return null;
+        }
+
+        var built = ToShiroBotSegments(segments, useMarkdown: true);
+        return built.Count > 0 ? built : null;
+    }
+
+    private static List<MessageSegment> ToShiroBotSegments(
+        IReadOnlyList<ProtocolSegment> segments,
+        bool useMarkdown)
     {
         var result = new List<MessageSegment>(segments.Count);
+        var pendingText = new List<string>();
+
+        void FlushText()
+        {
+            if (pendingText.Count == 0) return;
+            var merged = string.Concat(pendingText);
+            pendingText.Clear();
+            if (string.IsNullOrEmpty(merged)) return;
+            if (useMarkdown && !string.IsNullOrWhiteSpace(merged))
+            {
+                result.Add(new MarkdownSegment(merged) { PlainTextFallback = merged });
+            }
+            else
+            {
+                result.Add(new TextSegment(merged));
+            }
+        }
+
         foreach (var seg in segments)
         {
             switch (seg.Type)
             {
                 case "text" when !string.IsNullOrEmpty(seg.Text):
-                    result.Add(new TextSegment(seg.Text));
+                    pendingText.Add(seg.Text);
                     break;
                 case "mention" when seg.User is not null && !string.IsNullOrWhiteSpace(seg.User.UserId):
+                    FlushText();
                     result.Add(new MentionSegment(seg.User.UserId) { DisplayName = seg.User.Nickname });
                     break;
                 case "quote" when !string.IsNullOrWhiteSpace(seg.MessageId):
+                    // QuoteSegment 保持顺序；不打断后续正文合并
                     result.Add(new QuoteSegment(seg.MessageId));
                     break;
                 case "media" when !string.IsNullOrWhiteSpace(seg.Url ?? seg.LocalPath):
                 {
+                    FlushText();
                     var uri = seg.LocalPath ?? seg.Url!;
                     MessageSegment mediaSeg = seg.Kind switch
                     {
@@ -411,6 +494,7 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
             }
         }
 
+        FlushText();
         return result;
     }
 }

@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { PlatformStore } from "@agent-platform/store";
+import {
+  InfoFeedsClient,
+  parseAnthropicHtml,
+  parseRssOrAtom,
+  resolveSearchFilters,
+} from "@agent-platform/tools";
+import { BuiltinMcpRegistry } from "../backends/server/src/builtin-mcp.js";
+import { InfoFeedsMcpConfiguration } from "../backends/server/src/info-feeds-mcp.js";
+
+test("resolveSearchFilters converts timeRange into absolute Asia/Shanghai date bounds", () => {
+  const res = resolveSearchFilters({
+    query: "Model Context Protocol",
+    scope: "concept",
+    timeRange: "30d",
+  });
+  assert.equal(res.scope, "concept");
+  assert.equal(res.topic, "general");
+  assert.ok(res.startDate && /^\d{4}-\d{2}-\d{2}$/.test(res.startDate));
+  assert.ok(res.endDate && /^\d{4}-\d{2}-\d{2}$/.test(res.endDate));
+  assert.ok(res.startDate <= res.endDate);
+});
+
+test("parseRssOrAtom parses RSS 2.0 and Atom entries cleanly", () => {
+  const rss = `<?xml version="1.0"?>
+  <rss version="2.0"><channel>
+    <item>
+      <title><![CDATA[Introducing GPT-Next]]></title>
+      <link>https://openai.com/index/gpt-next/</link>
+      <description><![CDATA[<p>New reasoning model.</p>]]></description>
+      <pubDate>Mon, 14 Dec 2026 08:00:00 GMT</pubDate>
+    </item>
+  </channel></rss>`;
+  const items = parseRssOrAtom(rss, {
+    id: "openai",
+    name: "OpenAI News",
+    category: "official_blogs",
+    tags: ["ai", "openai"],
+  });
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.title, "Introducing GPT-Next");
+  assert.equal(items[0]?.summary, "New reasoning model.");
+  assert.equal(items[0]?.untrusted, true);
+
+  const atom = `<?xml version="1.0"?>
+  <feed xmlns="http://www.w3.org/2005/Atom">
+    <entry>
+      <title>Building effective agents</title>
+      <link rel="alternate" href="https://simonwillison.net/2026/Dec/14/agents/" />
+      <summary>Notes on tool loops.</summary>
+      <updated>2026-12-14T09:00:00Z</updated>
+    </entry>
+  </feed>`;
+  const atomItems = parseRssOrAtom(atom, {
+    id: "simon_willison",
+    name: "Simon Willison",
+    category: "engineering",
+    tags: ["ai"],
+  });
+  assert.equal(atomItems.length, 1);
+  assert.equal(atomItems[0]?.url, "https://simonwillison.net/2026/Dec/14/agents/");
+});
+
+test("parseAnthropicHtml extracts engineering and news articles", () => {
+  const html = `<html><body>
+    <a href="/engineering/building-effective-agents">Building effective agents Dec 10, 2026</a>
+    <a href="/news/claude-4">Claude 4 release Dec 12, 2026</a>
+  </body></html>`;
+  const items = parseAnthropicHtml(html, "https://www.anthropic.com");
+  assert.equal(items.length, 2);
+  assert.equal(items[0]?.url, "https://www.anthropic.com/engineering/building-effective-agents");
+  assert.ok(items[0]?.publishedAt?.startsWith("2026-12-10"));
+});
+
+test("InfoFeedsClient aggregates HN, HF Papers, and boosts preferred user topics", async () => {
+  const nowIso = new Date().toISOString();
+  const fakeFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes("hn.algolia.com")) {
+      return new Response(
+        JSON.stringify({
+          hits: [
+            {
+              objectID: "1001",
+              title: "Show HN: Lightweight .NET 11 Bot Framework",
+              url: "https://example.com/dotnet-bot",
+              points: 120,
+              num_comments: 35,
+              created_at: nowIso,
+            },
+            {
+              objectID: "1002",
+              title: "Random CSS trick",
+              url: "https://example.com/css",
+              points: 300,
+              num_comments: 80,
+              created_at: nowIso,
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("huggingface.co/api/daily_papers")) {
+      return new Response(
+        JSON.stringify([
+          {
+            title: "Agentic Context Offloading",
+            publishedAt: nowIso,
+            paper: { id: "2612.00001", upvotes: 95, summary: "Offload tool outputs to JSON." },
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const client = new InfoFeedsClient({
+    request: fakeFetch,
+    resolveDns: async () => ["93.184.216.34"],
+  });
+
+  const digest = await client.digest(
+    {
+      category: "all",
+      timeRange: "7d",
+      sources: ["hn", "hf_papers"],
+      preferTopics: [".NET 11", "Bot"],
+      limit: 5,
+      refresh: true,
+    },
+    { enabledToolsets: ["community", "papers"] },
+  );
+  assert.equal(digest.items.length, 3);
+  // Topic boost lifts the .NET 11 story above higher-point generic CSS story
+  assert.equal(digest.items[0]?.source, "hn");
+  assert.match(digest.items[0]?.title ?? "", /\.NET 11/);
+});
+
+test("InfoFeedsMcpConfiguration auto-registers in BuiltinMcpRegistry", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-platform-info-feeds-"));
+  const store = new PlatformStore(path.join(dir, "platform.sqlite"));
+  const registry = new BuiltinMcpRegistry().register(new InfoFeedsMcpConfiguration(store));
+  try {
+    const initial = registry.list().find((item) => item.id === "info-feeds")!;
+    assert.equal(initial.enabled, false);
+    assert.equal(initial.tools.length, 3);
+    assert.equal(initial.toolsets.length, 5);
+
+    const enabled = registry.patch("info-feeds", {
+      revision: initial.revision,
+      enabled: true,
+      values: { customRssUrls: "https://example.com/rss.xml" },
+    });
+    assert.equal(enabled.enabled, true);
+    assert.equal(registry.tools().length, 3);
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("InfoFeedsClient wikiLookup fetches Wikipedia summary and falls back cleanly", async () => {
+  const fakeFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes("en.wikipedia.org/w/api.php") && url.includes("list=search")) {
+      return new Response(
+        JSON.stringify({
+          query: {
+            search: [
+              { title: "QUIC", snippet: "QUIC is a transport layer protocol" },
+              { title: "HTTP/3", snippet: "HTTP/3 runs over QUIC" },
+            ],
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("en.wikipedia.org/api/rest_v1/page/summary/QUIC")) {
+      return new Response(
+        JSON.stringify({
+          title: "QUIC",
+          description: "General-purpose transport layer network protocol",
+          extract: "QUIC is a general-purpose transport layer network protocol designed by Google.",
+          content_urls: { desktop: { page: "https://en.wikipedia.org/wiki/QUIC" } },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const client = new InfoFeedsClient({
+    request: fakeFetch,
+    resolveDns: async () => ["91.198.174.192"],
+  });
+  const res = await client.wikiLookup({ query: "QUIC", lang: "auto", includeDetails: false });
+  assert.ok(res.found);
+  assert.equal(res.lang, "en");
+  assert.equal(res.title, "QUIC");
+  assert.match(res.summary, /transport layer network protocol/);
+});

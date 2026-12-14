@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ArtifactGrepInput, ArtifactReadInput } from "./artifacts.js";
 import type { ToolContext, ToolDefinition } from "./registry.js";
 
 export interface MemorySaveInput {
@@ -17,6 +18,8 @@ export interface BuiltinToolHandlers {
   delegate(template: string, tasks: string[], context: ToolContext): Promise<unknown>;
   saveMemory?(input: MemorySaveInput, context: ToolContext): unknown;
   recallMemory?(input: MemoryRecallInput, context: ToolContext): unknown;
+  grepArtifact?(input: ArtifactGrepInput, context: ToolContext): unknown;
+  readArtifact?(input: ArtifactReadInput, context: ToolContext): unknown;
 }
 
 export interface ToolCatalogEntry extends Pick<ToolDefinition, "contract" | "inputSchema"> {
@@ -68,6 +71,62 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     .object({
       template: z.enum(templates),
       tasks: z.array(z.string().min(1).max(4000)).min(1).max(4),
+    })
+    .strict();
+  const artifactGrepSchema = z
+    .object({
+      pattern: z.string().trim().min(1).max(200).describe("要搜索的关键词或正则表达式"),
+      artifactId: z
+        .string()
+        .trim()
+        .regex(/^a\d+$/)
+        .optional()
+        .describe("落盘结果 ID（如 a1）；留空则搜索本次运行中所有已落盘的工具 JSON 结果"),
+      jsonPath: z
+        .string()
+        .trim()
+        .max(200)
+        .optional()
+        .describe("可选 JSON 路径（如 content、files[].patch、items[0:10]），只在该节点内搜索"),
+      regex: z.boolean().default(false).describe("是否按正则表达式匹配，默认纯文本子串"),
+      ignoreCase: z.boolean().default(true).describe("是否忽略大小写，默认 true"),
+      contextLines: z
+        .number()
+        .int()
+        .min(0)
+        .max(5)
+        .default(2)
+        .describe("命中行前后附带的上下文行数，默认 2"),
+      maxMatches: z.number().int().min(1).max(50).default(20).describe("最多返回命中条数，默认 20"),
+    })
+    .strict();
+  const artifactReadSchema = z
+    .object({
+      artifactId: z
+        .string()
+        .trim()
+        .regex(/^a\d+$/)
+        .describe("落盘结果 ID（如 a1）"),
+      jsonPath: z
+        .string()
+        .trim()
+        .max(200)
+        .optional()
+        .describe("可选 JSON 路径（如 content、files[0].patch、items[0:5]、files[].filename）"),
+      startLine: z.number().int().min(1).default(1).describe("起始行号（从 1 开始），默认 1"),
+      endLine: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe("结束行号（默认 startLine+79，单次最多 150 行）"),
+      maxChars: z
+        .number()
+        .int()
+        .min(500)
+        .max(12_000)
+        .default(6_000)
+        .describe("单次最大返回字符数，默认 6000"),
     })
     .strict();
   function define<S extends z.ZodType>(
@@ -145,6 +204,24 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         if (!Number.isFinite(result)) throw new Error("Non-finite result");
         return { ...input, result, verified: true };
       },
+    ),
+    define(
+      "artifact_grep",
+      "在已落盘的大体积工具 JSON 结果中按关键词/正则精确检索（当工具返回 offloaded:true 与 artifactId 时使用）。支持按 jsonPath 聚焦字段并带上下文行返回，避免把整份大文件灌入上下文。",
+      artifactGrepSchema,
+      async (input, context, handlers) =>
+        handlers.grepArtifact
+          ? handlers.grepArtifact(input, context)
+          : { error: "Artifact grep handler not configured" },
+    ),
+    define(
+      "artifact_read",
+      "按 artifactId、可选 jsonPath 和行号区间精确读取已落盘的工具 JSON 结果片段（如读取某个字段、数组切片或指定行范围），单次返回受限以保护上下文。",
+      artifactReadSchema,
+      async (input, context, handlers) =>
+        handlers.readArtifact
+          ? handlers.readArtifact(input, context)
+          : { error: "Artifact read handler not configured" },
     ),
     ...(templates.length
       ? [

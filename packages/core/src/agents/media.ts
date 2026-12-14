@@ -120,6 +120,19 @@ export interface LoadedConversationMedia {
   summary: string | null;
 }
 
+const RECENT_MEDIA_WINDOW_MS = 2 * 60 * 1000;
+const MEDIA_REFERENCE_RE =
+  /(?:图|截图|照片|相片|画面|壁纸|表情|视频|封面|文件|文档|附件|日志|报错|代码图|pdf|txt|上面|这张|那张|这图|那图|看看这个|看下这个|啥情况|什么情况|什么歌|这是啥|这是什么|发了啥|发了什么|帮我看|帮我认|ocr|识图)/i;
+
+function shouldFallbackRecentMedia(current: ArchivedMessage): boolean {
+  const text = current.message.segments
+    .flatMap((seg) => (seg.type === "text" ? [seg.text] : []))
+    .join(" ")
+    .trim();
+  if (!text) return true;
+  return MEDIA_REFERENCE_RE.test(text);
+}
+
 export async function loadConversationMedia(
   current: ArchivedMessage,
   quoted: ArchivedMessage[],
@@ -127,7 +140,10 @@ export async function loadConversationMedia(
   signal: AbortSignal,
   connectorToken?: string,
 ): Promise<LoadedConversationMedia> {
-  // Prioritize current message -> quoted messages -> recent 5 messages with media
+  // Always load media from current message and explicitly quoted messages.
+  // Only fall back to recent group media when the current turn has no direct/quoted
+  // media AND explicitly references an image/file (preferring the same speaker within 2 min),
+  // preventing unrelated group images from leaking into casual text replies.
   const seenMsg = new Set<string>();
   const orderedMessages: { msg: ArchivedMessage; sourceLabel: string }[] = [];
   const push = (msg: ArchivedMessage, sourceLabel: string) => {
@@ -136,14 +152,36 @@ export async function loadConversationMedia(
     orderedMessages.push({ msg, sourceLabel });
   };
   push(current, "当前消息");
-  for (const q of quoted) push(q, "引用消息");
-  const recentTail = recent
-    .filter((item) => item.id !== current.id && !item.self)
-    .slice(-5)
-    .reverse();
-  for (const item of recentTail) {
-    if (item.message.segments.some((s) => s.type === "media")) {
-      push(item, `${item.message.sender.nickname ?? item.message.sender.userId} 刚才发送`);
+  for (const q of quoted) {
+    const qSpeaker = q.message.sender.nickname ?? q.message.sender.userId;
+    push(q, `引用消息（${qSpeaker}）`);
+  }
+
+  const hasDirectOrQuotedMedia = orderedMessages.some(({ msg }) =>
+    msg.message.segments.some((s) => s.type === "media"),
+  );
+  if (!hasDirectOrQuotedMedia && shouldFallbackRecentMedia(current)) {
+    const currentMs = Date.parse(current.message.sentAt);
+    const recentWithMedia = recent
+      .filter((item) => {
+        if (item.id === current.id || item.self) return false;
+        if (!item.message.segments.some((s) => s.type === "media")) return false;
+        const itemMs = Date.parse(item.message.sentAt);
+        if (Number.isFinite(currentMs) && Number.isFinite(itemMs)) {
+          return currentMs - itemMs <= RECENT_MEDIA_WINDOW_MS && currentMs - itemMs >= 0;
+        }
+        return true;
+      })
+      .slice(-5)
+      .reverse();
+
+    const sameSpeaker = recentWithMedia.find(
+      (item) => item.message.sender.userId === current.message.sender.userId,
+    );
+    const chosen = sameSpeaker ?? recentWithMedia[0];
+    if (chosen) {
+      const speaker = chosen.message.sender.nickname ?? chosen.message.sender.userId;
+      push(chosen, `${speaker} 刚才发送`);
     }
   }
 
@@ -153,6 +191,7 @@ export async function loadConversationMedia(
   let imageCount = 0;
   let pdfCount = 0;
   let textCount = 0;
+  const imageNotes: string[] = [];
 
   for (const { msg, sourceLabel } of orderedMessages) {
     for (const seg of msg.message.segments) {
@@ -172,6 +211,7 @@ export async function loadConversationMedia(
           ...(seg.fileName ? { fileName: seg.fileName } : {}),
         });
         imageCount++;
+        imageNotes.push(`图${imageCount}（来自${sourceLabel}）`);
       } else if (isPdfFile(seg)) {
         if (pdfCount + textCount >= MAX_DOCS) continue;
         const buf = await readMediaBytes(seg, connectorToken, signal);
@@ -198,6 +238,10 @@ export async function loadConversationMedia(
         textCount++;
       }
     }
+  }
+
+  if (imageNotes.length > 0) {
+    textBlocks.unshift(`[附带图片说明：${imageNotes.join("、")}]`);
   }
 
   const parts: string[] = [];
