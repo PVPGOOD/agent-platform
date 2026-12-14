@@ -29,6 +29,11 @@ export class StoreDatabase {
     }
   }
   close(): void {
+    try {
+      this.sql.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      // Best-effort checkpoint on shutdown.
+    }
     this.sql.close();
   }
 }

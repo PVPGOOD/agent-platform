@@ -274,6 +274,85 @@ test("runner enforces output budgets", async () => {
     ),
   );
 });
+test("runner reports a certificate failure without exposing the raw provider error", async () => {
+  const tlsError = Object.assign(new Error("fixture upstream details"), {
+    code: "SELF_SIGNED_CERT_IN_CHAIN",
+  });
+  const failing: ModelProvider = {
+    id: "mock",
+    health: async () => ({ ok: false }),
+    async *stream() {
+      throw new Error("connection failed", {
+        cause: new TypeError("fetch failed", { cause: tlsError }),
+      });
+    },
+  };
+  await assert.rejects(
+    new AgentRunner(() => router(failing)).run(
+      chatAgent,
+      { input: "hello", context: "", signal: new AbortController().signal },
+      () => {},
+    ),
+    {
+      message:
+        "All configured model candidates failed: TLS certificate verification failed; check the system certificate store",
+    },
+  );
+});
+test("the tool round limit leaves a final answer turn using existing evidence", async () => {
+  let calls = 0;
+  const provider: ModelProvider = {
+    id: "mock",
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      calls++;
+      if (calls === 1) {
+        assert.equal(request.tools?.[0]?.name, "read");
+        yield { type: "tool_call", call: { id: "read-1", name: "read", args: {} } };
+        yield { type: "end", reason: "tool_use" };
+        return;
+      }
+      assert.equal(request.tools?.[0]?.name, "read");
+      assert.equal(request.system, chatAgent.instruction);
+      assert.deepEqual(request.messages?.at(-2), {
+        role: "tool",
+        name: "read",
+        toolCallId: "read-1",
+        content: '{"fact":"verified"}',
+      });
+      assert.equal(request.messages?.at(-1)?.role, "user");
+      yield { type: "text_delta", text: "verified" };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const result = await new AgentRunner(() => router(provider)).run(
+    { ...chatAgent, allowedTools: ["read"], maxToolRounds: 1 },
+    {
+      input: "Read",
+      context: "",
+      signal: new AbortController().signal,
+      execution: {
+        runId: "test",
+        parentId: null,
+        depth: 0,
+        save() {},
+        tools: [{ name: "read", description: "Read", inputSchema: { type: "object" } }],
+        invoke: async () => ({ fact: "verified" }),
+        ledger: {
+          modelCalls: 0,
+          maxModelCalls: 2,
+          toolCalls: 0,
+          maxToolCalls: 1,
+          outputTokens: 0,
+          maxOutputTokens: 100,
+        },
+      },
+    },
+    () => {},
+  );
+  assert.equal(calls, 2);
+  assert.equal(result.output, "verified");
+});
 test("tools fail closed for external actions and missing guard", async () => {
   const audit: unknown[] = [];
   const registry = new ToolRegistry((entry) => audit.push(entry));

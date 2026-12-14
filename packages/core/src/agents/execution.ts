@@ -105,13 +105,13 @@ export function createExecution(
     options.guardEnabled,
   );
   const handlers: BuiltinToolHandlers = {
-    read: (limit) =>
+    read: (input) =>
       store.archive
-        .messages(archived.conversationKey)
-        .slice(-limit)
+        .queryMessages(archived.conversationKey, input)
         .map((item) => ({
           messageId: item.message.messageId,
           sender: item.message.sender,
+          self: item.self,
           text: messageText(item.message),
           sentAt: item.message.sentAt,
         })),

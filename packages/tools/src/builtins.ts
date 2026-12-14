@@ -13,8 +13,14 @@ export interface MemoryRecallInput {
   includeArchive?: boolean | undefined;
   limit?: number | undefined;
 }
+export interface ConversationReadInput {
+  limit: number;
+  order?: "latest" | "earliest" | undefined;
+  query?: string | undefined;
+  sender?: string | undefined;
+}
 export interface BuiltinToolHandlers {
-  read(limit: number): unknown;
+  read(input: ConversationReadInput): unknown;
   delegate(template: string, tasks: string[], context: ToolContext): Promise<unknown>;
   saveMemory?(input: MemorySaveInput, context: ToolContext): unknown;
   recallMemory?(input: MemoryRecallInput, context: ToolContext): unknown;
@@ -28,7 +34,17 @@ export interface ToolCatalogEntry extends Pick<ToolDefinition, "contract" | "inp
 }
 
 export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEntry[] {
-  const readSchema = z.object({ limit: z.number().int().min(1).max(30).default(20) }).strict();
+  const readSchema = z
+    .object({
+      limit: z.number().int().min(1).max(30).default(20),
+      order: z
+        .enum(["latest", "earliest"])
+        .optional()
+        .describe("读取方向：latest（默认，最近消息）或 earliest（最早消息）"),
+      query: z.string().trim().min(1).max(120).optional().describe("可选：按关键词检索本会话全量历史消息"),
+      sender: z.string().trim().min(1).max(80).optional().describe("可选：按发言人昵称或 ID 过滤"),
+    })
+    .strict();
   const mathSchema = z
     .object({
       operation: z.enum(["add", "subtract", "multiply", "divide"]),
@@ -165,9 +181,9 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
   return [
     define(
       "conversation_read",
-      "读取当前连接器会话的近期原始消息，用于连续对话和指代查询。不能查询其他会话。",
+      "读取或检索当前会话的持久化原始消息（支持 latest 最近 / earliest 最早、按关键词 query 或发言人 sender 过滤全量历史）。不能查询其他会话。",
       readSchema,
-      async (input, _context, handlers) => handlers.read(input.limit),
+      async (input, _context, handlers) => handlers.read(input),
     ),
     define(
       "memory_save",
@@ -227,7 +243,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       ? [
           define(
             "agent_delegate",
-            "并行派发 1 至 4 个独立任务到同一模板（summarizer：离线摘要；web_research：联网取证；dig：高并发深度调研，可直接查询 GitHub 组织/仓库/README/全量 commit 与提交者及频率统计，无需先向用户索要链接；math：复杂推导；coding：复杂编程分析）。只提供完成派单所需信息，子 Agent 不再派发。",
+            "单次调用即可并行派发 1 至 4 个独立任务到同一模板（请把同一批并行子任务放进同一次调用的 tasks 数组，不要拆成多次 agent_delegate 调用）。多维资讯查证或 GitHub 候选比较：浅查找到入口后用 dig，按待核实问题或候选仓库各写一项 tasks，附来源 URL 或 owner/repo，让 Dig 查原文、README、发布记录等并反馈证据。其他模板：summarizer 离线摘要；web_research 联网取证；math 复杂推导；coding 复杂编程分析。只提供完成派单所需信息，子 Agent 不再派发。",
             delegateSchema,
             (input, context, handlers) => handlers.delegate(input.template, input.tasks, context),
             180_000,

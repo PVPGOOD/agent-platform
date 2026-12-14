@@ -260,4 +260,39 @@ export class ArchiveRepository {
       nextCursor: rows.length > 50 ? String(visible.at(-1)!.rowid) : null,
     };
   }
+  queryMessages(
+    key: string,
+    options: {
+      limit: number;
+      order?: "latest" | "earliest" | undefined;
+      query?: string | undefined;
+      sender?: string | undefined;
+    },
+  ): ArchivedMessage[] {
+    const limit = Math.max(1, Math.min(50, options.limit));
+    const dir = options.order === "earliest" ? "ASC" : "DESC";
+    const rows = this.db.sql
+      .prepare(`SELECT data FROM messages WHERE conversation_key=? ORDER BY rowid ${dir}`)
+      .all(key);
+    const q = options.query?.trim().toLowerCase();
+    const sender = options.sender?.trim().toLowerCase();
+    const matched: ArchivedMessage[] = [];
+    for (const row of rows) {
+      const archived = JSON.parse(String(row.data)) as ArchivedMessage;
+      if (sender) {
+        const hay = `${archived.message.sender.nickname ?? ""} ${archived.message.sender.userId}`.toLowerCase();
+        if (!hay.includes(sender)) continue;
+      }
+      if (q) {
+        const text = archived.message.segments
+          .map((seg) => (seg.type === "text" ? seg.text : ""))
+          .join(" ")
+          .toLowerCase();
+        if (!text.includes(q)) continue;
+      }
+      matched.push(archived);
+      if (matched.length >= limit) break;
+    }
+    return options.order === "earliest" ? matched : matched.reverse();
+  }
 }
