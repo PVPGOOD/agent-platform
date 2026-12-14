@@ -72,6 +72,20 @@ export class GoogleProvider implements ModelProvider {
             }
           : {}),
         ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+        ...(request.reasoningEffort === undefined
+          ? {}
+          : {
+              thinkingConfig: {
+                thinkingBudget:
+                  request.reasoningEffort === "none"
+                    ? 0
+                    : request.reasoningEffort === "low"
+                      ? 1024
+                      : request.reasoningEffort === "medium"
+                        ? 4096
+                        : 8192,
+              },
+            }),
       },
     });
     let first = true;
@@ -79,7 +93,13 @@ export class GoogleProvider implements ModelProvider {
     let toolUse = false;
     const seen = new Set<string>();
     for await (const event of stream) {
-      const text = (event.candidates?.[0]?.content?.parts ?? [])
+      const parts = event.candidates?.[0]?.content?.parts ?? [];
+      const thinking = parts
+        .filter((part) => part.thought && part.text)
+        .map((part) => part.text)
+        .join("");
+      if (thinking) yield { type: "thinking_delta", text: thinking };
+      const text = parts
         .filter((part) => !part.thought && part.text)
         .map((part) => part.text)
         .join("");

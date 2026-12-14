@@ -101,6 +101,9 @@ export class AgentRunner {
             maxOutputTokens: agent.budget.maxOutputTokens,
             ...(tools.length ? { tools } : {}),
             ...(agent.temperature === undefined ? {} : { temperature: agent.temperature }),
+            ...(agent.reasoningEffort === undefined
+              ? {}
+              : { reasoningEffort: agent.reasoningEffort }),
           };
           const node: ExecutionNode = {
             id: crypto.randomUUID(),
@@ -200,16 +203,24 @@ export class AgentRunner {
   ): Promise<{ text: string; calls: ModelToolCall[] }> {
     const started = performance.now();
     let text = "";
+    let thinking = "";
     const calls: ModelToolCall[] = [];
     let completed = false;
     let outputTokens = 0;
     let lastSave = 0;
+    const snapshot = () => ({
+      text,
+      ...(thinking ? { thinking } : {}),
+      toolCalls: [...calls],
+    });
     try {
       for await (const event of provider.stream(request, signal)) {
         signal.throwIfAborted();
         if (completed) throw new Error("Model emitted events after end");
         if (event.type === "text_delta") text += event.text;
-        else if (event.type === "tool_call") {
+        else if (event.type === "thinking_delta") {
+          if (thinking.length < 16_000) thinking = (thinking + event.text).slice(0, 16_000);
+        } else if (event.type === "tool_call") {
           if (calls.some((call) => call.id === event.call.id))
             throw new Error("Duplicate tool call ID");
           calls.push(event.call);
@@ -244,15 +255,18 @@ export class AgentRunner {
           calls.length > 12
         )
           throw new ExecutionBudgetError("Agent output budget exceeded");
-        if (performance.now() - lastSave > 100) {
-          node.output = { text, toolCalls: [...calls] };
+        if (
+          (event.type === "text_delta" || event.type === "thinking_delta") &&
+          (lastSave === 0 || performance.now() - lastSave > 100)
+        ) {
+          node.output = snapshot();
           execution?.save(node);
           lastSave = performance.now();
         }
       }
       if (!completed) throw new Error("Model did not produce a complete answer");
       node.state = "done";
-      node.output = { text, toolCalls: calls };
+      node.output = snapshot();
       return { text, calls };
     } catch (error) {
       node.state = "failed";
@@ -261,7 +275,7 @@ export class AgentRunner {
         : error instanceof ExecutionBudgetError
           ? error.message
           : "Provider stream failed; raw upstream errors are not exposed";
-      node.output = { text, toolCalls: calls };
+      node.output = snapshot();
       if (error instanceof ExecutionBudgetError) throw error;
       if (text || calls.length || node.firstTokenAt) throw new OutputStartedError();
       throw error;

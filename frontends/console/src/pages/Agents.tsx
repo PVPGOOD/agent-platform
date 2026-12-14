@@ -11,6 +11,7 @@ import {
 import { PageHeader, Section, ActionFeedback } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
 import { Checkbox, Input } from "../components/ui/Fields.js";
+import { Select } from "../components/ui/Select.js";
 import { ModelSelect } from "../components/ModelSelect.js";
 import { Badge, EmptyState, LoadError, Skeleton } from "../components/ui/Feedback.js";
 import { useResource } from "../hooks/useResource.js";
@@ -67,7 +68,6 @@ export function Agents({
     <>
       <PageHeader
         title="Agent 配置"
-        description="为每个 Agent 选择模型和执行预算。保存只影响后续调用，不会替换已发出的请求。"
         action={
           <Button variant="ghost" onClick={refresh}>
             <RefreshCw size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -442,6 +442,25 @@ function AgentEditor({
           <div className="settings-group">
             <h3>生成参数与执行预算</h3>
             <div className="agent-parameter-grid">
+              <Select
+                label="推理强度"
+                description="关闭思考适用于 OpenAI、Gemini、Grok 等；不支持关闭的模型请选低。"
+                value={binding.reasoningEffort ?? "default"}
+                onValueChange={(value) =>
+                  update({
+                    ...binding,
+                    reasoningEffort:
+                      value === "default" ? null : (value as "none" | "low" | "medium" | "high"),
+                  })
+                }
+                options={[
+                  { value: "default", label: "模型默认" },
+                  { value: "none", label: "关闭（不思考）" },
+                  { value: "low", label: "低" },
+                  { value: "medium", label: "中" },
+                  { value: "high", label: "高" },
+                ]}
+              />
               <Input
                 label="温度"
                 description="留空使用模型默认值。"
@@ -460,10 +479,10 @@ function AgentEditor({
               />
               <Input
                 label="超时（秒）"
-                description="允许范围 0.1 至 300 秒。"
+                description="允许范围 0.1 至 600 秒。"
                 type="number"
                 min={0.1}
-                max={300}
+                max={600}
                 step={0.1}
                 required
                 value={binding.budget.wallMs / 1000}
@@ -491,6 +510,22 @@ function AgentEditor({
                     budget: { ...binding.budget, maxOutputTokens: Number(event.target.value) },
                   })
                 }
+              />
+              <Input
+                label="工作上下文上限"
+                description="默认 256,000 token（256k），不超过模型原生窗口。"
+                type="number"
+                min={1024}
+                max={10000000}
+                step={1024}
+                value={binding.budget.maxContextTokens ?? ""}
+                placeholder="256000"
+                onChange={(event) => {
+                  const next = { ...binding.budget };
+                  if (event.target.value === "") delete next.maxContextTokens;
+                  else next.maxContextTokens = Number(event.target.value);
+                  update({ ...binding, budget: next });
+                }}
               />
               <Input
                 label="输出字符上限"

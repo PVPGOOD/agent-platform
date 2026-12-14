@@ -25,7 +25,7 @@ export class OpenAIProvider implements ModelProvider {
       apiKey: options.apiKey,
       ...(options.baseUrl ? { baseURL: options.baseUrl } : {}),
       maxRetries: 0,
-      timeout: 60_000,
+      timeout: 600_000,
     });
   }
   async health(): Promise<{ ok: boolean }> {
@@ -82,6 +82,9 @@ export class OpenAIProvider implements ModelProvider {
               }
             : {}),
           ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+          ...(request.reasoningEffort === undefined
+            ? {}
+            : { reasoning_effort: request.reasoningEffort }),
         },
         { signal },
       );
@@ -92,6 +95,19 @@ export class OpenAIProvider implements ModelProvider {
       let cache: { input: number; read: number } | undefined;
       for await (const event of stream) {
         const choice = event.choices?.[0];
+        const delta = choice?.delta as
+          | (OpenAI.Chat.Completions.ChatCompletionChunk.Choice.Delta & {
+              reasoning_content?: unknown;
+              reasoning?: unknown;
+            })
+          | undefined;
+        const reasoning =
+          typeof delta?.reasoning_content === "string"
+            ? delta.reasoning_content
+            : typeof delta?.reasoning === "string"
+              ? delta.reasoning
+              : "";
+        if (reasoning) yield { type: "thinking_delta", text: reasoning };
         if (choice?.delta.content || choice?.delta.tool_calls?.length) {
           if (first) {
             first = false;
@@ -196,6 +212,9 @@ export class OpenAIProvider implements ModelProvider {
               }
             : {}),
           ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+          ...(request.reasoningEffort === undefined
+            ? {}
+            : { reasoning: { effort: request.reasoningEffort } }),
         },
         { signal },
       );
@@ -215,6 +234,11 @@ export class OpenAIProvider implements ModelProvider {
         }
         if (event.type === "response.output_text.delta")
           yield { type: "text_delta", text: event.delta };
+        else if (
+          event.type === "response.reasoning_summary_text.delta" ||
+          event.type === "response.reasoning_text.delta"
+        )
+          yield { type: "thinking_delta", text: event.delta };
         else if (
           event.type === "response.output_item.done" &&
           event.item.type === "function_call"

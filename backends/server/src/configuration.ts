@@ -107,8 +107,10 @@ export class ConfigurationService {
             revision: 1,
             models: kind === "background" ? [] : config.binding.models,
             temperature: null,
+            reasoningEffort: null,
             budget: agent.budget,
           }),
+          reasoningEffort: binding?.reasoningEffort ?? null,
           ...(kind === "internal" ? { guardEnabled: binding?.guardEnabled ?? false } : {}),
         },
       };
@@ -278,6 +280,7 @@ export class ConfigurationService {
       configRevision: binding.revision,
       budget: binding.budget,
       ...(binding.temperature === null ? {} : { temperature: binding.temperature }),
+      ...(binding.reasoningEffort ? { reasoningEffort: binding.reasoningEffort } : {}),
     };
   }
   private provider(connection: StoredProvider): ModelProvider {
