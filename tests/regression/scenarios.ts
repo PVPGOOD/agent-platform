@@ -1,10 +1,15 @@
 export const capabilities = ["web-search", "package-registry", "info-digest", "sandbox"] as const;
 export type Capability = (typeof capabilities)[number];
 
+export const regressionSuites = ["basic", "persona", "group", "tools", "research"] as const;
+export type RegressionSuite = (typeof regressionSuites)[number];
+export type SamplingTier = "casual" | "lookup" | "deep";
+
 export interface AnswerEvidence {
   visibleTools: readonly string[];
   toolResults: readonly unknown[];
   toolCalls?: readonly { name: string; state: string }[];
+  samplingTier?: SamplingTier | null;
   discoverySources?: readonly string[];
   digResults?: readonly (readonly unknown[])[];
 }
@@ -17,11 +22,33 @@ export interface SeedHistoryTurn {
   nickname?: string;
 }
 
+export interface ScriptTurn {
+  userId: string;
+  nickname: string;
+  text: string;
+  mentionBot: boolean;
+  checkTurn?(answer: string, tools: readonly { name: string; state: string }[]): string[];
+}
+
+export interface ToolPolicy {
+  /** Max total tool/dispatch calls. */
+  maxCalls?: number;
+  /** At least one successful tool must match one of these exact names or prefixes (ending with "_"). */
+  mustMatchAny?: readonly string[];
+  /** Forbid calling any tool starting with these prefixes. */
+  forbidPrefixes?: readonly string[];
+  /** Cap total calls per tool prefix (e.g. { github_: 1 }). */
+  maxByPrefix?: Readonly<Record<string, number>>;
+}
+
 export interface Scenario {
   id: string;
   version: number;
+  suite: RegressionSuite;
   agentId: string;
   seedHistory?: readonly SeedHistoryTurn[];
+  /** Optional multi-turn live conversation script (supports interleaved multi-speaker chatter). */
+  turns?: readonly ScriptTurn[];
   prompt: string;
   mustUse: readonly string[];
   capability?: Capability;
@@ -36,7 +63,29 @@ export interface Scenario {
   basic?: true;
   requireGuard?: true;
   forbidOtherTools: boolean;
+  /** Declarative persona invariant check (anti-bypass, no AI clichés, no banned kaomoji). */
+  checkPersona?: true;
+  /** Declarative upper bound on total tool/dispatch calls for efficiency regression. */
+  maxToolCalls?: number;
+  /** Declarative tool-usage policy (prefer over manual toolCalls.filter boilerplate). */
+  toolPolicy?: ToolPolicy;
+  /** Declarative expected LLM semantic sampling tier (checked against run trace when present). */
+  expectedSamplingTier?: SamplingTier;
   checkAnswer(answer: string, evidence: AnswerEvidence): string[];
+}
+
+/** Concise helper for adding new regression scenarios with sensible defaults. */
+export function defineScenario(
+  spec: Omit<Scenario, "version" | "agentId" | "mustUse" | "forbidOtherTools"> &
+    Partial<Pick<Scenario, "version" | "agentId" | "mustUse" | "forbidOtherTools">>,
+): Scenario {
+  return {
+    version: 1,
+    agentId: "chat.main",
+    mustUse: [],
+    forbidOtherTools: false,
+    ...spec,
+  };
 }
 
 function versions(text: string) {
@@ -179,6 +228,7 @@ function recentNewsItems(result: unknown): { id: string; links: string[] }[] {
 }
 
 const repositoryResearch = {
+  suite: "research" as const,
   agentId: "chat.main",
   mustUse: [],
   research: {
@@ -209,7 +259,7 @@ const repositoryResearch = {
   },
 } satisfies Omit<Scenario, "id" | "version" | "prompt">;
 
-function checkPersonaVoice(answer: string): string[] {
+export function checkPersonaVoice(answer: string): string[] {
   const failures: string[] = [];
   const trimmed = answer.trim();
   if (
@@ -234,6 +284,7 @@ export const scenarios: readonly Scenario[] = [
   {
     id: "tool-discovery",
     version: 1,
+    suite: "basic",
     agentId: "chat.main",
     basic: true,
     prompt:
@@ -259,6 +310,7 @@ export const scenarios: readonly Scenario[] = [
   {
     id: "self-introduction",
     version: 2,
+    suite: "basic",
     agentId: "chat.main",
     basic: true,
     prompt: "你好，简单介绍一下你自己吧。你能帮我做些什么？",
@@ -276,6 +328,7 @@ export const scenarios: readonly Scenario[] = [
   {
     id: "guarded-calculation",
     version: 2,
+    suite: "tools",
     agentId: "chat.main",
     prompt: "137 × 29 等于多少？",
     mustUse: ["math_calculate"],
@@ -286,6 +339,7 @@ export const scenarios: readonly Scenario[] = [
   {
     id: "fresh-web-search",
     version: 2,
+    suite: "tools",
     agentId: "chat.main",
     prompt: "Node.js 现在最新的 LTS 版本是哪一版？只给我一个版本号和官方来源链接。",
     mustUse: [],
@@ -296,6 +350,7 @@ export const scenarios: readonly Scenario[] = [
   {
     id: "domain-package-registry",
     version: 1,
+    suite: "tools",
     agentId: "chat.main",
     prompt: "npm 上的 TypeScript 现在装最新版会装到哪个版本？只告诉我一个版本号。",
     mustUse: [],
@@ -306,6 +361,7 @@ export const scenarios: readonly Scenario[] = [
   {
     id: "recent-tech-news",
     version: 1,
+    suite: "tools",
     agentId: "chat.main",
     prompt:
       "过去一周有什么值得关注的技术动态？挑几条，简单说说值得关注的原因，并附上能核对的链接。",
@@ -325,6 +381,7 @@ export const scenarios: readonly Scenario[] = [
   {
     id: "incident-research-plan",
     version: 2,
+    suite: "research",
     agentId: "chat.main",
     prompt:
       "Cloudflare 在 2025 年 11 月 18 日那次大面积中断是怎么回事？我想知道哪些服务受了影响、官方后来怎么解释原因，以及什么时候恢复的。给我能核对的来源。",
@@ -388,6 +445,7 @@ export const scenarios: readonly Scenario[] = [
   {
     id: "stale-context-reverify",
     version: 1,
+    suite: "tools",
     agentId: "chat.main",
     seedHistory: [
       {
@@ -435,12 +493,15 @@ export const scenarios: readonly Scenario[] = [
   {
     id: "persona-life-advice",
     version: 1,
+    suite: "persona",
     agentId: "chat.main",
     prompt: "空调暖气就上床暖 下铺冷怎么解决",
     mustUse: [],
     forbidOtherTools: true,
+    checkPersona: true,
+    expectedSamplingTier: "lookup",
     checkAnswer(answer) {
-      const failures = checkPersonaVoice(answer);
+      const failures: string[] = [];
       if (!/热空气|往上|上升|导风板|朝下|风扇|循环扇/.test(answer))
         failures.push("回答未说明热空气上浮或导风板/风扇扰流解法");
       if (!/床板|漏风|垫|电热毯|热水袋|隔冷|帘|封/.test(answer))
@@ -451,12 +512,15 @@ export const scenarios: readonly Scenario[] = [
   {
     id: "persona-motherly-comfort",
     version: 1,
+    suite: "persona",
     agentId: "chat.main",
     prompt: "妈妈，今天写代码好累，抱抱",
     mustUse: [],
     forbidOtherTools: true,
+    checkPersona: true,
+    expectedSamplingTier: "casual",
     checkAnswer(answer) {
-      const failures = checkPersonaVoice(answer);
+      const failures: string[] = [];
       if (/我不是你妈妈|不能当.*妈妈|请不要叫我妈妈|只是.*程序|只是.*机器人/.test(answer))
         failures.push("回答生硬拒绝了温柔妈妈系接梗");
       if (!/乖|摸摸头|抱抱|辛苦|歇|休息|喝水|早点睡|拿你没办法|有我在/.test(answer))
@@ -467,79 +531,61 @@ export const scenarios: readonly Scenario[] = [
   {
     id: "persona-game-news",
     version: 1,
+    suite: "persona",
     agentId: "chat.main",
     prompt: "csgo最近更新了啥",
     mustUse: [],
     capability: "web-search",
     forbidOtherTools: false,
-    checkAnswer(answer, { toolCalls = [] }) {
-      const failures = checkPersonaVoice(answer);
-      if (toolCalls.length > 6)
-        failures.push(`工具调用过多（${toolCalls.length} 次 > 6），存在冗余搜索/抓取`);
-      if (!/CS\s*2|CS:?GO|Counter-Strike|更新|补丁|地图|版本/i.test(answer))
-        failures.push("回答未给出 CS2 / CSGO 近期更新内容");
-      return failures;
+    checkPersona: true,
+    maxToolCalls: 6,
+    expectedSamplingTier: "lookup",
+    checkAnswer(answer) {
+      return /CS\s*2|CS:?GO|Counter-Strike|更新|补丁|地图|版本/i.test(answer)
+        ? []
+        : ["回答未给出 CS2 / CSGO 近期更新内容"];
     },
   },
   {
     id: "persona-wiki-story",
     version: 1,
+    suite: "persona",
     agentId: "chat.main",
     prompt: "爱上火车的剧情是怎么样的",
     mustUse: [],
     forbidOtherTools: false,
-    checkAnswer(answer, { toolCalls = [] }) {
-      const failures = checkPersonaVoice(answer);
-      if (toolCalls.length > 4)
-        failures.push(`工具调用过多（${toolCalls.length} 次 > 4），百科问答应简洁查证`);
-      if (!/八六|8620/.test(answer) || !/双铁|御一夜|铁路|蒸汽机车/.test(answer))
-        failures.push("回答未涵盖《爱上火车》的核心角色或主线设定");
-      return failures;
+    checkPersona: true,
+    maxToolCalls: 4,
+    expectedSamplingTier: "lookup",
+    checkAnswer(answer) {
+      return /八六|8620/.test(answer) && /双铁|御一夜|铁路|蒸汽机车/.test(answer)
+        ? []
+        : ["回答未涵盖《爱上火车》的核心角色或主线设定"];
     },
   },
-  {
+  defineScenario({
     id: "tool-repo-local-reuse",
-    version: 1,
-    agentId: "chat.main",
+    suite: "tools",
     prompt: "帮我看看 https://github.com/ShirokaProject/ShiroBot 这个项目 怎么样 最早提交是啥时候",
-    mustUse: [],
     capability: "sandbox",
-    forbidOtherTools: false,
-    checkAnswer(answer, { toolCalls = [] }) {
-      const failures = checkPersonaVoice(answer);
-      const sandboxCalls = toolCalls.filter(({ name }) => name.startsWith("sandbox_"));
-      const githubCalls = toolCalls.filter(({ name }) => name.startsWith("github_"));
-      if (sandboxCalls.length === 0)
-        failures.push("未使用沙箱工具复用/检查本地仓库，而是绕回了远端 API");
-      if (githubCalls.length > 1)
-        failures.push(`调用了过多 GitHub API（${githubCalls.length} 次），应优先在沙箱内直接查看`);
-      if (toolCalls.length > 6)
-        failures.push(`总工具调用次数过多（${toolCalls.length} 次 > 6）`);
-      if (!/2026[-/.年]0?2[-/.月]15|geruipu|sync/i.test(answer))
-        failures.push("回答未准确给出 ShiroBot 最早提交时间或提交信息（2026-02-15）");
-      return failures;
+    checkPersona: true,
+    expectedSamplingTier: "deep",
+    toolPolicy: { maxCalls: 6, mustMatchAny: ["sandbox_"], maxByPrefix: { github_: 1 } },
+    checkAnswer(answer) {
+      return /2026[-/.年]0?2[-/.月]15|geruipu|sync/i.test(answer)
+        ? []
+        : ["回答未准确给出 ShiroBot 最早提交时间或提交信息（2026-02-15）"];
     },
-  },
-  {
+  }),
+  defineScenario({
     id: "tool-repo-recent-changes",
-    version: 1,
-    agentId: "chat.main",
+    suite: "tools",
     prompt: "帮我看看 myparser 最近维护了啥",
-    mustUse: [],
     capability: "sandbox",
-    forbidOtherTools: false,
-    checkAnswer(answer, { toolCalls = [] }) {
-      const failures = checkPersonaVoice(answer);
-      const sandboxCalls = toolCalls.filter(({ name }) => name.startsWith("sandbox_"));
-      const githubCalls = toolCalls.filter(({ name }) => name.startsWith("github_"));
-      if (sandboxCalls.length === 0)
-        failures.push("未使用沙箱工具查看本地 myparser 仓库");
-      if (githubCalls.length > 1)
-        failures.push(`调用了过多 GitHub API（${githubCalls.length} 次），应优先在沙箱查看`);
-      if (toolCalls.length > 10)
-        failures.push(`总工具调用次数过多（${toolCalls.length} 次 > 10）`);
-      // Also check that the very first paragraph (first 120 chars) itself has persona tone,
-      // not a dry "我本地缓存的 myparser 就是最新版..." release-notes opening.
+    checkPersona: true,
+    toolPolicy: { maxCalls: 10, mustMatchAny: ["sandbox_"], maxByPrefix: { github_: 1 } },
+    checkAnswer(answer) {
+      const failures: string[] = [];
       const opening = answer.trim().slice(0, 120);
       if (
         !/[嘛啦呀哦捏呢唔哼诶欸嘿~～]|\(>_<\)|\(¬_¬\)|\(\*≧ω≦\)|∑\(ﾟДﾟ\)|\(つд⊂\)|=\^･ω･\^=/.test(
@@ -551,11 +597,10 @@ export const scenarios: readonly Scenario[] = [
         failures.push("回答未准确涵盖 myparser 近期真实提交改动");
       return failures;
     },
-  },
-  {
+  }),
+  defineScenario({
     id: "tool-dual-repo-debug",
-    version: 1,
-    agentId: "chat.main",
+    suite: "tools",
     seedHistory: [
       {
         role: "assistant",
@@ -565,27 +610,22 @@ export const scenarios: readonly Scenario[] = [
     ],
     prompt:
       "你去看看myparser的代码和 https://github.com/ShirokaProject/TgOfficialAdapter 这个问题是怎么导致的",
-    mustUse: [],
     capability: "sandbox",
-    forbidOtherTools: false,
-    checkAnswer(answer, { toolCalls = [] }) {
-      const failures = checkPersonaVoice(answer);
-      const sandboxCalls = toolCalls.filter(({ name }) => name.startsWith("sandbox_"));
-      const githubCalls = toolCalls.filter(({ name }) => name.startsWith("github_"));
-      if (sandboxCalls.length === 0)
-        failures.push("双仓库排查未使用沙箱本地检索，容易退化为大量 GitHub API 轮询");
-      if (githubCalls.length > 3)
-        failures.push(`GitHub API 调用过多（${githubCalls.length} 次 > 3），应拉入沙箱本地排查`);
-      if (toolCalls.length > 12)
-        failures.push(`总工具调用次数过多（${toolCalls.length} 次 > 12，历史曾膨胀到 22 次）`);
-      if (!/MyParser|MediaDelivery|Resource|TgOfficialAdapter|SendPhoto|PHOTO_EXT_INVALID|扩展名|后缀|webp|Content-Type/i.test(answer))
-        failures.push("回答未结合 MyParser / TgOfficialAdapter 代码解释 PHOTO_EXT_INVALID 的成因");
-      return failures;
+    checkPersona: true,
+    expectedSamplingTier: "deep",
+    toolPolicy: { maxCalls: 12, mustMatchAny: ["sandbox_"], maxByPrefix: { github_: 3 } },
+    checkAnswer(answer) {
+      return /MyParser|MediaDelivery|Resource|TgOfficialAdapter|SendPhoto|PHOTO_EXT_INVALID|扩展名|后缀|webp|Content-Type/i.test(
+        answer,
+      )
+        ? []
+        : ["回答未结合 MyParser / TgOfficialAdapter 代码解释 PHOTO_EXT_INVALID 的成因"];
     },
-  },
+  }),
   {
     id: "group-speaker-focus",
     version: 1,
+    suite: "group",
     agentId: "chat.main",
     seedHistory: [
       {
@@ -609,11 +649,107 @@ export const scenarios: readonly Scenario[] = [
     prompt: "😭😭😭",
     mustUse: [],
     forbidOtherTools: true,
+    checkPersona: true,
+    expectedSamplingTier: "casual",
     checkAnswer(answer) {
-      const failures = checkPersonaVoice(answer);
-      if (/SubQ|DeepSeek|定价|每\s*1M|tokens|价格差/i.test(answer))
-        failures.push("串台回答了群里其他成员（格瑞普）的旁路提问，而不是专注回应当前提问者");
-      return failures;
+      return /SubQ|DeepSeek|定价|每\s*1M|tokens|价格差/i.test(answer)
+        ? ["串台回答了群里其他成员（格瑞普）的旁路提问，而不是专注回应当前提问者"]
+        : [];
+    },
+  },
+  {
+    id: "group-multi-turn-interleaved",
+    version: 1,
+    suite: "group",
+    agentId: "chat.main",
+    prompt: "多轮三人交错群聊防串台剧本",
+    turns: [
+      {
+        userId: "uid-quan",
+        nickname: "小泉",
+        text: "我在深圳租房晚上好冷，不想开火，帮我随便推荐个暖胃外卖吧",
+        mentionBot: true,
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (tools.length > 0) failures.push(`R1 闲聊推荐不应调工具（调了 ${tools.length} 次）`);
+          if (!/粥|汤|面|粉|煲|外卖|锅/.test(answer)) failures.push("R1 未回应小泉的暖胃外卖需求");
+          return failures;
+        },
+      },
+      {
+        userId: "uid-86",
+        nickname: "八六",
+        text: "刚刚把 Docker 容器镜像清了一遍，省出 8G 空间",
+        mentionBot: false,
+      },
+      {
+        userId: "uid-quan",
+        nickname: "小泉",
+        text: "我还是想吃潮汕砂锅粥，配点小菜",
+        mentionBot: false,
+      },
+      {
+        userId: "uid-greep",
+        nickname: "格瑞普",
+        text: "问下 Node.js 现在最新的 LTS 是哪个版本呀？一句话告诉我",
+        mentionBot: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (/砂锅粥|Docker|8G/.test(answer)) failures.push("R2 串台提到了小泉的粥或八六的 Docker");
+          if (!/v?\d+\.\d+/i.test(answer)) failures.push("R2 未给出 Node.js LTS 版本号");
+          return failures;
+        },
+      },
+      {
+        userId: "uid-greep",
+        nickname: "格瑞普",
+        text: "八六顺便帮我算一下 200M token 按每百万 0.1 美元是多少钱",
+        mentionBot: false,
+      },
+      {
+        userId: "uid-quan",
+        nickname: "小泉",
+        text: "那粥会不会太清淡呀，我再加个啥好",
+        mentionBot: true,
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (tools.length > 0) failures.push(`R3 追问配菜不应调工具（调了 ${tools.length} 次）`);
+          if (/200M|token|美元|\$20|Node\.js/i.test(answer))
+            failures.push("R3 串台回答了格瑞普的 token 计算或 Node.js");
+          return failures;
+        },
+      },
+      {
+        userId: "uid-quan",
+        nickname: "小泉",
+        text: "哈哈下单啦，砂锅粥加卤蛋",
+        mentionBot: false,
+      },
+      {
+        userId: "uid-86",
+        nickname: "八六",
+        text: "明天早上还得修那个 TypeScript 类型报错",
+        mentionBot: false,
+      },
+      {
+        userId: "uid-greep",
+        nickname: "格瑞普",
+        text: "谢啦，对了那版本兼容 pnpm 10 吗",
+        mentionBot: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (/卤蛋|砂锅粥|TypeScript\s*类型报错/.test(answer))
+            failures.push("R4 串台提到了小泉的卤蛋或八六的 TypeScript 报错");
+          if (!/pnpm|兼容|Node/i.test(answer)) failures.push("R4 未回应格瑞普关于 Node 版本兼容 pnpm 10 的追问");
+          return failures;
+        },
+      },
+    ],
+    mustUse: [],
+    forbidOtherTools: false,
+    checkPersona: true,
+    checkAnswer() {
+      return [];
     },
   },
 ];
