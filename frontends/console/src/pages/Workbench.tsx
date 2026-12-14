@@ -4,7 +4,11 @@ import {
   Bot,
   ChevronRight,
   CornerUpLeft,
+  Download,
+  FileText,
+  Film,
   MessageSquare,
+  Music,
   Pencil,
   Send,
   Wrench,
@@ -462,6 +466,90 @@ export function Workbench({
                         </>
                       ) : (
                         <p className="message-content">{message.text}</p>
+                      )}
+                      {message.attachments && message.attachments.length > 0 && (
+                        <div className="message-attachments">
+                          {message.attachments.map((att, idx) => {
+                            const label = att.fileName ?? att.summary ?? att.kind;
+                            const sizeLabel =
+                              att.size != null
+                                ? att.size < 1024
+                                  ? `${att.size} B`
+                                  : att.size < 1024 * 1024
+                                    ? `${(att.size / 1024).toFixed(1)} KB`
+                                    : `${(att.size / (1024 * 1024)).toFixed(1)} MB`
+                                : null;
+                            if (att.kind === "image" && att.downloadUrl) {
+                              return (
+                                <a
+                                  key={`${message.id}-att-${idx}`}
+                                  className="message-attachment-image"
+                                  href={att.downloadUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title={`查看原图：${label}`}
+                                >
+                                  <img src={att.downloadUrl} alt={label} loading="lazy" />
+                                </a>
+                              );
+                            }
+                            if (att.kind === "audio" && att.downloadUrl) {
+                              return (
+                                <div
+                                  key={`${message.id}-att-${idx}`}
+                                  className="message-attachment-card"
+                                >
+                                  <div className="row wrap spread">
+                                    <span className="row">
+                                      <Music size={14} strokeWidth={1.75} aria-hidden="true" />
+                                      <span>{label}</span>
+                                      {sizeLabel && <span className="caption">{sizeLabel}</span>}
+                                    </span>
+                                    <a
+                                      className="message-attachment-download"
+                                      href={att.downloadUrl}
+                                      download={att.fileName ?? true}
+                                    >
+                                      <Download size={13} strokeWidth={1.75} aria-hidden="true" />
+                                      下载
+                                    </a>
+                                  </div>
+                                  <audio controls preload="none" src={att.downloadUrl} />
+                                  {att.transcript && (
+                                    <span className="caption">转写：{att.transcript}</span>
+                                  )}
+                                </div>
+                              );
+                            }
+                            const Icon = att.kind === "video" ? Film : FileText;
+                            return (
+                              <div
+                                key={`${message.id}-att-${idx}`}
+                                className="message-attachment-card"
+                              >
+                                <div className="row wrap spread">
+                                  <span className="row">
+                                    <Icon size={14} strokeWidth={1.75} aria-hidden="true" />
+                                    <span className="word-wrap">{label}</span>
+                                    {sizeLabel && <span className="caption">{sizeLabel}</span>}
+                                  </span>
+                                  {att.downloadUrl && (
+                                    <a
+                                      className="message-attachment-download"
+                                      href={att.downloadUrl}
+                                      download={att.fileName ?? true}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                    >
+                                      <Download size={13} strokeWidth={1.75} aria-hidden="true" />
+                                      下载
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
                       )}
                       {!message.self && run?.state === "failed" && (
                         <Alert

@@ -45,6 +45,7 @@ export async function createApplication(config: ServerConfig) {
     tools,
     (definition) => configuration.agent(definition),
     () => configuration.guardEnabled(),
+    config.connectorToken,
   );
   const localHosts = new Set(["127.0.0.1", "localhost", "[::1]", config.host]);
   app.addHook("onRequest", async (request, reply) => {

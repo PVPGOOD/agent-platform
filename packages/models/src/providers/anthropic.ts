@@ -41,6 +41,29 @@ export class AnthropicProvider implements ModelProvider {
             })),
           ],
         };
+      if (message.attachments?.length) {
+        const blocks: Anthropic.ContentBlockParam[] = [];
+        if (message.content) blocks.push({ type: "text", text: message.content });
+        for (const att of message.attachments) {
+          if (att.kind === "image") {
+            const mediaType = (
+              ["image/jpeg", "image/png", "image/gif", "image/webp"].includes(att.mimeType)
+                ? att.mimeType
+                : "image/png"
+            ) as "image/jpeg" | "image/png" | "image/gif" | "image/webp";
+            blocks.push({
+              type: "image",
+              source: { type: "base64", media_type: mediaType, data: att.dataBase64 },
+            });
+          } else if (att.mimeType === "application/pdf") {
+            blocks.push({
+              type: "document",
+              source: { type: "base64", media_type: "application/pdf", data: att.dataBase64 },
+            });
+          }
+        }
+        return { role: "user", content: blocks };
+      }
       return { role: "user", content: message.content };
     });
     const stream = await this.client.messages.create(

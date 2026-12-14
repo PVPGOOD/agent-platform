@@ -15,6 +15,7 @@ import type {
 import { AgentRunner } from "../agents/runner.js";
 import { createExecution } from "../agents/execution.js";
 import { assembleContext, formatLocalTime } from "../agents/context.js";
+import { loadConversationMedia } from "../agents/media.js";
 import { compactConversationIfNeeded, organizeMemory } from "../agents/memory.js";
 import { agentToolCatalog } from "../agents/tool-catalog.js";
 import { decideScene } from "../scene/decide.js";
@@ -40,6 +41,7 @@ export class AgentPlatform {
     private readonly configure: (definition: AgentDefinition) => AgentDefinition = (definition) =>
       definition,
     private readonly guardEnabled: () => boolean = () => true,
+    private readonly connectorToken?: string,
   ) {
     this.runner = new AgentRunner(router);
     this.delivery = new DeliveryQueue(store, transport);
@@ -239,10 +241,22 @@ export class AgentPlatform {
                 .catch(() => {});
             }
           : undefined;
+      const media = await loadConversationMedia(
+        archived,
+        quoted,
+        recent,
+        this.abort.signal,
+        this.connectorToken,
+      );
+      if (media.summary) this.trace(run, "media.loaded", media.summary);
+      const userInput = [messageText(archived.message), ...media.textBlocks]
+        .filter(Boolean)
+        .join("\n\n");
       const result = await this.runner.run(
         agent,
         {
-          input: messageText(archived.message),
+          input: userInput,
+          ...(media.attachments.length ? { attachments: media.attachments } : {}),
           context: assembleContext(
             archived,
             recent,
