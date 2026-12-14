@@ -9,6 +9,7 @@ RUN apk add --no-cache \
     jq \
     nodejs \
     npm \
+    python3 \
     ripgrep \
     tree \
  && mkdir -p /opt/sandbox-tools \

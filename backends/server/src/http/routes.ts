@@ -196,6 +196,9 @@ export function registerRoutes(
     (request) => configuration.deleteProvider(id(request), request.body),
     providerDeleteSchema,
   );
+  route("POST", "/providers/:id/check-key", providerProbeResultSchema, (request) =>
+    configuration.checkProviderKey(id(request)),
+  );
   route(
     "POST",
     "/providers/:id/test",
@@ -497,7 +500,8 @@ export function registerRoutes(
       q.category === "ai" ||
       q.category === "engineering" ||
       q.category === "papers" ||
-      q.category === "official_blogs"
+      q.category === "official_blogs" ||
+      q.category === "security"
         ? q.category
         : "all";
     const timeRange = q.timeRange === "24h" || q.timeRange === "30d" ? q.timeRange : "7d";

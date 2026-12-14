@@ -339,9 +339,15 @@ public sealed class ConnectorWebSocketServer : IAsyncDisposable
         try
         {
             var path = context.Request.Url?.AbsolutePath ?? "";
+            var method = context.Request.HttpMethod;
             const string marker = "/media/";
             var idx = path.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
-            if (!string.Equals(context.Request.HttpMethod, "GET", StringComparison.OrdinalIgnoreCase) || idx < 0)
+            var isGetMedia = string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase) && idx >= 0;
+            var isPostMedia = string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase) &&
+                (path.EndsWith("/media", StringComparison.OrdinalIgnoreCase) ||
+                 path.EndsWith("/media/", StringComparison.OrdinalIgnoreCase));
+
+            if (!isGetMedia && !isPostMedia)
             {
                 context.Response.StatusCode = 426;
                 context.Response.Close();
@@ -355,6 +361,45 @@ public sealed class ConnectorWebSocketServer : IAsyncDisposable
             if (!ConstantTimeEquals(provided, _token))
             {
                 context.Response.StatusCode = 401;
+                context.Response.Close();
+                return;
+            }
+
+            if (isPostMedia)
+            {
+                var rawFileName = context.Request.Headers["X-File-Name"];
+                var decodedFileName = string.IsNullOrWhiteSpace(rawFileName)
+                    ? null
+                    : Uri.UnescapeDataString(rawFileName);
+                var kind = context.Request.Headers["X-Media-Kind"] ?? "file";
+                var saved = await _mediaCache.SaveStreamAsync(
+                    context.Request.InputStream,
+                    kind,
+                    decodedFileName,
+                    context.Request.ContentType,
+                    maxMegabytes: 20,
+                    retentionHours: 24,
+                    ct);
+                if (saved is null)
+                {
+                    context.Response.StatusCode = 413;
+                    context.Response.Close();
+                    return;
+                }
+
+                var payload = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    mediaId = saved.MediaId,
+                    kind = saved.Kind,
+                    fileName = saved.FileName,
+                    mimeType = saved.MimeType,
+                    size = saved.Size,
+                    url = MediaBaseUrl + saved.MediaId,
+                });
+                context.Response.StatusCode = 201;
+                context.Response.ContentType = "application/json; charset=utf-8";
+                context.Response.ContentLength64 = payload.Length;
+                await context.Response.OutputStream.WriteAsync(payload, ct);
                 context.Response.Close();
                 return;
             }

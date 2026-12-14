@@ -31,16 +31,65 @@ export async function createApplication(config: ServerConfig) {
   const configuration = new ConfigurationService(store, vault);
   const searchMcp = new SearchMcpConfiguration(store, vault);
   const infoFeedsMcp = new InfoFeedsMcpConfiguration(store);
-  const builtinMcps = new BuiltinMcpRegistry()
-    .register(new GitHubMcpConfiguration(store, vault))
-    .register(new WebFetchMcpConfiguration(store))
-    .register(new SandboxMcpConfiguration(store))
-    .register(infoFeedsMcp);
   let platform: AgentPlatform;
   const connector = new ConnectorConnection(config.connectorUrl, config.connectorToken, store, {
     event: (id, event) => platform.receive(id, event),
     ready: (id) => platform.flush(id),
   });
+  const connectorMediaBaseUrl = (() => {
+    try {
+      const parsed = new URL(config.connectorUrl);
+      parsed.protocol = parsed.protocol === "wss:" ? "https:" : "http:";
+      parsed.search = "";
+      parsed.hash = "";
+      return parsed.toString().replace(/\/+$/, "");
+    } catch {
+      return undefined;
+    }
+  })();
+  const builtinMcps = new BuiltinMcpRegistry()
+    .register(new GitHubMcpConfiguration(store, vault))
+    .register(new WebFetchMcpConfiguration(store))
+    .register(
+      new SandboxMcpConfiguration(
+        store,
+        undefined,
+        connectorMediaBaseUrl
+          ? {
+              baseUrl: connectorMediaBaseUrl,
+              token: config.connectorToken,
+              publicBasePath: "/api/v1/media/",
+              sendMedia: async (conversationKey, media) => {
+                const sample = store.archive.messages(conversationKey).at(-1);
+                if (!sample) return { sent: false, error: "找不到当前会话上下文" };
+                const res = await connector.send(sample.connectorId, {
+                  v: 1,
+                  kind: "action",
+                  id: crypto.randomUUID(),
+                  ts: new Date().toISOString(),
+                  payload: {
+                    type: "message.send",
+                    conversation: sample.message.conversation,
+                    segments: [
+                      {
+                        type: "media",
+                        kind: media.kind,
+                        mediaId: media.mediaId,
+                        ...(media.url ? { url: media.url } : {}),
+                        fileName: media.fileName,
+                        mimeType: media.mimeType,
+                        size: media.size,
+                      },
+                    ],
+                  },
+                });
+                return { sent: true, messageId: res.messageId };
+              },
+            }
+          : undefined,
+      ),
+    )
+    .register(infoFeedsMcp);
   const mcp = new McpExtensions(store, config.mcpEndpoints ?? {});
   const agentMcp = new AgentMcp(store, mcp, searchMcp, builtinMcps);
   const tools: typeof agentToolCatalog = (id) => [...agentToolCatalog(id), ...agentMcp.tools(id)];

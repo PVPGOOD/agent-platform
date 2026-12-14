@@ -80,7 +80,7 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
   try {
     const initial = registry.list().find((item) => item.id === "sandbox")!;
     assert.equal(initial.enabled, false);
-    assert.equal(initial.tools.length, 5);
+    assert.equal(initial.tools.length, 10);
     assert.equal(registry.tools().length, 0);
 
     const enabled = registry.patch("sandbox", {
@@ -89,7 +89,7 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
       values: { memoryMb: 1024, proxyUrl: "http://host.docker.internal:7897" },
     });
     assert.equal(enabled.enabled, true);
-    assert.equal(registry.tools().length, 5);
+    assert.equal(registry.tools().length, 10);
 
     const checked = await registry.check("sandbox");
     assert.equal(checked.status, "ok");
@@ -251,4 +251,94 @@ test("SANDBOX_GIT_INSIGHTS_SCRIPT reports earliest commit, authors and hotspots"
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("DockerSandboxClient importFile and exportFile bridge connector media cleanly", async () => {
+  let writtenBytes = Buffer.alloc(0);
+  const fakeRunner: DockerRunner = async (args, _timeout, _signal, input) => {
+    if (args[0] === "inspect") return { exitCode: 0, stdout: "true\n", stderr: "" };
+    if (args[0] === "exec" && args.includes("cat")) {
+      return {
+        exitCode: 0,
+        stdout: writtenBytes.toString("utf8"),
+        stderr: "",
+        stdoutBuffer: writtenBytes,
+      };
+    }
+    if (args[0] === "exec" && input) {
+      writtenBytes = Buffer.from(input);
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ path: "/workspace/uploads/demo.txt", bytes: input.length }),
+        stderr: "",
+      };
+    }
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+  let uploadedBody = Buffer.alloc(0);
+  let uploadedName = "";
+  const fakeFetch = (async (url: string | URL, init?: RequestInit) => {
+    const u = String(url);
+    assert.equal((init?.headers as Record<string, string>)?.Authorization, "Bearer test-token");
+    if (init?.method === "POST" && u.endsWith("/media")) {
+      uploadedBody = Buffer.from(init.body as Uint8Array);
+      uploadedName = decodeURIComponent(
+        (init.headers as Record<string, string>)["X-File-Name"] ?? "",
+      );
+      return new Response(
+        JSON.stringify({
+          mediaId: "abcdef0123456789abcdef01",
+          url: "http://127.0.0.1:3102/media/abcdef0123456789abcdef01",
+          fileName: uploadedName,
+          mimeType: "text/plain; charset=utf-8",
+          size: uploadedBody.length,
+          kind: "file",
+        }),
+        { status: 201 },
+      );
+    }
+    if (u.endsWith("/media/0123456789abcdef01234567")) {
+      return new Response("hello from qq attachment", {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const client = new DockerSandboxClient(fakeRunner);
+  const opts = {
+    image: "agent-platform-sandbox:alpine",
+    containerName: "agent-platform-sandbox",
+    volumeName: "agent-platform-sandbox-workspace",
+    cpus: "1",
+    memoryMb: 1024,
+    timeoutSeconds: 30,
+    media: {
+      baseUrl: "http://127.0.0.1:3102",
+      token: "test-token",
+      publicBasePath: "/api/v1/media/",
+    },
+  };
+
+  const imported = await client.importFile(
+    { mediaId: "/api/v1/media/0123456789abcdef01234567", targetPath: "uploads/demo.txt" },
+    opts,
+    undefined,
+    fakeFetch,
+  );
+  assert.equal(imported.imported, true);
+  assert.equal(writtenBytes.toString("utf8"), "hello from qq attachment");
+
+  const exported = await client.exportFile(
+    { path: "uploads/demo.txt", fileName: "fixed.txt", kind: "file" },
+    opts,
+    undefined,
+    fakeFetch,
+  );
+  assert.equal(exported.exported, true);
+  assert.equal(exported.mediaId, "abcdef0123456789abcdef01");
+  assert.equal(exported.downloadUrl, "/api/v1/media/abcdef0123456789abcdef01");
+  assert.equal(uploadedName, "fixed.txt");
+  assert.equal(uploadedBody.toString("utf8"), "hello from qq attachment");
 });

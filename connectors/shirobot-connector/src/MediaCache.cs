@@ -117,6 +117,56 @@ public sealed partial class MediaCache : IDisposable
         return entry;
     }
 
+    public async Task<CachedMedia?> SaveStreamAsync(
+        Stream sourceStream,
+        string kind,
+        string? suggestedFileName,
+        string? rawMimeType,
+        int maxMegabytes,
+        int retentionHours,
+        CancellationToken ct)
+    {
+        var maxBytes = Math.Clamp(maxMegabytes, 1, 100) * 1024L * 1024L;
+        var mediaId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12));
+        var normalizedKind = kind is "image" or "audio" or "video" or "file" ? kind : "file";
+        var mimeType = string.IsNullOrWhiteSpace(rawMimeType)
+            ? GuessMimeByKind(normalizedKind)
+            : rawMimeType.Split(';', 2)[0].Trim();
+        var fileName = SanitizeFileName(suggestedFileName, normalizedKind, mimeType);
+        var ext = Path.GetExtension(fileName);
+        if (string.IsNullOrEmpty(ext)) ext = ExtensionFromMime(mimeType, normalizedKind);
+        var localPath = Path.Combine(_directory, $"{mediaId}{ext}");
+
+        long total = 0;
+        try
+        {
+            await using var fileStream = File.Create(localPath);
+            var buffer = new byte[16 * 1024];
+            while (true)
+            {
+                var read = await sourceStream.ReadAsync(buffer, ct);
+                if (read == 0) break;
+                total += read;
+                if (total > maxBytes)
+                {
+                    fileStream.Close();
+                    TryDelete(localPath);
+                    return null;
+                }
+                await fileStream.WriteAsync(buffer.AsMemory(0, read), ct);
+            }
+        }
+        catch
+        {
+            TryDelete(localPath);
+            throw;
+        }
+
+        var entry = new CachedMedia(mediaId, normalizedKind, fileName, mimeType, total, localPath, DateTimeOffset.UtcNow);
+        Record(entry, retentionHours);
+        return entry;
+    }
+
     private async Task<CachedMedia?> CopyLocalFileAsync(
         string mediaId,
         string kind,

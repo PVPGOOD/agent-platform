@@ -11,10 +11,26 @@ import {
   sandboxExecInput,
   sandboxExecName,
   sandboxExecSchema,
+  sandboxExportFileDescription,
+  sandboxExportFileInput,
+  sandboxExportFileName,
+  sandboxExportFileSchema,
   sandboxGitInsightsDescription,
   sandboxGitInsightsInput,
   sandboxGitInsightsName,
   sandboxGitInsightsSchema,
+  sandboxImportFileDescription,
+  sandboxImportFileInput,
+  sandboxImportFileName,
+  sandboxImportFileSchema,
+  sandboxPatchFileDescription,
+  sandboxPatchFileInput,
+  sandboxPatchFileName,
+  sandboxPatchFileSchema,
+  sandboxReadFileDescription,
+  sandboxReadFileInput,
+  sandboxReadFileName,
+  sandboxReadFileSchema,
   sandboxRepoTopologyDescription,
   sandboxRepoTopologyInput,
   sandboxRepoTopologyName,
@@ -23,7 +39,12 @@ import {
   sandboxStatusInput,
   sandboxStatusName,
   sandboxStatusSchema,
+  sandboxWriteFileDescription,
+  sandboxWriteFileInput,
+  sandboxWriteFileName,
+  sandboxWriteFileSchema,
   ToolPolicyError,
+  type SandboxMediaBridge,
   type SandboxOptions,
   type SandboxToolName,
   type ToolCatalogEntry,
@@ -67,6 +88,36 @@ const toolSpecs: readonly {
     parse: (input) => sandboxStatusInput.parse(input),
   },
   {
+    name: sandboxReadFileName,
+    description: sandboxReadFileDescription,
+    schema: sandboxReadFileSchema,
+    parse: (input) => sandboxReadFileInput.parse(input),
+  },
+  {
+    name: sandboxWriteFileName,
+    description: sandboxWriteFileDescription,
+    schema: sandboxWriteFileSchema,
+    parse: (input) => sandboxWriteFileInput.parse(input),
+  },
+  {
+    name: sandboxPatchFileName,
+    description: sandboxPatchFileDescription,
+    schema: sandboxPatchFileSchema,
+    parse: (input) => sandboxPatchFileInput.parse(input),
+  },
+  {
+    name: sandboxImportFileName,
+    description: sandboxImportFileDescription,
+    schema: sandboxImportFileSchema,
+    parse: (input) => sandboxImportFileInput.parse(input),
+  },
+  {
+    name: sandboxExportFileName,
+    description: sandboxExportFileDescription,
+    schema: sandboxExportFileSchema,
+    parse: (input) => sandboxExportFileInput.parse(input),
+  },
+  {
     name: sandboxRepoTopologyName,
     description: sandboxRepoTopologyDescription,
     schema: sandboxRepoTopologySchema,
@@ -92,6 +143,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
   constructor(
     private readonly store: PlatformStore,
     private readonly client = new DockerSandboxClient(),
+    private readonly media?: SandboxMediaBridge,
   ) {}
 
   private read(): State {
@@ -120,6 +172,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
       memoryMb: Math.min(4096, Math.max(256, state.memoryMb || 1024)),
       ...(state.proxyUrl.trim() ? { proxyUrl: state.proxyUrl.trim() } : {}),
       timeoutSeconds: Math.min(120, Math.max(5, state.timeoutSeconds || 30)),
+      ...(this.media ? { media: this.media } : {}),
     };
   }
 
@@ -270,7 +323,14 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
         handler: async (input, context) => {
           const state = this.read();
           if (!state.enabled) throw new ToolPolicyError("容器沙箱已禁用");
-          return callSandboxMcp(this.client, this.options(state), spec.name, input, context.signal);
+          return callSandboxMcp(
+            this.client,
+            this.options(state),
+            spec.name,
+            input,
+            context.signal,
+            context.conversationId,
+          );
         },
       }),
     }));
