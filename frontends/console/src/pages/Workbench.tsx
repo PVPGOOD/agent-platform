@@ -17,7 +17,8 @@ import { Dialog } from "../components/ui/Dialog.js";
 import { Alert, Badge, EmptyState, LoadError, Skeleton } from "../components/ui/Feedback.js";
 import { useResource } from "../hooks/useResource.js";
 import { useAction } from "../hooks/useAction.js";
-import { time } from "../lib/format.js";
+import { formatPercent, formatTokens, number, time } from "../lib/format.js";
+import { AnswerMarkdown } from "./workbench/AnswerMarkdown.js";
 import { ExecutionInspector } from "./workbench/ExecutionInspector.js";
 import {
   ConversationDirectory,
@@ -91,6 +92,22 @@ export function Workbench({
       ? conversations.find((item) => item.id === selected)
       : conversations[0];
   const currentId = current?.id;
+  const usage = useResource(
+    useCallback(
+      () => (currentId ? api.conversationUsage(currentId) : Promise.resolve(null)),
+      [api, currentId],
+    ),
+    currentId ? 2000 : undefined,
+  );
+  const counts = usage.data;
+  const metricStatus = usage.error ? "读取失败" : currentId && usage.loading ? "读取中" : null;
+  const cachedInput = counts?.cachedInputTokens;
+  const measuredInput = counts?.cacheReportedInputTokens;
+  const cacheRate =
+    cachedInput != null && measuredInput != null && measuredInput > 0
+      ? formatPercent(cachedInput / measuredInput)
+      : null;
+  const missingCacheCalls = counts?.missingCacheCalls ?? 0;
   const canCreate = connected && Boolean(connectorId?.startsWith("mock-"));
   const emptyDraft =
     !activeDraft &&
@@ -252,6 +269,45 @@ export function Workbench({
                 {current?.name ?? (emptyDraft ? "新测试会话" : (targetGroup ?? "未选择会话"))}
               </h2>
             </div>
+            {targetGroup && (
+              <dl className="workbench-token-usage">
+                <div
+                  title={`累计已记录的模型输入与输出，含守卫和子 Agent。${counts?.totalTokens == null ? "" : `原值：${number(counts.totalTokens)} token。`}`}
+                >
+                  <dt>累计 token</dt>
+                  <dd className="numeric">
+                    {metricStatus ??
+                      (counts?.totalTokens != null
+                        ? `${counts.estimated ? "约 " : ""}${formatTokens(counts.totalTokens)}${counts.missingCalls ? "（部分）" : ""}`
+                        : "未记录")}
+                  </dd>
+                </div>
+                <div
+                  title={`最近一次主 Agent 输入 token / 模型配置上限。${counts ? `原值：${counts.contextTokens == null ? "未记录" : number(counts.contextTokens)} / ${counts.contextWindow == null ? "未记录" : number(counts.contextWindow)}。` : ""}`}
+                >
+                  <dt>当前 / 最大上下文</dt>
+                  <dd className="numeric">
+                    {metricStatus ??
+                      `${counts?.contextTokens == null ? "未记录" : `${counts.contextEstimated ? "约 " : ""}${formatTokens(counts.contextTokens)}`} / ${counts?.contextWindow == null ? "未记录" : formatTokens(counts.contextWindow)}`}
+                  </dd>
+                </div>
+                <div
+                  title={
+                    cacheRate && cachedInput != null && measuredInput != null
+                      ? `缓存读取 ${number(cachedInput)} / 输入 ${number(measuredInput)} token。${missingCacheCalls ? `另有 ${number(missingCacheCalls)} 次调用未记录缓存数据，不计入。` : ""}`
+                      : missingCacheCalls
+                        ? `${number(missingCacheCalls)} 次调用未记录缓存数据；这不代表未命中。`
+                        : "只有记录了缓存读取和有效输入 token，才会计算命中率。"
+                  }
+                >
+                  <dt>缓存命中率</dt>
+                  <dd className="numeric">
+                    {metricStatus ??
+                      (cacheRate ? `${cacheRate}${missingCacheCalls ? "（部分）" : ""}` : "未记录")}
+                  </dd>
+                </div>
+              </dl>
+            )}
             <div className="workbench-source">
               <Badge
                 tone={sourceId && sourceId === connectorId && connected ? "success" : "neutral"}
@@ -329,24 +385,19 @@ export function Workbench({
                               </ul>
                             </details>
                           )}
-                          <button
-                            type="button"
-                            className="answer-inspect"
-                            aria-label={`查看此回答的请求详情 ${message.externalId.slice(0, 8)}`}
-                            onClick={(event) => {
-                              if (message.runId) inspect(message.runId, event.currentTarget);
-                            }}
-                            disabled={!message.runId}
-                          >
-                            <span className="message-content">{message.text}</span>
-                            {message.runId && (
-                              <span className="answer-inspect-hint">
-                                <Activity size={12} strokeWidth={1.75} aria-hidden="true" />
-                                请求详情
-                                <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
-                              </span>
-                            )}
-                          </button>
+                          <AnswerMarkdown text={message.text} />
+                          {message.runId && (
+                            <button
+                              type="button"
+                              className="answer-inspect"
+                              aria-label={`查看此回答的请求详情 ${message.externalId.slice(0, 8)}`}
+                              onClick={(event) => inspect(message.runId!, event.currentTarget)}
+                            >
+                              <Activity size={12} strokeWidth={1.75} aria-hidden="true" />
+                              请求详情
+                              <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
+                            </button>
+                          )}
                         </>
                       ) : (
                         <p className="message-content">{message.text}</p>
@@ -584,7 +635,7 @@ export function Workbench({
           title="删除测试会话？"
           description={
             "id" in deleteTarget
-              ? `将永久删除「${deleteTarget.name}」在平台中的消息和执行记录，无法撤销。`
+              ? `将永久删除「${deleteTarget.name}」在平台中的消息、执行记录和记忆，无法撤销。`
               : `将移除尚未发送消息的草稿「${deleteTarget.externalId}」。`
           }
         >

@@ -13,6 +13,7 @@ import { Button } from "../../components/ui/Button.js";
 import { Input, PasswordField, RadioGroup } from "../../components/ui/Fields.js";
 import { ActionFeedback } from "../../components/Layout.js";
 import { useAction } from "../../hooks/useAction.js";
+import { formatDuration } from "../../lib/format.js";
 import { fieldErrors } from "../../lib/validation.js";
 import { DiscoveredModels } from "./DiscoveredModels.js";
 
@@ -97,7 +98,7 @@ export function ProviderEditor({
     setProbeNotice(
       (includeModels
         ? `连接成功，拉取到 ${result.value.models?.length ?? 0} 个模型。${result.value.catalogAvailable === false ? "公共能力目录暂不可用，仍可导入。" : ""}`
-        : `模型列表接口可访问 · ${result.value.latencyMs} ms（未进行模型生成）`) +
+        : `模型列表接口可访问 · ${formatDuration(result.value.latencyMs)}（未进行模型生成）`) +
         (gateway ? ` 网关：${gatewayLabels[gateway]}。` : ""),
     );
   }

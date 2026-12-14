@@ -53,6 +53,48 @@ test("archive deduplicates, does not ack gaps and does not trust platform roles"
     store.close();
   }
 });
+test("conversation usage includes older runs and child calls but uses the latest main context", () => {
+  const store = new PlatformStore(":memory:");
+  try {
+    const save = (seq: number, agentId: string, withUsage: boolean) => {
+      const message = store.archive.ingest("mock", event(seq))!;
+      const run = store.runs.create(message);
+      store.executions.save({
+        id: `llm-${seq}`,
+        runId: run.id,
+        parentId: null,
+        kind: "llm",
+        name: "test",
+        agentId,
+        state: "done",
+        startedAt: new Date(seq * 1000).toISOString(),
+        contextWindow: agentId === "chat.main" ? 8192 : 4096,
+        ...(withUsage
+          ? { usage: { input: seq, output: 2, ...(seq === 52 ? { cachedInput: 13 } : {}) } }
+          : {}),
+      });
+      return message.conversationKey;
+    };
+    let key = "";
+    for (let seq = 1; seq <= 51; seq++) key = save(seq, "chat.main", true);
+    save(52, "research.web", true);
+    save(53, "system.guard", false);
+    assert.deepEqual(store.executions.conversationUsage(key, "chat.main"), {
+      totalTokens: (52 * 53) / 2 + 52 * 2,
+      missingCalls: 1,
+      estimated: false,
+      cachedInputTokens: 13,
+      cacheReportedInputTokens: 52,
+      missingCacheCalls: 52,
+      contextTokens: 51,
+      contextEstimated: false,
+      modelId: null,
+      contextWindow: 8192,
+    });
+  } finally {
+    store.close();
+  }
+});
 test("message pipeline persists a reply, suppresses duplicates and bot echoes", async () => {
   const store = new PlatformStore(":memory:");
   const sent: SendAction[] = [];

@@ -4,6 +4,7 @@ import { RunRepository } from "./runs.js";
 import { DeliveryRepository } from "./deliveries.js";
 import { SettingsRepository } from "./settings.js";
 import { ExecutionRepository } from "./executions.js";
+import { MemoryRepository } from "./memory.js";
 import type { DeliveryRecord, RunRecord } from "./records.js";
 
 export class PlatformStore {
@@ -13,6 +14,7 @@ export class PlatformStore {
   readonly deliveries: DeliveryRepository;
   readonly settings: SettingsRepository;
   readonly executions: ExecutionRepository;
+  readonly memory: MemoryRepository;
   constructor(path: string) {
     this.database = new StoreDatabase(path);
     this.archive = new ArchiveRepository(this.database);
@@ -20,6 +22,7 @@ export class PlatformStore {
     this.deliveries = new DeliveryRepository(this.database);
     this.settings = new SettingsRepository(this.database);
     this.executions = new ExecutionRepository(this.database);
+    this.memory = new MemoryRepository(this.database, this.settings);
   }
   commitOutput(run: RunRecord, delivery: DeliveryRecord): void {
     this.database.transaction(() => {

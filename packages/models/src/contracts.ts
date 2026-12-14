@@ -40,7 +40,7 @@ export type ModelEvent =
   | { type: "start"; requestId: string; at: number }
   | { type: "first_token"; at: number }
   | { type: "text_delta"; text: string }
-  | { type: "usage"; input: number; output: number }
+  | { type: "usage"; input: number; output: number; cachedInput?: number }
   | { type: "tool_call"; call: ModelToolCall }
   | { type: "end"; reason: "stop" | "tool_use" | "length" | "error" | "aborted" };
 export interface ModelProvider {

@@ -77,11 +77,13 @@ export class MockProvider implements ModelProvider {
       ? this.respond(request)
       : request.purpose === "guard"
         ? '{"allow":true}'
-        : results.length
-          ? `【Mock 回复】以下工具结果来自本次真实执行，模型解释为 mock：\n${results.map((result) => result.content).join("\n")}`
-          : request.purpose === "extract"
-            ? `【Mock 总结员】已读取独立派单：${request.input}`
-            : `【Mock 回复】收到：${request.input}\n\n本次使用脚本化模型。历史来自当前连接器会话，可继续对话；工具与派发记录只在实际执行后产生。`;
+        : request.purpose === "memory"
+          ? '{"items":[]}'
+          : results.length
+            ? `【Mock 回复】以下工具结果来自本次真实执行，模型解释为 mock：\n${results.map((result) => result.content).join("\n")}`
+            : request.purpose === "extract"
+              ? `【Mock 总结员】已读取独立派单：${request.input}`
+              : `【Mock 回复】收到：${request.input}\n\n本次使用脚本化模型。历史来自当前连接器会话，可继续对话；工具与派发记录只在实际执行后产生。`;
     for (const chunk of text.match(/.{1,24}/gs) ?? []) {
       signal.throwIfAborted();
       yield { type: "text_delta", text: chunk };

@@ -4,6 +4,7 @@ import {
   agentBindingSchema,
   agentViewSchema,
   conversationViewSchema,
+  conversationUsageSchema,
   conversationDeleteResultSchema,
   identityRolePatchSchema,
   identityViewSchema,
@@ -11,6 +12,11 @@ import {
   errorSchema,
   healthSchema,
   messageViewSchema,
+  memoryCreateSchema,
+  memoryParticipantSchema,
+  memoryPatchSchema,
+  memoryVersionSchema,
+  memoryViewSchema,
   modelCreateSchema,
   modelPatchSchema,
   modelViewSchema,
@@ -215,6 +221,89 @@ export function registerRoutes(
   route("GET", "/conversations", z.array(conversationViewSchema), () =>
     store.archive.conversations(),
   );
+  const memoryId = (request: FastifyRequest) =>
+    z.object({ memoryId: z.uuid() }).parse(request.params).memoryId;
+  const memoryResult = <T>(result: T | "missing" | "conflict"): T => {
+    if (result === "missing") throw new HttpError(404, "NOT_FOUND", "找不到会话或记忆");
+    if (result === "conflict")
+      throw new HttpError(409, "REVISION_CONFLICT", "记忆已更新或已存在，请刷新后再试");
+    return result;
+  };
+  route("GET", "/conversations/:id/memory", z.array(memoryViewSchema), (request) =>
+    store.memory.list(id(request)),
+  );
+  route(
+    "GET",
+    "/conversations/:id/memory/participants",
+    z.array(memoryParticipantSchema),
+    (request) => store.memory.participants(id(request)),
+  );
+  route("GET", "/conversations/:id/memory/:memoryId", z.array(memoryVersionSchema), (request) => {
+    const conversation = id(request);
+    const versions = store.memory.history(conversation, memoryId(request));
+    if (!versions.length) throw new HttpError(404, "NOT_FOUND", "找不到记忆");
+    return versions.map((version) => {
+      const evidenceIds = store.memory.evidence(conversation, version.id, version.revision);
+      if (!evidenceIds.length && version.evidenceId) evidenceIds.push(version.evidenceId);
+      return {
+        ...version,
+        evidence: evidenceIds.flatMap((id) => {
+          const archived = store.archive.messageById(conversation, id);
+          if (!archived) return [];
+          const text = Array.from(messageText(archived.message));
+          return [
+            {
+              id,
+              sentAt: archived.message.sentAt,
+              excerpt: text.slice(0, 500).join(""),
+              truncated: text.length > 500,
+            },
+          ];
+        }),
+      };
+    });
+  });
+  route(
+    "POST",
+    "/conversations/:id/memory",
+    memoryViewSchema,
+    (request) => {
+      const input = memoryCreateSchema.parse(request.body);
+      const subject = input.scope === "member" ? input.subject : "group";
+      return memoryResult(
+        store.memory.create(
+          id(request),
+          { subject, kind: input.kind, slot: input.slot },
+          input.content,
+        ),
+      );
+    },
+    memoryCreateSchema,
+  );
+  route(
+    "PATCH",
+    "/conversations/:id/memory/:memoryId",
+    memoryViewSchema,
+    (request) => {
+      const { revision, content, status } = memoryPatchSchema.parse(request.body);
+      return memoryResult(
+        store.memory.revise(id(request), memoryId(request), revision, content, status),
+      );
+    },
+    memoryPatchSchema,
+  );
+  route("GET", "/conversations/:id/usage", conversationUsageSchema, (request) => {
+    const usage = store.executions.conversationUsage(id(request), configuration.agent().id);
+    if (!usage) throw new HttpError(404, "NOT_FOUND", "会话不存在");
+    const { modelId, contextWindow, ...counts } = usage;
+    return {
+      ...counts,
+      contextWindow:
+        contextWindow ??
+        configuration.models().find((model) => model.id === modelId)?.contextWindow ??
+        null,
+    };
+  });
   route("DELETE", "/conversations/:id", conversationDeleteResultSchema, (request) => {
     switch (store.archive.deleteMockConversation(id(request))) {
       case "missing":

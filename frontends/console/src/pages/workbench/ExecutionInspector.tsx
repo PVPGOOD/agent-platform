@@ -5,7 +5,7 @@ import { Button } from "../../components/ui/Button.js";
 import { RadioGroup } from "../../components/ui/Fields.js";
 import { Alert, Badge, EmptyState, LoadError, Skeleton } from "../../components/ui/Feedback.js";
 import { useResource } from "../../hooks/useResource.js";
-import { number } from "../../lib/format.js";
+import { formatDuration, number } from "../../lib/format.js";
 import { useCompact } from "../../hooks/useCompact.js";
 
 const kinds = {
@@ -14,8 +14,6 @@ const kinds = {
   tool: { label: "工具", icon: Wrench },
   dispatch: { label: "派发", icon: GitBranch },
 };
-const formatMs = (value: number | undefined): string =>
-  value === undefined ? "未记录" : `${number(value)} ms`;
 function finalCall(nodes: ExecutionNodeView[]): ExecutionNodeView | undefined {
   return (
     [...nodes].reverse().find((node) => node.kind === "llm" && node.purpose === "synth") ??
@@ -147,17 +145,19 @@ export function ExecutionInspector({
                     <dl className="inspector-metrics">
                       <div>
                         <dt>节点总耗时</dt>
-                        <dd className="numeric">{formatMs(selected.durationMs)}</dd>
+                        <dd className="numeric">{formatDuration(selected.durationMs)}</dd>
                       </div>
                       <div>
                         <dt>首 token 延迟</dt>
                         <dd className="numeric">
-                          {selected.kind === "llm" ? formatMs(selected.ttftMs) : "不适用"}
+                          {selected.kind === "llm" ? formatDuration(selected.ttftMs) : "不适用"}
                         </dd>
                       </div>
                       <div>
                         <dt>入站到执行</dt>
-                        <dd className="numeric">{formatMs(resource.data?.run.queueWaitMs)}</dd>
+                        <dd className="numeric">
+                          {formatDuration(resource.data?.run.queueWaitMs)}
+                        </dd>
                       </div>
                       <div>
                         <dt>首 token 后</dt>
@@ -165,7 +165,7 @@ export function ExecutionInspector({
                           {selected.kind === "llm" &&
                           selected.durationMs !== undefined &&
                           selected.ttftMs !== undefined
-                            ? formatMs(Math.max(0, selected.durationMs - selected.ttftMs))
+                            ? formatDuration(Math.max(0, selected.durationMs - selected.ttftMs))
                             : "不适用"}
                         </dd>
                       </div>
@@ -227,14 +227,13 @@ export function ExecutionInspector({
                             <span className="word-wrap">{entry.stage}</span>
                             <span className="numeric">
                               +
-                              {number(
+                              {formatDuration(
                                 Math.max(
                                   0,
                                   new Date(entry.at).getTime() -
                                     new Date(resource.data!.run.createdAt).getTime(),
                                 ),
-                              )}{" "}
-                              ms
+                              )}
                             </span>
                           </li>
                         ))}
@@ -312,7 +311,7 @@ function ExecutionBranch({
         <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
         <span className="execution-node-name">{node.name}</span>
         <span className="caption numeric">
-          {node.durationMs === undefined ? "进行中" : `${number(node.durationMs)} ms`}
+          {node.durationMs === undefined ? "进行中" : formatDuration(node.durationMs)}
         </span>
         {node.state === "failed" && <span className="execution-node-error">失败</span>}
       </button>

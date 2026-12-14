@@ -9,7 +9,7 @@ import { Dialog } from "../components/ui/Dialog.js";
 import { Alert, Badge, EmptyState, LoadError, Skeleton } from "../components/ui/Feedback.js";
 import { useResource } from "../hooks/useResource.js";
 import { useAction } from "../hooks/useAction.js";
-import { number } from "../lib/format.js";
+import { formatDuration, number } from "../lib/format.js";
 import { ProviderEditor } from "./providers/ProviderEditor.js";
 import { ModelEditor } from "./providers/ModelEditor.js";
 import { modelFamilies } from "../lib/model-families.js";
@@ -429,7 +429,9 @@ function ProviderRow({
             <Alert
               tone={currentResult.ok ? "success" : "danger"}
               title={
-                currentResult.ok ? `调用成功 · ${number(currentResult.latencyMs)} ms` : "调用未通过"
+                currentResult.ok
+                  ? `调用成功 · ${formatDuration(currentResult.latencyMs)}`
+                  : "调用未通过"
               }
             >
               {currentResult.message}

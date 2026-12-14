@@ -105,7 +105,7 @@ export class ConfigurationService {
         binding: {
           ...(binding ?? {
             revision: 1,
-            models: config.binding.models,
+            models: kind === "background" ? [] : config.binding.models,
             temperature: null,
             budget: agent.budget,
           }),

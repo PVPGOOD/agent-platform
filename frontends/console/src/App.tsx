@@ -4,6 +4,7 @@ import {
   Activity,
   ArrowUpRight,
   Bot,
+  BookOpen,
   KeyRound,
   MessageSquare,
   Moon,
@@ -17,6 +18,7 @@ import { Providers } from "./pages/Providers.js";
 import { Agents } from "./pages/Agents.js";
 import { Workbench } from "./pages/Workbench.js";
 import { Runs } from "./pages/Runs.js";
+import { Memory } from "./pages/Memory.js";
 import { Tools } from "./pages/Tools.js";
 import { Button } from "./components/ui/Button.js";
 import { Badge } from "./components/ui/Feedback.js";
@@ -30,19 +32,31 @@ import { useAppearance } from "./hooks/useAppearance.js";
 const pages = [
   { id: "simulator", label: "调试工作台", icon: MessageSquare },
   { id: "runs", label: "执行记录", icon: Activity },
+  { id: "memory", label: "记忆", icon: BookOpen },
   { id: "providers", label: "供应商与模型", icon: Plug },
   { id: "agents", label: "Agent 配置", icon: Bot },
   { id: "tools", label: "工具与 MCP", icon: Wrench },
 ] as const;
 type Page = (typeof pages)[number]["id"];
+const pageId = (hash: string) => (hash.startsWith("tools/") ? "tools" : hash);
 const validPage = (value: string): Page =>
-  pages.find((page) => page.id === value)?.id ?? "simulator";
+  pages.find((page) => page.id === pageId(value))?.id ?? "simulator";
 
 export function App() {
-  const [page, setPage] = useState<Page>(() => validPage(window.location.hash.slice(1)));
+  const [route, setRoute] = useState(() => window.location.hash.slice(1));
+  const page = validPage(route);
   const [token, setToken] = useState("");
   const { theme, accent, setTheme, setAccent } = useAppearance();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [agentDirty, setAgentDirty] = useState(false);
+  const [discard, setDiscard] = useState<{ proceed(): void; cancel?(): void } | null>(null);
+  const confirmDiscard = useCallback(
+    (proceed: () => void, cancel?: () => void) => {
+      if (agentDirty) setDiscard(cancel ? { proceed, cancel } : { proceed });
+      else proceed();
+    },
+    [agentDirty],
+  );
   const api = useMemo(() => new ApiClient("/api/v1", token), [token]);
   const health = useResource(
     useCallback(() => api.health(), [api]),
@@ -51,12 +65,24 @@ export function App() {
   useEffect(() => {
     const updatePage = () => {
       const hash = window.location.hash.slice(1);
-      if (pages.some((item) => item.id === hash)) setPage(validPage(hash));
+      if (hash === route || (hash && !pages.some((item) => item.id === pageId(hash)))) return;
+      confirmDiscard(
+        () => setRoute(hash),
+        () => window.history.replaceState(window.history.state, "", `#${route}`),
+      );
     };
-    updatePage();
     window.addEventListener("hashchange", updatePage);
     return () => window.removeEventListener("hashchange", updatePage);
-  }, []);
+  }, [confirmDiscard, route]);
+  useEffect(() => {
+    if (!agentDirty) return;
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, [agentDirty]);
   useEffect(() => {
     document.title = `${pages.find((item) => item.id === page)?.label ?? "调试台"} · Agent platform`;
   }, [page]);
@@ -77,7 +103,27 @@ export function App() {
         </div>
         <nav className="app-nav" aria-label="主要导航">
           {pages.map(({ id, label, icon: Icon }) => (
-            <a key={id} href={`#${id}`} aria-current={page === id ? "page" : undefined}>
+            <a
+              key={id}
+              href={`#${id}`}
+              aria-current={page === id ? "page" : undefined}
+              onClick={(event) => {
+                if (
+                  !agentDirty ||
+                  page === id ||
+                  event.ctrlKey ||
+                  event.metaKey ||
+                  event.shiftKey ||
+                  event.altKey
+                )
+                  return;
+                event.preventDefault();
+                confirmDiscard(() => {
+                  window.location.hash = id;
+                  setRoute(id);
+                });
+              }}
+            >
               <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
               <span>{label}</span>
             </a>
@@ -145,9 +191,12 @@ export function App() {
             />
           )}
           {page === "runs" && <Runs api={api} />}
+          {page === "memory" && <Memory api={api} />}
           {page === "providers" && <Providers api={api} />}
-          {page === "agents" && <Agents api={api} />}
-          {page === "tools" && <Tools api={api} />}
+          {page === "agents" && (
+            <Agents api={api} onDirtyChange={setAgentDirty} confirmDiscard={confirmDiscard} />
+          )}
+          {page === "tools" && <Tools api={api} section={route.split("/")[1] ?? ""} />}
           {page !== "simulator" && (
             <footer className="page-footer">
               <span>数据来自当前平台服务</span>
@@ -159,6 +208,36 @@ export function App() {
           )}
         </main>
       </div>
+      <Dialog
+        open={discard !== null}
+        title="放弃未保存的修改？"
+        description="继续后，未保存的 Agent 配置将丢失。你也可以返回编辑并先保存。"
+        onClose={() => {
+          discard?.cancel?.();
+          setDiscard(null);
+        }}
+      >
+        <div className="form-actions">
+          <Button
+            data-dialog-initial-focus
+            onClick={() => {
+              discard?.cancel?.();
+              setDiscard(null);
+            }}
+          >
+            继续编辑
+          </Button>
+          <Button
+            variant="danger"
+            onClick={() => {
+              discard?.proceed();
+              setDiscard(null);
+            }}
+          >
+            放弃修改
+          </Button>
+        </div>
+      </Dialog>
       {settingsOpen && (
         <ConsoleSettings
           theme={theme}

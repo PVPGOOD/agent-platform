@@ -14,6 +14,7 @@ test("the tool catalog advertises only registered templates allowed for the call
       ["research.math", "subagent"],
       ["coding.specialist", "subagent"],
       ["system.guard", "internal"],
+      ["system.memory", "background"],
     ],
   );
   assert.equal(delegationTemplates("chat.main")[0]?.agent.id, "research.summarizer");

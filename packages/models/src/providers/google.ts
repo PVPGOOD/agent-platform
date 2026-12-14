@@ -115,6 +115,9 @@ export class GoogleProvider implements ModelProvider {
           type: "usage",
           input: event.usageMetadata.promptTokenCount ?? 0,
           output: event.usageMetadata.candidatesTokenCount ?? 0,
+          ...(typeof event.usageMetadata.cachedContentTokenCount === "number"
+            ? { cachedInput: event.usageMetadata.cachedContentTokenCount }
+            : {}),
         };
       const reason = event.candidates?.[0]?.finishReason;
       if (reason) stopped = reason === "STOP";

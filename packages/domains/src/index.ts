@@ -7,4 +7,5 @@ export {
   configurableAgents,
   delegationTemplates,
   guardAgent,
+  memoryAgent,
 } from "./catalog.js";

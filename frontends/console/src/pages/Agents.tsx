@@ -16,7 +16,15 @@ import { Badge, EmptyState, LoadError, Skeleton } from "../components/ui/Feedbac
 import { useResource } from "../hooks/useResource.js";
 import { useAction } from "../hooks/useAction.js";
 
-export function Agents({ api }: { api: ApiClient }) {
+export function Agents({
+  api,
+  onDirtyChange,
+  confirmDiscard,
+}: {
+  api: ApiClient;
+  onDirtyChange(dirty: boolean): void;
+  confirmDiscard(proceed: () => void): void;
+}) {
   const resource = useResource(
     useCallback(async () => {
       const [agents, models, providers] = await Promise.all([
@@ -30,6 +38,23 @@ export function Agents({ api }: { api: ApiClient }) {
     { scope: api, key: "agents" },
   );
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [editorVersion, setEditorVersion] = useState(0);
+  const [bindingDirty, setBindingDirty] = useState(false);
+  const [mcpDirty, setMcpDirty] = useState(false);
+  useEffect(() => {
+    onDirtyChange(bindingDirty || mcpDirty);
+  }, [bindingDirty, mcpDirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
+  const clearDirty = () => {
+    setBindingDirty(false);
+    setMcpDirty(false);
+  };
+  const refresh = () =>
+    confirmDiscard(() => {
+      clearDirty();
+      setEditorVersion((value) => value + 1);
+      resource.refresh();
+    });
   const data = resource.data;
   const agents = data?.agents ?? [];
   const current = agents.find((agent) => agent.id === activeId) ?? agents[0];
@@ -44,14 +69,14 @@ export function Agents({ api }: { api: ApiClient }) {
         title="Agent 配置"
         description="为每个 Agent 选择模型和执行预算。保存只影响后续调用，不会替换已发出的请求。"
         action={
-          <Button variant="ghost" onClick={resource.refresh}>
+          <Button variant="ghost" onClick={refresh}>
             <RefreshCw size={16} strokeWidth={1.75} aria-hidden="true" />
             刷新配置
           </Button>
         }
       />
       <div className="stack" aria-busy={resource.loading}>
-        {resource.error && <LoadError message={resource.error} retry={resource.refresh} />}
+        {resource.error && <LoadError message={resource.error} retry={refresh} />}
         {!resource.data && resource.loading && (
           <Section title="加载 Agent 配置">
             <div className="surface-body">
@@ -81,21 +106,22 @@ export function Agents({ api }: { api: ApiClient }) {
                 </div>
               )}
             </nav>
-            <div className="agent-settings-content">
-              {agents.map((agent) => (
-                <div key={agent.id} hidden={agent.id !== current.id}>
-                  <AgentEditor
-                    agent={agent}
-                    models={data.models}
-                    providers={data.providers}
-                    api={api}
-                    refresh={resource.refresh}
-                  />
-                  {agent.id === current.id && agent.id !== "system.guard" && (
-                    <AgentMcpEditor id={agent.id} api={api} />
-                  )}
-                </div>
-              ))}
+            <div
+              className="agent-settings-content compact-stack"
+              key={`${current.id}:${editorVersion}`}
+            >
+              <AgentEditor
+                agent={current}
+                models={data.models}
+                providers={data.providers}
+                api={api}
+                refresh={resource.refresh}
+                onDirtyChange={setBindingDirty}
+                confirmDiscard={confirmDiscard}
+              />
+              {current.id !== "system.guard" && current.id !== "system.memory" && (
+                <AgentMcpEditor id={current.id} api={api} onDirtyChange={setMcpDirty} />
+              )}
             </div>
           </div>
         )}
@@ -119,7 +145,13 @@ export function Agents({ api }: { api: ApiClient }) {
         key={agent.id}
         variant="ghost"
         aria-pressed={agent.id === current?.id}
-        onClick={() => setActiveId(agent.id)}
+        onClick={() => {
+          if (agent.id === current?.id) return;
+          confirmDiscard(() => {
+            clearDirty();
+            setActiveId(agent.id);
+          });
+        }}
       >
         <span className="agent-nav-identity word-wrap">
           <span>{agent.name}</span>
@@ -130,12 +162,26 @@ export function Agents({ api }: { api: ApiClient }) {
   }
 }
 
-function AgentMcpEditor({ id, api }: { id: string; api: ApiClient }) {
+function AgentMcpEditor({
+  id,
+  api,
+  onDirtyChange,
+}: {
+  id: string;
+  api: ApiClient;
+  onDirtyChange(dirty: boolean): void;
+}) {
   const resource = useResource(useCallback(() => api.agentMcp(id), [api, id]));
   const [draft, setDraft] = useState<string[] | null>(null);
   const action = useAction();
   const data = resource.data;
   const selected = draft ?? data?.toolIds ?? [];
+  const dirty = Boolean(
+    data &&
+    (selected.length !== data.toolIds.length ||
+      selected.some((toolId) => !data.toolIds.includes(toolId))),
+  );
+  useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
   const choices = data
     ? [
         ...data.tools,
@@ -145,7 +191,29 @@ function AgentMcpEditor({ id, api }: { id: string; api: ApiClient }) {
       ]
     : [];
   return (
-    <Section title="MCP 工具" description="所有 Agent 共用工具目录，只使用此处勾选且可用的工具。">
+    <Section
+      title="MCP 工具"
+      description="所有 Agent 共用工具目录，只使用此处勾选且可用的工具。"
+      action={
+        data && (
+          <Button
+            disabled={!dirty || action.pending}
+            onClick={async () => {
+              const result = await action.execute(
+                () => api.saveAgentMcp(id, { revision: data.revision, toolIds: selected }),
+                "MCP 工具选择已保存",
+              );
+              if (result.ok) {
+                setDraft(null);
+                resource.refresh();
+              }
+            }}
+          >
+            保存 MCP 工具选择
+          </Button>
+        )
+      }
+    >
       <div className="surface-body compact-stack">
         {resource.error && <LoadError message={resource.error} retry={resource.refresh} />}
         {!data && resource.loading && <Skeleton rows={3} />}
@@ -164,23 +232,6 @@ function AgentMcpEditor({ id, api }: { id: string; api: ApiClient }) {
             }
           />
         ))}
-        {data && (
-          <Button
-            disabled={!draft || action.pending}
-            onClick={async () => {
-              const result = await action.execute(
-                () => api.saveAgentMcp(id, { revision: data.revision, toolIds: selected }),
-                "MCP 工具选择已保存",
-              );
-              if (result.ok) {
-                resource.refresh();
-                setDraft(result.value.toolIds);
-              }
-            }}
-          >
-            保存 MCP 工具选择
-          </Button>
-        )}
         <ActionFeedback error={action.error} success={action.success} />
       </div>
     </Section>
@@ -193,12 +244,16 @@ function AgentEditor({
   providers,
   api,
   refresh,
+  onDirtyChange,
+  confirmDiscard,
 }: {
   agent: AgentView;
   models: ModelView[];
   providers: ProviderView[];
   api: ApiClient;
   refresh(): void;
+  onDirtyChange(dirty: boolean): void;
+  confirmDiscard(proceed: () => void): void;
 }) {
   const [binding, setBinding] = useState<AgentBinding>(agent.binding);
   const [saved, setSaved] = useState<AgentBinding>(agent.binding);
@@ -210,6 +265,7 @@ function AgentEditor({
     setSaved(agent.binding);
   }, [agent.binding.revision, agent.inheritsModels && agent.binding.models.join("\0")]);
   const dirty = JSON.stringify(binding) !== JSON.stringify(saved);
+  useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
   const available = models.filter((model) =>
     providers.some((provider) => provider.id === model.connectionId && provider.enabled),
   );
@@ -230,6 +286,7 @@ function AgentEditor({
   };
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!dirty || action.pending) return;
     if (unavailable) {
       setValidation("请替换或移除不可用的模型，再保存配置。");
       return;
@@ -256,6 +313,38 @@ function AgentEditor({
         description={agent.description}
         action={<Badge>{agent.purpose}</Badge>}
       >
+        <div className="save-bar">
+          <span className="caption numeric">
+            版本 {saved.revision} · {dirty ? "有未保存的修改" : "配置已同步"}
+          </span>
+          <div className="row wrap">
+            <Button
+              disabled={!dirty || action.pending}
+              onClick={() =>
+                confirmDiscard(() => {
+                  setBinding(saved);
+                  action.reset();
+                  setValidation(null);
+                })
+              }
+            >
+              撤销修改
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={!dirty || action.pending}
+              loading={action.pending}
+            >
+              {action.pending ? "正在保存配置" : "保存配置"}
+            </Button>
+          </div>
+        </div>
+        {(action.error || action.success || validation) && (
+          <div className="surface-body agent-save-feedback">
+            <ActionFeedback error={validation ?? action.error} success={action.success} />
+          </div>
+        )}
         <fieldset disabled={action.pending}>
           {agent.id === "system.guard" && (
             <div className="settings-group">
@@ -351,14 +440,11 @@ function AgentEditor({
             )}
           </div>
           <div className="settings-group">
-            <h3>生成参数</h3>
-            <div className="setting-row">
-              <div>
-                <p className="setting-label">温度</p>
-                <p>留空使用模型默认值；部分模型不接受自定义温度。</p>
-              </div>
+            <h3>生成参数与执行预算</h3>
+            <div className="agent-parameter-grid">
               <Input
-                label="温度值"
+                label="温度"
+                description="留空使用模型默认值。"
                 type="number"
                 min={0}
                 max={2}
@@ -372,18 +458,9 @@ function AgentEditor({
                   })
                 }
               />
-            </div>
-          </div>
-          <div className="settings-group">
-            <h3>执行预算</h3>
-            <p>这些上限用于控制单次生成，避免请求长时间占用资源。</p>
-            <div className="setting-row">
-              <div>
-                <p className="setting-label">执行超时</p>
-                <p>允许范围 0.1 至 300 秒。</p>
-              </div>
               <Input
                 label="超时（秒）"
+                description="允许范围 0.1 至 300 秒。"
                 type="number"
                 min={0.1}
                 max={300}
@@ -400,14 +477,9 @@ function AgentEditor({
                   })
                 }
               />
-            </div>
-            <div className="setting-row">
-              <div>
-                <p className="setting-label">输出 token 上限</p>
-                <p>允许范围 16 至 32,768 token。</p>
-              </div>
               <Input
-                label="输出 token"
+                label="输出 token 上限"
+                description="允许范围 16 至 32,768 token。"
                 type="number"
                 min={16}
                 max={32768}
@@ -420,14 +492,9 @@ function AgentEditor({
                   })
                 }
               />
-            </div>
-            <div className="setting-row">
-              <div>
-                <p className="setting-label">输出字符上限</p>
-                <p>独立于供应商 token 计数的硬限制。</p>
-              </div>
               <Input
-                label="输出字符数"
+                label="输出字符上限"
+                description="独立于供应商 token 计数。"
                 type="number"
                 min={100}
                 max={200000}
@@ -446,31 +513,6 @@ function AgentEditor({
             </div>
           </div>
         </fieldset>
-        {(action.error || action.success || validation) && (
-          <div className="surface-body">
-            <ActionFeedback error={validation ?? action.error} success={action.success} />
-          </div>
-        )}
-        <div className="save-bar">
-          <span className="caption numeric">
-            版本 {saved.revision} · {dirty ? "有未保存的修改" : "配置已同步"}
-          </span>
-          <div className="row">
-            <Button
-              disabled={!dirty || action.pending}
-              onClick={() => {
-                setBinding(saved);
-                action.reset();
-                setValidation(null);
-              }}
-            >
-              撤销修改
-            </Button>
-            <Button type="submit" variant="primary" disabled={!dirty} loading={action.pending}>
-              {action.pending ? "正在保存配置" : "保存配置"}
-            </Button>
-          </div>
-        </div>
       </Section>
     </form>
   );

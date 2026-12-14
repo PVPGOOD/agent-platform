@@ -1,9 +1,9 @@
 import { z } from "zod";
 
-export const agentBindingSchema = z
+const binding = z
   .object({
     revision: z.number().int().positive(),
-    models: z.array(z.string().min(1)).min(1).max(5),
+    models: z.array(z.string().min(1)).max(5),
     temperature: z.number().min(0).max(2).nullable(),
     guardEnabled: z.boolean().optional(),
     budget: z
@@ -19,13 +19,17 @@ export const agentBindingSchema = z
     message: "Duplicate models",
     path: ["models"],
   });
+export const agentBindingSchema = binding.refine((value) => value.models.length > 0, {
+  message: "Choose at least one model",
+  path: ["models"],
+});
 export const agentViewSchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string(),
   purpose: z.string(),
   inheritsModels: z.boolean().optional(),
-  binding: agentBindingSchema,
+  binding,
 });
 export type AgentBinding = z.infer<typeof agentBindingSchema>;
 export type AgentView = z.infer<typeof agentViewSchema>;

@@ -91,7 +91,15 @@ test("OpenAI-compatible streamed tool arguments are assembled and continuations 
           },
         ],
       },
-      { id: "c", choices: [], usage: { prompt_tokens: 10, completion_tokens: 4 } },
+      {
+        id: "c",
+        choices: [],
+        usage: {
+          prompt_tokens: 10,
+          completion_tokens: 4,
+          prompt_tokens_details: { cached_tokens: 0 },
+        },
+      },
     ],
     async (url, bodies) => {
       const provider = new OpenAIProvider(
@@ -102,6 +110,15 @@ test("OpenAI-compatible streamed tool arguments are assembled and continuations 
       const call = events.find((event) => event.type === "tool_call");
       assert.ok(call && call.type === "tool_call");
       assert.deepEqual(call.call.args, { a: 2 });
+      assert.deepEqual(
+        events.find((event) => event.type === "usage"),
+        {
+          type: "usage",
+          input: 10,
+          output: 4,
+          cachedInput: 0,
+        },
+      );
       assert.equal(events.at(-1)?.type, "end");
       await collect(provider, {
         ...request,
@@ -116,6 +133,73 @@ test("OpenAI-compatible streamed tool arguments are assembled and continuations 
       assert.equal(body.messages.at(-1)?.tool_call_id, "call-1");
     },
   );
+});
+test("OpenAI-compatible usage normalizes gateway cache counters without guessing missing readings", async (t) => {
+  const prompt = { prompt_tokens: 64, completion_tokens: 8 };
+  const gemini = { usageMetadata: { promptTokenCount: 64, cachedContentTokenCount: 24 } };
+  const cases = [
+    { label: "Gemini metadata in a separate chunk", chunks: [gemini], expected: 24 },
+    {
+      label: "DeepSeek counter in an earlier usage chunk",
+      chunks: [{ usage: { ...prompt, completion_tokens: 0, prompt_cache_hit_tokens: 12 } }],
+      expected: 12,
+    },
+    {
+      label: "explicit OpenAI zero takes precedence over aliases on the same chunk",
+      chunks: [
+        {
+          ...gemini,
+          usage: {
+            ...prompt,
+            prompt_tokens_details: { cached_tokens: 0 },
+            prompt_cache_hit_tokens: 12,
+          },
+        },
+      ],
+      expected: 0,
+    },
+    {
+      label: "inconsistent or absent cache readings stay unknown",
+      chunks: [
+        { usageMetadata: { promptTokenCount: 63, cachedContentTokenCount: 24 } },
+        { usage: { ...prompt, prompt_cache_hit_tokens: 65 } },
+      ],
+    },
+    { label: "no cache metadata", chunks: [] },
+  ];
+  for (const { label, chunks, expected } of cases) {
+    await t.test(label, async () => {
+      await fixture(
+        [
+          { choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }] },
+          ...chunks,
+          { choices: [], usage: prompt },
+        ],
+        async (url, bodies) => {
+          const provider = new OpenAIProvider(
+            { id: "test", apiKey: "fixture-not-a-real-key", baseUrl: url },
+            true,
+          );
+          const events = await collect(provider);
+          assert.deepEqual(
+            events.filter((event) => event.type === "usage"),
+            [
+              {
+                type: "usage",
+                input: 64,
+                output: 8,
+                ...(expected === undefined ? {} : { cachedInput: expected }),
+              },
+            ],
+          );
+          assert.deepEqual(events.at(-1), { type: "end", reason: "stop" });
+          assert.deepEqual((bodies[0] as { stream_options: unknown }).stream_options, {
+            include_usage: true,
+          });
+        },
+      );
+    });
+  }
 });
 test("OpenAI Responses preserves response identity for reasoning/tool continuation", async () => {
   await fixture(
@@ -132,7 +216,10 @@ test("OpenAI Responses preserves response identity for reasoning/tool continuati
       },
       {
         type: "response.completed",
-        response: { id: "resp-fixture", usage: { input_tokens: 8, output_tokens: 3 } },
+        response: {
+          id: "resp-fixture",
+          usage: { input_tokens: 8, output_tokens: 3, input_tokens_details: { cached_tokens: 2 } },
+        },
       },
     ],
     async (url, bodies) => {
@@ -145,6 +232,15 @@ test("OpenAI Responses preserves response identity for reasoning/tool continuati
       const call = events.find((event) => event.type === "tool_call");
       assert.ok(call && call.type === "tool_call");
       assert.equal(call.call.providerMetadata?.openaiResponseId, "resp-fixture");
+      assert.deepEqual(
+        events.find((event) => event.type === "usage"),
+        {
+          type: "usage",
+          input: 8,
+          output: 3,
+          cachedInput: 2,
+        },
+      );
       await collect(provider, {
         ...request,
         messages: [
@@ -167,7 +263,16 @@ test("Anthropic tool-use blocks produce a complete tool call and usage", async (
     [
       {
         type: "message_start",
-        message: { id: "msg1", role: "assistant", usage: { input_tokens: 12, output_tokens: 0 } },
+        message: {
+          id: "msg1",
+          role: "assistant",
+          usage: {
+            input_tokens: 12,
+            output_tokens: 0,
+            cache_creation_input_tokens: 3,
+            cache_read_input_tokens: 7,
+          },
+        },
       },
       {
         type: "content_block_start",
@@ -188,8 +293,14 @@ test("Anthropic tool-use blocks produce a complete tool call and usage", async (
         new AnthropicProvider({ id: "test", apiKey: "fixture-not-a-real-key", baseUrl: url }),
       );
       assert.ok(events.some((event) => event.type === "tool_call" && event.call.id === "t1"));
-      assert.ok(
-        events.some((event) => event.type === "usage" && event.input === 12 && event.output === 5),
+      assert.deepEqual(
+        events.find((event) => event.type === "usage"),
+        {
+          type: "usage",
+          input: 22,
+          output: 5,
+          cachedInput: 7,
+        },
       );
       assert.deepEqual(events.at(-1), { type: "end", reason: "tool_use" });
     },
@@ -213,7 +324,7 @@ test("Google tool calls retain thought signatures without exposing credentials",
             finishReason: "STOP",
           },
         ],
-        usageMetadata: { promptTokenCount: 9, candidatesTokenCount: 4 },
+        usageMetadata: { promptTokenCount: 9, candidatesTokenCount: 4, cachedContentTokenCount: 3 },
       },
     ],
     async (url, bodies) => {
@@ -226,6 +337,15 @@ test("Google tool calls retain thought signatures without exposing credentials",
       const call = events.find((event) => event.type === "tool_call");
       assert.ok(call && call.type === "tool_call");
       assert.equal(call.call.providerMetadata?.googleThoughtSignature, "fixture-signature");
+      assert.deepEqual(
+        events.find((event) => event.type === "usage"),
+        {
+          type: "usage",
+          input: 9,
+          output: 4,
+          cachedInput: 3,
+        },
+      );
       await collect(provider, {
         ...request,
         messages: [

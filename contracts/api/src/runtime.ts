@@ -40,6 +40,18 @@ export const conversationViewSchema = z.object({
   externalId: z.string(),
 });
 export const conversationDeleteResultSchema = z.object({ deleted: z.literal(true) });
+const tokenCount = z.number().int().nonnegative();
+export const conversationUsageSchema = z.object({
+  totalTokens: tokenCount.nullable(),
+  missingCalls: tokenCount,
+  estimated: z.boolean(),
+  cachedInputTokens: tokenCount.nullable(),
+  cacheReportedInputTokens: tokenCount.nullable(),
+  missingCacheCalls: tokenCount,
+  contextTokens: tokenCount.nullable(),
+  contextEstimated: z.boolean(),
+  contextWindow: tokenCount.positive().nullable(),
+});
 export const traceSchema = z.object({ stage: z.string(), at: z.string(), detail: z.string() });
 export const runViewSchema = z.object({
   id: z.string(),

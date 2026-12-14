@@ -78,6 +78,29 @@ export class ArchiveRepository {
       .all(key, id)
       .map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
   }
+  quotedBefore(current: ArchivedMessage, externalIds: string[]): ArchivedMessage[] {
+    if (!externalIds.length) return [];
+    return this.db.sql
+      .prepare(
+        `SELECT m.data FROM json_each(?) AS quote JOIN messages m ON m.external_id=quote.value
+         WHERE m.connector_id=? AND m.conversation_key=?
+           AND m.rowid<(SELECT rowid FROM messages WHERE id=?)
+         ORDER BY quote.key`,
+      )
+      .all(
+        JSON.stringify([...new Set(externalIds)]),
+        current.connectorId,
+        current.conversationKey,
+        current.id,
+      )
+      .map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
+  }
+  messageById(key: string, id: string): ArchivedMessage | undefined {
+    const row = this.db.sql
+      .prepare("SELECT data FROM messages WHERE conversation_key=? AND id=?")
+      .get(key, id);
+    return row ? (JSON.parse(String(row.data)) as ArchivedMessage) : undefined;
+  }
   unprocessed(): ArchivedMessage[] {
     return this.db.sql
       .prepare(
@@ -158,6 +181,7 @@ export class ArchiveRepository {
         )
         .run(key);
       sql.prepare(`DELETE FROM runs WHERE id IN (${runs})`).run(key);
+      sql.prepare("DELETE FROM memory_items WHERE conversation_key=?").run(key);
       sql.prepare("DELETE FROM messages WHERE conversation_key=?").run(key);
       // Leave the connector's ACK watermark intact so acknowledged events cannot repopulate history.
       sql

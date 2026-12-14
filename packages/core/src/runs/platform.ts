@@ -1,5 +1,5 @@
 import { messageText, now, type MessageEvent } from "@agent-platform/protocol";
-import { chatAgent, type AgentDefinition } from "@agent-platform/domains";
+import { chatAgent, memoryAgent, type AgentDefinition } from "@agent-platform/domains";
 import type { ModelRouter } from "@agent-platform/models";
 import type {
   PlatformStore,
@@ -10,6 +10,7 @@ import type {
 import { AgentRunner } from "../agents/runner.js";
 import { createExecution } from "../agents/execution.js";
 import { assembleContext } from "../agents/context.js";
+import { organizeMemory } from "../agents/memory.js";
 import { agentToolCatalog } from "../agents/tool-catalog.js";
 import { decideScene } from "../scene/decide.js";
 import { DeliveryQueue, type Transport } from "../delivery/queue.js";
@@ -25,7 +26,7 @@ export class AgentPlatform {
 
   constructor(
     readonly store: PlatformStore,
-    router: () => ModelRouter,
+    private readonly router: () => ModelRouter,
     transport: Transport,
     private readonly botUserId = "bot",
     private readonly agent: () => AgentDefinition = () => chatAgent,
@@ -122,14 +123,14 @@ export class AgentPlatform {
       run.state = "running";
       const role = this.store.settings.role(archived.message);
       this.trace(run, "identity", `连接器身份映射，角色=${role}`);
-      const recent = this.store.archive.historyThrough(archived.id, archived.conversationKey);
       const quoteIds = archived.message.segments.flatMap((s) =>
         s.type === "quote" ? [s.messageId] : [],
       );
+      const quoted = this.store.archive.quotedBefore(archived, quoteIds);
       const scene = decideScene(
         archived.message,
         this.botUserId,
-        recent.some((m) => m.self && quoteIds.includes(m.message.messageId)),
+        quoted.some((m) => m.self),
       );
       this.trace(run, "scene", scene.reason);
       if (!scene.respond) {
@@ -137,6 +138,7 @@ export class AgentPlatform {
         this.store.runs.save(run);
         return;
       }
+      const recent = this.store.archive.historyThrough(archived.id, archived.conversationKey);
       const configured = this.agent();
       const guardEnabled = this.guardEnabled();
       this.trace(
@@ -157,7 +159,13 @@ export class AgentPlatform {
         agent,
         {
           input: messageText(archived.message),
-          context: assembleContext(archived, recent, role),
+          context: assembleContext(
+            archived,
+            recent,
+            role,
+            quoted,
+            this.store.memory.recall(archived),
+          ),
           signal: this.abort.signal,
           messages: recent
             .filter((item) => item.id !== archived.id)
@@ -219,6 +227,24 @@ export class AgentPlatform {
       run.error = String(error);
       this.store.runs.save(run);
       this.store.settings.audit("run.failed", { runId: run.id, error: run.error });
+    } finally {
+      if (!this.abort.signal.aborted) {
+        try {
+          if (this.router().options("memory", memoryAgent.id).length) {
+            const accepted = await organizeMemory(
+              this.store,
+              this.runner,
+              this.configure(memoryAgent),
+              archived,
+              this.abort.signal,
+            );
+            this.store.settings.audit("memory.organized", { messageId: archived.id, accepted });
+          }
+        } catch {
+          if (!this.abort.signal.aborted)
+            this.store.settings.audit("memory.organize_failed", { messageId: archived.id });
+        }
+      }
     }
   }
 }

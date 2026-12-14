@@ -225,6 +225,25 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     assert.equal(execution.statusCode, 200);
     assert.ok(execution.json().nodes.some((node: { kind: string }) => node.kind === "llm"));
     assert.ok(!execution.body.includes("never-return-this-secret"));
+    const usagePath = `/conversations/${encodeURIComponent(conversations[0].id)}/usage`;
+    const usage = await call("GET", usagePath);
+    const llm = instance.store.executions
+      .list(runs.json().items[0].id)
+      .find((node) => node.kind === "llm")!;
+    assert.ok(llm.usage);
+    assert.equal(usage.statusCode, 200);
+    assert.deepEqual(usage.json(), {
+      totalTokens: llm.usage.input + llm.usage.output,
+      missingCalls: 0,
+      estimated: true,
+      cachedInputTokens: null,
+      cacheReportedInputTokens: null,
+      missingCacheCalls: 1,
+      contextTokens: llm.usage.input,
+      contextEstimated: true,
+      contextWindow: model.json().contextWindow,
+    });
+    assert.equal((await call("GET", "/conversations/missing/usage")).statusCode, 404);
     const tools = (await call("GET", "/tools")).json();
     assert.equal(tools.length, 3);
     const request = execution
@@ -247,6 +266,7 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
         "research.math",
         "coding.specialist",
         "system.guard",
+        "system.memory",
       ],
     );
     const guard = (await call("GET", "/agents"))
@@ -263,6 +283,10 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
       200,
     );
     assert.equal(instance.configuration.guardEnabled(), false);
+    const organizer = (await call("GET", "/agents"))
+      .json()
+      .find((entry: { id: string }) => entry.id === "system.memory");
+    assert.deepEqual(organizer.binding.models, []);
     const [alice] = (await call("GET", "/identities")).json();
     assert.equal(alice.userId, "alice");
     assert.equal(alice.nickname, "Alice");
@@ -294,7 +318,7 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
           userId: "bob",
           nickname: "Bob",
           conversationId: "test-group",
-          text: "普通聊天",
+          text: "我住在上海。",
           mentionBot: false,
         })
       ).statusCode,
@@ -306,6 +330,75 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     const key = conversations[0].id as string;
     const connectorId = conversations[0].connectorId as string;
     const path = `/conversations/${encodeURIComponent(key)}`;
+    const memoryPath = `${path}/memory`;
+    assert.deepEqual((await call("GET", memoryPath)).json(), []);
+    const participants = (await call("GET", `${memoryPath}/participants`)).json();
+    assert.deepEqual(
+      participants.map((item: { name: string }) => item.name),
+      ["Alice", "Bob"],
+    );
+    const profile = (
+      await call("POST", memoryPath, {
+        scope: "member",
+        subject: participants[1].id,
+        kind: "profile",
+        slot: "所在地",
+        content: "上海",
+      })
+    ).json();
+    assert.equal(profile.content, "上海");
+    const profilePath = `${memoryPath}/${profile.id}`;
+    const [version] = (await call("GET", profilePath)).json();
+    assert.deepEqual(version.evidence, []);
+    assert.equal(
+      (await call("GET", `/conversations/foreign/memory/${profile.id}`)).statusCode,
+      404,
+    );
+    assert.equal(
+      (
+        await call("PATCH", profilePath, {
+          revision: profile.revision,
+          content: "上海",
+          status: "disputed",
+        })
+      ).json().status,
+      "disputed",
+    );
+    assert.equal(
+      (
+        await call("PATCH", profilePath, {
+          revision: profile.revision,
+          content: "上海",
+          status: "active",
+        })
+      ).statusCode,
+      409,
+    );
+    const manual = {
+      scope: "member",
+      kind: "preference",
+      subject: participants[0].id,
+      slot: "主题",
+      content: "喜欢 Rust",
+    };
+    assert.equal((await call("POST", memoryPath, manual)).json().subjectName, "Alice");
+    assert.equal(
+      (await call("POST", memoryPath, { ...manual, subject: "unknown" })).statusCode,
+      404,
+    );
+    assert.equal((await call("POST", memoryPath, { ...manual, subject: "group" })).statusCode, 404);
+    const groupMemory = {
+      scope: "group",
+      kind: "consensus",
+      slot: "构建工具",
+      content: "使用 pnpm",
+    };
+    const consensus = await call("POST", memoryPath, groupMemory);
+    assert.equal(consensus.json().kind, "consensus");
+    assert.equal(
+      (await call("POST", memoryPath, { ...groupMemory, content: "使用 npm" })).statusCode,
+      409,
+    );
     const messagesInArchive = instance.store.archive.messages(key);
     const mockAck = instance.store.archive.ack(connectorId);
     const sample = messagesInArchive[0]!.message;
@@ -332,6 +425,7 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     assert.deepEqual((await call("DELETE", path)).json(), { deleted: true });
     assert.equal((await call("DELETE", path)).statusCode, 404);
     assert.deepEqual((await call("GET", `${path}/messages`)).json().items, []);
+    assert.deepEqual((await call("GET", memoryPath)).json(), []);
     assert.equal(instance.store.archive.ack(connectorId), mockAck);
     assert.equal(instance.store.archive.messages(outside.conversationKey).length, 1);
     assert.equal(instance.store.deliveries.list().length, 0);

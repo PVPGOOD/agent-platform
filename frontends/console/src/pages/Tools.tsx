@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { List, Plug, Search } from "lucide-react";
 import {
   maxSearchKeys,
   searchProviders,
@@ -27,7 +28,14 @@ const searchProviderNames = { exa: "Exa", tavily: "Tavily" } as const;
 type SearchProvider = (typeof searchProviders)[number];
 type KeyDraft = { rowId: string; id?: string; key: string };
 
-export function Tools({ api }: { api: ApiClient }) {
+const sections = [
+  { id: "search", label: "联网搜索", icon: Search },
+  { id: "catalog", label: "工具列表", icon: List },
+  { id: "external", label: "外部 MCP", icon: Plug },
+] as const;
+
+export function Tools({ api, section }: { api: ApiClient; section: string }) {
+  const active = sections.find(({ id }) => id === section)?.id ?? sections[0].id;
   const resource = useResource(
     useCallback(async () => {
       const [search, catalog, tools] = await Promise.all([
@@ -45,46 +53,77 @@ export function Tools({ api }: { api: ApiClient }) {
         title="工具与 MCP"
         description="查看已注册的工具，配置联网搜索并管理外部 MCP 的授权。"
       />
-      <div className="stack">
-        {resource.error && <LoadError message={resource.error} retry={resource.refresh} />}
-        {!data && resource.loading && <Skeleton rows={5} />}
-        {data && (
-          <>
-            <SearchSettings
-              key={data.search.revision}
-              view={data.search}
-              api={api}
-              refresh={resource.refresh}
-            />
-            <Section title="主 Agent 工具列表" description="实际调用仍受角色权限和守卫检查。">
-              <div className="surface-body compact-stack">
-                {!data.tools.length && <p>当前没有已注册的工具。</p>}
-                {data.tools.map((tool) => (
-                  <div className="word-wrap" key={tool.name}>
-                    <code>{tool.name}</code>
-                    <p className="caption">{tool.description}</p>
+      <div className="tools-layout">
+        <nav className="surface tools-nav" aria-label="工具与 MCP 子导航">
+          <div className="model-group-nav">
+            {sections.map(({ id, label, icon: Icon }) => (
+              <a
+                key={id}
+                href={`#tools/${id}`}
+                className="ui-button ui-button--ghost ui-button--rounded"
+                aria-current={active === id ? "page" : undefined}
+              >
+                <span className="model-group-brand">
+                  <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
+                  {label}
+                </span>
+              </a>
+            ))}
+          </div>
+        </nav>
+        <div className="tools-content compact-stack" aria-busy={resource.loading}>
+          {resource.error && <LoadError message={resource.error} retry={resource.refresh} />}
+          {!data && resource.loading && (
+            <div className="surface surface-body">
+              <Skeleton rows={5} />
+            </div>
+          )}
+          {data && (
+            <>
+              <div hidden={active !== "search"}>
+                <SearchSettings
+                  key={data.search.revision}
+                  view={data.search}
+                  api={api}
+                  refresh={resource.refresh}
+                />
+              </div>
+              <div hidden={active !== "catalog"}>
+                <Section title="主 Agent 工具列表" description="实际调用仍受角色权限和守卫检查。">
+                  <ul className="surface-body tools-list">
+                    {!data.tools.length && <li>当前没有已注册的工具。</li>}
+                    {data.tools.map((tool) => (
+                      <li className="word-wrap" key={tool.name}>
+                        <code>{tool.name}</code>
+                        <p className="caption">{tool.description}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </Section>
+              </div>
+              <div hidden={active !== "external"}>
+                <Section
+                  title="外部 MCP"
+                  description="地址由服务端配置。在此审核工具；到 Agent 配置页选择要使用的工具。"
+                >
+                  <div className="surface-body stack">
+                    {!data.catalog.servers.length && (
+                      <p>暂无外部 MCP 服务。请先在服务端配置端点。</p>
+                    )}
+                    {data.catalog.servers.map((server) => (
+                      <RemoteServer
+                        key={`${server.id}:${server.revision}`}
+                        server={server}
+                        api={api}
+                        refresh={resource.refresh}
+                      />
+                    ))}
                   </div>
-                ))}
+                </Section>
               </div>
-            </Section>
-            <Section
-              title="外部 MCP"
-              description="地址由服务端配置。在此审核工具；到 Agent 配置页选择要使用的工具。"
-            >
-              <div className="surface-body stack">
-                {!data.catalog.servers.length && <p>暂无外部 MCP 服务。</p>}
-                {data.catalog.servers.map((server) => (
-                  <RemoteServer
-                    key={`${server.id}:${server.revision}`}
-                    server={server}
-                    api={api}
-                    refresh={resource.refresh}
-                  />
-                ))}
-              </div>
-            </Section>
-          </>
-        )}
+            </>
+          )}
+        </div>
       </div>
     </>
   );
@@ -182,95 +221,100 @@ function SearchSettings({
             checked={enabled}
             onChange={(event) => setEnabled(event.target.checked)}
           />
-          {searchProviders.map((id) => {
-            const label = searchProviderNames[id];
-            const saved = view.providers[id].credentials;
-            const update = (rows: KeyDraft[]) =>
-              setDraft((current) => ({ ...current, [id]: rows }));
-            return (
-              <div className="compact-stack" key={id}>
-                <div className="row">
-                  <strong>{label}</strong>
-                  <Badge>{saved.length ? `已保存 ${saved.length} 条` : "未配置"}</Badge>
-                </div>
-                {draft[id].map((row, index) => {
-                  const credential = saved.find((entry) => entry.id === row.id);
-                  const name = `${label} API Key ${index + 1}`;
-                  return (
-                    <div className="compact-stack" key={row.rowId}>
-                      <PasswordField
-                        label={name}
-                        autoComplete="off"
-                        maxLength={512}
-                        placeholder={credential ? "****************" : "输入密钥"}
-                        description={credential ? "留空保留；输入新密钥可替换。" : undefined}
-                        value={row.key}
-                        onChange={(event) =>
-                          update(
-                            draft[id].map((entry) =>
-                              entry.rowId === row.rowId
-                                ? { ...entry, key: event.target.value }
-                                : entry,
-                            ),
-                          )
-                        }
-                      />
-                      {credential && (
-                        <div className="row">
-                          <Badge
-                            tone={
-                              credential.status === "ok"
-                                ? "success"
-                                : credential.status === "unchecked"
-                                  ? "neutral"
-                                  : "warning"
+          <div className="search-provider-grid">
+            {searchProviders.map((id) => {
+              const label = searchProviderNames[id];
+              const saved = view.providers[id].credentials;
+              const update = (rows: KeyDraft[]) =>
+                setDraft((current) => ({ ...current, [id]: rows }));
+              return (
+                <section className="search-provider compact-stack" key={id} aria-label={label}>
+                  <div className="row wrap spread">
+                    <h3>{label}</h3>
+                    <Badge>{saved.length ? `已保存 ${saved.length} 条` : "未配置"}</Badge>
+                  </div>
+                  {!draft[id].length && <p className="caption">还没有密钥，可在下方添加。</p>}
+                  {draft[id].map((row, index) => {
+                    const credential = saved.find((entry) => entry.id === row.id);
+                    const name = `${label} API Key ${index + 1}`;
+                    return (
+                      <div className="search-key compact-stack" key={row.rowId}>
+                        <PasswordField
+                          label={name}
+                          autoComplete="off"
+                          maxLength={512}
+                          placeholder={credential ? "****************" : "输入密钥"}
+                          description={credential ? "留空保留；输入新密钥可替换。" : undefined}
+                          value={row.key}
+                          onChange={(event) =>
+                            update(
+                              draft[id].map((entry) =>
+                                entry.rowId === row.rowId
+                                  ? { ...entry, key: event.target.value }
+                                  : entry,
+                              ),
+                            )
+                          }
+                        />
+                        {credential && (
+                          <div className="row wrap">
+                            <Badge
+                              tone={
+                                credential.status === "ok"
+                                  ? "success"
+                                  : credential.status === "unchecked"
+                                    ? "neutral"
+                                    : "warning"
+                              }
+                            >
+                              {statusText[credential.status]}
+                            </Badge>
+                            {credential.checkedAt && (
+                              <span className="caption">
+                                上次检查：{new Date(credential.checkedAt).toLocaleString()}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <div className="row wrap">
+                          {credential && (
+                            <Button
+                              aria-label={`检查 ${name}`}
+                              onClick={() => check({ provider: id, credentialId: credential.id })}
+                            >
+                              检查此密钥
+                            </Button>
+                          )}
+                          <Button
+                            aria-label={`移除 ${name}`}
+                            onClick={() =>
+                              update(draft[id].filter((entry) => entry.rowId !== row.rowId))
                             }
                           >
-                            {statusText[credential.status]}
-                          </Badge>
-                          {credential.checkedAt && (
-                            <span className="caption">
-                              上次检查：{new Date(credential.checkedAt).toLocaleString()}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      <div className="row">
-                        {credential && (
-                          <Button
-                            aria-label={`检查 ${name}`}
-                            onClick={() => check({ provider: id, credentialId: credential.id })}
-                          >
-                            检查此密钥
+                            移除
                           </Button>
-                        )}
-                        <Button
-                          aria-label={`移除 ${name}`}
-                          onClick={() =>
-                            update(draft[id].filter((entry) => entry.rowId !== row.rowId))
-                          }
-                        >
-                          移除
-                        </Button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-                <div className="row">
-                  <Button
-                    disabled={draft[id].length >= maxSearchKeys}
-                    onClick={() => update([...draft[id], { rowId: crypto.randomUUID(), key: "" }])}
-                  >
-                    添加 {label} 密钥
-                  </Button>
-                  <Button disabled={!saved.length} onClick={() => check({ provider: id })}>
-                    检查 {label} 全部
-                  </Button>
-                </div>
-              </div>
-            );
-          })}
-          <div className="row">
+                    );
+                  })}
+                  <div className="row wrap">
+                    <Button
+                      disabled={draft[id].length >= maxSearchKeys}
+                      onClick={() =>
+                        update([...draft[id], { rowId: crypto.randomUUID(), key: "" }])
+                      }
+                    >
+                      添加 {label} 密钥
+                    </Button>
+                    <Button disabled={!saved.length} onClick={() => check({ provider: id })}>
+                      检查 {label} 全部
+                    </Button>
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+          <div className="row wrap">
             <Button type="submit" variant="primary" disabled={!dirty || incomplete}>
               保存配置
             </Button>

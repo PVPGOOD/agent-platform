@@ -13,11 +13,20 @@ import {
 import { chatAgent } from "@agent-platform/domains";
 import { event } from "./helpers.js";
 
-function setup(provider: ModelProvider = new MockProvider(0)) {
+function setup(provider: ModelProvider = new MockProvider(0), memory = false) {
   const store = new PlatformStore(":memory:");
   const platform = new AgentPlatform(
     store,
-    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    () =>
+      new ModelRouter(
+        new Map([["mock", provider]]),
+        memory
+          ? {
+              ...defaultModelConfiguration,
+              routes: { ...defaultModelConfiguration.routes, memory: ["mock-chat"] },
+            }
+          : defaultModelConfiguration,
+      ),
     { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
   );
   return { platform, store };
@@ -113,6 +122,217 @@ test("continuous messages contain previous user and bot messages without future 
       ),
     );
     assert.equal(second.messages?.at(-1)?.content, "项目叫什么？");
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+test("explicit replies recover older quotes without widening or crossing conversation history", async () => {
+  const requests: ModelRequest[] = [];
+  const { platform, store } = setup(
+    new MockProvider(0, (request) => {
+      requests.push(request);
+      return "已收到";
+    }),
+  );
+  try {
+    const oldText = `旧摘要 ${"星".repeat(1100)}`;
+    const old = event(1, oldText, false);
+    old.payload.self = true;
+    old.payload.message.sender.userId = "bot";
+    platform.receive("mock", old);
+    const foreign = event(2, "其他会话的内容", false);
+    foreign.payload.self = true;
+    foreign.payload.message.conversation.conversationId = "other";
+    platform.receive("mock", foreign);
+    for (let seq = 3; seq <= 33; seq++) platform.receive("mock", event(seq, `闲聊 ${seq}`, false));
+
+    const crossChat = event(34, "引用其他会话，不该触发回复", false);
+    crossChat.payload.message.segments.push({ type: "quote", messageId: "message-2" });
+    platform.receive("mock", crossChat);
+    await platform.idle();
+    assert.equal(requests.length, 0);
+
+    const followUp = event(35, "继续说说这条旧摘要", false);
+    followUp.payload.message.segments.push(
+      { type: "quote", messageId: "message-2" },
+      { type: "quote", messageId: "message-1" },
+      { type: "quote", messageId: "message-1" },
+      { type: "quote", messageId: "message-35" },
+    );
+    platform.receive("mock", followUp);
+    await platform.idle();
+
+    assert.equal(requests.length, 1);
+    const request = requests[0]!;
+    assert.equal(request.messages?.length, 30);
+    assert.ok(request.messages?.every((message) => message.content !== oldText));
+    assert.equal(request.messages?.at(-1)?.content, "继续说说这条旧摘要");
+    const archived = store.archive
+      .messages()
+      .find(({ message }) => message.messageId === "message-1");
+    assert.ok(archived);
+    const context = JSON.parse(request.context!);
+    assert.deepEqual(context.quotedMessages, [
+      {
+        archiveId: archived.id,
+        sender: "Alice",
+        sentAt: old.payload.message.sentAt,
+        fromAssistant: true,
+        excerpt: oldText.slice(0, 1000),
+        truncated: true,
+      },
+    ]);
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+test("self-reported memory survives the history window and stays scoped to the speaker and chat", async () => {
+  const requests: ModelRequest[] = [];
+  const fixtures: [string, string, string, string][] = [
+    ["我住在北京。", "profile", "所在地", "北京"],
+    ["我搬到上海了", "profile", "所在地", "上海"],
+    ["我的回答偏好是简短回答", "preference", "回答偏好", "简短回答"],
+    ["我是学生。", "profile", "身份", "学生"],
+    ["我喜欢喝茶。", "preference", "喜好：喝茶", "喜欢喝茶"],
+    ["我喜欢猫。", "preference", "喜好：猫", "喜欢猫"],
+    ["我不喜欢喝茶了。", "preference", "喜好：喝茶", "不喜欢喝茶"],
+  ];
+  const { platform, store } = setup(
+    new MockProvider(0, (request) => {
+      if (request.purpose === "memory") {
+        assert.equal(request.tools, undefined);
+        const { trigger, messages } = JSON.parse(request.input);
+        const text = messages.find((message: { id: string }) => message.id === trigger).text;
+        const match = fixtures.find(([input]) => input === text);
+        return JSON.stringify({
+          items: [
+            { kind: "profile", slot: "伪造", content: "不应生效", evidence: ["bad-id"] },
+            ...(match
+              ? [{ kind: match[1], slot: match[2], content: match[3], evidence: [trigger] }]
+              : []),
+          ],
+        });
+      }
+      requests.push(request);
+      return "已收到";
+    }),
+    true,
+  );
+  try {
+    platform.receive("mock", event(1, "我住在北京。", false));
+    await platform.idle();
+    platform.receive("mock", event(2, "我搬到上海了", false));
+    platform.receive("mock", event(3, "我的回答偏好是简短回答", false));
+    platform.receive("mock", event(4, "我是学生。", false));
+    platform.receive("mock", event(5, "我喜欢喝茶。", false));
+    await platform.idle();
+    platform.receive("mock", event(6, "我喜欢猫。", false));
+    platform.receive("mock", event(7, "我不喜欢喝茶了。", false));
+    for (let seq = 8; seq <= 39; seq++) platform.receive("mock", event(seq, "闲聊", false));
+    await platform.idle();
+    assert.equal(requests.length, 0);
+    const key = store.archive.conversations()[0]!.id;
+    const location = store.memory.list(key).find((item) => item.slot === "所在地");
+    assert.equal(location?.content, "上海");
+    assert.deepEqual(
+      store.memory.history(key, location!.id).map(({ content, validTo }) => [content, !!validTo]),
+      [
+        ["上海", false],
+        ["北京", true],
+      ],
+    );
+    assert.ok(location?.evidenceId);
+    const group = store.memory.create(
+      key,
+      { subject: "group", kind: "decision", slot: "默认工具" },
+      "使用 pnpm",
+    );
+    assert.equal(typeof group, "object");
+
+    platform.receive("mock", event(40, "我住在哪里？"));
+    const otherSpeaker = event(41, "我住在哪里？");
+    otherSpeaker.payload.message.sender.userId = "bob";
+    platform.receive("mock", otherSpeaker);
+    const otherChat = event(42, "我住在哪里？");
+    otherChat.payload.message.conversation.conversationId = "other";
+    platform.receive("mock", otherChat);
+    await platform.idle();
+    assert.equal(requests.length, 3);
+    assert.deepEqual(
+      (JSON.parse(requests[0]!.context!).memory as { content: string }[])
+        .map((item) => item.content)
+        .sort(),
+      ["上海", "简短回答", "学生", "不喜欢喝茶", "喜欢猫", "使用 pnpm"].sort(),
+    );
+    assert.deepEqual(
+      (JSON.parse(requests[1]!.context!).memory as { scope: string; content: string }[]).map(
+        ({ scope, content }) => [scope, content],
+      ),
+      [["conversation", "使用 pnpm"]],
+    );
+    assert.equal(JSON.parse(requests[2]!.context!).memory, undefined);
+
+    assert.equal(store.memory.revise(key, location!.id, 1, "上海", "disputed"), "conflict");
+    assert.notEqual(store.memory.revise(key, location!.id, 2, "上海", "disputed"), "conflict");
+    platform.receive("mock", event(43, "我住在哪里？"));
+    await platform.idle();
+    assert.equal(
+      (JSON.parse(requests[3]!.context!).memory as { slot: string }[]).some(
+        ({ slot }) => slot === "所在地",
+      ),
+      false,
+    );
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("the organizer can only create group memory with evidence from distinct participants", async () => {
+  const { platform, store } = setup(
+    new MockProvider(0, (request) => {
+      if (request.purpose !== "memory") return "已收到";
+      const { trigger, messages } = JSON.parse(request.input);
+      const items =
+        messages.length > 1
+          ? [
+              {
+                kind: "consensus",
+                slot: "发布",
+                content: "周三发布",
+                evidence: [messages[0].id, trigger],
+              },
+              {
+                kind: "decision",
+                slot: "无佐证",
+                content: "不应生效",
+                evidence: [trigger, trigger],
+              },
+            ]
+          : [];
+      return JSON.stringify({ items });
+    }),
+    true,
+  );
+  try {
+    platform.receive("mock", event(1, "我提议周三发布", false));
+    platform.receive("mock", event(2, "我同意周三发布", false));
+    await platform.idle();
+    const key = store.archive.conversations()[0]!.id;
+    assert.deepEqual(store.memory.list(key), []);
+    const reply = event(3, "我也同意周三发布", false);
+    reply.payload.message.sender.userId = "bob";
+    platform.receive("mock", reply);
+    await platform.idle();
+    const [item] = store.memory.list(key);
+    assert.ok(item);
+    assert.equal(item.subject, "group");
+    assert.equal(item.content, "周三发布");
+    assert.equal(item.source, "derived");
+    assert.equal(store.memory.evidence(key, item.id, item.revision).length, 2);
+    assert.equal(store.memory.list(key).length, 1);
   } finally {
     await platform.stop();
     store.close();

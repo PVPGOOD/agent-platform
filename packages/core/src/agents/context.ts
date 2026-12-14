@@ -1,10 +1,15 @@
-import { now, type Role } from "@agent-platform/protocol";
-import type { ArchivedMessage } from "@agent-platform/store";
+import { messageText, now, type Role } from "@agent-platform/protocol";
+import type { ArchivedMessage, PlatformStore } from "@agent-platform/store";
+
+const quoteLimit = 4;
+const quoteTextLimit = 1000;
 
 export function assembleContext(
   current: ArchivedMessage,
   history: ArchivedMessage[],
   role: Role,
+  quoted: ArchivedMessage[],
+  memory: ReturnType<PlatformStore["memory"]["recall"]>,
 ): string {
   // Stable instructions stay in system; dynamic data is passed separately at the end.
   return JSON.stringify({
@@ -12,5 +17,32 @@ export function assembleContext(
     historyMessageCount: history.length,
     actor: { ...current.message.sender, role },
     time: now(),
+    ...(memory.length
+      ? {
+          memory: memory.map(({ id, subject, kind, slot, content, evidenceId }) => ({
+            id,
+            scope: subject === "group" ? "conversation" : "speaker",
+            kind,
+            slot,
+            content,
+            evidenceId,
+          })),
+        }
+      : {}),
+    ...(quoted.length
+      ? {
+          quotedMessages: quoted.slice(0, quoteLimit).map(({ id, message, self }) => {
+            const text = Array.from(messageText(message));
+            return {
+              archiveId: id,
+              sender: message.sender.nickname ?? message.sender.userId,
+              sentAt: message.sentAt,
+              fromAssistant: self,
+              excerpt: text.slice(0, quoteTextLimit).join(""),
+              truncated: text.length > quoteTextLimit,
+            };
+          }),
+        }
+      : {}),
   });
 }

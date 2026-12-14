@@ -14,6 +14,13 @@ import { modelViewSchema, modelPatchSchema, type ModelView } from "./models.js";
 import { agentViewSchema, type AgentBinding } from "./agents.js";
 import { executionViewSchema, toolViewSchema } from "./execution.js";
 import {
+  memoryParticipantSchema,
+  memoryVersionSchema,
+  memoryViewSchema,
+  type MemoryCreate,
+  type MemoryPatch,
+} from "./memory.js";
+import {
   agentMcpViewSchema,
   mcpCatalogSchema,
   searchMcpSchema,
@@ -24,6 +31,7 @@ import {
 } from "./mcp.js";
 import {
   conversationViewSchema,
+  conversationUsageSchema,
   conversationDeleteResultSchema,
   identityRolePatchSchema,
   identityViewSchema,
@@ -136,6 +144,43 @@ export class ApiClient {
   }
   conversations() {
     return this.request("/conversations", z.array(conversationViewSchema));
+  }
+  memories(conversation: string) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversation)}/memory`,
+      z.array(memoryViewSchema),
+    );
+  }
+  memoryParticipants(conversation: string) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversation)}/memory/participants`,
+      z.array(memoryParticipantSchema),
+    );
+  }
+  memoryHistory(conversation: string, item: string) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversation)}/memory/${encodeURIComponent(item)}`,
+      z.array(memoryVersionSchema),
+    );
+  }
+  createMemory(conversation: string, input: MemoryCreate) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversation)}/memory`,
+      memoryViewSchema,
+      "POST",
+      input,
+    );
+  }
+  reviseMemory(conversation: string, item: string, input: MemoryPatch) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversation)}/memory/${encodeURIComponent(item)}`,
+      memoryViewSchema,
+      "PATCH",
+      input,
+    );
+  }
+  conversationUsage(id: string) {
+    return this.request(`/conversations/${encodeURIComponent(id)}/usage`, conversationUsageSchema);
   }
   identities() {
     return this.request("/identities", z.array(identityViewSchema));

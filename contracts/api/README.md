@@ -8,7 +8,15 @@
 - 只能依赖跨端可运行的库，不导入后端实现、Node.js 内置模块、数据库或供应商 SDK。
 - 对外 DTO 不暴露数据库记录、密钥、加密内容或内部凭据引用。
 
-`DELETE /conversations/{id}` 删除指定 Mock 会话的平台归档和关联执行记录，返回 `{ "deleted": true }`。非 Mock 会话返回 403，不存在返回 404，尚在处理或等待回显返回 409。连接器续传日志不受影响。
+`DELETE /conversations/{id}` 删除指定 Mock 会话的平台归档、关联执行记录和记忆，返回 `{ "deleted": true }`。非 Mock 会话返回 403，不存在返回 404，尚在处理或等待回显返回 409。连接器续传日志不受影响。
+
+- `GET /conversations/{id}/memory` 列出会话的当前记忆版本，包括有争议但不用于回忆的条目。
+- `GET /conversations/{id}/memory/participants` 列出当前会话中已归档的非机器人发言人。
+- `POST /conversations/{id}/memory` 用 `scope`、`kind`、`slot`、`content` 新增群友或群记忆；群友记忆还需 `subject`，且该成员必须在当前会话发过言。同范围、同成员和同类别下的同名条目返回 409。
+- `GET /conversations/{id}/memory/{memoryId}` 列出版本和同会话的证据节选；条目不存在或不属于当前会话返回 404。
+- `PATCH /conversations/{id}/memory/{memoryId}` 使用 `revision`、`content` 和 `status` 追加修订；旧版本不覆盖，冲突返回 409。
+
+`system.memory` 是独立的记忆整理员。为它保存模型绑定后，才会在新消息归档后异步整理；不回填历史，不继承主模型，也不调用工具。
 
 `GET /identities` 列出已上报的身份；`PUT /identities/{id}/role` 用 `revision` 和 `role` 更新平台角色。`system.guard` 使用同一 Agent 模型配置接口，支持 `guardEnabled`。
 

@@ -114,6 +114,7 @@ export class AgentRunner {
             modelId: model.modelId,
             providerId: model.providerId,
             remoteModelId: request.modelId,
+            contextWindow: model.contextWindow,
             purpose: agent.purpose,
             simulated: provider.simulated ?? false,
             request,
@@ -221,6 +222,12 @@ export class AgentRunner {
             input: event.input,
             output: event.output,
             estimated: provider.simulated ?? false,
+            ...(event.cachedInput !== undefined &&
+            Number.isSafeInteger(event.cachedInput) &&
+            event.cachedInput >= 0 &&
+            event.cachedInput <= event.input
+              ? { cachedInput: event.cachedInput }
+              : {}),
           };
           outputTokens = event.output;
           trace("model.usage", JSON.stringify(event));

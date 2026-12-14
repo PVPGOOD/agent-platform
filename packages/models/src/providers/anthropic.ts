@@ -65,12 +65,18 @@ export class AnthropicProvider implements ModelProvider {
     );
     let first = true;
     let input = 0;
+    let cacheWrite = 0;
+    let cacheRead: number | undefined;
     let output = 0;
     let stopped = false;
     let toolUse = false;
     const pending = new Map<number, { id: string; name: string; args: string; initial: unknown }>();
     for await (const event of stream) {
-      if (event.type === "message_start") input = event.message.usage.input_tokens;
+      if (event.type === "message_start") {
+        input = event.message.usage.input_tokens;
+        cacheWrite = event.message.usage.cache_creation_input_tokens ?? 0;
+        cacheRead = event.message.usage.cache_read_input_tokens ?? undefined;
+      }
       if (event.type === "content_block_start" && event.content_block.type === "tool_use")
         pending.set(event.index, {
           id: event.content_block.id,
@@ -106,12 +112,20 @@ export class AnthropicProvider implements ModelProvider {
         }
       }
       if (event.type === "message_delta") {
+        input = event.usage.input_tokens ?? input;
+        cacheWrite = event.usage.cache_creation_input_tokens ?? cacheWrite;
+        cacheRead = event.usage.cache_read_input_tokens ?? cacheRead;
         output = event.usage.output_tokens;
         stopped = event.delta.stop_reason === "end_turn" || event.delta.stop_reason === "tool_use";
         toolUse = event.delta.stop_reason === "tool_use";
       }
     }
-    yield { type: "usage", input, output };
+    yield {
+      type: "usage",
+      input: input + cacheWrite + (cacheRead ?? 0),
+      output,
+      ...(cacheRead === undefined ? {} : { cachedInput: cacheRead }),
+    };
     yield { type: "end", reason: stopped ? (toolUse ? "tool_use" : "stop") : "error" };
   }
 }

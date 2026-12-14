@@ -48,8 +48,9 @@ export interface ExecutionNode {
   modelId?: string;
   providerId?: string;
   remoteModelId?: string;
+  contextWindow?: number;
   purpose?: string;
-  usage?: { input: number; output: number; estimated?: boolean };
+  usage?: { input: number; output: number; estimated?: boolean; cachedInput?: number };
   simulated?: boolean;
   request?: unknown;
   output?: unknown;

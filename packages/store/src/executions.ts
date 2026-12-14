@@ -17,6 +17,57 @@ export class ExecutionRepository {
       .all(runId)
       .map((row) => JSON.parse(String(row.data)) as ExecutionNode);
   }
+  conversationUsage(conversationKey: string, agentId: string) {
+    const sql = this.db.sql;
+    if (
+      !sql.prepare("SELECT 1 FROM messages WHERE conversation_key=? LIMIT 1").get(conversationKey)
+    )
+      return null;
+    const row = sql
+      .prepare(
+        `WITH calls AS (
+          SELECT n.rowid AS position,
+                 json_extract(n.data, '$.startedAt') AS started,
+                 json_extract(n.data, '$.agentId') AS agent,
+                 json_extract(n.data, '$.usage.input') AS input,
+                 json_extract(n.data, '$.usage.output') AS output,
+                 json_extract(n.data, '$.usage.cachedInput') AS cached,
+                 json_extract(n.data, '$.usage.estimated') AS estimated,
+                 json_extract(n.data, '$.modelId') AS model,
+                 json_extract(n.data, '$.contextWindow') AS contextWindow
+          FROM messages m
+          JOIN runs r ON r.message_id = m.id
+          JOIN execution_nodes n ON n.run_id = r.id
+          WHERE m.conversation_key = ? AND json_extract(n.data, '$.kind') = 'llm'
+        ), latest AS (
+          SELECT input, estimated, model, contextWindow FROM calls
+          WHERE agent = ? ORDER BY started DESC, position DESC LIMIT 1
+        ), totals AS (
+          SELECT sum(input + output) AS total, count(*) - count(input + output) AS missing,
+                 coalesce(max(estimated), 0) AS estimated,
+                 sum(cached) AS cacheHits,
+                 sum(CASE WHEN cached IS NOT NULL THEN input END) AS cacheInput,
+                 count(*) - count(cached) AS missingCacheCalls
+          FROM calls
+        )
+        SELECT totals.*, latest.input AS latestInput, latest.estimated AS latestEstimated,
+               latest.model AS latestModel, latest.contextWindow
+        FROM totals LEFT JOIN latest ON true`,
+      )
+      .get(conversationKey, agentId)!;
+    return {
+      totalTokens: typeof row.total === "number" ? row.total : null,
+      missingCalls: Number(row.missing),
+      estimated: Boolean(row.estimated),
+      cachedInputTokens: typeof row.cacheHits === "number" ? row.cacheHits : null,
+      cacheReportedInputTokens: typeof row.cacheInput === "number" ? row.cacheInput : null,
+      missingCacheCalls: Number(row.missingCacheCalls),
+      contextTokens: typeof row.latestInput === "number" ? row.latestInput : null,
+      contextEstimated: Boolean(row.latestEstimated),
+      modelId: typeof row.latestModel === "string" ? row.latestModel : null,
+      contextWindow: typeof row.contextWindow === "number" ? row.contextWindow : null,
+    };
+  }
   interrupt(runId: string): void {
     for (const node of this.list(runId)) {
       if (node.state !== "running") continue;

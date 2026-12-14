@@ -13,7 +13,7 @@ import {
   type Tone,
 } from "../components/ui/Feedback.js";
 import { useResource } from "../hooks/useResource.js";
-import { dateTime, number } from "../lib/format.js";
+import { dateTime, formatDuration, number } from "../lib/format.js";
 
 const states: Record<RunView["state"], { label: string; tone: Tone }> = {
   pending: { label: "排队中", tone: "neutral" },
@@ -119,13 +119,12 @@ export function Runs({ api }: { api: ApiClient }) {
                     <span className="row spread caption">
                       <time dateTime={run.createdAt}>{dateTime(run.createdAt)}</time>
                       <span className="numeric">
-                        {number(
+                        {formatDuration(
                           Math.max(
                             0,
                             new Date(run.updatedAt).getTime() - new Date(run.createdAt).getTime(),
                           ),
-                        )}{" "}
-                        ms
+                        )}
                       </span>
                     </span>
                   </button>
@@ -215,13 +214,12 @@ function RunDetail({ api, id }: { api: ApiClient; id: string }) {
               <div>
                 <dt>记录跨度</dt>
                 <dd className="numeric">
-                  {number(
+                  {formatDuration(
                     Math.max(
                       0,
                       new Date(run.updatedAt).getTime() - new Date(run.createdAt).getTime(),
                     ),
-                  )}{" "}
-                  ms
+                  )}
                 </dd>
               </div>
             </dl>
@@ -247,24 +245,22 @@ function RunDetail({ api, id }: { api: ApiClient; id: string }) {
                           <h3>{stages[entry.stage] ?? entry.stage}</h3>
                           <time>
                             +
-                            {number(
+                            {formatDuration(
                               Math.max(
                                 0,
                                 new Date(entry.at).getTime() - new Date(run.createdAt).getTime(),
                               ),
-                            )}{" "}
-                            ms
+                            )}
                           </time>
                         </div>
                         <p className="caption numeric">
                           距上一事件{" "}
-                          {number(
+                          {formatDuration(
                             Math.max(
                               0,
                               new Date(entry.at).getTime() - new Date(previous).getTime(),
                             ),
-                          )}{" "}
-                          ms
+                          )}
                         </p>
                         <details>
                           <summary>查看阶段数据</summary>

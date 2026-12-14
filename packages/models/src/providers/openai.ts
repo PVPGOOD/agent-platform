@@ -3,6 +3,16 @@ import type { ResponseInput } from "openai/resources/responses/responses";
 import type { ModelEvent, ModelProvider, ModelRequest, ModelToolCall } from "../contracts.js";
 import { messages, parseArguments, start, type ConnectionOptions } from "./shared.js";
 
+type ChatUsage = OpenAI.CompletionUsage & { prompt_cache_hit_tokens?: number };
+type ChatChunk = OpenAI.Chat.Completions.ChatCompletionChunk & {
+  usage?: ChatUsage | null;
+  usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number };
+};
+
+function tokenCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 export class OpenAIProvider implements ModelProvider {
   readonly id: string;
   private readonly client: OpenAI;
@@ -78,8 +88,10 @@ export class OpenAIProvider implements ModelProvider {
       const pending = new Map<number, { id: string; name: string; args: string }>();
       let stopped = false;
       let toolUse = false;
+      let usage: { input: number; output: number } | undefined;
+      let cache: { input: number; read: number } | undefined;
       for await (const event of stream) {
-        const choice = event.choices[0];
+        const choice = event.choices?.[0];
         if (choice?.delta.content || choice?.delta.tool_calls?.length) {
           if (first) {
             first = false;
@@ -94,18 +106,34 @@ export class OpenAIProvider implements ModelProvider {
           item.args += delta.function?.arguments ?? "";
           pending.set(delta.index, item);
         }
-        if (event.usage)
-          yield {
-            type: "usage",
-            input: event.usage.prompt_tokens,
-            output: event.usage.completion_tokens,
-          };
+        const { usage: counts, usageMetadata: gemini } = event as ChatChunk;
+        const input = counts?.prompt_tokens;
+        const output = counts?.completion_tokens;
+        if (tokenCount(input) && tokenCount(output)) usage = { input, output };
+
+        // Compatibility gateways may pass through native counters instead of OpenAI details.
+        // Keep meters from separate chunks paired by prompt size; final usage may omit cache.
+        const geminiInput = gemini?.promptTokenCount ?? input;
+        const geminiRead = gemini?.cachedContentTokenCount;
+        if (tokenCount(geminiInput) && tokenCount(geminiRead) && geminiRead <= geminiInput)
+          cache = { input: geminiInput, read: geminiRead };
+        const read = [
+          counts?.prompt_tokens_details?.cached_tokens,
+          counts?.prompt_cache_hit_tokens,
+        ].find((value) => tokenCount(input) && tokenCount(value) && value <= input);
+        if (tokenCount(input) && read !== undefined) cache = { input, read };
         if (choice?.finish_reason === "stop") stopped = true;
         else if (choice?.finish_reason === "tool_calls") {
           stopped = true;
           toolUse = true;
         } else if (choice?.finish_reason) throw new Error("Provider completion was interrupted");
       }
+      if (usage)
+        yield {
+          type: "usage",
+          ...usage,
+          ...(cache?.input === usage.input ? { cachedInput: cache.read } : {}),
+        };
       for (const call of pending.values()) {
         if (!call.id || !call.name) throw new Error("Incomplete tool call");
         yield {
@@ -205,6 +233,9 @@ export class OpenAIProvider implements ModelProvider {
               type: "usage",
               input: event.response.usage.input_tokens,
               output: event.response.usage.output_tokens,
+              ...(typeof event.response.usage.input_tokens_details?.cached_tokens === "number"
+                ? { cachedInput: event.response.usage.input_tokens_details.cached_tokens }
+                : {}),
             };
         } else if (
           event.type === "response.failed" ||
