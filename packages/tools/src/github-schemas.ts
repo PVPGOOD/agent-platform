@@ -209,12 +209,13 @@ export const githubListPullRequestsSchema = z.toJSONSchema(githubListPullRequest
 
 export const githubGetPullRequestName = "github_get_pull_request";
 export const githubGetPullRequestDescription =
-  "获取指定 Pull Request 的详情、分支流向、改动文件列表与评论摘要。";
+  "获取指定 Pull Request 的详情、分支流向、改动文件列表、精简代码 diff（patch）与评论摘要。";
 export const githubGetPullRequestInput = z.strictObject({
   owner: ownerSlug.describe("GitHub 组织名或用户名"),
   repo: repoSlug.describe("仓库名"),
   pullNumber: z.number().int().min(1).describe("PR 编号"),
   includeFiles: z.boolean().optional().describe("是否附带改动文件列表（最多 40 个），默认 true"),
+  includePatch: z.boolean().optional().describe("是否附带单文件精简 diff（patch），默认 true"),
   includeComments: z.boolean().optional().describe("是否附带 PR 评论（最多 20 条），默认 true"),
 });
 export const githubGetPullRequestSchema = z.toJSONSchema(githubGetPullRequestInput, {

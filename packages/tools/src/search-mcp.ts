@@ -6,7 +6,7 @@ import { z } from "zod";
 
 export const webSearchName = "web_search";
 export const webSearchDescription =
-  "并行搜索 Exa 与 Tavily。用具体实体、地区、规格等公开检索词；有明确时间窗口时用日期参数，有明确来源时限定域名。不要传会话资料或密钥。";
+  "并行搜索 Exa 与 Tavily。仅用于查找未知来源、新闻动态或开放性检索；若用户已明确给出具体 GitHub 仓库（owner/repo）或具体网页 URL，不要先调用 web_search，直接调用对应的 GitHub、容器沙箱或网页抓取工具。有明确时间窗口时用日期参数，不要传会话资料或密钥。";
 const date = z.iso.date();
 export const searchInput = z
   .strictObject({
