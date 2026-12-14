@@ -45,6 +45,7 @@ import {
   searchMcpCheckSchema,
   builtinMcpViewSchema,
   builtinMcpPatchSchema,
+  infoFeedsPreviewSchema,
   agentMcpSelectionSchema,
   agentMcpViewSchema,
   mcpReviewSchema,
@@ -59,6 +60,7 @@ import { HttpError } from "../errors.js";
 import type { McpExtensions } from "../mcp.js";
 import type { SearchMcpConfiguration } from "../search-mcp.js";
 import type { BuiltinMcpRegistry } from "../builtin-mcp.js";
+import type { InfoFeedsMcpConfiguration } from "../info-feeds-mcp.js";
 import type { AgentMcp } from "../agent-mcp.js";
 
 export function registerRoutes(
@@ -72,11 +74,22 @@ export function registerRoutes(
     mcp: McpExtensions;
     searchMcp: SearchMcpConfiguration;
     builtinMcps: BuiltinMcpRegistry;
+    infoFeedsMcp: InfoFeedsMcpConfiguration;
     agentMcp: AgentMcp;
   },
 ): void {
-  const { store, configuration, connector, config, tools, mcp, searchMcp, builtinMcps, agentMcp } =
-    dependencies;
+  const {
+    store,
+    configuration,
+    connector,
+    config,
+    tools,
+    mcp,
+    searchMcp,
+    builtinMcps,
+    infoFeedsMcp,
+    agentMcp,
+  } = dependencies;
   const paths: Record<string, Record<string, unknown>> = {};
   const schemaJson = (schema: z.ZodType) =>
     z.toJSONSchema(schema, { target: "draft-7", unrepresentable: "any" });
@@ -477,6 +490,23 @@ export function registerRoutes(
   route("POST", "/mcp/builtins/:id/check", builtinMcpViewSchema, (request) =>
     builtinMcps.check(id(request)),
   );
+  route("GET", "/info-feeds/preview", infoFeedsPreviewSchema, (request) => {
+    const q = request.query as { category?: string; timeRange?: string; refresh?: string };
+    const category =
+      q.category === "daily_digests" ||
+      q.category === "ai" ||
+      q.category === "engineering" ||
+      q.category === "papers" ||
+      q.category === "official_blogs"
+        ? q.category
+        : "all";
+    const timeRange = q.timeRange === "24h" || q.timeRange === "30d" ? q.timeRange : "7d";
+    return infoFeedsMcp.preview({
+      category,
+      timeRange,
+      refresh: q.refresh === "1" || q.refresh === "true",
+    });
+  });
   route("POST", "/mcp/:id/refresh", mcpCatalogSchema, (request) => mcp.refresh(id(request)));
   route(
     "PUT",

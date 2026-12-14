@@ -24,6 +24,7 @@ import {
 import {
   agentMcpViewSchema,
   builtinMcpViewSchema,
+  infoFeedsPreviewSchema,
   mcpCatalogSchema,
   searchMcpSchema,
   type AgentMcpSelection,
@@ -273,6 +274,18 @@ export class ApiClient {
       "POST",
       {},
     );
+  }
+  infoFeedsPreview(params?: {
+    category?: "all" | "daily_digests" | "ai" | "engineering" | "papers" | "official_blogs";
+    timeRange?: "24h" | "7d" | "30d";
+    refresh?: boolean;
+  }) {
+    const query = new URLSearchParams();
+    if (params?.category) query.set("category", params.category);
+    if (params?.timeRange) query.set("timeRange", params.timeRange);
+    if (params?.refresh) query.set("refresh", "1");
+    const suffix = query.size ? `?${query}` : "";
+    return this.request(`/info-feeds/preview${suffix}`, infoFeedsPreviewSchema);
   }
   refreshMcp(id: string) {
     return this.request(`/mcp/${encodeURIComponent(id)}/refresh`, mcpCatalogSchema, "POST");

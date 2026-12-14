@@ -6,17 +6,83 @@ import { z } from "zod";
 
 export const webSearchName = "web_search";
 export const webSearchDescription =
-  "并行搜索 Exa 与 Tavily。仅用于查找未知来源、新闻动态或开放性检索；若用户已明确给出具体 GitHub 仓库（owner/repo）或具体网页 URL，不要先调用 web_search，直接调用对应的 GitHub、容器沙箱或网页抓取工具。有明确时间窗口时用日期参数，不要传会话资料或密钥。";
+  "并行搜索 Exa 与 Tavily（支持强范围 scope 与强时间窗 timeRange）。优先用于查找未知来源、概念现状或开放性检索；若用户问科技/AI 近期动态、社区讨论、论文或官方博客，可先用 info_digest / info_search 查资讯资料库，不足再用本工具补搜；若用户已明确给出具体 GitHub 仓库或网页 URL，直接用 GitHub、容器沙箱或网页抓取工具。当搜索命中官方发布公告、定价页（pricing）或技术文档 URL 但摘要不完整时，务必顺藤摸瓜继续调用 web_fetch 抓取该一手页面原文核实完整数据（如完整价格表、发布日期），切勿仅凭截断摘要猜测。调用时务必传入 scope 与 timeRange，不要传会话隐私或密钥。";
 const date = z.iso.date();
+const timeRangeValues = ["7d", "30d", "90d", "1y", "2y", "custom"] as const;
+const scopeValues = ["concept", "docs", "news", "publication", "finance", "general"] as const;
+
+function shanghaiToday(): string {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function shiftDateDays(isoDate: string, days: number): string {
+  const ms = Date.parse(`${isoDate}T00:00:00Z`) + days * 86_400_000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+export function resolveSearchFilters(input: SearchInput): {
+  scope: (typeof scopeValues)[number];
+  topic: "general" | "news" | "finance" | "publication";
+  timeRange: (typeof timeRangeValues)[number] | null;
+  startDate: string | undefined;
+  endDate: string | undefined;
+} {
+  const scope = input.scope ?? input.topic ?? "general";
+  const topic: "general" | "news" | "finance" | "publication" =
+    scope === "news" || scope === "finance" || scope === "publication" ? scope : "general";
+  const timeRange = input.timeRange ?? null;
+  if (timeRange && timeRange !== "custom") {
+    const today = shanghaiToday();
+    const daysMap: Record<Exclude<(typeof timeRangeValues)[number], "custom">, number> = {
+      "7d": 7,
+      "30d": 30,
+      "90d": 90,
+      "1y": 365,
+      "2y": 730,
+    };
+    return {
+      scope,
+      topic,
+      timeRange,
+      startDate: input.startDate ?? shiftDateDays(today, -daysMap[timeRange]),
+      endDate: input.endDate ?? today,
+    };
+  }
+  return {
+    scope,
+    topic,
+    timeRange,
+    startDate: input.startDate,
+    endDate: input.endDate,
+  };
+}
+
 export const searchInput = z
   .strictObject({
-    query: z.string().trim().min(2).max(400).describe("公开检索词"),
+    query: z.string().trim().min(2).max(400).describe("公开检索词（实体、术语、技术关键词）"),
+    scope: z
+      .enum(scopeValues)
+      .optional()
+      .describe(
+        "检索范围（强烈建议必填）：concept（概念与现状）、docs（官方文档与技术）、news（近期动态）、publication（学术论文）、finance（财经）、general（综合）",
+      ),
+    timeRange: z
+      .enum(timeRangeValues)
+      .optional()
+      .describe(
+        "时间窗（强烈建议必填）：7d / 30d / 90d / 1y / 2y / custom；非 custom 时自动按 Asia/Shanghai 当前日期换算绝对日期区间",
+      ),
     topic: z
       .enum(["general", "news", "finance", "publication"])
       .optional()
-      .describe("内容类型：通用、新闻、财经、学术出版物"),
-    startDate: date.optional().describe("最早发布日期 YYYY-MM-DD（UTC，含当天）"),
-    endDate: date.optional().describe("最晚发布日期 YYYY-MM-DD（UTC，含当天）"),
+      .describe("兼容字段（同 scope 的子集）"),
+    startDate: date.optional().describe("最早发布日期 YYYY-MM-DD（timeRange=custom 时使用）"),
+    endDate: date.optional().describe("最晚发布日期 YYYY-MM-DD（timeRange=custom 时使用）"),
     domains: z
       .array(
         z
@@ -62,7 +128,8 @@ export class HybridSearch {
     signal?: AbortSignal,
   ): Promise<ProviderResult> {
     const deadline = AbortSignal.timeout(6_000);
-    const { query, topic, startDate, endDate, domains } = input;
+    const { query, domains } = input;
+    const { topic, startDate, endDate } = resolveSearchFilters(input);
     const options =
       id === "exa"
         ? {
@@ -146,7 +213,7 @@ export class HybridSearch {
           {
             url: url.href,
             title: (hit.data.title || url.hostname).slice(0, 160),
-            snippet: (hit.data.highlights?.join(" ") ?? hit.data.content ?? "").slice(0, 280),
+            snippet: (hit.data.highlights?.join(" ") ?? hit.data.content ?? "").slice(0, 500),
             publishedAt,
           },
         ];
@@ -189,23 +256,26 @@ export class HybridSearch {
         } else hits.set(hit.url, { ...hit, providers: [id], score: 1 / (rank + 4) });
       }),
     );
+    const resolved = resolveSearchFilters(input);
     return {
       untrusted: true,
       retrievedAt: new Date().toISOString(),
       filters: {
-        topic: input.topic ?? "general",
-        startDate: input.startDate ?? null,
-        endDate: input.endDate ?? null,
+        scope: resolved.scope,
+        topic: resolved.topic,
+        timeRange: resolved.timeRange,
+        startDate: resolved.startDate ?? null,
+        endDate: resolved.endDate ?? null,
         domains: input.domains ?? [],
       },
       sources: [...hits.values()]
         .sort((a, b) => {
-          if (input.startDate || input.endDate || input.topic === "news") {
+          if (resolved.startDate || resolved.endDate || resolved.topic === "news") {
             const freshness = (hit: Hit) => {
               if (!hit.publishedAt) return -0.2;
               const age = Math.max(
                 0,
-                (Date.parse(input.endDate ?? new Date().toISOString()) -
+                (Date.parse(resolved.endDate ?? new Date().toISOString()) -
                   Date.parse(hit.publishedAt)) /
                   86_400_000,
               );
