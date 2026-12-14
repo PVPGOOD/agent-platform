@@ -14,6 +14,7 @@ import { modelViewSchema, modelPatchSchema, type ModelView } from "./models.js";
 import { agentViewSchema, type AgentBinding } from "./agents.js";
 import { executionViewSchema, toolViewSchema } from "./execution.js";
 import {
+  memoryDeleteResultSchema,
   memoryParticipantSchema,
   memoryVersionSchema,
   memoryViewSchema,
@@ -22,9 +23,11 @@ import {
 } from "./memory.js";
 import {
   agentMcpViewSchema,
+  githubMcpSchema,
   mcpCatalogSchema,
   searchMcpSchema,
   type AgentMcpSelection,
+  type GitHubMcpPatch,
   type McpReview,
   type SearchMcpPatch,
   type SearchMcpCheck,
@@ -188,6 +191,13 @@ export class ApiClient {
       input,
     );
   }
+  deleteMemory(conversation: string, item: string) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversation)}/memory/${encodeURIComponent(item)}`,
+      memoryDeleteResultSchema,
+      "DELETE",
+    );
+  }
   conversationUsage(id: string) {
     return this.request(`/conversations/${encodeURIComponent(id)}/usage`, conversationUsageSchema);
   }
@@ -244,6 +254,15 @@ export class ApiClient {
   }
   checkSearchMcp(input: SearchMcpCheck = {}) {
     return this.request("/mcp/web-search/check", searchMcpSchema, "POST", input);
+  }
+  githubMcp() {
+    return this.request("/mcp/github", githubMcpSchema);
+  }
+  saveGithubMcp(input: GitHubMcpPatch) {
+    return this.request("/mcp/github", githubMcpSchema, "PATCH", input);
+  }
+  checkGithubMcp() {
+    return this.request("/mcp/github/check", githubMcpSchema, "POST", {});
   }
   refreshMcp(id: string) {
     return this.request(`/mcp/${encodeURIComponent(id)}/refresh`, mcpCatalogSchema, "POST");

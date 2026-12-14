@@ -249,7 +249,7 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     });
     assert.equal((await call("GET", "/conversations/missing/usage")).statusCode, 404);
     const tools = (await call("GET", "/tools")).json();
-    assert.equal(tools.length, 3);
+    assert.equal(tools.length, 5);
     const request = execution
       .json()
       .nodes.find((node: { kind: string }) => node.kind === "llm").request;
@@ -267,6 +267,7 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
         "chat.main",
         "research.summarizer",
         "research.web",
+        "research.dig",
         "research.math",
         "coding.specialist",
         "system.guard",

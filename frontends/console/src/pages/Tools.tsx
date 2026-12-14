@@ -1,9 +1,10 @@
 import { useCallback, useState } from "react";
-import { List, Plug, Search } from "lucide-react";
+import { GitBranch, List, Plug, Search } from "lucide-react";
 import {
   maxSearchKeys,
   searchProviders,
   type ApiClient,
+  type GitHubMcpView,
   type McpCatalog,
   type SearchMcpView,
   type SearchMcpCheck,
@@ -30,6 +31,7 @@ type KeyDraft = { rowId: string; id?: string; key: string };
 
 const sections = [
   { id: "search", label: "联网搜索", icon: Search },
+  { id: "github", label: "GitHub", icon: GitBranch },
   { id: "catalog", label: "工具列表", icon: List },
   { id: "external", label: "外部 MCP", icon: Plug },
 ] as const;
@@ -38,12 +40,13 @@ export function Tools({ api, section }: { api: ApiClient; section: string }) {
   const active = sections.find(({ id }) => id === section)?.id ?? sections[0].id;
   const resource = useResource(
     useCallback(async () => {
-      const [search, catalog, tools] = await Promise.all([
+      const [search, github, catalog, tools] = await Promise.all([
         api.searchMcp(),
+        api.githubMcp(),
         api.mcpCatalog(),
         api.tools(),
       ]);
-      return { search, catalog, tools };
+      return { search, github, catalog, tools };
     }, [api]),
   );
   const data = resource.data;
@@ -84,6 +87,14 @@ export function Tools({ api, section }: { api: ApiClient; section: string }) {
                 <SearchSettings
                   key={data.search.revision}
                   view={data.search}
+                  api={api}
+                  refresh={resource.refresh}
+                />
+              </div>
+              <div hidden={active !== "github"}>
+                <GitHubSettings
+                  key={data.github.revision}
+                  view={data.github}
                   api={api}
                   refresh={resource.refresh}
                 />
@@ -460,5 +471,132 @@ function RemoteTool({
         )}
       </div>
     </details>
+  );
+}
+
+function GitHubSettings({
+  view,
+  api,
+  refresh,
+}: {
+  view: GitHubMcpView;
+  api: ApiClient;
+  refresh(): void;
+}) {
+  const [enabled, setEnabled] = useState(view.enabled);
+  const [token, setToken] = useState("");
+  const [clearToken, setClearToken] = useState(false);
+  const action = useAction();
+  const dirty = enabled !== view.enabled || Boolean(token.trim()) || clearToken;
+
+  const save = async () => {
+    const trimmed = token.trim();
+    const result = await action.execute(
+      () =>
+        api.saveGithubMcp({
+          revision: view.revision,
+          enabled,
+          ...(clearToken ? { token: null } : trimmed ? { token: trimmed } : {}),
+        }),
+      "GitHub MCP 配置已保存",
+    );
+    if (result.ok) {
+      setToken("");
+      setClearToken(false);
+      refresh();
+    }
+  };
+
+  const check = async () => {
+    const result = await action.execute(() => api.checkGithubMcp(), "已完成 GitHub API 额度检查");
+    if (result.ok) refresh();
+  };
+
+  return (
+    <Section
+      title="GitHub MCP（内置只读）"
+      description="支持组织仓库列表、README 详情与 commit 分页统计（单仓硬上限 500 条）。配置后到 Agent 配置页勾选分配给主 Agent 或深度并发调研（Dig）。"
+      action={
+        <div className="row">
+          <Button variant="ghost" disabled={action.pending} onClick={() => void check()}>
+            检查额度
+          </Button>
+          <Button
+            variant="primary"
+            disabled={!dirty || action.pending}
+            loading={action.pending}
+            onClick={() => void save()}
+          >
+            保存配置
+          </Button>
+        </div>
+      }
+    >
+      <div className="surface-body stack">
+        <div className="row wrap">
+          <Checkbox
+            label="启用内置 GitHub MCP"
+            checked={enabled}
+            disabled={action.pending}
+            onChange={(event) => setEnabled(event.target.checked)}
+          />
+          <Badge
+            tone={
+              view.status === "ok"
+                ? "success"
+                : view.status === "auth" || view.status === "limited"
+                  ? "warning"
+                  : "neutral"
+            }
+          >
+            {statusText[view.status]}
+            {view.remaining !== null && view.limit !== null
+              ? ` · ${view.remaining} / ${view.limit}`
+              : ""}
+          </Badge>
+          <span className="caption">
+            {view.hasToken
+              ? "已配置 Token（5,000 次/小时）"
+              : "未配置 Token（匿名公开 60 次/小时）"}
+          </span>
+        </div>
+
+        <div className="compact-stack">
+          <PasswordField
+            label="GitHub Personal Access Token（可选）"
+            description="推荐 Fine-grained PAT（仅公开只读即可，申请页：github.com/settings/personal-access-tokens/new）。留空保持当前凭据不变。"
+            placeholder={view.hasToken ? "已加密保存，输入新值可替换" : "github_pat_... 或 ghp_..."}
+            value={token}
+            disabled={action.pending || clearToken}
+            onChange={(event) => setToken(event.target.value)}
+          />
+          {view.hasToken && (
+            <Checkbox
+              label="清除已保存的 GitHub Token（切回匿名公开 API）"
+              checked={clearToken}
+              disabled={action.pending}
+              onChange={(event) => {
+                setClearToken(event.target.checked);
+                if (event.target.checked) setToken("");
+              }}
+            />
+          )}
+        </div>
+
+        <ActionFeedback error={action.error} success={action.success} />
+
+        <div className="compact-stack">
+          <span className="caption">内置只读工具（{view.tools.length} 个）</span>
+          <ul className="tools-list">
+            {view.tools.map((tool) => (
+              <li className="word-wrap" key={tool.name}>
+                <code>{tool.name}</code>
+                <p className="caption">{tool.description}</p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </Section>
   );
 }
