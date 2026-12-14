@@ -1,5 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Activity, Bot, ChevronRight, Layers, LoaderCircle, Wrench } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  Bot,
+  ChevronDown,
+  ChevronRight,
+  Layers,
+  LoaderCircle,
+  Sparkles,
+  Wrench,
+} from "lucide-react";
 import type { ApiClient, ExecutionNodeView, RunView } from "@agent-platform/api-contracts";
 import { useResource } from "../../hooks/useResource.js";
 import { formatDuration } from "../../lib/format.js";
@@ -115,6 +124,8 @@ export function PendingRunBubble({
     100,
   );
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [workspaceOpen, setWorkspaceOpen] = useState(true);
+  const workspaceBodyRef = useRef<HTMLDivElement>(null);
   const prevSegmentCount = useRef(0);
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 500);
@@ -128,7 +139,7 @@ export function PendingRunBubble({
   const latestMainLlm =
     mainLlmNodes.findLast((node) => node.state === "running") ?? mainLlmNodes.at(-1);
   const llmOutput = readLlmOutput(latestMainLlm);
-  const { text: liveText, thinking: liveThinking } = llmOutput;
+  const { text: liveText } = llmOutput;
   const segmentedMode = llmOutput.segments !== undefined;
   const completedCount = llmOutput.segments?.length ?? 0;
 
@@ -156,14 +167,59 @@ export function PendingRunBubble({
     (node) =>
       node.kind === "agent" && node.agentId !== mainAgentId && node.agentId !== "system.guard",
   );
+  const workspaceItems = useMemo(() => {
+    type WorkspaceEntry =
+      | { kind: "thinking"; id: string; startedAt: string; label: string; text: string; active: boolean }
+      | { kind: "subagent"; id: string; startedAt: string; node: ExecutionNodeView }
+      | { kind: "tool"; id: string; startedAt: string; node: ExecutionNodeView };
+    const entries: WorkspaceEntry[] = [];
+    let mainTurn = 0;
+    for (const node of nodes) {
+      if (node.kind === "llm" && node.agentId === mainAgentId) {
+        mainTurn++;
+        const out = readLlmOutput(node);
+        if (out.thinking.trim()) {
+          entries.push({
+            kind: "thinking",
+            id: `think-${node.id}`,
+            startedAt: node.startedAt,
+            label: `第 ${mainTurn} 轮思考`,
+            text: out.thinking,
+            active: node.state === "running",
+          });
+        }
+      } else if (
+        node.kind === "agent" &&
+        node.agentId !== mainAgentId &&
+        node.agentId !== "system.guard"
+      ) {
+        entries.push({ kind: "subagent", id: node.id, startedAt: node.startedAt, node });
+      } else if (node.kind === "tool") {
+        entries.push({ kind: "tool", id: node.id, startedAt: node.startedAt, node });
+      }
+    }
+    return entries.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  }, [nodes, mainAgentId]);
+
+  const totalThinkingLen = workspaceItems.reduce(
+    (sum, item) => sum + (item.kind === "thinking" ? item.text.length : 0),
+    0,
+  );
   const doneTools = toolNodes.filter((node) => node.state === "done").length;
   const runningToolsCount = toolNodes.filter((node) => node.state === "running").length;
   const statusLabel = describeStatus(run, nodes, mainAgentId);
   const elapsed = Math.max(0, nowMs - new Date(run.createdAt).getTime());
 
   useEffect(() => {
-    if (displayText || liveThinking || toolNodes.length || subagentNodes.length) onProgress();
-  }, [displayText.length, liveThinking.length, toolNodes.length, subagentNodes.length, onProgress]);
+    if (displayText || totalThinkingLen || toolNodes.length || subagentNodes.length) onProgress();
+  }, [displayText.length, totalThinkingLen, toolNodes.length, subagentNodes.length, onProgress]);
+
+  useEffect(() => {
+    const el = workspaceBodyRef.current;
+    if (!el || !workspaceOpen) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+    if (nearBottom) el.scrollTop = el.scrollHeight;
+  }, [workspaceOpen, workspaceItems.length, totalThinkingLen]);
 
   return (
     <article
@@ -184,67 +240,88 @@ export function PendingRunBubble({
           </span>
           <span className="caption numeric live-elapsed">{formatDuration(elapsed)}</span>
         </div>
-        {liveThinking && (
-          <details className="live-thinking" open={!liveText}>
-            <summary>思考过程</summary>
-            <p className="live-thinking-body">{liveThinking}</p>
-          </details>
-        )}
-        {subagentNodes.length > 0 && (
-          <details
-            className="message-tools live-subagents"
-            open={subagentNodes.some((node) => node.state === "running")}
-          >
-            <summary>
-              <Layers size={12} strokeWidth={1.75} aria-hidden="true" />
-              Subagent · {subagentNodes.filter((node) => node.state === "done").length}/
-              {subagentNodes.length}
-            </summary>
-            <ul className="live-trace-list">
-              {subagentNodes.map((node) => {
-                const subElapsed =
-                  node.durationMs ?? Math.max(0, nowMs - new Date(node.startedAt).getTime());
-                const taskPreview = summarizeSubagentTask(node.request);
-                return (
-                  <li key={node.id} className="live-trace-row">
-                    <code>{node.agentId}</code>
-                    {taskPreview && <span className="live-trace-arg">{taskPreview}</span>}
-                    <span className="caption numeric">
-                      {node.state === "running"
-                        ? "执行中"
-                        : node.state === "done"
-                          ? "已完成"
-                          : "失败"}{" "}
-                      · {formatDuration(subElapsed)}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          </details>
-        )}
-        {toolNodes.length > 0 && (
-          <details className="message-tools" open={runningToolsCount > 0}>
-            <summary>
-              <Wrench size={12} strokeWidth={1.75} aria-hidden="true" />
-              工具调用 · {doneTools}/{toolNodes.length}
-              {runningToolsCount > 0 ? `（并发中 ${runningToolsCount}）` : ""}
-            </summary>
-            <ul className="live-trace-list">
-              {toolNodes.map((node) => {
-                const toolElapsed =
-                  node.durationMs ?? Math.max(0, nowMs - new Date(node.startedAt).getTime());
-                return (
-                  <ToolCallTraceItem
-                    key={node.id}
-                    node={node}
-                    elapsedMs={toolElapsed}
-                    showStateLabel
-                  />
-                );
-              })}
-            </ul>
-          </details>
+        {workspaceItems.length > 0 && (
+          <div className="live-workspace">
+            <button
+              type="button"
+              className="live-workspace-header"
+              onClick={() => setWorkspaceOpen((open) => !open)}
+              aria-expanded={workspaceOpen}
+            >
+              {workspaceOpen ? (
+                <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={13} strokeWidth={2} aria-hidden="true" />
+              )}
+              <Sparkles size={12} strokeWidth={1.75} aria-hidden="true" />
+              <span>执行工作区</span>
+              <span className="live-workspace-counters numeric">
+                {toolNodes.length > 0 && (
+                  <span>
+                    <Wrench size={11} strokeWidth={1.75} aria-hidden="true" /> {doneTools}/
+                    {toolNodes.length}
+                    {runningToolsCount > 0 ? `（进行中 ${runningToolsCount}）` : ""}
+                  </span>
+                )}
+                {subagentNodes.length > 0 && (
+                  <span>
+                    <Layers size={11} strokeWidth={1.75} aria-hidden="true" />{" "}
+                    {subagentNodes.filter((n) => n.state === "done").length}/{subagentNodes.length}
+                  </span>
+                )}
+              </span>
+            </button>
+            {workspaceOpen && (
+              <div ref={workspaceBodyRef} className="live-workspace-body">
+                {workspaceItems.map((entry) => {
+                  if (entry.kind === "thinking") {
+                    return (
+                      <div
+                        key={entry.id}
+                        className={`live-workspace-thinking ${entry.active ? "is-active" : ""}`}
+                      >
+                        <div className="live-workspace-step-label">{entry.label}</div>
+                        <p className="live-thinking-body">{entry.text}</p>
+                      </div>
+                    );
+                  }
+                  if (entry.kind === "subagent") {
+                    const subElapsed =
+                      entry.node.durationMs ??
+                      Math.max(0, nowMs - new Date(entry.node.startedAt).getTime());
+                    const taskPreview = summarizeSubagentTask(entry.node.request);
+                    return (
+                      <div key={entry.id} className="live-trace-row live-workspace-subagent">
+                        <Layers size={11} strokeWidth={1.75} aria-hidden="true" />
+                        <code>{entry.node.agentId}</code>
+                        {taskPreview && <span className="live-trace-arg">{taskPreview}</span>}
+                        <span className="caption numeric">
+                          {entry.node.state === "running"
+                            ? "执行中"
+                            : entry.node.state === "done"
+                              ? "已完成"
+                              : "失败"}{" "}
+                          · {formatDuration(subElapsed)}
+                        </span>
+                      </div>
+                    );
+                  }
+                  const toolElapsed =
+                    entry.node.durationMs ??
+                    Math.max(0, nowMs - new Date(entry.node.startedAt).getTime());
+                  return (
+                    <ul key={entry.id} className="live-trace-list live-workspace-tool-item">
+                      <ToolCallTraceItem
+                        node={entry.node}
+                        elapsedMs={toolElapsed}
+                        showStateLabel
+                      />
+                    </ul>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
         {displayText && (
           <div className="live-answer">

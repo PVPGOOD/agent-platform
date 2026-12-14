@@ -25,6 +25,7 @@ import { useAction } from "../hooks/useAction.js";
 import { formatPercent, formatTokens, number, time } from "../lib/format.js";
 import { AnswerMarkdown } from "./workbench/AnswerMarkdown.js";
 import { ExecutionInspector } from "./workbench/ExecutionInspector.js";
+import { MessageRunStats } from "./workbench/MessageRunStats.js";
 import { MessageToolsSummary } from "./workbench/MessageToolsSummary.js";
 import { PendingRunBubble } from "./workbench/PendingRunBubble.js";
 import {
@@ -136,12 +137,19 @@ export function Workbench({
     canCreate &&
     Boolean(targetGroup && sourceId === connectorId) &&
     (!current || current.platform === "mock");
+  const [olderState, setOlderState] = useState<{
+    conversationId: string;
+    messages: MessageView[];
+    nextCursor: string | null;
+  } | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const resource = useResource(
     useCallback(async () => {
-      if (!currentId) return { messages: [], runs: [] };
+      if (!currentId) return { messages: [], nextCursor: null as string | null, runs: [] };
       const [page, runs] = await Promise.all([api.messages(currentId), api.runs()]);
       return {
         messages: page.items,
+        nextCursor: page.nextCursor,
         runs: runs.items.filter((run) => run.conversationKey === currentId),
       };
     }, [api, currentId]),
@@ -157,6 +165,41 @@ export function Workbench({
     },
   );
   const data = resource.data;
+  const activeOlder = olderState?.conversationId === currentId ? olderState : null;
+  const allMessages = (() => {
+    const latest = data?.messages ?? [];
+    if (!activeOlder?.messages.length) return latest;
+    const seen = new Set<string>();
+    const merged: MessageView[] = [];
+    for (const msg of [...activeOlder.messages, ...latest]) {
+      if (seen.has(msg.id)) continue;
+      seen.add(msg.id);
+      merged.push(msg);
+    }
+    return merged;
+  })();
+  const loadMoreCursor = activeOlder ? activeOlder.nextCursor : (data?.nextCursor ?? null);
+  async function loadEarlierMessages() {
+    if (!currentId || !loadMoreCursor || loadingOlder) return;
+    setLoadingOlder(true);
+    const element = log.current;
+    const prevHeight = element?.scrollHeight ?? 0;
+    const prevTop = element?.scrollTop ?? 0;
+    try {
+      const page = await api.messages(currentId, loadMoreCursor);
+      setOlderState((prev) => ({
+        conversationId: currentId,
+        messages:
+          prev?.conversationId === currentId ? [...page.items, ...prev.messages] : page.items,
+        nextCursor: page.nextCursor,
+      }));
+      requestAnimationFrame(() => {
+        if (element) element.scrollTop = prevTop + (element.scrollHeight - prevHeight);
+      });
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
   const selectionKey = currentId ?? (activeDraft ? draftKey(activeDraft) : undefined);
   useEffect(() => {
     if (currentId && !selected) {
@@ -393,10 +436,22 @@ export function Workbench({
           >
             {!data && resource.loading ? (
               <Skeleton rows={4} />
-            ) : data?.messages.length ? (
-              data.messages.map((message, index) => {
-                const prev = data.messages[index - 1];
-                const next = data.messages[index + 1];
+            ) : allMessages.length ? (
+              <>
+                {loadMoreCursor && (
+                  <div className="workbench-load-more">
+                    <Button
+                      variant="ghost"
+                      disabled={loadingOlder}
+                      onClick={() => void loadEarlierMessages()}
+                    >
+                      {loadingOlder ? "加载中…" : "加载更早消息"}
+                    </Button>
+                  </div>
+                )}
+                {allMessages.map((message, index) => {
+                  const prev = allMessages[index - 1];
+                  const next = allMessages[index + 1];
                 const sameRunAsPrev = Boolean(
                   message.self && message.runId && prev?.self && prev.runId === message.runId,
                 );
@@ -452,16 +507,19 @@ export function Workbench({
                           )}
                           <AnswerMarkdown text={message.text} />
                           {showInspect && (
-                            <button
-                              type="button"
-                              className="answer-inspect"
-                              aria-label={`查看此回答的请求详情 ${message.externalId.slice(0, 8)}`}
-                              onClick={(event) => inspect(message.runId!, event.currentTarget)}
-                            >
-                              <Activity size={12} strokeWidth={1.75} aria-hidden="true" />
-                              请求详情
-                              <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
-                            </button>
+                            <div className="answer-footer">
+                              <button
+                                type="button"
+                                className="answer-inspect"
+                                aria-label={`查看此回答的请求详情 ${message.externalId.slice(0, 8)}`}
+                                onClick={(event) => inspect(message.runId!, event.currentTarget)}
+                              >
+                                <Activity size={12} strokeWidth={1.75} aria-hidden="true" />
+                                请求详情
+                                <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
+                              </button>
+                              <MessageRunStats api={api} runId={message.runId!} />
+                            </div>
                           )}
                         </>
                       ) : (
@@ -570,7 +628,8 @@ export function Workbench({
                     </div>
                   </article>
                 );
-              })
+                })}
+              </>
             ) : (
               !resource.error && (
                 <EmptyState

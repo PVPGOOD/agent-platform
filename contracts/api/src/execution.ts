@@ -19,7 +19,12 @@ export const executionNodeSchema = z.object({
   purpose: z.string().optional(),
   simulated: z.boolean().optional(),
   usage: z
-    .object({ input: z.number(), output: z.number(), estimated: z.boolean().optional() })
+    .object({
+      input: z.number(),
+      output: z.number(),
+      cachedInput: z.number().optional(),
+      estimated: z.boolean().optional(),
+    })
     .optional(),
   request: z.unknown().optional(),
   output: z.unknown().optional(),
