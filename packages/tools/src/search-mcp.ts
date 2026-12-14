@@ -6,7 +6,7 @@ import { z } from "zod";
 
 export const webSearchName = "web_search";
 export const webSearchDescription =
-  "并行搜索 Exa 与 Tavily（支持强范围 scope 与强时间窗 timeRange）。优先用于查找未知来源、概念现状或开放性检索；若用户问科技/AI 近期动态、社区讨论、论文或官方博客，可先用 info_digest / info_search 查资讯资料库，不足再用本工具补搜；若用户已明确给出具体 GitHub 仓库或网页 URL，直接用 GitHub、容器沙箱或网页抓取工具。当搜索命中官方发布公告、定价页（pricing）或技术文档 URL 但摘要不完整时，务必顺藤摸瓜继续调用 web_fetch 抓取该一手页面原文核实完整数据（如完整价格表、发布日期），切勿仅凭截断摘要猜测。调用时务必传入 scope 与 timeRange，不要传会话隐私或密钥。";
+  "并行搜索 Exa 与 Tavily，适合定位官网、官方公告、博客、状态页和其他未知来源。多维资讯调研时主 Agent 用本工具做首轮定位，将来源链接交给 Dig 查原文；单点事实若摘要不足，使用可用的网页抓取工具核实。科技动态、社区讨论或论文也可用 info_digest / info_search。已有明确 GitHub 仓库或网页 URL 时优先直接读取对应来源。调用时带上 scope 和适合事件日期的 timeRange，不要传会话隐私或密钥。";
 const date = z.iso.date();
 const timeRangeValues = ["7d", "30d", "90d", "1y", "2y", "custom"] as const;
 const scopeValues = ["concept", "docs", "news", "publication", "finance", "general"] as const;

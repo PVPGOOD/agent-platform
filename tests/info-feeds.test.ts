@@ -151,7 +151,7 @@ test("InfoFeedsMcpConfiguration auto-registers in BuiltinMcpRegistry", async () 
     const initial = registry.list().find((item) => item.id === "info-feeds")!;
     assert.equal(initial.enabled, false);
     assert.equal(initial.tools.length, 3);
-    assert.equal(initial.toolsets.length, 5);
+    assert.equal(initial.toolsets.length, 6);
 
     const enabled = registry.patch("info-feeds", {
       revision: initial.revision,
@@ -205,4 +205,57 @@ test("InfoFeedsClient wikiLookup fetches Wikipedia summary and falls back cleanl
   assert.equal(res.lang, "en");
   assert.equal(res.title, "QUIC");
   assert.match(res.summary, /transport layer network protocol/);
+});
+
+test("InfoFeedsClient parses CISA KEV and GitHub Security Advisories under security toolset", async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const fakeFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes("known_exploited_vulnerabilities.json")) {
+      return new Response(
+        JSON.stringify({
+          vulnerabilities: [
+            {
+              cveID: "CVE-2026-99999",
+              vendorProject: "ExampleVendor",
+              product: "EdgeGateway",
+              vulnerabilityName: "Remote Code Execution",
+              dateAdded: today,
+              shortDescription: "Active exploitation in the wild.",
+              knownRansomwareCampaignUse: "Known",
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("api.github.com/advisories")) {
+      return new Response(
+        JSON.stringify([
+          {
+            ghsa_id: "GHSA-test-1234-5678",
+            cve_id: "CVE-2026-88888",
+            html_url: "https://github.com/advisories/GHSA-test-1234-5678",
+            summary: "Prototype pollution in demo-pkg",
+            severity: "high",
+            published_at: new Date().toISOString(),
+            vulnerabilities: [{ package: { ecosystem: "npm", name: "demo-pkg" } }],
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    return new Response("<rss><channel></channel></rss>", { status: 200 });
+  }) as typeof fetch;
+
+  const client = new InfoFeedsClient({
+    request: fakeFetch,
+    resolveDns: async () => ["93.184.216.34"],
+  });
+  const res = await client.digest(
+    { category: "security", timeRange: "7d", limit: 10, refresh: true },
+    { enabledToolsets: ["security"] },
+  );
+  assert.ok(res.items.some((item) => item.id === "cisa_kev:CVE-2026-99999"));
+  assert.ok(res.items.some((item) => item.id === "ghsa:GHSA-test-1234-5678"));
 });

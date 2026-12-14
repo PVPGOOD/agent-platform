@@ -8,11 +8,11 @@ import { isBlockedIp } from "./web-fetch.js";
 
 export const infoDigestName = "info_digest";
 export const infoDigestDescription =
-  "从内置高质量资讯资料库（Hacker News、Lobsters、Hugging Face Daily Papers、OpenAI / Anthropic / Google DeepMind / Google AI / Hugging Face / Cloudflare / Simon Willison / .NET 官方博客及自定义 RSS）拉取近期科技与 AI 热点速览。可传入 preferTopics（从当前发言人记忆中提取的公开技术领域关键词，严禁传个人隐私）做软加权排序。问最近科技/AI 动态、社区热点、新论文或大厂博客时优先调用，免费且高信噪比。";
+  "从内置高质量资讯资料库（每日科技/AI 日报、Hacker News、Lobsters、HF Daily Papers、OpenAI/Anthropic/Google/HF/工程官方博客、CISA KEV/GHSA 安全与 CVE 情报及自定义 RSS）一次聚合拉取近期热点速览（自带标题、摘要、发布时间与可核对链接）。问近期/过去一周科技动态、社区热点、新论文或 CVE 情报时优先只调用 1 次本工具（如 category='all', timeRange='7d'），拿到条目后直接筛选作答，无需重复按分类多次调用，也不必逐篇 web_fetch 原文（仅当用户追问某篇具体细节时再抓取）。";
 
 export const infoSearchName = "info_search";
 export const infoSearchDescription =
-  "在内置高质量资讯资料库（Hacker News 实时检索 + Lobsters + HF Daily Papers + OpenAI/Anthropic/Google/HF/工程官方博客及自定义 RSS）中按关键词与时间窗检索社区讨论、论文与官方技术文章。适合查技术口碑、生态动态、AI 新特性与一手博客，不消耗付费搜索额度；若资料库未覆盖再用 web_search 补搜。";
+  "在内置高质量资讯资料库（Hacker News 实时检索 + Lobsters + HF Daily Papers + OpenAI/Anthropic/Google/HF/工程官方博客 + CISA KEV / GitHub Security Advisories (GHSA) / 安全与 CVE 情报及自定义 RSS）中按关键词与时间窗检索社区讨论、论文、官方技术文章与 CVE 安全公告。适合查技术口碑、生态动态、AI 新特性、一手博客与漏洞情报，不消耗付费搜索额度；若资料库未覆盖再用 web_search 补搜。";
 
 export const wikiLookupName = "wiki_lookup";
 export const wikiLookupDescription =
@@ -27,15 +27,16 @@ export const infoFeedToolsetIds = [
   "ai_blogs",
   "papers",
   "engineering_blogs",
+  "security",
 ] as const;
 export type InfoFeedToolsetId = (typeof infoFeedToolsetIds)[number];
 
 export const infoDigestInput = z.strictObject({
   category: z
-    .enum(["all", "daily_digests", "ai", "engineering", "papers", "official_blogs"])
+    .enum(["all", "daily_digests", "ai", "engineering", "papers", "official_blogs", "security"])
     .default("all")
     .describe(
-      "资讯分类：all（全部）、daily_digests（每日科技/AI 日报）、ai（AI 综合）、engineering（工程与系统）、papers（论文）、official_blogs（OpenAI/Anthropic/Google 等官方博客）",
+      "资讯分类：all（全部）、daily_digests（每日科技/AI 日报）、ai（AI 综合）、engineering（工程与系统）、papers（论文）、official_blogs（OpenAI/Anthropic/Google 等官方博客）、security（CVE 与安全漏洞情报）",
     ),
   timeRange: z
     .enum(["24h", "7d", "30d"])
@@ -55,7 +56,7 @@ export const infoDigestInput = z.strictObject({
     .describe(
       "可选：当前发言人关注的公开技术领域关键词（如 ['C#', '.NET', 'AI Agent']），用于相关性加权排序，不硬过滤且严禁传个人隐私",
     ),
-  limit: z.number().int().min(3).max(30).default(15).describe("返回条目数上限，默认 15"),
+  limit: z.number().int().min(3).max(30).default(10).describe("返回条目数上限，默认 10"),
   refresh: z.boolean().default(false).describe("是否跳过 10 分钟缓存强制刷新"),
 });
 export const infoDigestSchema = (() => {
@@ -75,7 +76,7 @@ export const infoSearchInput = z.strictObject({
     .default("30d")
     .describe("时间窗口：7d / 30d / 90d / 1y，默认 30d"),
   category: z
-    .enum(["all", "ai", "engineering", "papers", "official_blogs"])
+    .enum(["all", "ai", "engineering", "papers", "official_blogs", "security"])
     .default("all")
     .describe("可选分类过滤，默认 all"),
   minPoints: z
@@ -117,8 +118,8 @@ export interface InfoItem {
   id: string;
   source: string;
   sourceName: string;
-  adapter: "hn" | "hf_papers" | "lobsters" | "anthropic_blog" | "rss";
-  category: "daily_digests" | "ai" | "engineering" | "papers" | "official_blogs";
+  adapter: "hn" | "hf_papers" | "lobsters" | "anthropic_blog" | "cisa_kev" | "ghsa" | "rss";
+  category: "daily_digests" | "ai" | "engineering" | "papers" | "official_blogs" | "security";
   title: string;
   url: string;
   discussionUrl?: string;
@@ -358,6 +359,51 @@ export const BUILTIN_INFO_FEEDS: readonly InfoFeedPreset[] = [
     url: "https://vercel.com/atom",
     tags: ["frontend", "typescript", "ai", "engineering"],
   },
+  {
+    id: "cisa_kev",
+    name: "CISA KEV 在野利用漏洞库",
+    toolset: "security",
+    adapter: "cisa_kev",
+    category: "security",
+    url: "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+    tags: ["cve", "kev", "security", "vulnerability", "cisa"],
+  },
+  {
+    id: "ghsa",
+    name: "GitHub Security Advisories",
+    toolset: "security",
+    adapter: "ghsa",
+    category: "security",
+    url: "https://api.github.com/advisories?per_page=20&type=reviewed",
+    tags: ["cve", "ghsa", "security", "advisory", "opensource"],
+  },
+  {
+    id: "cisa_advisories",
+    name: "CISA 网络安全公告",
+    toolset: "security",
+    adapter: "rss",
+    category: "security",
+    url: "https://www.cisa.gov/cybersecurity-advisories/all.xml",
+    tags: ["cve", "security", "advisory", "cisa"],
+  },
+  {
+    id: "bleeping_computer",
+    name: "BleepingComputer",
+    toolset: "security",
+    adapter: "rss",
+    category: "security",
+    url: "https://www.bleepingcomputer.com/feed/",
+    tags: ["security", "cve", "infosec", "news"],
+  },
+  {
+    id: "the_hacker_news",
+    name: "The Hacker News",
+    toolset: "security",
+    adapter: "rss",
+    category: "security",
+    url: "https://feeds.feedburner.com/TheHackersNews",
+    tags: ["security", "cve", "infosec", "news"],
+  },
 ];
 
 export interface InfoFeedsOptions {
@@ -371,7 +417,7 @@ export interface InfoFeedsDeps {
   resolveDns?: (hostname: string) => Promise<string[]>;
 }
 
-const MAX_FEED_BYTES = 1_500_000;
+const MAX_FEED_BYTES = 3_000_000;
 const FETCH_TIMEOUT_MS = 9_000;
 
 function decodeXmlEntities(text: string): string {
@@ -723,6 +769,94 @@ export class InfoFeedsClient {
       return combined.slice(0, 20);
     }
 
+    if (preset.adapter === "cisa_kev") {
+      const raw = await this.safeFetchText(preset.url, signal);
+      const data = JSON.parse(raw) as {
+        vulnerabilities?: Array<{
+          cveID?: string;
+          vendorProject?: string;
+          product?: string;
+          vulnerabilityName?: string;
+          dateAdded?: string;
+          shortDescription?: string;
+          requiredAction?: string;
+          knownRansomwareCampaignUse?: string;
+        }>;
+      };
+      return [...(data.vulnerabilities ?? [])]
+        .sort((a, b) => (b.dateAdded ?? "").localeCompare(a.dateAdded ?? ""))
+        .slice(0, 25)
+        .flatMap((v): InfoItem[] => {
+          if (!v.cveID) return [];
+          const title = `${v.cveID}: ${v.vendorProject ?? ""} ${v.product ?? ""} — ${v.vulnerabilityName ?? ""}`
+            .replace(/\s+/g, " ")
+            .trim();
+          return [
+            {
+              id: `cisa_kev:${v.cveID}`,
+              source: "cisa_kev",
+              sourceName: preset.name,
+              adapter: "cisa_kev",
+              category: "security",
+              title: title.slice(0, 200),
+              url: `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(v.cveID)}`,
+              discussionUrl: "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+              summary: [
+                v.shortDescription,
+                v.knownRansomwareCampaignUse === "Known" ? "[Known Ransomware]" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")
+                .slice(0, 360),
+              publishedAt: toIsoDate(v.dateAdded),
+              tags: [...preset.tags, v.cveID.toLowerCase()],
+              untrusted: true,
+            },
+          ];
+        });
+    }
+
+    if (preset.adapter === "ghsa") {
+      const raw = await this.safeFetchText(preset.url, signal);
+      const data = JSON.parse(raw) as Array<{
+        ghsa_id?: string;
+        cve_id?: string | null;
+        html_url?: string;
+        summary?: string;
+        description?: string;
+        severity?: string;
+        published_at?: string;
+        vulnerabilities?: Array<{ package?: { ecosystem?: string; name?: string } }>;
+      }>;
+      return (Array.isArray(data) ? data : []).slice(0, 20).flatMap((adv): InfoItem[] => {
+        if (!adv.ghsa_id || !adv.html_url) return [];
+        const idTag = adv.cve_id ? `${adv.cve_id} / ${adv.ghsa_id}` : adv.ghsa_id;
+        const pkg = adv.vulnerabilities?.[0]?.package;
+        const pkgPrefix = pkg?.name ? `[${pkg.ecosystem ?? "pkg"}:${pkg.name}] ` : "";
+        const sev = adv.severity ? `[${adv.severity.toUpperCase()}] ` : "";
+        return [
+          {
+            id: `ghsa:${adv.ghsa_id}`,
+            source: "ghsa",
+            sourceName: preset.name,
+            adapter: "ghsa",
+            category: "security",
+            title: `${sev}${idTag}: ${pkgPrefix}${adv.summary ?? ""}`.trim().slice(0, 200),
+            url: adv.html_url,
+            summary: (adv.description ?? adv.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 360),
+            publishedAt: toIsoDate(adv.published_at),
+            tags: [
+              ...preset.tags,
+              ...(adv.cve_id ? [adv.cve_id.toLowerCase()] : []),
+              ...(adv.severity ? [adv.severity.toLowerCase()] : []),
+              ...(pkg?.ecosystem ? [pkg.ecosystem.toLowerCase()] : []),
+            ],
+            untrusted: true,
+          },
+        ];
+      });
+    }
+
     const xml = await this.safeFetchText(preset.url, signal);
     return parseRssOrAtom(xml, preset);
   }
@@ -878,8 +1012,10 @@ export class InfoFeedsClient {
       signal,
     );
 
+    const nowMs = Date.now();
     const hoursMap = { "24h": 24, "7d": 24 * 7, "30d": 24 * 30 };
-    const cutoffMs = Date.now() - hoursMap[input.timeRange] * 3_600_000;
+    const cutoffMs = nowMs - hoursMap[input.timeRange] * 3_600_000;
+    const maxFutureMs = nowMs + 6 * 3_600_000;
     const preferTerms = (input.preferTopics ?? []).map((t) => t.toLowerCase());
 
     const deduped = new Map<string, InfoItem>();
@@ -887,7 +1023,9 @@ export class InfoFeedsClient {
       if (input.category === "ai" && item.source === "hn" && item.category !== "ai") continue;
       if (item.publishedAt) {
         const ms = Date.parse(item.publishedAt);
-        if (Number.isFinite(ms) && ms < cutoffMs) continue;
+        if (!Number.isFinite(ms) || ms < cutoffMs || ms > maxFutureMs) continue;
+      } else if (input.timeRange === "24h" || input.timeRange === "7d") {
+        continue;
       }
       if (!deduped.has(item.url)) deduped.set(item.url, item);
     }
@@ -898,17 +1036,65 @@ export class InfoFeedsClient {
         (acc, term) => (hay.includes(term) ? acc + 40 : acc),
         0,
       );
-      const popularity = Math.min(60, Math.log10((item.score ?? 0) + 1) * 20);
-      const recency = item.publishedAt
-        ? Math.max(0, 30 - ((Date.now() - Date.parse(item.publishedAt)) / 86_400_000) * 3)
-        : 10;
-      const officialBoost = item.category === "official_blogs" ? 18 : 0;
-      return topicBoost + popularity + recency + officialBoost;
+      const popularity = Math.min(55, Math.log10((item.score ?? 0) + 1) * 19);
+      const ageDays = item.publishedAt
+        ? Math.max(0, (nowMs - Date.parse(item.publishedAt)) / 86_400_000)
+        : 7;
+      const recency = Math.max(0, 35 - ageDays * 4.5);
+      // Official blogs / security advisories / engineering blogs do not carry HN vote scores;
+      // give them balanced baseline weight so official announcements are not crowded out.
+      const categoryBaseline =
+        item.category === "official_blogs"
+          ? 46
+          : item.category === "security"
+            ? 38
+            : item.category === "daily_digests"
+              ? 34
+              : item.category === "engineering" && item.score === undefined
+                ? 32
+                : 0;
+      return topicBoost + popularity + recency + categoryBaseline;
     };
 
-    const ranked = [...deduped.values()]
-      .sort((a, b) => scoreItem(b) - scoreItem(a))
-      .slice(0, input.limit);
+    const sorted = [...deduped.values()].sort((a, b) => scoreItem(b) - scoreItem(a));
+    const selected: InfoItem[] = [];
+    if (input.category === "all" && !input.sources?.length) {
+      const maxPerSource = Math.max(2, Math.ceil(input.limit / 5));
+      const perSource = new Map<string, number>();
+      const used = new Set<string>();
+      const tryAdd = (item: InfoItem): boolean => {
+        if (used.has(item.url) || selected.length >= input.limit) return false;
+        const count = perSource.get(item.source) ?? 0;
+        if (count >= maxPerSource) return false;
+        used.add(item.url);
+        perSource.set(item.source, count + 1);
+        selected.push(item);
+        return true;
+      };
+      // Guarantee fresh official blog announcements appear in mixed digests.
+      let officialPicked = 0;
+      const officialQuota = Math.min(3, Math.max(1, Math.floor(input.limit / 3)));
+      for (const item of sorted) {
+        if (item.category === "official_blogs" && officialPicked < officialQuota) {
+          if (tryAdd(item)) officialPicked++;
+        }
+      }
+      for (const item of sorted) tryAdd(item);
+      for (const item of sorted) {
+        if (selected.length >= input.limit) break;
+        if (!used.has(item.url)) {
+          used.add(item.url);
+          selected.push(item);
+        }
+      }
+    } else {
+      selected.push(...sorted.slice(0, input.limit));
+    }
+
+    const ranked = selected.map((item) => ({
+      ...item,
+      summary: item.summary.length > 200 ? `${item.summary.slice(0, 197)}...` : item.summary,
+    }));
 
     return {
       untrusted: true,
@@ -1131,9 +1317,31 @@ export async function callInfoFeedsMcp(
   server.registerTool(
     infoDigestName,
     { description: infoDigestDescription, inputSchema: infoDigestInput },
-    async (args) => ({
-      content: [{ type: "text", text: JSON.stringify(await client.digest(args, options, signal)) }],
-    }),
+    async (args) => {
+      const full = await client.digest(args, options, signal);
+      const statuses = Object.values(full.sourceStatus);
+      const compact = {
+        untrusted: true,
+        retrievedAt: full.retrievedAt,
+        category: full.category,
+        timeRange: full.timeRange,
+        totalCollected: full.totalCollected,
+        sourcesChecked: statuses.length,
+        sourcesOk: statuses.filter((s) => !s.startsWith("error:")).length,
+        items: full.items.map((item) => ({
+          id: item.id,
+          source: item.sourceName,
+          title: item.title,
+          url: item.url,
+          ...(item.discussionUrl ? { discussionUrl: item.discussionUrl } : {}),
+          ...(item.summary ? { summary: item.summary.slice(0, 140) } : {}),
+          publishedAt: item.publishedAt,
+          ...(item.score !== undefined ? { score: item.score } : {}),
+          ...(item.comments !== undefined ? { comments: item.comments } : {}),
+        })),
+      };
+      return { content: [{ type: "text", text: JSON.stringify(compact) }] };
+    },
   );
   server.registerTool(
     infoSearchName,
