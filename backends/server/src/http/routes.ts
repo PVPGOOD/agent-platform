@@ -440,8 +440,16 @@ export function registerRoutes(
   });
   route("GET", "/runs/:id/execution", executionViewSchema, (request) => {
     const runId = id(request);
-    if (!store.runs.get(runId)) throw new HttpError(404, "NOT_FOUND", "Run 不存在");
-    return { runId, nodes: store.executions.list(runId) };
+    const run = store.runs.get(runId);
+    if (!run) throw new HttpError(404, "NOT_FOUND", "Run 不存在");
+    const routeTrace = run.trace.find(({ stage }) => stage === "sampling.route");
+    const tierMatch = routeTrace ? /\btier=(casual|lookup|deep)\b/.exec(routeTrace.detail) : null;
+    const samplingTier = tierMatch ? (tierMatch[1] as "casual" | "lookup" | "deep") : undefined;
+    return {
+      runId,
+      nodes: store.executions.list(runId),
+      ...(samplingTier ? { samplingTier } : {}),
+    };
   });
   route("GET", "/tools", z.array(toolViewSchema), () =>
     tools(configuration.agent().id).map((tool) => ({

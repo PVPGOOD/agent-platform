@@ -401,6 +401,7 @@ test("persona scenarios catch dry FAQ bypass with tacked-on suffix and enforce t
       repo,
       {
         ...run,
+        trace: [{ at: startedAt, stage: "sampling.route", detail: "tier=deep; temp=0.3; effort=high; ms=420" }],
         output: "我翻了下本地仓库嘛，ShiroBot 最早提交是 2026-02-15（geruipu 的 sync），整体架构挺清爽的~",
       },
       [root, model, sbTool],
@@ -409,4 +410,17 @@ test("persona scenarios catch dry FAQ bypass with tacked-on suffix and enforce t
     ).passed,
     true,
   );
+  const wrongTier = evaluate(
+    repo,
+    {
+      ...run,
+      trace: [{ at: startedAt, stage: "sampling.route", detail: "tier=casual; temp=0.95; effort=none; ms=400" }],
+      output: "我翻了下本地仓库嘛，ShiroBot 最早提交是 2026-02-15（geruipu 的 sync），整体架构挺清爽的~",
+    },
+    [root, model, sbTool],
+    200,
+    sandboxTarget,
+  );
+  assert.equal(wrongTier.passed, false);
+  assert.equal(wrongTier.samplingTier, "casual");
 });

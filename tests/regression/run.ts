@@ -12,7 +12,7 @@ import { createApplication } from "../../backends/server/src/app.js";
 import { projectRoot, readConfig } from "../../backends/server/src/config.js";
 import { temporaryDirectory, waitFor } from "../helpers.js";
 import { compare, evaluate } from "./report.js";
-import { scenarios } from "./scenarios.js";
+import { regressionSuites, scenarios, type RegressionSuite } from "./scenarios.js";
 import { parseToolMappings, resolveTool } from "./tools.js";
 
 type Result = ReturnType<typeof evaluate>;
@@ -29,7 +29,9 @@ async function main() {
   const { values } = parseArgs({
     options: {
       list: { type: "boolean" },
+      suite: { type: "string", multiple: true },
       scenario: { type: "string", multiple: true },
+      concurrency: { type: "string" },
       baseline: { type: "string" },
       output: { type: "string" },
       "with-mcp": { type: "boolean", default: false },
@@ -37,16 +39,29 @@ async function main() {
       model: { type: "string" },
     },
   });
+  const concurrency = Math.max(1, Math.min(4, Number.parseInt(values.concurrency ?? "1", 10) || 1));
   if (values.list) {
-    for (const scenario of scenarios) console.log(`${scenario.id}\t${scenario.agentId}`);
+    for (const scenario of scenarios)
+      console.log(
+        `${scenario.id}\t${scenario.suite}\t${scenario.agentId}${scenario.expectedSamplingTier ? `\ttier=${scenario.expectedSamplingTier}` : ""}`,
+      );
     return;
   }
+  const byScenario = values.scenario?.map((id) => {
+    const scenario = scenarios.find((entry) => entry.id === id);
+    if (!scenario) throw new Error(`未知场景：${id}`);
+    return scenario;
+  });
+  const bySuite = values.suite?.flatMap((name) => {
+    if (name === "all") return [...scenarios];
+    if (!regressionSuites.includes(name as RegressionSuite))
+      throw new Error(`未知套件：${name}（可选：${[...regressionSuites, "all"].join(" / ")}）`);
+    return scenarios.filter((entry) => entry.suite === name);
+  });
   const selected =
-    values.scenario?.map((id) => {
-      const scenario = scenarios.find((entry) => entry.id === id);
-      if (!scenario) throw new Error(`未知场景：${id}`);
-      return scenario;
-    }) ?? scenarios.filter((scenario) => scenario.basic);
+    byScenario || bySuite
+      ? [...new Map([...(bySuite ?? []), ...(byScenario ?? [])].map((s) => [s.id, s])).values()]
+      : scenarios.filter((scenario) => scenario.basic);
   const mappings = parseToolMappings(values.tool ?? []);
   if (mappings.size && !values["with-mcp"]) throw new Error("--tool 需要同时启用 --with-mcp");
   const baseline = values.baseline
@@ -154,7 +169,18 @@ async function main() {
       report.withMcp && selected.some(({ research }) => research)
         ? await api.agentMcp("research.dig")
         : null;
-    for (const scenario of selected) {
+    const waitForRunDone = async (runId: string) => {
+      await waitFor(() => {
+        const current = active.store.runs.get(runId);
+        return current !== undefined && (current.state === "done" || current.state === "failed");
+      }, 150_000);
+      return active.store.runs.get(runId)!;
+    };
+    const orderedResults: ((Result & { comparison?: ReturnType<typeof compare> }) | undefined)[] =
+      Array.from({ length: selected.length });
+    let nextIndex = 0;
+    const runScenario = async (scenarioIndex: number) => {
+      const scenario = selected[scenarioIndex]!;
       const target = scenario.capability
         ? resolveTool(scenario.capability, scenario.agentId, mappings, catalog)
         : undefined;
@@ -185,7 +211,7 @@ async function main() {
       if (reason) {
         report.blocked.push({ id: scenario.id, agentId: scenario.agentId, reason });
         console.log(`BLOCKED ${scenario.id}  ${reason}`);
-        continue;
+        return;
       }
       const conversationId = `regression-${scenario.id}-${crypto.randomUUID()}`;
       let seededSelfCount = 0;
@@ -234,28 +260,77 @@ async function main() {
         }
       }
       const started = performance.now();
-      const message = await api.simulate({
-        conversationId,
-        userId: conversationId,
-        nickname: "Regression",
-        text: scenario.prompt,
-        mentionBot: true,
-      });
+      const extraTurnFailures: string[] = [];
+      let messageIdToFind = "";
+      if (scenario.turns?.length) {
+        for (const [turnIdx, turn] of scenario.turns.entries()) {
+          const sentMsg = await api.simulate({
+            conversationId,
+            userId: turn.userId,
+            nickname: turn.nickname,
+            text: turn.text,
+            mentionBot: turn.mentionBot,
+          });
+          if (!turn.mentionBot) {
+            await new Promise((r) => setTimeout(r, 120));
+            continue;
+          }
+          messageIdToFind = sentMsg.messageId;
+          const findTurnRun = () => {
+            const archived = active.store.archive
+              .messages()
+              .find(
+                (item) =>
+                  !item.self &&
+                  item.message.messageId === sentMsg.messageId &&
+                  item.message.conversation.conversationId === conversationId,
+              );
+            return archived && active.store.runs.forMessage(archived.id);
+          };
+          await waitFor(() => findTurnRun() !== undefined, 30_000);
+          const turnRun = await waitForRunDone(findTurnRun()!.id);
+          if (!turnRun || turnRun.state !== "done" || !turnRun.output) {
+            extraTurnFailures.push(`第 ${turnIdx + 1} 步（${turn.nickname}）未完成回复`);
+          } else if (turn.checkTurn) {
+            const turnTools = active.store.executions
+              .list(turnRun.id)
+              .filter(({ kind }) => kind === "tool" || kind === "dispatch")
+              .map(({ name, state }) => ({ name, state }));
+            extraTurnFailures.push(...turn.checkTurn(turnRun.output, turnTools));
+          }
+        }
+      } else {
+        const message = await api.simulate({
+          conversationId,
+          userId: conversationId,
+          nickname: "Regression",
+          text: scenario.prompt,
+          mentionBot: true,
+        });
+        messageIdToFind = message.messageId;
+      }
       const findRun = () => {
         const archived = active.store.archive
           .messages()
           .find(
             (item) =>
               !item.self &&
-              item.message.messageId === message.messageId &&
+              item.message.messageId === messageIdToFind &&
               item.message.conversation.conversationId === conversationId,
           );
         return archived && active.store.runs.forMessage(archived.id);
       };
-      await waitFor(() => findRun() !== undefined);
-      await active.platform.idle();
-      const run = findRun();
+      await waitFor(() => findRun() !== undefined, 30_000);
+      const run = await waitForRunDone(findRun()!.id);
       if (!run) throw new Error("未找到回归 Run");
+      if (run.state === "done" && run.output)
+        await waitFor(
+          () =>
+            active.store.deliveries
+              .list()
+              .some((entry) => entry.runId === run.id && entry.state === "sent"),
+          15_000,
+        ).catch(() => {});
       const sent = active.store.deliveries
         .list()
         .some((entry) => entry.runId === run.id && entry.state === "sent");
@@ -265,7 +340,7 @@ async function main() {
             active.store.archive.messages(run.conversationKey).filter((item) => item.self).length >
             seededSelfCount,
         );
-      const result = evaluate(
+      const evaluated = evaluate(
         scenario,
         run,
         active.store.executions.list(run.id),
@@ -273,16 +348,23 @@ async function main() {
         target && "id" in target ? target : undefined,
         guardEnabled,
       );
+      const result = extraTurnFailures.length
+        ? {
+            ...evaluated,
+            passed: false,
+            failures: [...extraTurnFailures, ...evaluated.failures],
+          }
+        : evaluated;
       const previous = baseline?.results.find(({ id }) => id === result.id);
       const sameConfig =
         baseline?.withMcp === report.withMcp &&
         previous?.guardEnabled === result.guardEnabled &&
         JSON.stringify(baseline.binding) === JSON.stringify(report.binding) &&
         JSON.stringify(previous?.target ?? null) === JSON.stringify(result.target);
-      report.results.push({
+      orderedResults[scenarioIndex] = {
         ...result,
         ...(previous ? { comparison: compare(result, previous, sameConfig) } : {}),
-      });
+      };
       const cacheLabel =
         result.metrics.cacheHitRate === null
           ? "n/a"
@@ -291,11 +373,35 @@ async function main() {
         result.metrics.outputTokensPerSec === null
           ? "n/a"
           : `${result.metrics.outputTokensPerSec} tok/s`;
+      const tierLabel = result.samplingTier ? `  tier=${result.samplingTier}` : "";
+      const toolSummary = result.tools.length
+        ? ` [${result.tools.map((t) => `${t.name}${t.state === "done" ? "" : `:${t.state}`}`).join(",")}]`
+        : "";
       console.log(
-        `${result.passed ? "PASS" : "FAIL"} ${scenario.id}  TTFT=${result.metrics.firstModelTokenMs ?? "n/a"}ms  delivery=${result.metrics.deliveryMs ?? "n/a"}ms  cache=${cacheLabel}  ${tpsLabel}`,
+        `${result.passed ? "PASS" : "FAIL"} [${scenario.suite}] ${scenario.id}${tierLabel}  tools=${result.tools.length}${toolSummary}  TTFT=${result.metrics.firstModelTokenMs ?? "n/a"}ms  delivery=${result.metrics.deliveryMs ?? "n/a"}ms  cache=${cacheLabel}  ${tpsLabel}`,
       );
       for (const failure of result.failures) console.log(`  ${failure}`);
-    }
+    };
+    const worker = async () => {
+      while (nextIndex < selected.length) {
+        const idx = nextIndex++;
+        await runScenario(idx);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, selected.length) }, () => worker()));
+    await active.platform.idle();
+    report.results.push(...orderedResults.filter((r): r is NonNullable<typeof r> => r !== undefined));
+    const passedCount = report.results.filter(({ passed }) => passed).length;
+    const failedCount = report.results.length - passedCount;
+    const cacheRates = report.results
+      .map((r) => r.metrics.cacheHitRate)
+      .filter((v): v is number => v !== null);
+    const avgCache = cacheRates.length
+      ? `${((cacheRates.reduce((a, b) => a + b, 0) / cacheRates.length) * 100).toFixed(1)}%`
+      : "n/a";
+    console.log(
+      `\n汇总：${passedCount} PASS / ${failedCount} FAIL / ${report.blocked.length} BLOCKED  平均缓存命中=${avgCache}`,
+    );
     const output = resolve(
       values.output ?? join(projectRoot, ".data", "regression", `${Date.now()}.json`),
     );

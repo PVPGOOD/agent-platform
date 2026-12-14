@@ -17,6 +17,7 @@ import { AgentRunner } from "../agents/runner.js";
 import { createExecution } from "../agents/execution.js";
 import { assembleContext, formatLocalTime } from "../agents/context.js";
 import { loadConversationMedia } from "../agents/media.js";
+import { routeAdaptiveSampling } from "../agents/sampling.js";
 import { compactConversationIfNeeded, organizeMemory } from "../agents/memory.js";
 import { agentToolCatalog } from "../agents/tool-catalog.js";
 import { decideScene } from "../scene/decide.js";
@@ -272,14 +273,48 @@ export class AgentPlatform {
         .join("\n\n");
       const currentSpeaker = formatSpeaker(archived.message.sender);
       const currentName = archived.message.sender.nickname?.trim() || archived.message.sender.userId;
+      const personaAnchor = agent.personaName
+        ? `以 ${agent.personaName} 自己的清爽口吻自然作答`
+        : "";
       const quoteHint = quoted[0]
         ? `\n（引用 ${quoted[0].self ? "你" : formatSpeaker(quoted[0].message.sender)}：「${messageText(quoted[0].message).replace(/\s+/g, " ").trim().slice(0, 120)}」）`
         : "";
-      const currentUserMessage = isGroup
-        ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n（请仅专注回应本条来自「${currentName}」的消息；群内其他成员的 [群内闲聊] 或发给别人的提问仅作背景，绝不串台替别人回答）\n${userInput.trim()}`
-        : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint} ${userInput.trim()}`;
-      const result = await this.runner.run(
+      const historyMessages = recent
+        .filter((item) => item.id !== archived.id)
+        .slice(-30)
+        .map((item) => ({
+          role: item.self ? ("assistant" as const) : ("user" as const),
+          content: item.self
+            ? wrapHistoryAssistantSegments(messageText(item.message), segmentConfig)
+            : `[${formatLocalTime(item.message.sentAt)} ${formatSpeaker(item.message.sender)}${formatHistoryTag(item.message)}] ${messageText(item.message)}`,
+        }));
+      const routed = await routeAdaptiveSampling(
+        this.router(),
         agent,
+        historyMessages,
+        userInput,
+        media.attachments.length > 0,
+        this.abort.signal,
+      );
+      const effectiveAgent: AgentDefinition = routed
+        ? {
+            ...agent,
+            temperature: routed.temperature,
+            reasoningEffort: routed.reasoningEffort,
+          }
+        : agent;
+      if (routed)
+        this.trace(
+          run,
+          "sampling.route",
+          `tier=${routed.tier}; temp=${routed.temperature}; effort=${routed.reasoningEffort}; model=${routed.modelId}; ms=${routed.durationMs}`,
+        );
+      const casualHint = routed?.tier === "casual" ? "，当前为纯闲聊互动，无需调用外部工具" : "";
+      const currentUserMessage = isGroup
+        ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n（仅专注回应「${currentName}」本条消息${personaAnchor ? `，${personaAnchor}` : ""}${casualHint}；群内其他成员的 [群内闲聊] 或发给别人的提问仅作背景，绝不串台替别人回答）\n${userInput.trim()}`
+        : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}${personaAnchor || casualHint ? `\n（${[personaAnchor, casualHint.replace(/^，/, "")].filter(Boolean).join("，")}）\n` : " "}${userInput.trim()}`;
+      const result = await this.runner.run(
+        effectiveAgent,
         {
           input: userInput,
           userMessage: currentUserMessage,
@@ -296,15 +331,7 @@ export class AgentPlatform {
           ),
           signal: this.abort.signal,
           ...(onSegment ? { onSegment } : {}),
-          messages: recent
-            .filter((item) => item.id !== archived.id)
-            .slice(-30)
-            .map((item) => ({
-              role: item.self ? ("assistant" as const) : ("user" as const),
-              content: item.self
-                ? wrapHistoryAssistantSegments(messageText(item.message), segmentConfig)
-                : `[${formatLocalTime(item.message.sentAt)} ${formatSpeaker(item.message.sender)}${formatHistoryTag(item.message)}] ${messageText(item.message)}`,
-            })),
+          messages: historyMessages,
           execution: createExecution(
             this.store,
             this.runner,

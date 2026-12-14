@@ -23,19 +23,22 @@
 ```text
 frontends/
   console/             独立 React + Vite 调试台，只依赖 contracts 与浏览器库
-    src/pages/         Workbench（流式回答/思考态/会话重命名）/ Runs / Memory（用户长记忆·群短记忆·群长记忆）/ Providers / Agents（推理强度·上下文上限）/ Tools
+    src/pages/         Workbench（持久化执行工作区/消息级统计/历史分页/流式回答）/ Runs / Memory / Providers / Agents / Tools
     src/styles/        tokens.css / global.css / shell.css / providers.css / settings.css / runs.css / workbench.css
 backends/
-  server/              Fastify HTTP API、凭据加密（AES-256-GCM）、WS 连接器客户端、MCP/搜索管理、应用组装
+  server/              Fastify HTTP API、凭据加密（AES-256-GCM）、WS 连接器客户端、BuiltinMcpRegistry 与 MCP 桥接、应用组装
   mock-connector/      独立 WS 连接器服务、SQLite 持久化事件日志、模拟消息入口
+connectors/
+  shirobot-connector/  C# / .NET 11 真实 QQ 连接器插件（WS 协议 + 鉴权 /ws/media 媒体上传/下载）
 contracts/api/         前后端唯一 HTTP 契约（Zod schema + ApiClient + OpenAPI 生成源）
+docker/                1c1g Alpine 隔离沙箱镜像（agent-sandbox.Dockerfile）
 packages/
   protocol/            连接器 WS 帧、消息校验、身份基础类型
-  core/                AgentRunner（流式正文与 thinking_delta）、上下文与时间锚定、发言判断、1h KV Cache Compact、非阻塞后台记忆、投递编排
-  domains/             Agent 定义与目录（主 Agent chat.main；子 Agent summarizer/web_research/math/coding；内部 system.guard；后台 system.memory）
-  models/              统一流式模型事件、路由与回退、Mock 与 OpenAI/Anthropic/Google 适配器（含 reasoningEffort）
-  tools/               ToolRegistry 与权限/守卫门禁、内置工具（conversation_read/memory_save/memory_recall/math_calculate/agent_delegate）、MCP 与混合搜索
-  store/               node:sqlite WAL 持久化、迁移 001–004、Archive/Run/Execution/Delivery/Settings/Memory Repository
+  core/                AgentRunner（流式正文/thinking_delta/长度重试/最终轮收束）、LLM 语义采样路由（sampling.ts）、群聊焦点防串台、上下文与时间锚定、1h KV Cache Compact、非阻塞后台记忆、投递编排
+  domains/             Agent 定义与目录（主 Agent chat.main 含精简永久角色契约；子 Agent summarizer/web_research/math/coding/dig；内部 system.guard；后台 system.memory）
+  models/              统一流式模型事件、路由与回退、Mock 与 OpenAI/Anthropic/Google 适配器（含跨协议 prompt cache 统计与 reasoningEffort）
+  tools/               ToolRegistry 与守卫门禁、ToolArtifactStore（大结果落盘与 grep/分段读）、内置 MCP（混合搜索/GitHub/web_fetch+CloakBrowser/info-feeds 含安全情报/Docker 沙箱文件与代码分析）
+  store/               node:sqlite WAL 持久化（退出自动 checkpoint）、Archive/Run/Execution/Delivery/Settings/Memory Repository
 docs/                  长期维护架构文档 + roadmap/ 待实现规划
 tests/                 跨包单元/集成测试与真实模型回归套件（tests/regression/）
 ```
@@ -45,10 +48,11 @@ tests/                 跨包单元/集成测试与真实模型回归套件（te
 - 一个 monorepo、一个 Git 仓库、一个锁文件。新增前端放 `frontends/<name>` 并依赖 `@agent-platform/api-contracts`。
 - 不为目录整洁引入空包、微服务或额外进程。
 
-### 当前演进主线（待续接专题）
+### 当前演进主线
 
-- **记忆与缓存（[docs/09](docs/09-记忆.md)、[docs/10](docs/10-上下文与缓存.md)）**：已落地用户长记忆（按用户分组）/ 群短记忆（`summary`）/ 群长记忆、随请求尾部注入发言人记忆（保 1h 前缀 KV Cache）、`memory_save` / `memory_recall`、非阻塞后台 `system.memory` 与 1h 空闲/条数双触发 compact、控制台增删改与版本历史。
-- **搜索与资讯引擎（[docs/roadmap/搜索与资讯引擎.md](docs/roadmap/搜索与资讯引擎.md)）**：概念与 TODO 已定稿，待按阶段落地——阶段 1 强时间/强范围 `web_search`（必填 `scope` + `timeRange`）与子 Agent 时间锚定；阶段 2 可扩展资讯引擎（`InfoSourceAdapter` + SQLite 资讯库 + 首期 RSS 如 Hacker News）；阶段 3 多平台适配器（如 Bilibili 动态）。
+- **记忆、缓存与多人群聊（[docs/02](docs/02-群聊与多用户.md)、[docs/09](docs/09-记忆.md)、[docs/10](docs/10-上下文与缓存.md)）**：已落地用户长记忆 / 群短记忆 / 群长记忆、尾部发言人记忆注入（保 1h KV Cache）、跨协议真实缓存命中率与 `tok/s` 统计、群聊旁路静态标签与 `[当前回复对象]` 防串台焦点头。
+- **人设契约与语义路由（[docs/11](docs/11-人设与表达.md)）**：已收束为 4 条通用不变量 + 3 个正交通用原型，结合末端 PHI 角色锚点抗工具输出稀释，并由轻量无思考 LLM 按上下文语义路由 `casual / lookup / deep` 动态映射温度与思考档位。
+- **内置 MCP、安全情报与 Alpine 沙箱（[docs/05](docs/05-工具与来源.md)）**：已统一收束至 `BuiltinMcpRegistry`，涵盖混合搜索、GitHub 只读全集、CloakBrowser 兜底的 `web_fetch`、含 CVE 安全情报源的 `info_digest`、1c1g Alpine 沙箱（含文件读写/补丁/媒体导入导出与代码/Git 分析）及 ShiroBot 真实 QQ 连接器。
 
 ## 3. 硬性不变量（违反即视为 bug）
 
@@ -79,12 +83,21 @@ corepack pnpm format:check     # 校验格式
 
 - 改代码前先搜同类实现，避免第二个近似组件、近似校验、近似 repository。
 - 改了 `packages/*` 或 `contracts/api` 后，若仅跑 `dev:server`（`--watch` 只监听 `backends/server/src`），需重新 `build` 相关包并重启 `dev:server`。
+- 本地若启用 HTTP 代理访问外网模型/GitHub，**务必同时设置 `NO_PROXY=127.0.0.1,localhost`**，防止本地连接器与回环接口误走代理。
 - 前端只调用 `ApiClient`；页面不直接 `fetch`，不手写 DTO。服务端不把数据库类型直接返回给前端。
 - 修改配置必须带 `revision`，冲突返回 `409`，不得静默覆盖。
 - 结构或依赖变更后重新 `corepack pnpm install`，再跑 `check`；workspace 链接损坏时用 `--force` 重建，不要手工挪动 `node_modules` 里的软链。
 - 新增行为要更新对应文档：接口改 `contracts/api/README.md` 与 `docs` 相关篇；样式按领域归入 `frontends/console/src/styles/{shell,providers,settings,runs,workbench}.css` 与 `tokens.css`；边界变化改 `docs/15`。
 
-### 4.2 Git 分支、提交与 PR 规范
+### 4.2 减少硬编码与泛化设计原则
+
+1. **语义判断交给轻量 LLM，不堆关键词正则表**：对话意图、情绪/查询/排错档位分类（见 `packages/core/src/agents/sampling.ts`）由轻量无思考模型结合最近上下文输出标签（`casual / lookup / deep`），不靠在代码里维护长串中英文关键词白名单。
+2. **提示词与人设用「不变量 + 正交原型」，不一句句打场景补丁**：修改 `persona.ts` 或 `agent.ts` 时优先抽象通用规则，禁止把单个仓库名、单次具体问答或临时口癖补丁硬编码进系统提示词；对抗长对话/工具输出稀释优先在最末尾加轻量语义锚点（不改动前缀历史，保 KV Cache）。
+3. **MCP 与工具走契约注册中心，不向调用方泄漏硬编码**：新增内置 MCP 一律接入 `BuiltinMcpRegistry` 并在服务端自动暴露配置与工具摘要，禁止在前端页面或 `chat.main` 里散写某个 MCP 的特判分支。
+4. **配置优先、自适应可降级**：自动策略（如语义采样路由）只在用户未显式配置对应参数时介入，显式配置始终优先；且必须设短超时并 fail-open，异常时静默退回默认行为，不得阻塞主链路。
+5. **本机路径、代理与密钥零硬编码**：用户目录路径、本机可执行文件路径、代理端口、Token 一律走环境变量或加密配置；提交前用 `git grep` 确认无个人路径泄漏。
+
+### 4.3 Git 分支、提交与 PR 规范
 
 - **禁止直接向 `main` 推送新功能**：一律先 `git fetch origin main`，从最新 `origin/main` 切出语义化分支（如 `feat/<topic>`、`fix/<topic>`、`refactor/<topic>`），通过 PR 合并；若 `main` 有新提交（尤其是 squash merge 之后），开 PR 前先 `git rebase origin/main` 保持线性无冲突。
 - **Conventional Commits + 原子提交**：格式 `<type>(<scope>): <description>`（如 `feat(workbench): ...`、`refactor(console): ...`、`fix(models): ...`、`docs(search): ...`），按职责拆分独立可编译的 commit，不把无关改动揉成一个大提交。
@@ -125,13 +138,16 @@ corepack pnpm format:check     # 校验格式
 
 ```powershell
 corepack pnpm test:regression --list
-corepack pnpm test:regression
+corepack pnpm test:regression                                    # 默认跑 basic 套件
+corepack pnpm test:regression --with-mcp --suite persona        # 人设防绕过与口癖语感回归
+corepack pnpm test:regression --with-mcp --suite group          # 多人群聊焦点防串台回归
+corepack pnpm test:regression --with-mcp --suite tools          # 工具/沙箱/安全情报/二次核实回归
+corepack pnpm test:regression --with-mcp --suite research       # 多源调研与 Dig 派发回归
+corepack pnpm test:regression --with-mcp --suite all            # 全量回归
 corepack pnpm test:regression --baseline .data/regression/before.json
-corepack pnpm test:regression --with-mcp --scenario fresh-web-search --tool "web-search=search/remote_tool_name"
-corepack pnpm test:regression --with-mcp --scenario domain-package-registry --tool "package-registry=registry/remote_tool_name"
 ```
 
-- 用例放在 `tests/regression/scenarios.ts`。默认只跑工具盘点和自我介绍；计算、联网和领域工具用例需用 `--scenario` 显式选择。新增工具或修改 Agent 提示词时，优先用自然用户问题，不在输入里点名要测的工具。根据持久化执行记录判定有没有主动调用目标工具、守卫与执行是否成功、答案能否从本次结果核对；不要把模型自述或恰好答对当作调用证据。
+- 用例统一收束在 `tests/regression/scenarios.ts`，按 `suite`（`basic` / `persona` / `group` / `tools` / `research`）分组，并支持声明式断言（`checkPersona`、`maxToolCalls`、`expectedSamplingTier`），无需在每个用例里重复写人设或工具计数样板代码。默认只跑 `basic`；其余套件用 `--suite` 或 `--scenario` 显式选择。新增工具或修改 Agent 提示词时，优先用自然用户问题，不在输入里点名要测的工具。根据持久化执行记录判定有没有主动调用目标工具、守卫与执行是否成功、答案能否从本次结果核对；不要把模型自述或恰好答对当作调用证据。
 - 沿用控制台保存的主 Agent 模型绑定与回退顺序，使用隔离的 Mock 连接器与临时数据库，不读取实际会话。落到 Mock 模型不算真实质量通过。`--with-mcp` 使用已审核且已分配给 Agent 的工具，`--tool` 只映射测试期望，不改变模型提示词、可见权限或调用策略。缺少工具标记 `BLOCKED`，不记为模型失败，也不能当通过。
 - JSON 报告默认在 `.data/regression/`，可用 `--output` 指定基线路径。改动前后用相同的场景版本和绑定，比较工具可见性、调用序列、TTFT、Agent 耗时和端到端投递耗时。未记录的指标保留为空；单次线上延迟不视为稳定性能结论。用例失败退出码为 1；没有失败但存在阻塞时为 2。
 - **主动真模型端到端验收**：凡涉及主 Agent 人设与表达风格、流式分段投递、静默主动记忆、工具或搜索策略等行为/质量改动，在通过 Mock 单元测试后，**应主动使用隔离临时库 + 本机已配置的真实模型通过完整 `AgentPlatform` 链路跑一轮端到端实测**（不污染 `.data/platform.sqlite` 里的真实会话），亲自核对真实回复语感、分段数量与实时投递时序、后台记忆静默落库与下轮召回注入是否贴合用户需求，发现偏差先修复再交付。

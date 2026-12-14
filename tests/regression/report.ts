@@ -1,7 +1,13 @@
 import type { ExecutionNode, RunRecord } from "@agent-platform/store";
 import type { ModelRequest } from "@agent-platform/models";
-import type { Scenario } from "./scenarios.js";
+import { checkPersonaVoice, type SamplingTier, type Scenario } from "./scenarios.js";
 import type { ToolTarget } from "./tools.js";
+
+function extractSamplingTier(run: RunRecord): SamplingTier | null {
+  const entry = run.trace?.find(({ stage }) => stage === "sampling.route");
+  const match = entry ? /\btier=(casual|lookup|deep)\b/.exec(entry.detail) : null;
+  return match ? (match[1] as SamplingTier) : null;
+}
 
 function checkResearchPlan(
   plan: NonNullable<Scenario["research"]>,
@@ -158,15 +164,48 @@ export function evaluate(
     for (const tool of tools)
       if (!evidenceTools.includes(tool.name)) failures.push(`调用了非预期工具：${tool.name}`);
   }
+  const maxCalls = scenario.toolPolicy?.maxCalls ?? scenario.maxToolCalls;
+  if (maxCalls !== undefined && tools.length > maxCalls)
+    failures.push(`工具调用次数过多（${tools.length} 次 > ${maxCalls}）`);
+  if (scenario.toolPolicy) {
+    const policy = scenario.toolPolicy;
+    const matchTool = (name: string, pattern: string) =>
+      pattern.endsWith("_") ? name.startsWith(pattern) : name === pattern;
+    if (policy.mustMatchAny?.length) {
+      const matched = tools.some(
+        ({ name, state }) => state === "done" && policy.mustMatchAny!.some((p) => matchTool(name, p)),
+      );
+      if (!matched) failures.push(`未调用预期工具类别：${policy.mustMatchAny.join(" / ")}`);
+    }
+    for (const prefix of policy.forbidPrefixes ?? []) {
+      const hit = tools.find(({ name }) => name.startsWith(prefix));
+      if (hit) failures.push(`调用了禁止类别的工具：${hit.name}`);
+    }
+    for (const [prefix, limit] of Object.entries(policy.maxByPrefix ?? {})) {
+      const count = tools.filter(({ name }) => name.startsWith(prefix)).length;
+      if (count > limit) failures.push(`工具前缀 ${prefix}* 调用过多（${count} 次 > ${limit}）`);
+    }
+  }
+  const samplingTier = extractSamplingTier(run);
+  if (
+    scenario.expectedSamplingTier &&
+    samplingTier !== null &&
+    samplingTier !== scenario.expectedSamplingTier
+  )
+    failures.push(
+      `语义采样路由不符：预期 ${scenario.expectedSamplingTier}，实际 ${samplingTier}`,
+    );
   const research = scenario.research
     ? checkResearchPlan(scenario.research, nodes, mainCalls)
     : null;
   if (research) failures.push(...research.failures);
-  if (answer)
+  if (answer) {
+    if (scenario.checkPersona) failures.push(...checkPersonaVoice(answer));
     failures.push(
       ...scenario.checkAnswer(answer, {
         visibleTools,
         toolCalls: tools.map(({ name, state }) => ({ name, state })),
+        samplingTier,
         ...(research
           ? { discoverySources: research.discoverySources, digResults: research.digResults }
           : {}),
@@ -180,6 +219,7 @@ export function evaluate(
             .map((node) => node.output),
       }),
     );
+  }
   let inputTokens = 0;
   let outputTokens = 0;
   let outputGenMs = 0;
@@ -208,11 +248,13 @@ export function evaluate(
   return {
     id: scenario.id,
     version: scenario.version,
+    suite: scenario.suite,
     agentId: scenario.agentId,
     passed: failures.length === 0,
     failures,
     runState: run.state,
     runError: root?.error ?? null,
+    samplingTier,
     answer,
     finalModelId: run.modelId ?? null,
     target: target ?? null,

@@ -10,6 +10,7 @@ export interface AgentDefinition {
   temperature?: number;
   reasoningEffort?: ReasoningEffort;
   configRevision?: number;
+  personaName?: string | undefined;
   responseSegment?: ResponseSegmentConfig | undefined;
   allowedTools: readonly string[];
   maxToolRounds?: number;
