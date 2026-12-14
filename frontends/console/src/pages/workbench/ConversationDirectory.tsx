@@ -1,5 +1,5 @@
 import type { ConversationView } from "@agent-platform/api-contracts";
-import { MessageSquare, Plus, Trash2 } from "lucide-react";
+import { MessageSquare, Pencil, Plus, Trash2 } from "lucide-react";
 import type { Ref } from "react";
 import { Button } from "../../components/ui/Button.js";
 import { LoadError, Skeleton } from "../../components/ui/Feedback.js";
@@ -19,6 +19,7 @@ export function ConversationDirectory({
   onSelect,
   onDraft,
   onCreate,
+  onRename,
   onDelete,
   retry,
 }: {
@@ -34,6 +35,7 @@ export function ConversationDirectory({
   onSelect(id: string): void;
   onDraft(draft: LocalConversation): void;
   onCreate(): void;
+  onRename(target: ConversationView | LocalConversation): void;
   onDelete(target: ConversationView | LocalConversation): void;
   retry(): void;
 }) {
@@ -43,18 +45,34 @@ export function ConversationDirectory({
     if (group) group.push(conversation);
     else groups.set(conversation.connectorId, [conversation]);
   }
-  function deleteButton(target: ConversationView | LocalConversation, name: string) {
+  function renameButton(target: ConversationView | LocalConversation, name: string) {
     return (
       <Button
         variant="ghost"
         shape="rounded"
         iconOnly
         disabled={busy}
+        aria-label={`重命名会话：${name}`}
+        title="重命名"
+        onClick={() => onRename(target)}
+      >
+        <Pencil size={14} strokeWidth={1.75} aria-hidden="true" />
+      </Button>
+    );
+  }
+  function deleteButton(target: ConversationView | LocalConversation, name: string) {
+    return (
+      <Button
+        variant="ghost"
+        shape="rounded"
+        iconOnly
+        className="workbench-directory-delete"
+        disabled={busy}
         aria-label={`删除会话：${name}`}
         title="删除会话"
         onClick={() => onDelete(target)}
       >
-        <Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />
+        <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
       </Button>
     );
   }
@@ -66,12 +84,14 @@ export function ConversationDirectory({
       aria-label="历史会话"
     >
       <div className="workbench-directory-heading">
-        <h2>历史会话</h2>
-        <Button shape="rounded" onClick={onCreate} disabled={!canCreate || busy}>
-          <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
-          新建测试会话
-        </Button>
-        {!canCreate && <p className="caption">连接 Mock 连接器后可新建测试会话。</p>}
+        <div className="workbench-directory-bar">
+          <h2>会话</h2>
+          <Button variant="ghost" shape="rounded" onClick={onCreate} disabled={!canCreate || busy}>
+            <Plus size={15} strokeWidth={1.75} aria-hidden="true" />
+            新建
+          </Button>
+        </div>
+        {!canCreate && <p className="caption">连接 Mock 连接器后可新建会话。</p>}
         {feedback && (
           <p className="caption" role="status">
             {feedback}
@@ -82,11 +102,10 @@ export function ConversationDirectory({
         {error && <LoadError message={error} retry={retry} />}
         {loading && !conversations.length && <Skeleton rows={3} />}
         {!loading && !error && !groups.size && !drafts.length && (
-          <p className="caption">暂无已归档会话。连接器收到消息后将在这里显示。</p>
+          <p className="caption">暂无会话。</p>
         )}
         {drafts.length > 0 && (
-          <div className="model-group-nav" role="group" aria-label="测试会话草稿">
-            <p className="caption">测试会话草稿</p>
+          <div className="model-group-nav" role="group" aria-label="草稿会话">
             {drafts.map((draft) => (
               <div className="workbench-directory-row" key={draftKey(draft)}>
                 <Button
@@ -94,22 +113,27 @@ export function ConversationDirectory({
                   variant="ghost"
                   aria-pressed={selected === draftKey(draft)}
                   disabled={busy}
+                  title={draft.externalId}
                   onClick={() => onDraft(draft)}
                 >
                   <MessageSquare size={15} aria-hidden="true" />
-                  <span className="word-wrap">{draft.externalId}</span>
+                  <span className="workbench-conv-title">{draft.externalId}</span>
                 </Button>
-                {deleteButton(draft, draft.externalId)}
+                <div className="workbench-directory-actions">
+                  {renameButton(draft, draft.externalId)}
+                  {deleteButton(draft, draft.externalId)}
+                </div>
               </div>
             ))}
           </div>
         )}
         {[...groups].map(([connector, entries]) => (
           <div className="model-group-nav" role="group" aria-label={connector} key={connector}>
-            <p className="caption workbench-directory-group" title={connector}>
-              <span>{entries[0]?.platform}</span>
-              <span aria-hidden="true"> · …{connector.slice(-8)}</span>
-            </p>
+            {groups.size > 1 && (
+              <p className="caption workbench-directory-group" title={connector}>
+                {entries[0]?.platform}
+              </p>
+            )}
             {entries.map((conversation) => (
               <div className="workbench-directory-row" key={conversation.id}>
                 <Button
@@ -117,19 +141,18 @@ export function ConversationDirectory({
                   variant="ghost"
                   aria-pressed={selected === conversation.id}
                   disabled={busy}
+                  title={conversation.name}
                   onClick={() => onSelect(conversation.id)}
                 >
                   <MessageSquare size={15} aria-hidden="true" />
-                  <span className="agent-nav-identity word-wrap">
-                    <span>{conversation.name}</span>
-                    {conversation.name !== conversation.externalId && (
-                      <span className="caption">{conversation.externalId}</span>
-                    )}
-                  </span>
+                  <span className="workbench-conv-title">{conversation.name}</span>
                 </Button>
-                {conversation.platform === "mock" &&
-                  connector.startsWith("mock-") &&
-                  deleteButton(conversation, conversation.name)}
+                <div className="workbench-directory-actions">
+                  {renameButton(conversation, conversation.name)}
+                  {conversation.platform === "mock" &&
+                    connector.startsWith("mock-") &&
+                    deleteButton(conversation, conversation.name)}
+                </div>
               </div>
             ))}
           </div>

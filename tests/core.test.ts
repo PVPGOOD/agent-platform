@@ -81,12 +81,15 @@ test("conversation usage includes older runs and child calls but uses the latest
     save(53, "system.guard", false);
     assert.deepEqual(store.executions.conversationUsage(key, "chat.main"), {
       totalTokens: (52 * 53) / 2 + 52 * 2,
+      totalInputTokens: (52 * 53) / 2,
+      totalOutputTokens: 52 * 2,
       missingCalls: 1,
       estimated: false,
       cachedInputTokens: 13,
       cacheReportedInputTokens: 52,
       missingCacheCalls: 52,
       contextTokens: 51,
+      latestOutputTokens: 2,
       contextEstimated: false,
       modelId: null,
       contextWindow: 8192,

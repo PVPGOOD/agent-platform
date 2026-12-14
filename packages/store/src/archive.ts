@@ -110,6 +110,27 @@ export class ArchiveRepository {
       .map((row) => JSON.parse(String(row.data)) as ArchivedMessage)
       .filter((item) => !item.self);
   }
+  private customNames(): Record<string, string> {
+    const row = this.db.sql
+      .prepare("SELECT data FROM settings WHERE key='conversation.names'")
+      .get();
+    if (!row) return {};
+    try {
+      const parsed = JSON.parse(String(row.data)) as unknown;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, string>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  private saveCustomNames(names: Record<string, string>): void {
+    this.db.sql
+      .prepare(
+        "INSERT INTO settings VALUES ('conversation.names',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data",
+      )
+      .run(JSON.stringify(names));
+  }
   conversations(): {
     id: string;
     name: string;
@@ -117,21 +138,54 @@ export class ArchiveRepository {
     connectorId: string;
     externalId: string;
   }[] {
+    const names = this.customNames();
     return this.db.sql
       .prepare(
         "SELECT conversation_key,data FROM messages GROUP BY conversation_key ORDER BY max(rowid) DESC LIMIT 500",
       )
       .all()
       .map((row) => {
+        const id = String(row.conversation_key);
         const archived = JSON.parse(String(row.data)) as ArchivedMessage;
         return {
-          id: String(row.conversation_key),
-          name: archived.message.conversation.name ?? archived.message.conversation.conversationId,
+          id,
+          name:
+            names[id] ??
+            archived.message.conversation.name ??
+            archived.message.conversation.conversationId,
           platform: archived.message.conversation.platform,
           connectorId: archived.connectorId,
           externalId: archived.message.conversation.conversationId,
         };
       });
+  }
+  renameConversation(
+    key: string,
+    name: string,
+  ): {
+    id: string;
+    name: string;
+    platform: string;
+    connectorId: string;
+    externalId: string;
+  } | null {
+    return this.db.transaction(() => {
+      const row = this.db.sql
+        .prepare("SELECT data FROM messages WHERE conversation_key=? ORDER BY rowid DESC LIMIT 1")
+        .get(key);
+      if (!row) return null;
+      const archived = JSON.parse(String(row.data)) as ArchivedMessage;
+      const names = this.customNames();
+      names[key] = name;
+      this.saveCustomNames(names);
+      return {
+        id: key,
+        name,
+        platform: archived.message.conversation.platform,
+        connectorId: archived.connectorId,
+        externalId: archived.message.conversation.conversationId,
+      };
+    });
   }
   deleteMockConversation(key: string): "deleted" | "missing" | "forbidden" | "busy" {
     return this.db.transaction(() => {

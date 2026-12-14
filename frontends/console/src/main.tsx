@@ -5,7 +5,11 @@ import "@fontsource-variable/inter";
 import "@fontsource-variable/geist";
 import "./styles/tokens.css";
 import "./styles/global.css";
-import "./styles/layout.css";
+import "./styles/shell.css";
+import "./styles/providers.css";
+import "./styles/settings.css";
+import "./styles/runs.css";
+import "./styles/workbench.css";
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

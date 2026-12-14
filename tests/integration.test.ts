@@ -234,13 +234,17 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     assert.equal(usage.statusCode, 200);
     assert.deepEqual(usage.json(), {
       totalTokens: llm.usage.input + llm.usage.output,
+      totalInputTokens: llm.usage.input,
+      totalOutputTokens: llm.usage.output,
       missingCalls: 0,
       estimated: true,
       cachedInputTokens: null,
       cacheReportedInputTokens: null,
       missingCacheCalls: 1,
       contextTokens: llm.usage.input,
+      latestOutputTokens: llm.usage.output,
       contextEstimated: true,
+      contextBudget: Math.min(model.json().contextWindow, 256_000),
       contextWindow: model.json().contextWindow,
     });
     assert.equal((await call("GET", "/conversations/missing/usage")).statusCode, 404);

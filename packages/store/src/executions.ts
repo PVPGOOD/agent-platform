@@ -40,29 +40,36 @@ export class ExecutionRepository {
           JOIN execution_nodes n ON n.run_id = r.id
           WHERE m.conversation_key = ? AND json_extract(n.data, '$.kind') = 'llm'
         ), latest AS (
-          SELECT input, estimated, model, contextWindow FROM calls
+          SELECT input, output, estimated, model, contextWindow FROM calls
           WHERE agent = ? ORDER BY started DESC, position DESC LIMIT 1
         ), totals AS (
-          SELECT sum(input + output) AS total, count(*) - count(input + output) AS missing,
+          SELECT sum(input + output) AS total,
+                 sum(input) AS totalInput,
+                 sum(output) AS totalOutput,
+                 count(*) - count(input + output) AS missing,
                  coalesce(max(estimated), 0) AS estimated,
                  sum(cached) AS cacheHits,
                  sum(CASE WHEN cached IS NOT NULL THEN input END) AS cacheInput,
                  count(*) - count(cached) AS missingCacheCalls
           FROM calls
         )
-        SELECT totals.*, latest.input AS latestInput, latest.estimated AS latestEstimated,
-               latest.model AS latestModel, latest.contextWindow
+        SELECT totals.*, latest.input AS latestInput, latest.output AS latestOutput,
+               latest.estimated AS latestEstimated, latest.model AS latestModel,
+               latest.contextWindow
         FROM totals LEFT JOIN latest ON true`,
       )
       .get(conversationKey, agentId)!;
     return {
       totalTokens: typeof row.total === "number" ? row.total : null,
+      totalInputTokens: typeof row.totalInput === "number" ? row.totalInput : null,
+      totalOutputTokens: typeof row.totalOutput === "number" ? row.totalOutput : null,
       missingCalls: Number(row.missing),
       estimated: Boolean(row.estimated),
       cachedInputTokens: typeof row.cacheHits === "number" ? row.cacheHits : null,
       cacheReportedInputTokens: typeof row.cacheInput === "number" ? row.cacheInput : null,
       missingCacheCalls: Number(row.missingCacheCalls),
       contextTokens: typeof row.latestInput === "number" ? row.latestInput : null,
+      latestOutputTokens: typeof row.latestOutput === "number" ? row.latestOutput : null,
       contextEstimated: Boolean(row.latestEstimated),
       modelId: typeof row.latestModel === "string" ? row.latestModel : null,
       contextWindow: typeof row.contextWindow === "number" ? row.contextWindow : null,

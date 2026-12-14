@@ -10,6 +10,7 @@ export type Purpose =
   | "polish"
   | "guard"
   | "judge";
+export type ReasoningEffort = "none" | "low" | "medium" | "high";
 export interface ModelRequest {
   modelId: string;
   purpose: Purpose;
@@ -18,6 +19,7 @@ export interface ModelRequest {
   context?: string;
   maxOutputTokens: number;
   temperature?: number;
+  reasoningEffort?: ReasoningEffort;
   messages?: ModelMessage[];
   tools?: ModelTool[];
 }
@@ -39,6 +41,7 @@ export type ModelMessage =
 export type ModelEvent =
   | { type: "start"; requestId: string; at: number }
   | { type: "first_token"; at: number }
+  | { type: "thinking_delta"; text: string }
   | { type: "text_delta"; text: string }
   | { type: "usage"; input: number; output: number; cachedInput?: number }
   | { type: "tool_call"; call: ModelToolCall }

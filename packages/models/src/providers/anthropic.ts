@@ -11,7 +11,7 @@ export class AnthropicProvider implements ModelProvider {
       apiKey: options.apiKey,
       ...(options.baseUrl ? { baseURL: options.baseUrl } : {}),
       maxRetries: 0,
-      timeout: 60_000,
+      timeout: 600_000,
     });
   }
   async health(): Promise<{ ok: boolean }> {
@@ -60,6 +60,23 @@ export class AnthropicProvider implements ModelProvider {
             }
           : {}),
         ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+        ...(request.reasoningEffort === "none"
+          ? { thinking: { type: "disabled" as const } }
+          : request.reasoningEffort && request.maxOutputTokens > 1024
+            ? {
+                thinking: {
+                  type: "enabled" as const,
+                  budget_tokens: Math.min(
+                    request.reasoningEffort === "low"
+                      ? 1024
+                      : request.reasoningEffort === "medium"
+                        ? 4096
+                        : 8192,
+                    request.maxOutputTokens - 256,
+                  ),
+                },
+              }
+            : {}),
       },
       { signal },
     );
@@ -92,6 +109,8 @@ export class AnthropicProvider implements ModelProvider {
           }
         }
         if (event.delta.type === "text_delta") yield { type: "text_delta", text: event.delta.text };
+        if (event.delta.type === "thinking_delta")
+          yield { type: "thinking_delta", text: event.delta.thinking };
         if (event.delta.type === "input_json_delta") {
           const item = pending.get(event.index);
           if (item) item.args += event.delta.partial_json;

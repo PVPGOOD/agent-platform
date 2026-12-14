@@ -183,16 +183,16 @@
 }
 
 :root[data-accent="neutral"] {
-  --accent: var(--paper-700);
+  --accent: var(--paper-900);
   --accent-strong: var(--paper-900);
   --accent-subtle: var(--paper-150);
   --accent-foreground: var(--paper-0);
 }
 
 :root[data-theme="dark"][data-accent="neutral"] {
-  --accent: var(--ink-300);
+  --accent: var(--ink-50);
   --accent-strong: var(--ink-50);
-  --accent-subtle: var(--ink-650);
+  --accent-subtle: var(--ink-750);
   --accent-foreground: var(--ink-950);
   --control-thumb-on: var(--ink-950);
 }

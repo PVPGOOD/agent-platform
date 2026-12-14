@@ -21,7 +21,6 @@ import { Runs } from "./pages/Runs.js";
 import { Memory } from "./pages/Memory.js";
 import { Tools } from "./pages/Tools.js";
 import { Button } from "./components/ui/Button.js";
-import { Badge } from "./components/ui/Feedback.js";
 import { Dialog } from "./components/ui/Dialog.js";
 import { PasswordField, RadioGroup } from "./components/ui/Fields.js";
 import { ActionFeedback } from "./components/Layout.js";
@@ -47,6 +46,24 @@ export function App() {
   const page = validPage(route);
   const [token, setToken] = useState("");
   const { theme, accent, setTheme, setAccent } = useAppearance();
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem("agent-console-sidebar-collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleSidebar = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("agent-console-sidebar-collapsed", next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [agentDirty, setAgentDirty] = useState(false);
   const [discard, setDiscard] = useState<{ proceed(): void; cancel?(): void } | null>(null);
@@ -88,24 +105,36 @@ export function App() {
   }, [page]);
   const connected = Boolean(health.data?.connector.connected && !health.error);
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${sidebarCollapsed ? "app-shell--collapsed" : ""}`}>
       <a className="skip-link" href="#main-content">
         跳转到主要内容
       </a>
       <aside className="sidebar" aria-label="工作空间导航">
-        <a href="#simulator" className="brand">
-          <PanelLeft size={24} strokeWidth={1.75} aria-hidden="true" />
-          <span>Agent platform</span>
-        </a>
-        <div className="workspace-label">
-          <span>本地工作空间</span>
-          <span className="caption">开发环境</span>
+        <div className="sidebar-header">
+          {!sidebarCollapsed && (
+            <a href="#simulator" className="brand">
+              <span>Agent platform</span>
+            </a>
+          )}
+          <Button
+            variant="ghost"
+            iconOnly
+            className="sidebar-toggle"
+            aria-label={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+            aria-expanded={!sidebarCollapsed}
+            title={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+            onClick={toggleSidebar}
+          >
+            <PanelLeft size={18} strokeWidth={1.75} aria-hidden="true" />
+          </Button>
         </div>
         <nav className="app-nav" aria-label="主要导航">
           {pages.map(({ id, label, icon: Icon }) => (
             <a
               key={id}
               href={`#${id}`}
+              title={sidebarCollapsed ? label : undefined}
+              aria-label={sidebarCollapsed ? label : undefined}
               aria-current={page === id ? "page" : undefined}
               onClick={(event) => {
                 if (
@@ -124,31 +153,35 @@ export function App() {
                 });
               }}
             >
-              <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
-              <span>{label}</span>
+              <Icon size={17} strokeWidth={1.75} aria-hidden="true" />
+              {!sidebarCollapsed && <span>{label}</span>}
             </a>
           ))}
         </nav>
         <div className="sidebar-footer">
-          <div className="row spread">
-            <Button variant="ghost" onClick={() => setSettingsOpen(true)}>
-              <Settings2 size={16} strokeWidth={1.75} aria-hidden="true" />
-              控制台设置
-            </Button>
-            <Button
-              variant="ghost"
-              iconOnly
-              aria-label={theme === "light" ? "切换深色主题" : "切换浅色主题"}
-              onClick={() => setTheme(theme === "light" ? "dark" : "light")}
-            >
-              {theme === "light" ? (
-                <Moon size={16} strokeWidth={1.75} aria-hidden="true" />
-              ) : (
-                <Sun size={16} strokeWidth={1.75} aria-hidden="true" />
-              )}
-            </Button>
-          </div>
-          <p className="caption">文本对话基础版 · v0.1</p>
+          <Button
+            variant="ghost"
+            iconOnly={sidebarCollapsed}
+            aria-label={sidebarCollapsed ? "控制台设置" : undefined}
+            title={sidebarCollapsed ? "控制台设置" : undefined}
+            onClick={() => setSettingsOpen(true)}
+          >
+            <Settings2 size={16} strokeWidth={1.75} aria-hidden="true" />
+            {!sidebarCollapsed && <span>设置</span>}
+          </Button>
+          <Button
+            variant="ghost"
+            iconOnly
+            aria-label={theme === "light" ? "切换深色主题" : "切换浅色主题"}
+            title={theme === "light" ? "切换深色主题" : "切换浅色主题"}
+            onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+          >
+            {theme === "light" ? (
+              <Moon size={16} strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <Sun size={16} strokeWidth={1.75} aria-hidden="true" />
+            )}
+          </Button>
         </div>
       </aside>
       <div className="app-body">
@@ -159,15 +192,18 @@ export function App() {
             <span>{pages.find((item) => item.id === page)?.label}</span>
           </div>
           <div className="row">
-            <Badge tone={health.error ? "danger" : connected ? "success" : "warning"}>
+            <span
+              className={`status-pill status-pill--${health.error ? "danger" : connected ? "success" : "warning"}`}
+            >
+              <span className="status-dot" aria-hidden="true" />
               {health.loading
-                ? "检查连接中"
+                ? "检查中"
                 : health.error
                   ? "平台未连接"
                   : connected
                     ? "连接器在线"
                     : "连接器离线"}
-            </Badge>
+            </span>
             <Button
               variant="ghost"
               iconOnly
@@ -296,8 +332,8 @@ function ConsoleSettings({
           name="accent"
           value={accent}
           options={[
-            { value: "blue", label: "蓝色" },
             { value: "neutral", label: "中性" },
+            { value: "blue", label: "蓝色" },
             { value: "violet", label: "紫色" },
           ]}
           onChange={setAccent}
