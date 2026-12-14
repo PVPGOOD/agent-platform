@@ -3,6 +3,7 @@ import {
   chatAgent,
   finalizeSegments,
   memoryAgent,
+  wrapHistoryAssistantSegments,
   type AgentDefinition,
 } from "@agent-platform/domains";
 import type { ModelRouter } from "@agent-platform/models";
@@ -249,13 +250,21 @@ export class AgentPlatform {
         this.connectorToken,
       );
       if (media.summary) this.trace(run, "media.loaded", media.summary);
+      const formatSpeaker = (sender: ArchivedMessage["message"]["sender"]) => {
+        const name = sender.nickname?.trim();
+        const uid = sender.userId.trim();
+        if (!name || name === uid) return uid;
+        return `${name} (uid:${uid.slice(0, 8)})`;
+      };
       const userInput = [messageText(archived.message), ...media.textBlocks]
         .filter(Boolean)
         .join("\n\n");
+      const currentUserMessage = `[${formatLocalTime(archived.message.sentAt)} ${formatSpeaker(archived.message.sender)}] ${userInput.trim()}`;
       const result = await this.runner.run(
         agent,
         {
           input: userInput,
+          userMessage: currentUserMessage,
           ...(media.attachments.length ? { attachments: media.attachments } : {}),
           context: assembleContext(
             archived,
@@ -275,8 +284,8 @@ export class AgentPlatform {
             .map((item) => ({
               role: item.self ? ("assistant" as const) : ("user" as const),
               content: item.self
-                ? messageText(item.message)
-                : `[${formatLocalTime(item.message.sentAt)} ${item.message.sender.nickname ?? item.message.sender.userId}] ${messageText(item.message)}`,
+                ? wrapHistoryAssistantSegments(messageText(item.message), segmentConfig)
+                : `[${formatLocalTime(item.message.sentAt)} ${formatSpeaker(item.message.sender)}] ${messageText(item.message)}`,
             })),
           execution: createExecution(
             this.store,
