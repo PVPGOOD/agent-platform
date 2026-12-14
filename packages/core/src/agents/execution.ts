@@ -51,9 +51,9 @@ export function createExecution(
     modelCalls: 0,
     toolCalls: 0,
     outputTokens: 0,
-    maxModelCalls: 16,
-    maxToolCalls: 12,
-    maxOutputTokens: agent.budget.maxOutputTokens * 4,
+    maxModelCalls: 32,
+    maxToolCalls: 80,
+    maxOutputTokens: agent.budget.maxOutputTokens * 8,
   };
   const save = (node: ExecutionNode) => store.executions.save(node);
   const evidence = new Map<string, { tool: string; result: string }>();
@@ -106,6 +106,53 @@ export function createExecution(
           text: messageText(item.message),
           sentAt: item.message.sentAt,
         })),
+    saveMemory: (input) => {
+      const saved = store.memory.capture(archived, input.kind, input.slot, input.content, [
+        archived.id,
+      ]);
+      return {
+        saved,
+        scope: input.scope,
+        kind: input.kind,
+        slot: input.slot,
+        content: input.content,
+        evidenceId: archived.id,
+      };
+    },
+    recallMemory: (input) => {
+      const limit = input.limit ?? 10;
+      const memories = store.memory
+        .search(archived.conversationKey, actorId, input.query, limit)
+        .map(({ id, subject, kind, slot, content, validFrom, evidenceId }) => ({
+          id,
+          scope: subject === "group" ? "group" : "member",
+          kind,
+          slot,
+          content,
+          validFrom,
+          evidenceId,
+        }));
+      const term = input.query?.trim().toLowerCase();
+      const archive =
+        input.includeArchive === false
+          ? []
+          : store.archive
+              .messages(archived.conversationKey)
+              .filter((item) => {
+                if (!term) return true;
+                const speaker = item.message.sender.nickname ?? item.message.sender.userId;
+                return `${speaker} ${messageText(item.message)}`.toLowerCase().includes(term);
+              })
+              .slice(-limit)
+              .map((item) => ({
+                archiveId: item.id,
+                messageId: item.message.messageId,
+                sender: item.message.sender.nickname ?? item.message.sender.userId,
+                sentAt: item.message.sentAt,
+                text: messageText(item.message).slice(0, 600),
+              }));
+      return { memories, archive };
+    },
     delegate: async (name, tasks, toolContext) => {
       const template = delegationTemplates(agent.id).find((entry) => entry.template === name);
       if (parent || !template) throw new ToolPolicyError("Subagent template not authorized");
@@ -120,6 +167,11 @@ export function createExecution(
         );
       if (name === "web_research" && !childCatalog.some((entry) => entry.assigned))
         return { status: "unavailable", gap: "联网研究没有获批的 MCP 工具" };
+      if (name === "dig" && !childCatalog.some((entry) => entry.assigned))
+        return {
+          status: "unavailable",
+          gap: "深度并发调研（research.dig）尚未分配可用的只读 MCP 工具（如 GitHub 或联网搜索）",
+        };
       const child = {
         ...definition,
         allowedTools: childCatalog.map((entry) => entry.contract.name),

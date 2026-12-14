@@ -53,6 +53,32 @@ export const searchMcpCheckSchema = z
   .refine((input) => !input.credentialId || Boolean(input.provider))
   .default({});
 export type SearchMcpCheck = z.output<typeof searchMcpCheckSchema>;
+
+export const githubMcpSchema = z.object({
+  revision: z.number().int().positive(),
+  enabled: z.boolean(),
+  hasToken: z.boolean(),
+  status: z.enum(["unchecked", "ok", "auth", "limited", "unavailable"]),
+  remaining: z.number().int().nullable(),
+  limit: z.number().int().nullable(),
+  resetAt: z.string().nullable(),
+  checkedAt: z.string().nullable(),
+  tools: z.array(
+    z.object({
+      name: z.string(),
+      description: z.string(),
+    }),
+  ),
+});
+export const githubMcpPatchSchema = z
+  .object({
+    revision: z.number().int().positive(),
+    enabled: z.boolean(),
+    token: z.string().trim().min(1).max(256).nullable().optional(),
+  })
+  .strict();
+export type GitHubMcpView = z.infer<typeof githubMcpSchema>;
+export type GitHubMcpPatch = z.infer<typeof githubMcpPatchSchema>;
 export const mcpSwitchSchema = z
   .object({
     revision: z.number().int().positive(),

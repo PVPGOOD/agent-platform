@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import type { ApiClient, MemoryView } from "@agent-platform/api-contracts";
-import { BookOpen, Plus, RefreshCw } from "lucide-react";
+import { BookOpen, Pencil, Plus, RefreshCw, Search, Trash2, User } from "lucide-react";
 import { ActionFeedback, PageHeader, Section } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
 import { Dialog } from "../components/ui/Dialog.js";
@@ -13,13 +13,29 @@ import { dateTime, number } from "../lib/format.js";
 
 const kinds: Record<MemoryView["kind"], string> = {
   profile: "用户画像",
-  preference: "偏好与喜好",
+  preference: "偏好与领域",
+  summary: "话题概览",
   consensus: "群共识",
   background: "群背景",
   decision: "群决定",
 };
 const memberKinds = ["profile", "preference"] as const;
-const groupKinds = ["consensus", "background", "decision"] as const;
+const groupShortKinds = ["summary"] as const;
+const groupLongKinds = ["consensus", "background", "decision"] as const;
+const groupKinds = [...groupShortKinds, ...groupLongKinds] as const;
+
+type MemoryTier = "member" | "group_short" | "group_long";
+type MemoryTab = "all" | MemoryTier;
+
+const tierOf = (item: MemoryView): MemoryTier =>
+  item.subject !== "group" ? "member" : item.kind === "summary" ? "group_short" : "group_long";
+
+const tabLabels: Record<MemoryTab, string> = {
+  all: "全部",
+  member: "用户长记忆",
+  group_short: "群短记忆",
+  group_long: "群长记忆",
+};
 
 export function Memory({ api }: { api: ApiClient }) {
   const conversations = useResource(
@@ -79,7 +95,7 @@ export function Memory({ api }: { api: ApiClient }) {
               </div>
             </nav>
             <div className="memory-content stack">
-              <MemoryList key={`${current.id}:${refreshTick}`} api={api} id={current.id} />
+              <MemoryPanel key={`${current.id}:${refreshTick}`} api={api} id={current.id} />
             </div>
           </div>
         ) : (
@@ -103,93 +119,271 @@ export function Memory({ api }: { api: ApiClient }) {
   );
 }
 
-function MemoryList({ api, id }: { api: ApiClient; id: string }) {
+function MemoryPanel({ api, id }: { api: ApiClient; id: string }) {
   const resource = useResource(
     useCallback(() => api.memories(id), [api, id]),
     undefined,
     { scope: api, key: `memory:${id}` },
   );
-  const [editor, setEditor] = useState<MemoryView | "member" | "group" | null>(null);
+  const [tab, setTab] = useState<MemoryTab>("all");
+  const [query, setQuery] = useState("");
+  const [editor, setEditor] = useState<
+    MemoryView | MemoryTier | { tier: "member"; subject: string } | null
+  >(null);
+  const [deleteTarget, setDeleteTarget] = useState<MemoryView | null>(null);
   const [notice, setNotice] = useState("");
-  const edit = (next: NonNullable<typeof editor>) => {
+  const deletion = useAction();
+
+  const all = resource.data ?? [];
+  const counts: Record<MemoryTab, number> = {
+    all: all.length,
+    member: all.filter((item) => tierOf(item) === "member").length,
+    group_short: all.filter((item) => tierOf(item) === "group_short").length,
+    group_long: all.filter((item) => tierOf(item) === "group_long").length,
+  };
+  const term = query.trim().toLowerCase();
+  const visible = all.filter((item) => {
+    if (tab !== "all" && tierOf(item) !== tab) return false;
+    if (!term) return true;
+    return `${item.slot} ${item.content} ${item.subjectName ?? ""} ${kinds[item.kind]}`
+      .toLowerCase()
+      .includes(term);
+  });
+
+  const openEditor = (next: NonNullable<typeof editor>) => {
     setNotice("");
     setEditor(next);
   };
+  const createTier: MemoryTier = tab === "all" ? "member" : tab;
+
+  async function confirmDelete() {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    const result = await deletion.execute(
+      () => api.deleteMemory(id, target.id),
+      `已删除记忆「${target.slot}」`,
+    );
+    if (!result.ok) return;
+    setDeleteTarget(null);
+    setEditor(null);
+    setNotice(`已删除记忆「${target.slot}」`);
+    resource.refresh();
+  }
+
+  const renderRow = (item: MemoryView, hideSubject = false) => {
+    const tier = tierOf(item);
+    return (
+      <article className="memory-row" key={item.id}>
+        <div className="memory-row-head">
+          <div className="inline-heading">
+            <h3 className="word-wrap">{item.slot}</h3>
+            <Badge tone="neutral">{kinds[item.kind]}</Badge>
+            {item.status === "disputed" && <Badge tone="warning">有争议</Badge>}
+          </div>
+          <div className="memory-row-actions">
+            <Button
+              variant="ghost"
+              shape="rounded"
+              iconOnly
+              aria-label={`编辑记忆：${item.slot}`}
+              title="编辑与版本历史"
+              onClick={() => openEditor(item)}
+            >
+              <Pencil size={15} strokeWidth={1.75} aria-hidden="true" />
+            </Button>
+            <Button
+              variant="ghost"
+              shape="rounded"
+              iconOnly
+              className="workbench-directory-delete"
+              aria-label={`删除记忆：${item.slot}`}
+              title="删除记忆"
+              onClick={() => {
+                deletion.reset();
+                setDeleteTarget(item);
+              }}
+            >
+              <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+        <p className="memory-row-content word-wrap">{item.content}</p>
+        <p className="caption memory-row-meta word-wrap">
+          {!hideSubject && (
+            <>
+              <span>{tabLabels[tier]}</span>
+              <span aria-hidden="true">·</span>
+              <span>{item.subjectName ?? (tier === "member" ? item.subject : "当前会话")}</span>
+              <span aria-hidden="true">·</span>
+            </>
+          )}
+          <time className="numeric" dateTime={item.validFrom}>
+            {dateTime(item.validFrom)}
+          </time>
+        </p>
+      </article>
+    );
+  };
+
+  const memberGroups = new Map<string, { subject: string; label: string; items: MemoryView[] }>();
+  if (tab === "member") {
+    for (const item of visible) {
+      const existing = memberGroups.get(item.subject);
+      if (existing) existing.items.push(item);
+      else
+        memberGroups.set(item.subject, {
+          subject: item.subject,
+          label: item.subjectName ?? item.subject,
+          items: [item],
+        });
+    }
+  }
+
   return (
     <>
       <ActionFeedback error={null} success={notice || null} />
       {resource.error && <LoadError message={resource.error} retry={resource.refresh} />}
-      {(["member", "group"] as const).map((scope) => {
-        const member = scope === "member";
-        const items = resource.data?.filter((item) => (item.subject !== "group") === member);
-        return (
-          <Section
-            key={scope}
-            title={member ? "群友记忆" : "群记忆"}
-            {...(items ? { description: `${number(items.length)} 条` } : {})}
-            action={
-              <Button variant={member ? "primary" : "secondary"} onClick={() => edit(scope)}>
-                <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
-                {member ? "新增群友记忆" : "新增群记忆"}
-              </Button>
-            }
-          >
-            {!resource.data && resource.loading ? (
-              <div className="surface-body" aria-busy="true">
-                <Skeleton rows={2} />
-              </div>
-            ) : items?.length ? (
-              <div className="memory-list" aria-busy={resource.loading}>
-                {items.map((item) => (
-                  <article className="memory-row" key={item.id}>
-                    <div className="memory-row-head">
-                      <div className="inline-heading">
-                        <h3 className="word-wrap">{item.slot}</h3>
-                        <Badge tone={item.status === "disputed" ? "warning" : "neutral"}>
-                          {item.status === "disputed" ? "有争议 · 不参与回忆" : "生效中"}
-                        </Badge>
-                      </div>
-                      <Button variant="secondary" onClick={() => edit(item)}>
-                        查看 / 修改
-                      </Button>
+      <section className="surface" aria-label="记忆列表">
+        <div className="memory-toolbar">
+          <div className="memory-tabs" role="tablist" aria-label="记忆分类">
+            {(["all", "member", "group_short", "group_long"] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                className="memory-tab"
+                aria-selected={tab === key}
+                onClick={() => setTab(key)}
+              >
+                <span>{tabLabels[key]}</span>
+                <span className="caption numeric">{number(counts[key])}</span>
+              </button>
+            ))}
+          </div>
+          <div className="memory-toolbar-actions">
+            <div className="memory-search">
+              <Search size={14} strokeWidth={1.75} aria-hidden="true" />
+              <input
+                type="search"
+                className="ui-input"
+                aria-label="搜索记忆"
+                placeholder="搜索名称、内容或成员"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </div>
+            <Button variant="primary" onClick={() => openEditor(createTier)}>
+              <Plus size={15} strokeWidth={1.75} aria-hidden="true" />
+              {tab === "group_short"
+                ? "新增话题概览"
+                : tab === "group_long"
+                  ? "新增群长记忆"
+                  : "新增记忆"}
+            </Button>
+          </div>
+        </div>
+        {!resource.data && resource.loading ? (
+          <div className="surface-body" aria-busy="true">
+            <Skeleton rows={3} />
+          </div>
+        ) : visible.length ? (
+          tab === "member" ? (
+            <div className="memory-user-groups" aria-busy={resource.loading}>
+              {[...memberGroups.values()].map((group) => (
+                <div className="memory-user-group" key={group.subject}>
+                  <div className="memory-user-header">
+                    <div className="inline-heading">
+                      <User size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <span className="memory-user-name word-wrap">{group.label}</span>
+                      <span className="caption numeric">{number(group.items.length)} 条</span>
                     </div>
-                    <p className="memory-row-content word-wrap">{item.content}</p>
-                    <p className="caption memory-row-meta word-wrap">
-                      <span>{kinds[item.kind]}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{item.subjectName ?? (member ? item.subject : "整个会话")}</span>
-                      <span aria-hidden="true">·</span>
-                      <time className="numeric" dateTime={item.validFrom}>
-                        {dateTime(item.validFrom)}
-                      </time>
-                    </p>
-                  </article>
-                ))}
-              </div>
-            ) : (
-              items && (
-                <EmptyState
-                  icon={BookOpen}
-                  title={member ? "还没有群友记忆" : "还没有群记忆"}
-                  description={member ? "暂无成员画像或偏好。" : "暂无会话背景、决定或共识。"}
-                />
+                    <Button
+                      variant="ghost"
+                      shape="rounded"
+                      onClick={() => openEditor({ tier: "member", subject: group.subject })}
+                    >
+                      <Plus size={14} strokeWidth={1.75} aria-hidden="true" />
+                      新增
+                    </Button>
+                  </div>
+                  <div className="memory-list">
+                    {group.items.map((item) => renderRow(item, true))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="memory-list" aria-busy={resource.loading}>
+              {visible.map((item) => renderRow(item))}
+            </div>
+          )
+        ) : (
+          <EmptyState
+            icon={BookOpen}
+            title={term ? "没有匹配的记忆" : `还没有${tab === "all" ? "记忆" : tabLabels[tab]}`}
+            description={
+              term
+                ? "换个关键词，或切换其他分类查看。"
+                : "对话中主动提及或让 Agent 记住后会自动沉淀，也可手动新增。"
+            }
+            action={
+              term ? (
+                <Button onClick={() => setQuery("")}>清除搜索</Button>
+              ) : (
+                <Button variant="secondary" onClick={() => openEditor(createTier)}>
+                  <Plus size={15} strokeWidth={1.75} aria-hidden="true" />
+                  新增一条
+                </Button>
               )
-            )}
-          </Section>
-        );
-      })}
+            }
+          />
+        )}
+      </section>
       {editor && (
         <MemoryEditor
           api={api}
           conversation={id}
           target={editor}
           onClose={() => setEditor(null)}
+          onRequestDelete={(item) => {
+            deletion.reset();
+            setDeleteTarget(item);
+          }}
           onSave={() => {
             setEditor(null);
             setNotice("记忆已保存");
             resource.refresh();
           }}
         />
+      )}
+      {deleteTarget && (
+        <Dialog
+          open
+          busy={deletion.pending}
+          onClose={() => setDeleteTarget(null)}
+          title={`删除记忆「${deleteTarget.slot}」？`}
+          description="将永久删除该条目及其历史版本，无法撤销。"
+        >
+          <div className="compact-stack">
+            <ActionFeedback error={deletion.error} success={null} />
+            <div className="form-actions">
+              <Button
+                data-dialog-initial-focus
+                disabled={deletion.pending}
+                onClick={() => setDeleteTarget(null)}
+              >
+                取消
+              </Button>
+              <Button
+                variant="danger"
+                loading={deletion.pending}
+                onClick={() => void confirmDelete()}
+              >
+                确认删除
+              </Button>
+            </div>
+          </div>
+        </Dialog>
       )}
     </>
   );
@@ -200,27 +394,37 @@ function MemoryEditor({
   conversation,
   target,
   onClose,
+  onRequestDelete,
   onSave,
 }: {
   api: ApiClient;
   conversation: string;
-  target: MemoryView | "member" | "group";
+  target: MemoryView | MemoryTier | { tier: "member"; subject: string };
   onClose(): void;
+  onRequestDelete(item: MemoryView): void;
   onSave(): void;
 }) {
-  const entry = typeof target === "object" ? target : null;
-  const member = target === "member";
+  const entry = typeof target === "object" && "id" in target ? target : null;
+  const presetSubject =
+    typeof target === "object" && "subject" in target && !("id" in target) ? target.subject : "";
+  const [tier, setTier] = useState<MemoryTier>(
+    typeof target === "object" ? ("id" in target ? tierOf(target) : target.tier) : target,
+  );
+  const member = tier === "member";
+  const shortGroup = tier === "group_short";
   const [slot, setSlot] = useState(entry?.slot ?? "");
   const [content, setContent] = useState(entry?.content ?? "");
   const [disputed, setDisputed] = useState(entry?.status === "disputed");
   const [memberKind, setMemberKind] = useState<(typeof memberKinds)[number]>("profile");
-  const [groupKind, setGroupKind] = useState<(typeof groupKinds)[number]>("consensus");
-  const [subject, setSubject] = useState("");
+  const [groupKind, setGroupKind] = useState<(typeof groupKinds)[number]>(
+    shortGroup ? "summary" : "consensus",
+  );
+  const [subject, setSubject] = useState(presetSubject);
   const action = useAction();
   const participants = useResource(
     useCallback(
-      () => (member ? api.memoryParticipants(conversation) : Promise.resolve([])),
-      [api, conversation, member],
+      () => (!entry && member ? api.memoryParticipants(conversation) : Promise.resolve([])),
+      [api, conversation, entry, member],
     ),
   );
   const itemId = entry?.id;
@@ -234,16 +438,18 @@ function MemoryEditor({
     value: item.id,
     label: `${item.name} · ${item.userId}`,
   }));
-  const kindOptions = (member ? memberKinds : groupKinds).map((kind) => ({
-    value: kind,
-    label: kinds[kind],
-  }));
+  const kindOptions = (member ? memberKinds : shortGroup ? groupShortKinds : groupLongKinds).map(
+    (kind) => ({
+      value: kind,
+      label: kinds[kind],
+    }),
+  );
   return (
     <Dialog
       open
       busy={action.pending}
       onClose={onClose}
-      title={entry ? `记忆：${entry.slot}` : member ? "新增群友记忆" : "新增群记忆"}
+      title={entry ? `编辑记忆：${entry.slot}` : `新增${tabLabels[tier]}`}
       description={
         entry ? "保存会保留历史版本。" : member ? "选择当前会话中的成员。" : "仅用于当前会话。"
       }
@@ -252,7 +458,7 @@ function MemoryEditor({
         className="compact-stack"
         onSubmit={async (event) => {
           event.preventDefault();
-          if (member && !subject) return;
+          if (!entry && member && !subject) return;
           const result = await action.execute(
             () =>
               entry
@@ -265,7 +471,12 @@ function MemoryEditor({
                     conversation,
                     member
                       ? { scope: "member", kind: memberKind, subject, slot, content }
-                      : { scope: "group", kind: groupKind, slot, content },
+                      : {
+                          scope: "group",
+                          kind: shortGroup ? "summary" : groupKind,
+                          slot,
+                          content,
+                        },
                   ),
             "记忆已保存",
           );
@@ -274,6 +485,22 @@ function MemoryEditor({
       >
         {!entry && (
           <>
+            <Select
+              label="记忆层级"
+              value={tier}
+              onValueChange={(value) => {
+                const next = value as MemoryTier;
+                setTier(next);
+                if (next === "group_short") setGroupKind("summary");
+                else if (next === "group_long" && groupKind === "summary")
+                  setGroupKind("consensus");
+              }}
+              options={[
+                { value: "member", label: "用户长记忆（画像 / 偏好与领域）" },
+                { value: "group_short", label: "群短记忆（近期话题概览）" },
+                { value: "group_long", label: "群长记忆（历史议题 / 背景 / 共识 / 决定）" },
+              ]}
+            />
             {member && (
               <>
                 <Select
@@ -289,19 +516,20 @@ function MemoryEditor({
                   <LoadError message={participants.error} retry={participants.refresh} />
                 )}
                 {participants.data?.length === 0 && (
-                  <p className="caption">还没有发过言的成员，暂不能新增群友记忆。</p>
+                  <p className="caption">还没有发过言的成员，暂不能新增用户记忆。</p>
                 )}
               </>
             )}
             <div className="form-grid">
               <Select
                 label="类别"
-                value={member ? memberKind : groupKind}
+                value={member ? memberKind : shortGroup ? "summary" : groupKind}
                 onValueChange={(value) => {
                   if (member) setMemberKind(value as typeof memberKind);
                   else setGroupKind(value as typeof groupKind);
                 }}
                 options={kindOptions}
+                disabled={shortGroup}
                 required
               />
               <Input
@@ -325,24 +553,38 @@ function MemoryEditor({
         />
         {entry && (
           <Checkbox
-            label="标记为有争议"
+            label="标记为有争议（不参与回忆）"
             checked={disputed}
             onChange={(event) => setDisputed(event.target.checked)}
           />
         )}
         <ActionFeedback error={action.error} success={null} />
-        <div className="form-actions">
-          <Button variant="secondary" onClick={onClose} disabled={action.pending}>
-            取消
-          </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            loading={action.pending}
-            disabled={!slot.trim() || !content.trim() || (member && !subject)}
-          >
-            保存记忆
-          </Button>
+        <div className="memory-editor-footer">
+          {entry ? (
+            <Button
+              variant="danger"
+              disabled={action.pending}
+              onClick={() => onRequestDelete(entry)}
+            >
+              <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+              删除
+            </Button>
+          ) : (
+            <span />
+          )}
+          <div className="form-actions">
+            <Button variant="secondary" onClick={onClose} disabled={action.pending}>
+              取消
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              loading={action.pending}
+              disabled={!slot.trim() || !content.trim() || (!entry && member && !subject)}
+            >
+              保存记忆
+            </Button>
+          </div>
         </div>
       </form>
       {entry && (

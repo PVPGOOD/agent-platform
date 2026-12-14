@@ -14,6 +14,7 @@ import {
   healthSchema,
   messageViewSchema,
   memoryCreateSchema,
+  memoryDeleteResultSchema,
   memoryParticipantSchema,
   memoryPatchSchema,
   memoryVersionSchema,
@@ -42,6 +43,8 @@ import {
   searchMcpSchema,
   searchMcpPatchSchema,
   searchMcpCheckSchema,
+  githubMcpSchema,
+  githubMcpPatchSchema,
   agentMcpSelectionSchema,
   agentMcpViewSchema,
   mcpReviewSchema,
@@ -55,6 +58,7 @@ import type { ServerConfig } from "../config.js";
 import { HttpError } from "../errors.js";
 import type { McpExtensions } from "../mcp.js";
 import type { SearchMcpConfiguration } from "../search-mcp.js";
+import type { GitHubMcpConfiguration } from "../github-mcp.js";
 import type { AgentMcp } from "../agent-mcp.js";
 
 export function registerRoutes(
@@ -67,10 +71,12 @@ export function registerRoutes(
     tools: typeof agentToolCatalog;
     mcp: McpExtensions;
     searchMcp: SearchMcpConfiguration;
+    githubMcp: GitHubMcpConfiguration;
     agentMcp: AgentMcp;
   },
 ): void {
-  const { store, configuration, connector, config, tools, mcp, searchMcp, agentMcp } = dependencies;
+  const { store, configuration, connector, config, tools, mcp, searchMcp, githubMcp, agentMcp } =
+    dependencies;
   const paths: Record<string, Record<string, unknown>> = {};
   const schemaJson = (schema: z.ZodType) =>
     z.toJSONSchema(schema, { target: "draft-7", unrepresentable: "any" });
@@ -293,6 +299,11 @@ export function registerRoutes(
     },
     memoryPatchSchema,
   );
+  route("DELETE", "/conversations/:id/memory/:memoryId", memoryDeleteResultSchema, (request) => {
+    if (!store.memory.remove(id(request), memoryId(request)))
+      throw new HttpError(404, "NOT_FOUND", "找不到记忆");
+    return { deleted: true };
+  });
   route("GET", "/conversations/:id/usage", conversationUsageSchema, (request) => {
     const main = configuration.agent();
     const usage = store.executions.conversationUsage(id(request), main.id);
@@ -409,6 +420,15 @@ export function registerRoutes(
     (request) => searchMcp.check(searchMcpCheckSchema.parse(request.body)),
     searchMcpCheckSchema,
   );
+  route("GET", "/mcp/github", githubMcpSchema, () => githubMcp.view());
+  route(
+    "PATCH",
+    "/mcp/github",
+    githubMcpSchema,
+    (request) => githubMcp.patch(githubMcpPatchSchema.parse(request.body)),
+    githubMcpPatchSchema,
+  );
+  route("POST", "/mcp/github/check", githubMcpSchema, () => githubMcp.check());
   route("POST", "/mcp/:id/refresh", mcpCatalogSchema, (request) => mcp.refresh(id(request)));
   route(
     "PUT",

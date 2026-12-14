@@ -1,5 +1,5 @@
 import { now } from "@agent-platform/protocol";
-import type { AgentDefinition } from "@agent-platform/domains";
+import { parseStreamingSegments, type AgentDefinition } from "@agent-platform/domains";
 import type {
   ModelMessage,
   ModelRequest,
@@ -33,10 +33,12 @@ export interface AgentInput {
   signal: AbortSignal;
   messages?: ModelMessage[];
   execution?: ExecutionEnvironment;
+  onSegment?: (segment: string) => void;
 }
 export interface AgentResult {
   output: string;
   modelId: string;
+  deliveredSegments?: number;
 }
 export type TraceSink = (stage: string, detail: string) => void;
 export class ExecutionBudgetError extends Error {}
@@ -77,10 +79,17 @@ export class AgentRunner {
     const seenTools = new Set<string>();
     try {
       if (!candidates.length) throw new Error(`No available model configured for ${agent.id}`);
-      for (let turn = 0; turn < 8; turn++) {
+      for (let turn = 0; turn < 12; turn++) {
         signal.throwIfAborted();
         let response:
-          { text: string; calls: ModelToolCall[]; modelId: string; nodeId: string } | undefined;
+          | {
+              text: string;
+              calls: ModelToolCall[];
+              modelId: string;
+              nodeId: string;
+              deliveredSegments: number;
+            }
+          | undefined;
         for (const { provider, model } of candidates) {
           signal.throwIfAborted();
           if (execution && ++execution.ledger.modelCalls > execution.ledger.maxModelCalls)
@@ -132,6 +141,7 @@ export class AgentRunner {
               signal,
               execution,
               trace,
+              input.onSegment,
             );
             response = { ...result, modelId: model.modelId, nodeId: node.id };
             break;
@@ -156,11 +166,15 @@ export class AgentRunner {
           root.state = "done";
           root.output = output;
           root.modelId = response.modelId;
-          return { output, modelId: response.modelId };
+          return {
+            output,
+            modelId: response.modelId,
+            deliveredSegments: response.deliveredSegments,
+          };
         }
         if (!execution) throw new Error("Tool execution is not configured");
         messages.push({ role: "assistant", content: response.text, toolCalls: response.calls });
-        // Each tool is permission checked and traced before a continuation is allowed.
+        // Validate duplicate calls and ledger budget upfront, then execute concurrently (max 6 in flight).
         for (const call of response.calls) {
           const signature = `${call.name}:${JSON.stringify(call.args)}`;
           if (seenTools.has(signature))
@@ -168,12 +182,32 @@ export class AgentRunner {
           seenTools.add(signature);
           if (++execution.ledger.toolCalls > execution.ledger.maxToolCalls)
             throw new ExecutionBudgetError("Run tool-call budget exceeded");
-          const result = await execution.invoke(call, response.nodeId, signal);
-          signal.throwIfAborted();
-          const content = JSON.stringify(result);
-          if (content.length > 32_000)
-            throw new ExecutionBudgetError("Tool result exceeded context budget");
-          messages.push({ role: "tool", toolCallId: call.id, name: call.name, content });
+        }
+        const concurrency = Math.min(6, response.calls.length);
+        const contents: string[] = new Array(response.calls.length);
+        let nextIndex = 0;
+        const worker = async () => {
+          while (true) {
+            const index = nextIndex++;
+            if (index >= response.calls.length) return;
+            const call = response.calls[index]!;
+            const result = await execution.invoke(call, response.nodeId, signal);
+            signal.throwIfAborted();
+            const content = JSON.stringify(result);
+            if (content.length > 64_000)
+              throw new ExecutionBudgetError("Tool result exceeded context budget");
+            contents[index] = content;
+          }
+        };
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
+        for (let index = 0; index < response.calls.length; index++) {
+          const call = response.calls[index]!;
+          messages.push({
+            role: "tool",
+            toolCallId: call.id,
+            name: call.name,
+            content: contents[index]!,
+          });
         }
       }
       throw new ExecutionBudgetError("Agent turn limit reached");
@@ -200,7 +234,8 @@ export class AgentRunner {
     signal: AbortSignal,
     execution: ExecutionEnvironment | undefined,
     trace: TraceSink,
-  ): Promise<{ text: string; calls: ModelToolCall[] }> {
+    onSegment?: (segment: string) => void,
+  ): Promise<{ text: string; calls: ModelToolCall[]; deliveredSegments: number }> {
     const started = performance.now();
     let text = "";
     let thinking = "";
@@ -208,17 +243,42 @@ export class AgentRunner {
     let completed = false;
     let outputTokens = 0;
     let lastSave = 0;
-    const snapshot = () => ({
-      text,
-      ...(thinking ? { thinking } : {}),
-      toolCalls: [...calls],
-    });
+    let deliveredSegments = 0;
+    const segmentConfig = agent.responseSegment?.enabled ? agent.responseSegment : undefined;
+    const snapshot = () => {
+      const parsed = segmentConfig ? parseStreamingSegments(text, segmentConfig) : null;
+      return {
+        text,
+        ...(thinking ? { thinking } : {}),
+        ...(parsed
+          ? {
+              segments: parsed.completed,
+              ...(parsed.currentText ? { segmentCurrent: parsed.currentText } : {}),
+              segmentPending: parsed.pending,
+              ...(parsed.fallbackText ? { segmentFallback: parsed.fallbackText } : {}),
+              segmentSplit: segmentConfig!.splitDeliveries,
+            }
+          : {}),
+        toolCalls: [...calls],
+      };
+    };
     try {
       for await (const event of provider.stream(request, signal)) {
         signal.throwIfAborted();
         if (completed) throw new Error("Model emitted events after end");
-        if (event.type === "text_delta") text += event.text;
-        else if (event.type === "thinking_delta") {
+        let segmentClosedNow = false;
+        if (event.type === "text_delta") {
+          text += event.text;
+          if (segmentConfig && onSegment) {
+            const parsed = parseStreamingSegments(text, segmentConfig);
+            while (parsed.completed.length > deliveredSegments) {
+              const segment = parsed.completed[deliveredSegments]!;
+              deliveredSegments++;
+              segmentClosedNow = true;
+              onSegment(segment);
+            }
+          }
+        } else if (event.type === "thinking_delta") {
           if (thinking.length < 16_000) thinking = (thinking + event.text).slice(0, 16_000);
         } else if (event.type === "tool_call") {
           if (calls.some((call) => call.id === event.call.id))
@@ -252,12 +312,13 @@ export class AgentRunner {
         if (
           text.length + JSON.stringify(calls).length > agent.budget.maxOutputCharacters ||
           outputTokens > agent.budget.maxOutputTokens ||
-          calls.length > 12
+          calls.length > 40
         )
           throw new ExecutionBudgetError("Agent output budget exceeded");
         if (
-          (event.type === "text_delta" || event.type === "thinking_delta") &&
-          (lastSave === 0 || performance.now() - lastSave > 100)
+          segmentClosedNow ||
+          ((event.type === "text_delta" || event.type === "thinking_delta") &&
+            (lastSave === 0 || performance.now() - lastSave > 40))
         ) {
           node.output = snapshot();
           execution?.save(node);
@@ -267,7 +328,7 @@ export class AgentRunner {
       if (!completed) throw new Error("Model did not produce a complete answer");
       node.state = "done";
       node.output = snapshot();
-      return { text, calls };
+      return { text, calls, deliveredSegments };
     } catch (error) {
       node.state = "failed";
       node.error = signal.aborted

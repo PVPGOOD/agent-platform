@@ -1,5 +1,10 @@
 import { messageText, now, type MessageEvent } from "@agent-platform/protocol";
-import { chatAgent, memoryAgent, type AgentDefinition } from "@agent-platform/domains";
+import {
+  chatAgent,
+  finalizeSegments,
+  memoryAgent,
+  type AgentDefinition,
+} from "@agent-platform/domains";
 import type { ModelRouter } from "@agent-platform/models";
 import type {
   PlatformStore,
@@ -9,14 +14,15 @@ import type {
 } from "@agent-platform/store";
 import { AgentRunner } from "../agents/runner.js";
 import { createExecution } from "../agents/execution.js";
-import { assembleContext } from "../agents/context.js";
-import { organizeMemory } from "../agents/memory.js";
+import { assembleContext, formatLocalTime } from "../agents/context.js";
+import { compactConversationIfNeeded, organizeMemory } from "../agents/memory.js";
 import { agentToolCatalog } from "../agents/tool-catalog.js";
 import { decideScene } from "../scene/decide.js";
 import { DeliveryQueue, type Transport } from "../delivery/queue.js";
 
 export class AgentPlatform {
   private readonly active = new Set<Promise<void>>();
+  private readonly backgroundTasks = new Set<Promise<void>>();
   private readonly waiting = new Set<string>();
   private readonly ready = new Map<string, () => void>();
   private readonly queued = new Map<string, ArchivedMessage>();
@@ -77,8 +83,44 @@ export class AgentPlatform {
     }
   }
   async idle(): Promise<void> {
-    while (this.active.size) await Promise.all([...this.active]);
+    while (this.active.size || this.backgroundTasks.size)
+      await Promise.all([...this.active, ...this.backgroundTasks]);
     await this.delivery.idle();
+  }
+  private scheduleMemoryJob(archived: ArchivedMessage, assistantReply?: string): void {
+    if (this.abort.signal.aborted) return;
+    if (!this.router().options("memory", memoryAgent.id).length) return;
+    const job = (async () => {
+      try {
+        const configuredMemory = this.configure(memoryAgent);
+        const accepted = await organizeMemory(
+          this.store,
+          this.runner,
+          configuredMemory,
+          archived,
+          this.abort.signal,
+          assistantReply,
+        );
+        const compacted = await compactConversationIfNeeded(
+          this.store,
+          this.runner,
+          configuredMemory,
+          archived,
+          this.abort.signal,
+        );
+        this.store.settings.audit("memory.organized", {
+          messageId: archived.id,
+          accepted,
+          compacted,
+        });
+      } catch {
+        if (!this.abort.signal.aborted)
+          this.store.settings.audit("memory.organize_failed", { messageId: archived.id });
+      }
+    })().finally(() => {
+      this.backgroundTasks.delete(job);
+    });
+    this.backgroundTasks.add(job);
   }
   async stop(): Promise<void> {
     this.abort.abort(new Error("Platform shutting down"));
@@ -155,6 +197,48 @@ export class AgentPlatform {
             allowedTools: [...configured.allowedTools, ...assigned],
           }
         : configured;
+      const segmentConfig = configured.responseSegment?.enabled
+        ? configured.responseSegment
+        : undefined;
+      const makeDelivery = (text: string, withQuote: boolean): DeliveryRecord => {
+        const id = crypto.randomUUID();
+        return {
+          id,
+          connectorId: archived.connectorId,
+          runId: run.id,
+          state: "pending",
+          action: {
+            v: 1,
+            kind: "action",
+            id,
+            ts: now(),
+            payload: {
+              type: "message.send",
+              conversation: archived.message.conversation,
+              segments: [
+                ...(withQuote
+                  ? [{ type: "quote" as const, messageId: archived.message.messageId }]
+                  : []),
+                { type: "text" as const, text },
+              ],
+            },
+          },
+        };
+      };
+      let totalDelivered = 0;
+      let deliveryChain = Promise.resolve();
+      const onSegment =
+        segmentConfig && segmentConfig.splitDeliveries
+          ? (segment: string) => {
+              const delivery = makeDelivery(segment, totalDelivered === 0);
+              totalDelivered++;
+              this.store.deliveries.save(delivery);
+              this.trace(run, "delivery.segment", `已实时投递第 ${totalDelivered} 段`);
+              deliveryChain = deliveryChain
+                .then(() => this.delivery.flush(archived.connectorId))
+                .catch(() => {});
+            }
+          : undefined;
       const result = await this.runner.run(
         agent,
         {
@@ -165,8 +249,12 @@ export class AgentPlatform {
             role,
             quoted,
             this.store.memory.recall(archived),
+            segmentConfig
+              ? { start: segmentConfig.startDelimiter, end: segmentConfig.endDelimiter }
+              : undefined,
           ),
           signal: this.abort.signal,
+          ...(onSegment ? { onSegment } : {}),
           messages: recent
             .filter((item) => item.id !== archived.id)
             .slice(-30)
@@ -174,7 +262,7 @@ export class AgentPlatform {
               role: item.self ? ("assistant" as const) : ("user" as const),
               content: item.self
                 ? messageText(item.message)
-                : `[${item.message.sender.nickname ?? item.message.sender.userId}] ${messageText(item.message)}`,
+                : `[${formatLocalTime(item.message.sentAt)} ${item.message.sender.nickname ?? item.message.sender.userId}] ${messageText(item.message)}`,
             })),
           execution: createExecution(
             this.store,
@@ -197,54 +285,41 @@ export class AgentPlatform {
         },
         (stage, detail) => this.trace(run, stage, detail),
       );
+      await deliveryChain;
+      const finalized = finalizeSegments(result.output, segmentConfig);
+      if (segmentConfig) {
+        this.trace(run, "delivery.segments", `共拆分 ${finalized.length} 段`);
+      }
+      const cleanOutput = finalized.length ? finalized.join("\n\n") : result.output;
       run.modelId = result.modelId;
-      run.output = result.output;
-      const id = crypto.randomUUID();
-      const delivery: DeliveryRecord = {
-        id,
-        connectorId: archived.connectorId,
-        runId: run.id,
-        state: "pending",
-        action: {
-          v: 1,
-          kind: "action",
-          id,
-          ts: now(),
-          payload: {
-            type: "message.send",
-            conversation: archived.message.conversation,
-            segments: [
-              { type: "quote", messageId: archived.message.messageId },
-              { type: "text", text: result.output },
-            ],
-          },
-        },
-      };
-      this.store.commitOutput(run, delivery);
-      await this.delivery.flush(archived.connectorId);
+      run.output = cleanOutput;
+      const deliveredInFinalTurn = result.deliveredSegments ?? 0;
+      const remainingDeliveries: DeliveryRecord[] = [];
+      if (segmentConfig && segmentConfig.splitDeliveries) {
+        const remaining = finalized.slice(deliveredInFinalTurn);
+        for (const segment of remaining) {
+          remainingDeliveries.push(makeDelivery(segment, totalDelivered === 0));
+          totalDelivered++;
+        }
+      } else {
+        remainingDeliveries.push(makeDelivery(cleanOutput, true));
+      }
+      if (remainingDeliveries.length === 0) {
+        const failed = this.store.deliveries
+          .list()
+          .find((d) => d.runId === run.id && d.state !== "sent");
+        run.state = failed ? "failed" : "done";
+        if (failed?.error) run.error = failed.error;
+      }
+      this.store.commitOutput(run, remainingDeliveries);
+      if (remainingDeliveries.length > 0) await this.delivery.flush(archived.connectorId);
     } catch (error) {
       run.state = "failed";
       run.error = String(error);
       this.store.runs.save(run);
       this.store.settings.audit("run.failed", { runId: run.id, error: run.error });
     } finally {
-      if (!this.abort.signal.aborted) {
-        try {
-          if (this.router().options("memory", memoryAgent.id).length) {
-            const accepted = await organizeMemory(
-              this.store,
-              this.runner,
-              this.configure(memoryAgent),
-              archived,
-              this.abort.signal,
-            );
-            this.store.settings.audit("memory.organized", { messageId: archived.id, accepted });
-          }
-        } catch {
-          if (!this.abort.signal.aborted)
-            this.store.settings.audit("memory.organize_failed", { messageId: archived.id });
-        }
-      }
+      this.scheduleMemoryJob(archived, run.output);
     }
   }
 }

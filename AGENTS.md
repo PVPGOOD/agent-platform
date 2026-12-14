@@ -17,23 +17,39 @@
 | 7 | [`docs/99-待定事项.md`](docs/99-待定事项.md) | 判断某行为是“已定”还是“暂定/草案” |
 | 8 | [`docs/17-调度与恢复.md`](docs/17-调度与恢复.md) | 只在需要调度细节时读；**仍是未确认草案** |
 
-视觉规则的唯一来源是 `frontends/console/src/styles/tokens.css` 与现有组件；新增颜色、字号或间距前先复用已有 token。
+视觉规则的唯一来源是 `frontends/console/src/styles/tokens.css`、分领域样式表（`shell.css` / `providers.css` / `settings.css` / `runs.css` / `workbench.css`）与现有组件；新增颜色、字号或间距前先复用已有 token。
 
-## 2. 仓库边界
+## 2. 项目大纲与仓库边界
 
 ```text
-frontends/<app>      可独立启动/构建的前端，只依赖 contracts 与浏览器库
-backends/<app>       可独立启动/构建的后端；server 负责组装依赖
-contracts/api        前后端唯一 HTTP 契约（Zod schema + 类型化 client）
-packages/            运行时库：protocol / core / domains / models / tools / store
-docs/                权威设计
-tests/               跨包测试；fixtures 与协议夹具
+frontends/
+  console/             独立 React + Vite 调试台，只依赖 contracts 与浏览器库
+    src/pages/         Workbench（流式回答/思考态/会话重命名）/ Runs / Memory（用户长记忆·群短记忆·群长记忆）/ Providers / Agents（推理强度·上下文上限）/ Tools
+    src/styles/        tokens.css / global.css / shell.css / providers.css / settings.css / runs.css / workbench.css
+backends/
+  server/              Fastify HTTP API、凭据加密（AES-256-GCM）、WS 连接器客户端、MCP/搜索管理、应用组装
+  mock-connector/      独立 WS 连接器服务、SQLite 持久化事件日志、模拟消息入口
+contracts/api/         前后端唯一 HTTP 契约（Zod schema + ApiClient + OpenAPI 生成源）
+packages/
+  protocol/            连接器 WS 帧、消息校验、身份基础类型
+  core/                AgentRunner（流式正文与 thinking_delta）、上下文与时间锚定、发言判断、1h KV Cache Compact、非阻塞后台记忆、投递编排
+  domains/             Agent 定义与目录（主 Agent chat.main；子 Agent summarizer/web_research/math/coding；内部 system.guard；后台 system.memory）
+  models/              统一流式模型事件、路由与回退、Mock 与 OpenAI/Anthropic/Google 适配器（含 reasoningEffort）
+  tools/               ToolRegistry 与权限/守卫门禁、内置工具（conversation_read/memory_save/memory_recall/math_calculate/agent_delegate）、MCP 与混合搜索
+  store/               node:sqlite WAL 持久化、迁移 001–004、Archive/Run/Execution/Delivery/Settings/Memory Repository
+docs/                  权威设计（00–17、99）；改设计先改文档
+tests/                 跨包单元/集成测试与真实模型回归套件（tests/regression/）
 ```
 
 - 依赖方向单向：`contracts`、`packages/*` 不依赖 `frontends`/`backends`；前端不导入后端、SQLite、模型 SDK 或 Agent 运行时。
 - 公共入口 `src/index.ts` 只做导出；实现按职责分文件。应用层负责组装，库被导入时不得自行启动服务或打开数据库。
 - 一个 monorepo、一个 Git 仓库、一个锁文件。新增前端放 `frontends/<name>` 并依赖 `@agent-platform/api-contracts`。
 - 不为目录整洁引入空包、微服务或额外进程。
+
+### 当前演进主线（待续接专题）
+
+- **记忆与缓存（[docs/09](docs/09-记忆.md)、[docs/10](docs/10-上下文与缓存.md)）**：已落地用户长记忆（按用户分组）/ 群短记忆（`summary`）/ 群长记忆、随请求尾部注入发言人记忆（保 1h 前缀 KV Cache）、`memory_save` / `memory_recall`、非阻塞后台 `system.memory` 与 1h 空闲/条数双触发 compact、控制台增删改与版本历史。
+- **搜索与资讯引擎（[docs/08](docs/08-搜索与可信度.md)）**：概念与 TODO 已定稿，待按阶段落地——阶段 1 强时间/强范围 `web_search`（必填 `scope` + `timeRange`）与子 Agent 时间锚定；阶段 2 可扩展资讯引擎（`InfoSourceAdapter` + SQLite 资讯库 + 首期 RSS 如 Hacker News）；阶段 3 多平台适配器（如 Bilibili 动态）。
 
 ## 3. 硬性不变量（违反即视为 bug）
 
@@ -48,21 +64,33 @@ tests/               跨包测试；fixtures 与协议夹具
 9. **预算与取消不可绕过。** 模型不能自行提高上限；父取消/超时必须传给子调用；相同工具与参数重复调用要终止循环。
 10. **外部副作用需确认。** `risk=external` 或不可逆操作在确认流程实现前必须拒绝，不能“先做了再说”。
 
-## 4. 开发流程
+## 4. 开发与提交规范
+
+### 4.1 本地开发与启动
 
 ```powershell
 corepack pnpm install          # 需要 Node.js 24+；仓库不依赖全局 pnpm
-corepack pnpm dev              # 连接器 + 服务端 + 调试台
+corepack pnpm dev              # 连接器(3101) + 服务端(3100) + 调试台(5173)
 corepack pnpm dev:console      # 只改前端
+corepack pnpm build:console    # 只构建前端与契约（3100 服务端可直接托管 dist，5173 被占用时推荐）
 corepack pnpm check            # build + typecheck（含测试）+ test
 corepack pnpm format           # 提交前格式化
+corepack pnpm format:check     # 校验格式
 ```
 
 - 改代码前先搜同类实现，避免第二个近似组件、近似校验、近似 repository。
+- 改了 `packages/*` 或 `contracts/api` 后，若仅跑 `dev:server`（`--watch` 只监听 `backends/server/src`），需重新 `build` 相关包并重启 `dev:server`。
 - 前端只调用 `ApiClient`；页面不直接 `fetch`，不手写 DTO。服务端不把数据库类型直接返回给前端。
 - 修改配置必须带 `revision`，冲突返回 `409`，不得静默覆盖。
 - 结构或依赖变更后重新 `corepack pnpm install`，再跑 `check`；workspace 链接损坏时用 `--force` 重建，不要手工挪动 `node_modules` 里的软链。
-- 新增行为要更新对应文档：接口改 `contracts/api/README.md` 与 `docs` 相关篇；样式改 `tokens.css`；边界变化改 `docs/15`。
+- 新增行为要更新对应文档：接口改 `contracts/api/README.md` 与 `docs` 相关篇；样式按领域归入 `frontends/console/src/styles/{shell,providers,settings,runs,workbench}.css` 与 `tokens.css`；边界变化改 `docs/15`。
+
+### 4.2 Git 分支、提交与 PR 规范
+
+- **禁止直接向 `main` 推送新功能**：一律从最新分支切出语义化分支（如 `feat/<topic>`、`fix/<topic>`、`refactor/<topic>`），通过 PR 合并。
+- **Conventional Commits + 原子提交**：格式 `<type>(<scope>): <description>`（如 `feat(workbench): ...`、`refactor(console): ...`、`fix(models): ...`、`docs(search): ...`），按职责拆分独立可编译的 commit，不把无关改动揉成一个大提交。
+- **提交前必跑检查**：`corepack pnpm format:check`、`corepack pnpm build`、`corepack pnpm typecheck`、`corepack pnpm test` 全部通过后再提交与开 PR；严禁提交 `.data/`、`.env`、密钥或真实用户数据。
+- **PR 创建提示**：本机 `gh` 已通过 keyring 绑定 Web OAuth 登录；若环境变量残留失效的 `GITHUB_TOKEN` 导致 `gh` 报 401，先在当前终端清掉 `Env:GITHUB_TOKEN` 再执行 `gh pr create`。
 
 ## 5. 测试要求
 
@@ -107,6 +135,7 @@ corepack pnpm test:regression --with-mcp --scenario domain-package-registry --to
 - 用例放在 `tests/regression/scenarios.ts`。默认只跑工具盘点和自我介绍；计算、联网和领域工具用例需用 `--scenario` 显式选择。新增工具或修改 Agent 提示词时，优先用自然用户问题，不在输入里点名要测的工具。根据持久化执行记录判定有没有主动调用目标工具、守卫与执行是否成功、答案能否从本次结果核对；不要把模型自述或恰好答对当作调用证据。
 - 沿用控制台保存的主 Agent 模型绑定与回退顺序，使用隔离的 Mock 连接器与临时数据库，不读取实际会话。落到 Mock 模型不算真实质量通过。`--with-mcp` 使用已审核且已分配给 Agent 的工具，`--tool` 只映射测试期望，不改变模型提示词、可见权限或调用策略。缺少工具标记 `BLOCKED`，不记为模型失败，也不能当通过。
 - JSON 报告默认在 `.data/regression/`，可用 `--output` 指定基线路径。改动前后用相同的场景版本和绑定，比较工具可见性、调用序列、TTFT、Agent 耗时和端到端投递耗时。未记录的指标保留为空；单次线上延迟不视为稳定性能结论。用例失败退出码为 1；没有失败但存在阻塞时为 2。
+- **主动真模型端到端验收**：凡涉及主 Agent 人设与表达风格、流式分段投递、静默主动记忆、工具或搜索策略等行为/质量改动，在通过 Mock 单元测试后，**应主动使用隔离临时库 + 本机已配置的真实模型通过完整 `AgentPlatform` 链路跑一轮端到端实测**（不污染 `.data/platform.sqlite` 里的真实会话），亲自核对真实回复语感、分段数量与实时投递时序、后台记忆静默落库与下轮召回注入是否贴合用户需求，发现偏差先修复再交付。
 
 ### 5.3 前端验证（改 UI 必做）
 
@@ -127,7 +156,8 @@ corepack pnpm test:regression --with-mcp --scenario domain-package-registry --to
 ## 6. 视觉与前端
 
 - 只使用语义 token（`--surface`、`--foreground`、`--border`、`--accent`、`--success/warning/danger`），不散写颜色、不直接用色阶、不覆盖组件内部样式。
-- 默认深色 + 蓝色强调，接近黑页面 + 暖灰面板 + 柔和细边框 + 白色主按钮；可切换中性/紫色与浅色主题。
+- 默认**中性强调色（`neutral`）**，克制配色（浅色炭黑主按钮 / 深色白色主按钮），顶栏状态采用中性胶囊 + 状态圆点；可切换蓝色/紫色与浅/深色主题。
+- 样式按领域拆分为 `tokens.css`、`global.css`、`shell.css`、`providers.css`、`settings.css`、`runs.css`、`workbench.css`，响应式断点跟随所属文件，在 `main.tsx` 按固定顺序导入。
 - 强调色只用于选中、激活、进度；状态色只表示状态且必须有文字。
 - 阴影只用于浮层；卡片靠 1px 边框。不做装饰渐变、发光、彩色阴影、圆角图标块。
 - 字重只用 400/500，字号取自 token，中文回退系统无衬线；数字用 `tabular-nums`。

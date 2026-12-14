@@ -272,7 +272,18 @@ test("self-reported memory survives the history window and stays scoped to the s
       ),
       [["conversation", "使用 pnpm"]],
     );
-    assert.equal(JSON.parse(requests[2]!.context!).memory, undefined);
+    assert.deepEqual(
+      (JSON.parse(requests[2]!.context!).memory as { scope: string; content: string }[])
+        .map(({ scope, content }) => `${scope}:${content}`)
+        .sort(),
+      [
+        "speaker:上海",
+        "speaker:简短回答",
+        "speaker:学生",
+        "speaker:不喜欢喝茶",
+        "speaker:喜欢猫",
+      ].sort(),
+    );
 
     assert.equal(store.memory.revise(key, location!.id, 1, "上海", "disputed"), "conflict");
     assert.notEqual(store.memory.revise(key, location!.id, 2, "上海", "disputed"), "conflict");

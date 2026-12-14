@@ -187,6 +187,19 @@ export function ExecutionInspector({
                         <dt>Agent</dt>
                         <dd>{selected.agentId}</dd>
                       </div>
+                      {selected.kind === "llm" &&
+                        Boolean(selected.output) &&
+                        typeof selected.output === "object" &&
+                        Array.isArray((selected.output as Record<string, unknown>).segments) && (
+                          <div>
+                            <dt>分段拆分</dt>
+                            <dd className="numeric">
+                              {((selected.output as Record<string, unknown>).segments as unknown[])
+                                .length || 1}{" "}
+                              段
+                            </dd>
+                          </div>
+                        )}
                       <div>
                         <dt>用途</dt>
                         <dd>{selected.purpose ?? kinds[selected.kind].label}</dd>

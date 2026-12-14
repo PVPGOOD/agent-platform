@@ -1,0 +1,142 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  DEFAULT_CHAT_PERSONA,
+  DEFAULT_RESPONSE_SEGMENT,
+  chatAgent,
+  composeChatInstruction,
+  finalizeSegments,
+  parseStreamingSegments,
+} from "@agent-platform/domains";
+import { PlatformStore } from "@agent-platform/store";
+import { ConfigurationService } from "../backends/server/src/configuration.js";
+import { CredentialVault } from "../backends/server/src/credentials.js";
+
+test("composeChatInstruction keeps hard constraints first and appends persona + examples", () => {
+  const base = chatAgent.instruction;
+  const disabled = composeChatInstruction(base, { ...DEFAULT_CHAT_PERSONA, enabled: false });
+  assert.equal(disabled, base);
+
+  const enabled = composeChatInstruction(base, DEFAULT_CHAT_PERSONA, {
+    ...DEFAULT_RESPONSE_SEGMENT,
+    enabled: true,
+  });
+  assert.ok(enabled.startsWith(base));
+  assert.ok(enabled.includes("[角色与表达风格]"));
+  assert.ok(enabled.includes("ATRI"));
+  assert.ok(enabled.includes("[参考语感片段"));
+  assert.ok(enabled.includes("[流式完整片段契约]"));
+  assert.ok(enabled.includes("<msg>"));
+  assert.ok(enabled.includes("</msg>"));
+});
+
+test("parseStreamingSegments streams completed blocks and falls back gracefully", () => {
+  const config = { ...DEFAULT_RESPONSE_SEGMENT, enabled: true };
+
+  // Partial opening tag should not leak
+  assert.deepEqual(parseStreamingSegments("<ms", config), {
+    completed: [],
+    currentText: "",
+    pending: true,
+    fallbackText: null,
+  });
+
+  // Unclosed first segment streams live text while stripping partial closing tag
+  assert.deepEqual(parseStreamingSegments("<msg>我看看捏，正在</ms", config), {
+    completed: [],
+    currentText: "我看看捏，正在",
+    pending: true,
+    fallbackText: null,
+  });
+
+  // First segment closes while second is still streaming live
+  assert.deepEqual(parseStreamingSegments("<msg>我看看捏~</msg>\n<msg>找到原因啦，是", config), {
+    completed: ["我看看捏~"],
+    currentText: "找到原因啦，是",
+    pending: true,
+    fallbackText: null,
+  });
+
+  // Long plain text without delimiters triggers smooth fallback
+  const plain =
+    "这是一段模型在长上下文里忘记写起始符和终止符时直接输出的完整回复内容，用来验证流式兜底不会白屏，而是平滑展示给用户看，长度超过八十个字符就自动切回普通流式展示。";
+  const fallback = parseStreamingSegments(plain, config);
+  assert.deepEqual(fallback.completed, []);
+  assert.equal(fallback.pending, false);
+  assert.equal(fallback.fallbackText, plain);
+});
+
+test("finalizeSegments extracts closed blocks, strips orphan tags, and preserves plain fallback", () => {
+  const config = { ...DEFAULT_RESPONSE_SEGMENT, enabled: true };
+
+  assert.deepEqual(finalizeSegments("<msg>第一段~</msg>\n<msg>第二段 qwq</msg>", config), [
+    "第一段~",
+    "第二段 qwq",
+  ]);
+
+  // Unclosed trailing segment should not lose text or leak tags
+  assert.deepEqual(finalizeSegments("<msg>第一段~</msg>\n<msg>忘记闭合的第二段", config), [
+    "第一段~",
+    "忘记闭合的第二段",
+  ]);
+
+  // Plain text without any delimiter should pass through intact
+  assert.deepEqual(finalizeSegments("直接回答的普通内容", config), ["直接回答的普通内容"]);
+
+  // Disabled config returns raw trimmed text as single item
+  assert.deepEqual(finalizeSegments("  <msg>原样保留</msg>  ", { ...config, enabled: false }), [
+    "<msg>原样保留</msg>",
+  ]);
+});
+
+test("ConfigurationService persists chat.main persona & responseSegment and rejects non-main agents", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-platform-persona-"));
+  const store = new PlatformStore(path.join(dir, "platform.sqlite"));
+  const vault = new CredentialVault(path.join(dir, "master.key"));
+  const config = new ConfigurationService(store, vault);
+
+  try {
+    const main = config.agents().find((item) => item.id === "chat.main");
+    assert.ok(main);
+    assert.equal(main.binding.persona?.name, "ATRI");
+    assert.equal(main.binding.responseSegment?.enabled, true);
+
+    const updated = config.bind("chat.main", {
+      ...main.binding,
+      persona: {
+        ...DEFAULT_CHAT_PERSONA,
+        name: "小薇",
+      },
+      responseSegment: {
+        enabled: true,
+        startDelimiter: "<<<",
+        endDelimiter: ">>>",
+        splitDeliveries: true,
+      },
+    });
+    assert.equal(updated.binding.persona?.name, "小薇");
+    assert.equal(updated.binding.responseSegment?.enabled, true);
+
+    const runtimeAgent = config.agent();
+    assert.ok(runtimeAgent.instruction.includes("小薇"));
+    assert.ok(runtimeAgent.instruction.includes("<<<"));
+    assert.equal(runtimeAgent.responseSegment?.endDelimiter, ">>>");
+
+    const summarizer = config.agents().find((item) => item.id === "research.summarizer");
+    assert.ok(summarizer);
+    assert.throws(
+      () =>
+        config.bind("research.summarizer", {
+          ...summarizer.binding,
+          persona: DEFAULT_CHAT_PERSONA,
+        }),
+      /仅对话主 Agent 支持人设与流式片段配置/,
+    );
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

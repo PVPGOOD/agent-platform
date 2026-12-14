@@ -17,6 +17,7 @@
 - `POST /conversations/{id}/memory` 用 `scope`、`kind`、`slot`、`content` 新增群友或群记忆；群友记忆还需 `subject`，且该成员必须在当前会话发过言。同范围、同成员和同类别下的同名条目返回 409。
 - `GET /conversations/{id}/memory/{memoryId}` 列出版本和同会话的证据节选；条目不存在或不属于当前会话返回 404。
 - `PATCH /conversations/{id}/memory/{memoryId}` 使用 `revision`、`content` 和 `status` 追加修订；旧版本不覆盖，冲突返回 409。
+- `DELETE /conversations/{id}/memory/{memoryId}` 删除指定记忆及其历史版本与证据关联，返回 `{ "deleted": true }`；不存在返回 404。
 
 `system.memory` 是独立的记忆整理员。为它保存模型绑定后，才会在新消息归档后异步整理；不回填历史，不继承主模型，也不调用工具。
 

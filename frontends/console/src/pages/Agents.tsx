@@ -13,6 +13,7 @@ import { Button } from "../components/ui/Button.js";
 import { Checkbox, Input } from "../components/ui/Fields.js";
 import { Select } from "../components/ui/Select.js";
 import { ModelSelect } from "../components/ModelSelect.js";
+import { PersonaSection } from "./agents/PersonaSection.js";
 import { Badge, EmptyState, LoadError, Skeleton } from "../components/ui/Feedback.js";
 import { useResource } from "../hooks/useResource.js";
 import { useAction } from "../hooks/useAction.js";
@@ -258,6 +259,7 @@ function AgentEditor({
   const [binding, setBinding] = useState<AgentBinding>(agent.binding);
   const [saved, setSaved] = useState<AgentBinding>(agent.binding);
   const [validation, setValidation] = useState<string | null>(null);
+  const [tab, setTab] = useState<"general" | "persona">("general");
   const action = useAction();
   // A configuration revision updates state without remounting controls or losing focus.
   useEffect(() => {
@@ -314,9 +316,33 @@ function AgentEditor({
         action={<Badge>{agent.purpose}</Badge>}
       >
         <div className="save-bar">
-          <span className="caption numeric">
-            版本 {saved.revision} · {dirty ? "有未保存的修改" : "配置已同步"}
-          </span>
+          <div className="row wrap">
+            {agent.id === "chat.main" && (
+              <div className="memory-tabs" role="tablist" aria-label="主 Agent 配置分类">
+                <button
+                  type="button"
+                  role="tab"
+                  className="memory-tab"
+                  aria-selected={tab === "general"}
+                  onClick={() => setTab("general")}
+                >
+                  模型与预算
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className="memory-tab"
+                  aria-selected={tab === "persona"}
+                  onClick={() => setTab("persona")}
+                >
+                  人设与表达
+                </button>
+              </div>
+            )}
+            <span className="caption numeric">
+              版本 {saved.revision} · {dirty ? "有未保存的修改" : "配置已同步"}
+            </span>
+          </div>
           <div className="row wrap">
             <Button
               disabled={!dirty || action.pending}
@@ -346,207 +372,221 @@ function AgentEditor({
           </div>
         )}
         <fieldset disabled={action.pending}>
-          {agent.id === "system.guard" && (
-            <div className="settings-group">
-              <h3>全局模型审核</h3>
-              <Checkbox
-                label="启用工具守卫模型"
-                checked={binding.guardEnabled ?? false}
-                onChange={(event) => update({ ...binding, guardEnabled: event.target.checked })}
-              />
-              <p>
-                默认关闭。关闭后 Mock、真实连接器和只读 MCP
-                不调用守卫模型；权限、工具白名单、参数校验和外部副作用限制不变。
-              </p>
-            </div>
-          )}
-          <div className="settings-group">
-            <h3>模型与回退</h3>
-            {agent.inheritsModels && <p>当前继承主 Agent 的模型顺序；保存后使用独立配置。</p>}
-            <p>按顺序尝试可用模型。输出已经开始后发生中断，不会自动切换模型。</p>
-            {binding.models.map((modelId, index) => (
-              <div className="model-order" key={`${agent.id}-slot-${index}`}>
-                <span className="numeric">{String(index + 1).padStart(2, "0")}</span>
-                <ModelSelect
-                  label={index === 0 ? "首选模型" : `回退模型 ${index}`}
-                  value={modelId}
-                  onValueChange={(nextValue) =>
-                    update({
-                      ...binding,
-                      models: binding.models.map((value, slot) =>
-                        slot === index ? nextValue : value,
-                      ),
-                    })
-                  }
-                  models={models}
-                  providers={providers}
-                  assignedIds={binding.models}
-                  disabled={action.pending}
-                />
-                <div className="row">
-                  <Button
-                    variant="ghost"
-                    iconOnly
-                    aria-label={`上移模型 ${index + 1}`}
-                    disabled={index === 0}
-                    onClick={() => reorder(index, -1)}
-                  >
-                    <ArrowUp size={16} strokeWidth={1.75} aria-hidden="true" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    iconOnly
-                    aria-label={`下移模型 ${index + 1}`}
-                    disabled={index === binding.models.length - 1}
-                    onClick={() => reorder(index, 1)}
-                  >
-                    <ArrowDown size={16} strokeWidth={1.75} aria-hidden="true" />
-                  </Button>
-                  {index > 0 && (
-                    <Button
-                      variant="ghost"
-                      iconOnly
-                      aria-label={`移除回退模型 ${index}`}
-                      onClick={() =>
+          {agent.id === "chat.main" && tab === "persona" ? (
+            <PersonaSection
+              persona={binding.persona}
+              responseSegment={binding.responseSegment}
+              onChangePersona={(persona) => update({ ...binding, persona })}
+              onChangeSegment={(responseSegment) => update({ ...binding, responseSegment })}
+            />
+          ) : (
+            <>
+              {agent.id === "system.guard" && (
+                <div className="settings-group">
+                  <h3>全局模型审核</h3>
+                  <Checkbox
+                    label="启用工具守卫模型"
+                    checked={binding.guardEnabled ?? false}
+                    onChange={(event) => update({ ...binding, guardEnabled: event.target.checked })}
+                  />
+                  <p>
+                    默认关闭。关闭后 Mock、真实连接器和只读 MCP
+                    不调用守卫模型；权限、工具白名单、参数校验和外部副作用限制不变。
+                  </p>
+                </div>
+              )}
+              <div className="settings-group">
+                <h3>模型与回退</h3>
+                {agent.inheritsModels && <p>当前继承主 Agent 的模型顺序；保存后使用独立配置。</p>}
+                <p>按顺序尝试可用模型。输出已经开始后发生中断，不会自动切换模型。</p>
+                {binding.models.map((modelId, index) => (
+                  <div className="model-order" key={`${agent.id}-slot-${index}`}>
+                    <span className="numeric">{String(index + 1).padStart(2, "0")}</span>
+                    <ModelSelect
+                      label={index === 0 ? "首选模型" : `回退模型 ${index}`}
+                      value={modelId}
+                      onValueChange={(nextValue) =>
                         update({
                           ...binding,
-                          models: binding.models.filter((_, slot) => slot !== index),
+                          models: binding.models.map((value, slot) =>
+                            slot === index ? nextValue : value,
+                          ),
                         })
                       }
-                    >
-                      <X size={16} strokeWidth={1.75} aria-hidden="true" />
-                    </Button>
-                  )}
+                      models={models}
+                      providers={providers}
+                      assignedIds={binding.models}
+                      disabled={action.pending}
+                    />
+                    <div className="row">
+                      <Button
+                        variant="ghost"
+                        iconOnly
+                        aria-label={`上移模型 ${index + 1}`}
+                        disabled={index === 0}
+                        onClick={() => reorder(index, -1)}
+                      >
+                        <ArrowUp size={16} strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        iconOnly
+                        aria-label={`下移模型 ${index + 1}`}
+                        disabled={index === binding.models.length - 1}
+                        onClick={() => reorder(index, 1)}
+                      >
+                        <ArrowDown size={16} strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                      {index > 0 && (
+                        <Button
+                          variant="ghost"
+                          iconOnly
+                          aria-label={`移除回退模型 ${index}`}
+                          onClick={() =>
+                            update({
+                              ...binding,
+                              models: binding.models.filter((_, slot) => slot !== index),
+                            })
+                          }
+                        >
+                          <X size={16} strokeWidth={1.75} aria-hidden="true" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                <Button
+                  onClick={() => {
+                    if (nextModel)
+                      update({ ...binding, models: [...binding.models, nextModel.id] });
+                  }}
+                  disabled={!nextModel || binding.models.length >= 5}
+                >
+                  <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
+                  添加回退模型
+                </Button>
+                {!nextModel && (
+                  <p className="caption" style={{ marginTop: "var(--space-3)" }}>
+                    没有更多可用模型。请先在供应商与模型页面添加并启用连接。
+                  </p>
+                )}
+                {binding.models.length >= 5 && <p className="caption">最多配置 5 个模型。</p>}
+                {unavailable && (
+                  <p className="caption">当前配置包含已禁用或不存在的模型，保存前请替换或移除。</p>
+                )}
+              </div>
+              <div className="settings-group">
+                <h3>生成参数与执行预算</h3>
+                <div className="agent-parameter-grid">
+                  <Select
+                    label="推理强度"
+                    description="关闭思考适用于 OpenAI、Gemini、Grok 等；不支持关闭的模型请选低。"
+                    value={binding.reasoningEffort ?? "default"}
+                    onValueChange={(value) =>
+                      update({
+                        ...binding,
+                        reasoningEffort:
+                          value === "default"
+                            ? null
+                            : (value as "none" | "low" | "medium" | "high"),
+                      })
+                    }
+                    options={[
+                      { value: "default", label: "模型默认" },
+                      { value: "none", label: "关闭（不思考）" },
+                      { value: "low", label: "低" },
+                      { value: "medium", label: "中" },
+                      { value: "high", label: "高" },
+                    ]}
+                  />
+                  <Input
+                    label="温度"
+                    description="留空使用模型默认值。"
+                    type="number"
+                    min={0}
+                    max={2}
+                    step={0.1}
+                    value={binding.temperature ?? ""}
+                    placeholder="模型默认"
+                    onChange={(event) =>
+                      update({
+                        ...binding,
+                        temperature: event.target.value === "" ? null : Number(event.target.value),
+                      })
+                    }
+                  />
+                  <Input
+                    label="超时（秒）"
+                    description="允许范围 0.1 至 600 秒。"
+                    type="number"
+                    min={0.1}
+                    max={600}
+                    step={0.1}
+                    required
+                    value={binding.budget.wallMs / 1000}
+                    onChange={(event) =>
+                      update({
+                        ...binding,
+                        budget: {
+                          ...binding.budget,
+                          wallMs: Math.round(Number(event.target.value) * 1000),
+                        },
+                      })
+                    }
+                  />
+                  <Input
+                    label="输出 token 上限"
+                    description="允许范围 16 至 32,768 token。"
+                    type="number"
+                    min={16}
+                    max={32768}
+                    required
+                    value={binding.budget.maxOutputTokens}
+                    onChange={(event) =>
+                      update({
+                        ...binding,
+                        budget: { ...binding.budget, maxOutputTokens: Number(event.target.value) },
+                      })
+                    }
+                  />
+                  <Input
+                    label="工作上下文上限"
+                    description="默认 256,000 token（256k），不超过模型原生窗口。"
+                    type="number"
+                    min={1024}
+                    max={10000000}
+                    step={1024}
+                    value={binding.budget.maxContextTokens ?? ""}
+                    placeholder="256000"
+                    onChange={(event) => {
+                      const next = { ...binding.budget };
+                      if (event.target.value === "") delete next.maxContextTokens;
+                      else next.maxContextTokens = Number(event.target.value);
+                      update({ ...binding, budget: next });
+                    }}
+                  />
+                  <Input
+                    label="输出字符上限"
+                    description="独立于供应商 token 计数。"
+                    type="number"
+                    min={100}
+                    max={200000}
+                    required
+                    value={binding.budget.maxOutputCharacters}
+                    onChange={(event) =>
+                      update({
+                        ...binding,
+                        budget: {
+                          ...binding.budget,
+                          maxOutputCharacters: Number(event.target.value),
+                        },
+                      })
+                    }
+                  />
                 </div>
               </div>
-            ))}
-            <Button
-              onClick={() => {
-                if (nextModel) update({ ...binding, models: [...binding.models, nextModel.id] });
-              }}
-              disabled={!nextModel || binding.models.length >= 5}
-            >
-              <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
-              添加回退模型
-            </Button>
-            {!nextModel && (
-              <p className="caption" style={{ marginTop: "var(--space-3)" }}>
-                没有更多可用模型。请先在供应商与模型页面添加并启用连接。
-              </p>
-            )}
-            {binding.models.length >= 5 && <p className="caption">最多配置 5 个模型。</p>}
-            {unavailable && (
-              <p className="caption">当前配置包含已禁用或不存在的模型，保存前请替换或移除。</p>
-            )}
-          </div>
-          <div className="settings-group">
-            <h3>生成参数与执行预算</h3>
-            <div className="agent-parameter-grid">
-              <Select
-                label="推理强度"
-                description="关闭思考适用于 OpenAI、Gemini、Grok 等；不支持关闭的模型请选低。"
-                value={binding.reasoningEffort ?? "default"}
-                onValueChange={(value) =>
-                  update({
-                    ...binding,
-                    reasoningEffort:
-                      value === "default" ? null : (value as "none" | "low" | "medium" | "high"),
-                  })
-                }
-                options={[
-                  { value: "default", label: "模型默认" },
-                  { value: "none", label: "关闭（不思考）" },
-                  { value: "low", label: "低" },
-                  { value: "medium", label: "中" },
-                  { value: "high", label: "高" },
-                ]}
-              />
-              <Input
-                label="温度"
-                description="留空使用模型默认值。"
-                type="number"
-                min={0}
-                max={2}
-                step={0.1}
-                value={binding.temperature ?? ""}
-                placeholder="模型默认"
-                onChange={(event) =>
-                  update({
-                    ...binding,
-                    temperature: event.target.value === "" ? null : Number(event.target.value),
-                  })
-                }
-              />
-              <Input
-                label="超时（秒）"
-                description="允许范围 0.1 至 600 秒。"
-                type="number"
-                min={0.1}
-                max={600}
-                step={0.1}
-                required
-                value={binding.budget.wallMs / 1000}
-                onChange={(event) =>
-                  update({
-                    ...binding,
-                    budget: {
-                      ...binding.budget,
-                      wallMs: Math.round(Number(event.target.value) * 1000),
-                    },
-                  })
-                }
-              />
-              <Input
-                label="输出 token 上限"
-                description="允许范围 16 至 32,768 token。"
-                type="number"
-                min={16}
-                max={32768}
-                required
-                value={binding.budget.maxOutputTokens}
-                onChange={(event) =>
-                  update({
-                    ...binding,
-                    budget: { ...binding.budget, maxOutputTokens: Number(event.target.value) },
-                  })
-                }
-              />
-              <Input
-                label="工作上下文上限"
-                description="默认 256,000 token（256k），不超过模型原生窗口。"
-                type="number"
-                min={1024}
-                max={10000000}
-                step={1024}
-                value={binding.budget.maxContextTokens ?? ""}
-                placeholder="256000"
-                onChange={(event) => {
-                  const next = { ...binding.budget };
-                  if (event.target.value === "") delete next.maxContextTokens;
-                  else next.maxContextTokens = Number(event.target.value);
-                  update({ ...binding, budget: next });
-                }}
-              />
-              <Input
-                label="输出字符上限"
-                description="独立于供应商 token 计数。"
-                type="number"
-                min={100}
-                max={200000}
-                required
-                value={binding.budget.maxOutputCharacters}
-                onChange={(event) =>
-                  update({
-                    ...binding,
-                    budget: {
-                      ...binding.budget,
-                      maxOutputCharacters: Number(event.target.value),
-                    },
-                  })
-                }
-              />
-            </div>
-          </div>
+            </>
+          )}
         </fieldset>
       </Section>
     </form>

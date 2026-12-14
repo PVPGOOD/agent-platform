@@ -213,12 +213,9 @@ export function Workbench({
       (panel?.querySelector<HTMLButtonElement>('[aria-pressed="true"]') ?? panel)?.focus();
     });
   }
-  const pending =
-    data?.runs.filter(
-      (run) =>
-        ["pending", "running"].includes(run.state) &&
-        !data.messages.some((message) => message.self && message.runId === run.id),
-    ) ?? [];
+  const pending = data?.runs.filter((run) => ["pending", "running"].includes(run.state)) ?? [];
+  const deliveredCountFor = (runId: string) =>
+    data?.messages.filter((message) => message.self && message.runId === runId).length ?? 0;
   const runById = (id: string | undefined) =>
     id ? data?.runs.find((run) => run.id === id) : undefined;
   const scrollIfNearBottom = useCallback(() => {
@@ -496,9 +493,11 @@ export function Workbench({
                 key={run.id}
                 api={api}
                 run={run}
+                deliveredCount={deliveredCountFor(run.id)}
                 inspected={run.id === inspectedRun}
                 onInspect={inspect}
                 onProgress={scrollIfNearBottom}
+                onSegmentDelivered={resource.refresh}
               />
             ))}
           </div>

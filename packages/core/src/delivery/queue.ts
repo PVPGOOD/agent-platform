@@ -64,13 +64,20 @@ export class DeliveryQueue {
   private finishRun(delivery: DeliveryRecord): void {
     const run = this.store.runs.get(delivery.runId);
     if (!run) return;
-    run.state = delivery.state === "sent" ? "done" : "failed";
     if (delivery.error) run.error = delivery.error;
     run.trace.push({
       stage: "delivery",
       at: now(),
       detail: `${delivery.state}: ${delivery.messageId ?? delivery.error ?? ""}`,
     });
+    const stillActive = this.store.deliveries
+      .list()
+      .some((d) => d.runId === run.id && (d.state === "pending" || d.state === "sending"));
+    if (delivery.state !== "sent") {
+      run.state = "failed";
+    } else if (run.output !== undefined && !stillActive) {
+      run.state = "done";
+    }
     this.store.runs.save(run);
   }
   recover(): void {
