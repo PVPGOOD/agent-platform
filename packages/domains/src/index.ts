@@ -10,6 +10,7 @@ export {
   DEFAULT_RESPONSE_SEGMENT,
   parseStreamingSegments,
   finalizeSegments,
+  wrapHistoryAssistantSegments,
   type ResponseSegmentConfig,
   type StreamingSegmentParseResult,
 } from "./chat/segments.js";

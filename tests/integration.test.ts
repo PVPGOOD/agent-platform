@@ -249,7 +249,7 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     });
     assert.equal((await call("GET", "/conversations/missing/usage")).statusCode, 404);
     const tools = (await call("GET", "/tools")).json();
-    assert.equal(tools.length, 5);
+    assert.equal(tools.length, 7);
     const request = execution
       .json()
       .nodes.find((node: { kind: string }) => node.kind === "llm").request;

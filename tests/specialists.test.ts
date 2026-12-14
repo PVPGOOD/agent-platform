@@ -52,7 +52,7 @@ test("research uses its own model and guarded evidence, then resumes the origina
         assert.equal(request.context, "");
         assert.deepEqual(
           request.tools?.map(({ name }) => name),
-          ["mcp_prices"],
+          ["artifact_grep", "artifact_read", "mcp_prices"],
         );
         if (!result) {
           yield { type: "tool_call", call: { id: "price", name: "mcp_prices", args: {} } };

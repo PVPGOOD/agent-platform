@@ -30,6 +30,8 @@ export interface ExecutionEnvironment {
 }
 export interface AgentInput {
   input: string;
+  /** Optional formatted user message (e.g. with timestamp & speaker identity) sent in messages[]. */
+  userMessage?: string;
   context: string;
   signal: AbortSignal;
   messages?: ModelMessage[];
@@ -78,14 +80,14 @@ export class AgentRunner {
       ...(input.messages ?? []),
       {
         role: "user",
-        content: input.input,
+        content: input.userMessage ?? input.input,
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       },
     ];
     const seenTools = new Set<string>();
     try {
       if (!candidates.length) throw new Error(`No available model configured for ${agent.id}`);
-      for (let turn = 0; turn < 12; turn++) {
+      for (let turn = 0; turn < 16; turn++) {
         signal.throwIfAborted();
         let response:
           | {

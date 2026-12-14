@@ -153,3 +153,22 @@ export function finalizeSegments(raw: string, config?: ResponseSegmentConfig): s
 
   return segments;
 }
+
+/**
+ * Re-wraps archived plain-text assistant replies in the configured segment
+ * delimiters before sending conversation history to the model, preventing
+ * multi-turn history from acting as negative few-shot examples that cause
+ * the model to drop `<msg>...</msg>` tags.
+ */
+export function wrapHistoryAssistantSegments(text: string, config?: ResponseSegmentConfig): string {
+  const trimmed = text.trim();
+  if (!trimmed || !config?.enabled) return text;
+  const { startDelimiter: start, endDelimiter: end } = config;
+  if (trimmed.includes(start) && trimmed.includes(end)) return trimmed;
+  const paragraphs = trimmed
+    .split(/\n{2,}/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (paragraphs.length <= 1) return `${start}${trimmed}${end}`;
+  return paragraphs.map((part) => `${start}${part}${end}`).join("\n");
+}
