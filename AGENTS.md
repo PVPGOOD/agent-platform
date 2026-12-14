@@ -11,11 +11,10 @@
 | 1 | [`docs/00-总览.md`](docs/00-总览.md) | 任何任务开始前 |
 | 2 | [`docs/15-项目结构与技术栈.md`](docs/15-项目结构与技术栈.md) | 新增包、改目录、换依赖 |
 | 3 | [`docs/01-连接器协议.md`](docs/01-连接器协议.md) | 动连接器、帧、事件、投递 |
-| 4 | [`docs/02-群聊与多用户.md`](docs/02-群聊与多用户.md) | 动身份、权限、发言判断、条件台账 |
-| 5 | [`docs/04-规划与派发.md`](docs/04-规划与派发.md)、[`docs/16-agent名单.md`](docs/16-agent名单.md) | 动 Agent、subagent、预算、工具循环 |
-| 6 | [`docs/05-工具与来源.md`](docs/05-工具与来源.md)、[`docs/06-安全.md`](docs/06-安全.md) | 动工具、守卫、不可信内容 |
-| 7 | [`docs/99-待定事项.md`](docs/99-待定事项.md) | 判断某行为是“已定”还是“暂定/草案” |
-| 8 | [`docs/17-调度与恢复.md`](docs/17-调度与恢复.md) | 只在需要调度细节时读；**仍是未确认草案** |
+| 4 | [`docs/02-群聊与多用户.md`](docs/02-群聊与多用户.md) | 动身份、权限、发言判断 |
+| 5 | [`docs/05-工具与来源.md`](docs/05-工具与来源.md)、[`docs/06-安全.md`](docs/06-安全.md) | 动工具、MCP、守卫、不可信内容 |
+| 6 | [`docs/09-记忆.md`](docs/09-记忆.md)、[`docs/10-上下文与缓存.md`](docs/10-上下文与缓存.md)、[`docs/11-人设与表达.md`](docs/11-人设与表达.md) | 动记忆、缓存压缩、人设与流式分段 |
+| 7 | [`docs/roadmap/TODO.md`](docs/roadmap/TODO.md) | 查看待实现规划与专题设计 |
 
 视觉规则的唯一来源是 `frontends/console/src/styles/tokens.css`、分领域样式表（`shell.css` / `providers.css` / `settings.css` / `runs.css` / `workbench.css`）与现有组件；新增颜色、字号或间距前先复用已有 token。
 
@@ -37,7 +36,7 @@ packages/
   models/              统一流式模型事件、路由与回退、Mock 与 OpenAI/Anthropic/Google 适配器（含 reasoningEffort）
   tools/               ToolRegistry 与权限/守卫门禁、内置工具（conversation_read/memory_save/memory_recall/math_calculate/agent_delegate）、MCP 与混合搜索
   store/               node:sqlite WAL 持久化、迁移 001–004、Archive/Run/Execution/Delivery/Settings/Memory Repository
-docs/                  权威设计（00–17、99）；改设计先改文档
+docs/                  长期维护架构文档 + roadmap/ 待实现规划
 tests/                 跨包单元/集成测试与真实模型回归套件（tests/regression/）
 ```
 
@@ -49,7 +48,7 @@ tests/                 跨包单元/集成测试与真实模型回归套件（te
 ### 当前演进主线（待续接专题）
 
 - **记忆与缓存（[docs/09](docs/09-记忆.md)、[docs/10](docs/10-上下文与缓存.md)）**：已落地用户长记忆（按用户分组）/ 群短记忆（`summary`）/ 群长记忆、随请求尾部注入发言人记忆（保 1h 前缀 KV Cache）、`memory_save` / `memory_recall`、非阻塞后台 `system.memory` 与 1h 空闲/条数双触发 compact、控制台增删改与版本历史。
-- **搜索与资讯引擎（[docs/08](docs/08-搜索与可信度.md)）**：概念与 TODO 已定稿，待按阶段落地——阶段 1 强时间/强范围 `web_search`（必填 `scope` + `timeRange`）与子 Agent 时间锚定；阶段 2 可扩展资讯引擎（`InfoSourceAdapter` + SQLite 资讯库 + 首期 RSS 如 Hacker News）；阶段 3 多平台适配器（如 Bilibili 动态）。
+- **搜索与资讯引擎（[docs/roadmap/搜索与资讯引擎.md](docs/roadmap/搜索与资讯引擎.md)）**：概念与 TODO 已定稿，待按阶段落地——阶段 1 强时间/强范围 `web_search`（必填 `scope` + `timeRange`）与子 Agent 时间锚定；阶段 2 可扩展资讯引擎（`InfoSourceAdapter` + SQLite 资讯库 + 首期 RSS 如 Hacker News）；阶段 3 多平台适配器（如 Bilibili 动态）。
 
 ## 3. 硬性不变量（违反即视为 bug）
 
@@ -87,7 +86,7 @@ corepack pnpm format:check     # 校验格式
 
 ### 4.2 Git 分支、提交与 PR 规范
 
-- **禁止直接向 `main` 推送新功能**：一律从最新分支切出语义化分支（如 `feat/<topic>`、`fix/<topic>`、`refactor/<topic>`），通过 PR 合并。
+- **禁止直接向 `main` 推送新功能**：一律先 `git fetch origin main`，从最新 `origin/main` 切出语义化分支（如 `feat/<topic>`、`fix/<topic>`、`refactor/<topic>`），通过 PR 合并；若 `main` 有新提交（尤其是 squash merge 之后），开 PR 前先 `git rebase origin/main` 保持线性无冲突。
 - **Conventional Commits + 原子提交**：格式 `<type>(<scope>): <description>`（如 `feat(workbench): ...`、`refactor(console): ...`、`fix(models): ...`、`docs(search): ...`），按职责拆分独立可编译的 commit，不把无关改动揉成一个大提交。
 - **提交前必跑检查**：`corepack pnpm format:check`、`corepack pnpm build`、`corepack pnpm typecheck`、`corepack pnpm test` 全部通过后再提交与开 PR；严禁提交 `.data/`、`.env`、密钥或真实用户数据。
 - **PR 创建提示**：本机 `gh` 已通过 keyring 绑定 Web OAuth 登录；若环境变量残留失效的 `GITHUB_TOKEN` 导致 `gh` 报 401，先在当前终端清掉 `Env:GITHUB_TOKEN` 再执行 `gh pr create`。
@@ -120,7 +119,7 @@ corepack pnpm format:check     # 校验格式
 6. **回写**：实测数据（TTFT、工具漏调率等）回写到模型画像/配置，不写死在代码里。
 7. **失败即停**：回归失败先修，再扩功能。
 
-用例结构参考 `docs/13-测试与观测.md`；现有可执行用例在 `tests/`。
+现有可执行用例在 `tests/`。
 
 **真实 Agent 质量回归**（与 `pnpm test` 分开，允许真实模型和 MCP 请求产生费用）：
 
