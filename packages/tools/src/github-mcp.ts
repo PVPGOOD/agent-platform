@@ -964,6 +964,7 @@ export class GitHubClient {
     const owner = encodeURIComponent(input.owner);
     const repo = encodeURIComponent(input.repo);
     const includeFiles = input.includeFiles !== false;
+    const includePatch = input.includePatch !== false;
     const includeComments = input.includeComments !== false;
     type RawPrDetail = {
       number: number;
@@ -990,6 +991,7 @@ export class GitHubClient {
       status: string;
       additions: number;
       deletions: number;
+      patch?: string;
     };
     type RawComment = {
       user?: { login?: string } | null;
@@ -1035,12 +1037,24 @@ export class GitHubClient {
       htmlUrl: prRes.data.html_url,
       ...(filesRes && filesRes.ok
         ? {
-            files: filesRes.data.map((f) => ({
-              filename: f.filename,
-              status: f.status,
-              additions: f.additions,
-              deletions: f.deletions,
-            })),
+            files: (() => {
+              let patchBudget = 10_000;
+              return filesRes.data.map((f) => {
+                let patch: string | undefined;
+                if (includePatch && f.patch && patchBudget > 0) {
+                  const cap = Math.min(1500, patchBudget);
+                  patch = truncateText(f.patch, cap);
+                  patchBudget -= patch.length;
+                }
+                return {
+                  filename: f.filename,
+                  status: f.status,
+                  additions: f.additions,
+                  deletions: f.deletions,
+                  ...(patch !== undefined ? { patch } : {}),
+                };
+              });
+            })(),
           }
         : {}),
       ...(commentsRes && commentsRes.ok
