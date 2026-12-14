@@ -24,9 +24,10 @@ export class PlatformStore {
     this.executions = new ExecutionRepository(this.database);
     this.memory = new MemoryRepository(this.database, this.settings);
   }
-  commitOutput(run: RunRecord, delivery: DeliveryRecord): void {
+  commitOutput(run: RunRecord, delivery: DeliveryRecord | DeliveryRecord[]): void {
+    const list = Array.isArray(delivery) ? delivery : [delivery];
     this.database.transaction(() => {
-      this.deliveries.save(delivery);
+      for (const item of list) this.deliveries.save(item);
       this.runs.write(run);
     });
   }

@@ -244,6 +244,33 @@
   font-size: var(--text-xs);
   color: var(--text-secondary);
 }
+.live-trace-list {
+  list-style: none;
+  padding-left: 0 !important;
+  max-height: 200px;
+  overflow-y: auto;
+  padding: var(--space-2);
+  border-radius: var(--radius-compact);
+  background: var(--surface-muted);
+  border: 1px solid var(--border-subtle);
+}
+.live-trace-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.live-trace-row code {
+  flex: none;
+}
+.live-trace-arg {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
 .workbench-message .message-content {
   display: block;
 }

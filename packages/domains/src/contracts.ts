@@ -1,4 +1,5 @@
 import type { Purpose, ReasoningEffort } from "@agent-platform/models";
+import type { ResponseSegmentConfig } from "./chat/segments.js";
 
 export type Domain = "research" | "coding" | "chat";
 export interface AgentDefinition {
@@ -9,6 +10,7 @@ export interface AgentDefinition {
   temperature?: number;
   reasoningEffort?: ReasoningEffort;
   configRevision?: number;
+  responseSegment?: ResponseSegmentConfig | undefined;
   allowedTools: readonly string[];
   budget: {
     wallMs: number;

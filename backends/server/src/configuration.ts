@@ -20,7 +20,10 @@ import {
   type ModelProvider,
 } from "@agent-platform/models";
 import {
+  DEFAULT_CHAT_PERSONA,
+  DEFAULT_RESPONSE_SEGMENT,
   chatAgentRegistration,
+  composeChatInstruction,
   configurableAgents,
   type AgentDefinition,
 } from "@agent-platform/domains";
@@ -111,6 +114,12 @@ export class ConfigurationService {
             budget: agent.budget,
           }),
           reasoningEffort: binding?.reasoningEffort ?? null,
+          ...(kind === "main"
+            ? {
+                persona: binding?.persona ?? DEFAULT_CHAT_PERSONA,
+                responseSegment: binding?.responseSegment ?? DEFAULT_RESPONSE_SEGMENT,
+              }
+            : {}),
           ...(kind === "internal" ? { guardEnabled: binding?.guardEnabled ?? false } : {}),
         },
       };
@@ -224,6 +233,11 @@ export class ConfigurationService {
     if (!current) throw new HttpError(404, "NOT_FOUND", "Agent 不存在");
     if (id !== "system.guard" && input.guardEnabled !== undefined)
       throw new HttpError(400, "INVALID_GUARD_CONFIG", "仅工具守卫支持审核开关");
+    if (
+      id !== chatAgentRegistration.agent.id &&
+      (input.persona !== undefined || input.responseSegment !== undefined)
+    )
+      throw new HttpError(400, "INVALID_PERSONA_CONFIG", "仅对话主 Agent 支持人设与流式片段配置");
     if (input.revision !== current.binding.revision)
       throw new HttpError(409, "REVISION_CONFLICT", "配置已变化，请刷新后重试");
     for (const modelId of input.models) {
@@ -237,6 +251,13 @@ export class ConfigurationService {
     const binding = {
       ...input,
       revision: input.revision + 1,
+      ...(id === chatAgentRegistration.agent.id
+        ? {
+            persona: input.persona ?? current.binding.persona ?? DEFAULT_CHAT_PERSONA,
+            responseSegment:
+              input.responseSegment ?? current.binding.responseSegment ?? DEFAULT_RESPONSE_SEGMENT,
+          }
+        : {}),
       ...(id === "system.guard"
         ? { guardEnabled: input.guardEnabled ?? current.binding.guardEnabled ?? false }
         : {}),
@@ -270,13 +291,21 @@ export class ConfigurationService {
   }
   agent(definition = chatAgentRegistration.agent): AgentDefinition {
     const config = this.read();
-    const binding =
-      definition.id === chatAgentRegistration.agent.id
-        ? config.binding
-        : config.specialistBindings?.[definition.id];
+    const isMain = definition.id === chatAgentRegistration.agent.id;
+    const binding = isMain ? config.binding : config.specialistBindings?.[definition.id];
     if (!binding) return definition;
+    const persona = isMain ? (binding.persona ?? DEFAULT_CHAT_PERSONA) : undefined;
+    const responseSegment = isMain
+      ? (binding.responseSegment ?? DEFAULT_RESPONSE_SEGMENT)
+      : undefined;
     return {
       ...definition,
+      ...(isMain
+        ? {
+            instruction: composeChatInstruction(definition.instruction, persona, responseSegment),
+            responseSegment,
+          }
+        : {}),
       configRevision: binding.revision,
       budget: binding.budget,
       ...(binding.temperature === null ? {} : { temperature: binding.temperature }),

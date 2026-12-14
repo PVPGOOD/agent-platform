@@ -1,5 +1,18 @@
 export type { Domain, AgentDefinition } from "./contracts.js";
 export { chatAgent } from "./chat/agent.js";
+export {
+  DEFAULT_CHAT_PERSONA,
+  composeChatInstruction,
+  type AgentPersona,
+  type PersonaExample,
+} from "./chat/persona.js";
+export {
+  DEFAULT_RESPONSE_SEGMENT,
+  parseStreamingSegments,
+  finalizeSegments,
+  type ResponseSegmentConfig,
+  type StreamingSegmentParseResult,
+} from "./chat/segments.js";
 export { summarizerAgent } from "./research/summarizer.js";
 export {
   agentCatalog,
