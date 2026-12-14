@@ -36,6 +36,11 @@ export class GoogleProvider implements ModelProvider {
         role: message.role === "assistant" ? "model" : "user",
         parts: [
           ...(message.content ? [{ text: message.content }] : []),
+          ...(message.role === "user" && message.attachments?.length
+            ? message.attachments.map((att) => ({
+                inlineData: { mimeType: att.mimeType, data: att.dataBase64 },
+              }))
+            : []),
           ...(message.role === "assistant"
             ? (message.toolCalls ?? []).map((call) => ({
                 functionCall: {

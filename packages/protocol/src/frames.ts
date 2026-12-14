@@ -144,7 +144,6 @@ export const messageText = (message: Message): string =>
           s.fileName,
           s.size != null ? formatBytes(s.size) : undefined,
           s.transcript ? `转写: ${s.transcript}` : undefined,
-          s.localPath ? `本地路径: ${s.localPath}` : undefined,
         ]
           .filter(Boolean)
           .join(" · ");

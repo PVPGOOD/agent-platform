@@ -1,6 +1,7 @@
 import { now } from "@agent-platform/protocol";
 import { parseStreamingSegments, type AgentDefinition } from "@agent-platform/domains";
 import type {
+  ModelAttachment,
   ModelMessage,
   ModelRequest,
   ModelRouter,
@@ -32,6 +33,7 @@ export interface AgentInput {
   context: string;
   signal: AbortSignal;
   messages?: ModelMessage[];
+  attachments?: ModelAttachment[];
   execution?: ExecutionEnvironment;
   onSegment?: (segment: string) => void;
 }
@@ -74,7 +76,11 @@ export class AgentRunner {
     const candidates = this.router().options(agent.purpose, agent.id);
     const messages: ModelMessage[] = [
       ...(input.messages ?? []),
-      { role: "user", content: input.input },
+      {
+        role: "user",
+        content: input.input,
+        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+      },
     ];
     const seenTools = new Set<string>();
     try {

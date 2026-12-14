@@ -1,5 +1,8 @@
 import OpenAI from "openai";
-import type { ResponseInput } from "openai/resources/responses/responses";
+import type {
+  ResponseInput,
+  ResponseInputMessageContentList,
+} from "openai/resources/responses/responses";
 import type { ModelEvent, ModelProvider, ModelRequest, ModelToolCall } from "../contracts.js";
 import { messages, parseArguments, start, type ConnectionOptions } from "./shared.js";
 
@@ -60,7 +63,27 @@ export class OpenAIProvider implements ModelProvider {
                 }
               : {}),
           });
-        else history.push({ role: "user", content: message.content });
+        else if (message.attachments?.length) {
+          const parts: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [];
+          if (message.content) parts.push({ type: "text", text: message.content });
+          for (const att of message.attachments) {
+            if (att.kind === "image") {
+              parts.push({
+                type: "image_url",
+                image_url: { url: `data:${att.mimeType};base64,${att.dataBase64}` },
+              });
+            } else {
+              parts.push({
+                type: "file",
+                file: {
+                  filename: att.fileName ?? "document.pdf",
+                  file_data: `data:${att.mimeType};base64,${att.dataBase64}`,
+                },
+              } as OpenAI.Chat.Completions.ChatCompletionContentPart);
+            }
+          }
+          history.push({ role: "user", content: parts });
+        } else history.push({ role: "user", content: message.content });
       }
       const stream = await this.client.chat.completions.create(
         {
@@ -181,7 +204,28 @@ export class OpenAIProvider implements ModelProvider {
             output: message.content,
           });
         else {
-          if (message.content) input.push({ role: message.role, content: message.content });
+          if (message.role === "user" && message.attachments?.length) {
+            const parts: ResponseInputMessageContentList = [];
+            if (message.content) parts.push({ type: "input_text", text: message.content });
+            for (const att of message.attachments) {
+              if (att.kind === "image") {
+                parts.push({
+                  type: "input_image",
+                  image_url: `data:${att.mimeType};base64,${att.dataBase64}`,
+                  detail: "auto",
+                });
+              } else {
+                parts.push({
+                  type: "input_file",
+                  filename: att.fileName ?? "document.pdf",
+                  file_data: `data:${att.mimeType};base64,${att.dataBase64}`,
+                });
+              }
+            }
+            input.push({ role: "user", content: parts });
+          } else if (message.content) {
+            input.push({ role: message.role, content: message.content });
+          }
           if (message.role === "assistant")
             for (const call of message.toolCalls ?? [])
               input.push({
