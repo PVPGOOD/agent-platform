@@ -3,7 +3,8 @@ import type { StoreDatabase } from "./database.js";
 import type { ArchivedMessage } from "./records.js";
 import type { SettingsRepository } from "./settings.js";
 
-export type MemoryKind = "profile" | "preference" | "consensus" | "background" | "decision";
+export type MemoryKind =
+  "profile" | "preference" | "summary" | "consensus" | "background" | "decision";
 type Status = "active" | "disputed";
 type Key = { subject: string; kind: MemoryKind; slot: string };
 type Version = {
@@ -61,15 +62,62 @@ export class MemoryRepository {
   }
 
   recall(message: ArchivedMessage): Entry[] {
-    // Per conversation; never recall another participant's private profile or preferences.
-    const query = this.db.sql.prepare(
-      `${entries} WHERE m.conversation_key=? AND m.subject=?
+    // Speaker long-term memory (profile/preference) is shared across conversations for the same
+    // speaker (deduplicated by kind+slot, keeping latest). Group memory stays strictly per-chat.
+    const bySubject = this.db.sql.prepare(
+      `${entries} WHERE m.subject=? AND m.kind IN ('profile','preference')
        AND v.valid_to IS NULL AND v.status='active' ORDER BY v.valid_from DESC,m.id LIMIT ?`,
     );
+    const byGroupKinds = this.db.sql.prepare(
+      `${entries} WHERE m.conversation_key=? AND m.subject='group' AND m.kind IN ('summary')
+       AND v.valid_to IS NULL AND v.status='active' ORDER BY v.valid_from DESC,m.id LIMIT ?`,
+    );
+    const byGroupLong = this.db.sql.prepare(
+      `${entries} WHERE m.conversation_key=? AND m.subject='group' AND m.kind IN ('background','consensus','decision')
+       AND v.valid_to IS NULL AND v.status='active' ORDER BY v.valid_from DESC,m.id LIMIT ?`,
+    );
+    const rawUser = bySubject.all(identityKey(message.message.sender), 30) as Entry[];
+    const userItems: Entry[] = [];
+    const seenSlots = new Set<string>();
+    for (const item of rawUser) {
+      const key = `${item.kind}\0${item.slot.toLowerCase()}`;
+      if (seenSlots.has(key)) continue;
+      seenSlots.add(key);
+      userItems.push(item);
+      if (userItems.length >= 12) break;
+    }
     return [
-      ...query.all(message.conversationKey, identityKey(message.message.sender), 8),
-      ...query.all(message.conversationKey, "group", 4),
+      ...userItems,
+      ...byGroupKinds.all(message.conversationKey, 6),
+      ...byGroupLong.all(message.conversationKey, 6),
     ] as Entry[];
+  }
+
+  search(conversation: string, actorSubject: string, query?: string, limit = 12): Entry[] {
+    const convItems = this.list(conversation).filter(
+      (item) => item.status === "active" && item.subject === "group",
+    );
+    const userItems = this.db.sql
+      .prepare(
+        `${entries} WHERE m.subject=? AND m.kind IN ('profile','preference')
+         AND v.valid_to IS NULL AND v.status='active' ORDER BY v.valid_from DESC,m.id`,
+      )
+      .all(actorSubject) as Entry[];
+    const seen = new Set<string>();
+    const all: Entry[] = [];
+    for (const item of [...userItems, ...convItems]) {
+      const key = `${item.subject}\0${item.kind}\0${item.slot.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      all.push(item);
+    }
+    const term = query?.trim().toLowerCase();
+    const matched = term
+      ? all.filter((item) =>
+          `${item.slot} ${item.content} ${item.kind}`.toLowerCase().includes(term),
+        )
+      : all;
+    return matched.slice(0, limit);
   }
 
   participants(conversation: string): { id: string; name: string; userId: string }[] {
@@ -82,7 +130,7 @@ export class MemoryRepository {
 
   capture(
     message: ArchivedMessage,
-    kind: "profile" | "preference" | "consensus" | "decision",
+    kind: MemoryKind,
     slot: string,
     content: string,
     evidence: string[],
@@ -95,7 +143,7 @@ export class MemoryRepository {
           .get(message.id, message.conversationKey)
       )
         return false;
-      const group = kind === "consensus" || kind === "decision";
+      const group = kind !== "profile" && kind !== "preference";
       const key = { subject: group ? "group" : identityKey(message.message.sender), kind, slot };
       const id = this.findOrCreate(message.conversationKey, key);
       const current = this.history(message.conversationKey, id)[0];
@@ -156,6 +204,17 @@ export class MemoryRepository {
       if (current.content === content && current.status === status) return current;
       this.write(id, revision, content, status, "operator", null);
       return this.history(conversation, id)[0]!;
+    });
+  }
+
+  remove(conversation: string, id: string): boolean {
+    return this.db.transaction(() => {
+      const result = this.db.sql
+        .prepare("DELETE FROM memory_items WHERE conversation_key=? AND id=?")
+        .run(conversation, id);
+      if (result.changes === 0) return false;
+      this.settings.audit("memory.delete", { conversation, id });
+      return true;
     });
   }
 

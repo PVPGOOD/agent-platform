@@ -146,7 +146,7 @@ test("MCP discovery, review and a guarded weather query use the same catalog", a
     assert.equal(tool?.approval, null);
     assert.equal(destructive?.supported, false);
     assert.equal(extensions.tools().length, 0);
-    assert.equal((await inject("GET", "/tools")).json().length, 3);
+    assert.equal((await inject("GET", "/tools")).json().length, 5);
     const approval = { readOnly: true, allowedArguments: ["city"] };
     const route = `/mcp/tools/${toolId}`;
     assert.equal(
@@ -175,7 +175,7 @@ test("MCP discovery, review and a guarded weather query use the same catalog", a
       (await inject("PUT", route, { revision: weather!.revision, approval })).statusCode,
       409,
     );
-    assert.equal((await inject("GET", "/tools")).json().length, 3);
+    assert.equal((await inject("GET", "/tools")).json().length, 5);
     const selection = { revision: 1, toolIds: [toolId] };
     assert.equal((await inject("PUT", "/agents/chat.main/mcp", selection)).statusCode, 200);
     const unselected = (await inject("GET", "/agents/research.summarizer/mcp")).json();

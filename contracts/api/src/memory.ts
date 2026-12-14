@@ -4,7 +4,7 @@ const status = z.enum(["active", "disputed"]);
 const slot = z.string().trim().min(1).max(48);
 const content = z.string().trim().min(1).max(500);
 const memberKind = z.enum(["profile", "preference"]);
-const groupKind = z.enum(["consensus", "background", "decision"]);
+const groupKind = z.enum(["summary", "consensus", "background", "decision"]);
 
 export const memoryViewSchema = z.object({
   id: z.string(),
@@ -46,6 +46,7 @@ export const memoryPatchSchema = z.object({
   content,
   status,
 });
+export const memoryDeleteResultSchema = z.object({ deleted: z.literal(true) });
 export type MemoryView = z.infer<typeof memoryViewSchema>;
 export type MemoryCreate = z.infer<typeof memoryCreateSchema>;
 export type MemoryPatch = z.infer<typeof memoryPatchSchema>;
