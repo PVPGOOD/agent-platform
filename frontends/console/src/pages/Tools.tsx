@@ -1,10 +1,11 @@
 import { useCallback, useState } from "react";
-import { GitBranch, List, Plug, Search } from "lucide-react";
+import { GitBranch, Globe, List, Plug, Search, Terminal, Wrench } from "lucide-react";
 import {
   maxSearchKeys,
   searchProviders,
   type ApiClient,
-  type GitHubMcpView,
+  type BuiltinMcpIcon,
+  type BuiltinMcpView,
   type McpCatalog,
   type SearchMcpView,
   type SearchMcpCheck,
@@ -12,7 +13,7 @@ import {
 import { ActionFeedback, PageHeader, Section } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
 import { Badge, LoadError, Skeleton } from "../components/ui/Feedback.js";
-import { Checkbox, PasswordField } from "../components/ui/Fields.js";
+import { Checkbox, Input, PasswordField } from "../components/ui/Fields.js";
 import { useAction } from "../hooks/useAction.js";
 import { useResource } from "../hooks/useResource.js";
 
@@ -29,37 +30,45 @@ const searchProviderNames = { exa: "Exa", tavily: "Tavily" } as const;
 type SearchProvider = (typeof searchProviders)[number];
 type KeyDraft = { rowId: string; id?: string; key: string };
 
-const sections = [
-  { id: "search", label: "联网搜索", icon: Search },
-  { id: "github", label: "GitHub", icon: GitBranch },
-  { id: "catalog", label: "工具列表", icon: List },
-  { id: "external", label: "外部 MCP", icon: Plug },
-] as const;
+const builtinIcons: Record<BuiltinMcpIcon, typeof Wrench> = {
+  "git-branch": GitBranch,
+  terminal: Terminal,
+  search: Search,
+  globe: Globe,
+  wrench: Wrench,
+};
 
 export function Tools({ api, section }: { api: ApiClient; section: string }) {
-  const active = sections.find(({ id }) => id === section)?.id ?? sections[0].id;
   const resource = useResource(
     useCallback(async () => {
-      const [search, github, catalog, tools] = await Promise.all([
+      const [search, builtins, catalog, tools] = await Promise.all([
         api.searchMcp(),
-        api.githubMcp(),
+        api.builtinMcps(),
         api.mcpCatalog(),
         api.tools(),
       ]);
-      return { search, github, catalog, tools };
+      return { search, builtins, catalog, tools };
     }, [api]),
   );
   const data = resource.data;
+  const navItems = [
+    { id: "search", label: "联网搜索", icon: Search },
+    ...(data?.builtins ?? []).map((item) => ({
+      id: item.id,
+      label: item.navLabel,
+      icon: builtinIcons[item.icon] ?? Wrench,
+    })),
+    { id: "catalog", label: "工具列表", icon: List },
+    { id: "external", label: "外部 MCP", icon: Plug },
+  ];
+  const active = navItems.find(({ id }) => id === section)?.id ?? navItems[0]!.id;
   return (
     <>
-      <PageHeader
-        title="工具与 MCP"
-        description="查看已注册的工具，配置联网搜索并管理外部 MCP 的授权。"
-      />
+      <PageHeader title="工具与 MCP" description="查看已注册的工具，配置内置与外部 MCP 服务。" />
       <div className="tools-layout">
         <nav className="surface tools-nav" aria-label="工具与 MCP 子导航">
           <div className="model-group-nav">
-            {sections.map(({ id, label, icon: Icon }) => (
+            {navItems.map(({ id, label, icon: Icon }) => (
               <a
                 key={id}
                 href={`#tools/${id}`}
@@ -91,14 +100,16 @@ export function Tools({ api, section }: { api: ApiClient; section: string }) {
                   refresh={resource.refresh}
                 />
               </div>
-              <div hidden={active !== "github"}>
-                <GitHubSettings
-                  key={data.github.revision}
-                  view={data.github}
-                  api={api}
-                  refresh={resource.refresh}
-                />
-              </div>
+              {data.builtins.map((builtin) => (
+                <div key={builtin.id} hidden={active !== builtin.id}>
+                  <BuiltinMcpPanel
+                    key={`${builtin.id}:${builtin.revision}`}
+                    view={builtin}
+                    api={api}
+                    refresh={resource.refresh}
+                  />
+                </div>
+              ))}
               <div hidden={active !== "catalog"}>
                 <Section title="主 Agent 工具列表" description="实际调用仍受角色权限和守卫检查。">
                   <ul className="surface-body tools-list">
@@ -474,53 +485,98 @@ function RemoteTool({
   );
 }
 
-function GitHubSettings({
+function BuiltinMcpPanel({
   view,
   api,
   refresh,
 }: {
-  view: GitHubMcpView;
+  view: BuiltinMcpView;
   api: ApiClient;
   refresh(): void;
 }) {
   const [enabled, setEnabled] = useState(view.enabled);
-  const [token, setToken] = useState("");
-  const [clearToken, setClearToken] = useState(false);
+  const [toolsets, setToolsets] = useState<string[]>(() =>
+    view.toolsets.filter((item) => item.enabled).map((item) => item.id),
+  );
+  const [values, setValues] = useState<Record<string, string | boolean | number>>(() =>
+    Object.fromEntries(
+      view.fields.flatMap((field) => (field.kind === "secret" ? [] : [[field.key, field.value]])),
+    ),
+  );
+  const [secrets, setSecrets] = useState<Record<string, string>>({});
+  const [clearedSecrets, setClearedSecrets] = useState<Record<string, boolean>>({});
   const action = useAction();
-  const dirty = enabled !== view.enabled || Boolean(token.trim()) || clearToken;
+
+  const initialToolsets = view.toolsets.filter((item) => item.enabled).map((item) => item.id);
+  const toolsetsChanged =
+    toolsets.length !== initialToolsets.length ||
+    toolsets.some((id) => !initialToolsets.includes(id));
+  const valuesChanged = view.fields.some(
+    (field) => field.kind !== "secret" && values[field.key] !== field.value,
+  );
+  const secretsChanged = view.fields.some(
+    (field) =>
+      field.kind === "secret" &&
+      (Boolean(secrets[field.key]?.trim()) || Boolean(clearedSecrets[field.key])),
+  );
+  const dirty = enabled !== view.enabled || toolsetsChanged || valuesChanged || secretsChanged;
+
+  const toggleToolset = (id: string, checked: boolean) => {
+    setToolsets((current) =>
+      checked
+        ? view.toolsets.map((g) => g.id).filter((g) => g === id || current.includes(g))
+        : current.filter((item) => item !== id),
+    );
+  };
 
   const save = async () => {
-    const trimmed = token.trim();
+    const secretPayload: Record<string, string | null> = {};
+    for (const field of view.fields) {
+      if (field.kind !== "secret") continue;
+      if (clearedSecrets[field.key]) secretPayload[field.key] = null;
+      else if (secrets[field.key]?.trim()) secretPayload[field.key] = secrets[field.key]!.trim();
+    }
     const result = await action.execute(
       () =>
-        api.saveGithubMcp({
+        api.saveBuiltinMcp(view.id, {
           revision: view.revision,
           enabled,
-          ...(clearToken ? { token: null } : trimmed ? { token: trimmed } : {}),
+          ...(view.toolsets.length ? { toolsets } : {}),
+          ...(valuesChanged ? { values } : {}),
+          ...(Object.keys(secretPayload).length ? { secrets: secretPayload } : {}),
         }),
-      "GitHub MCP 配置已保存",
+      `${view.navLabel} 配置已保存`,
     );
     if (result.ok) {
-      setToken("");
-      setClearToken(false);
+      setSecrets({});
+      setClearedSecrets({});
       refresh();
     }
   };
 
   const check = async () => {
-    const result = await action.execute(() => api.checkGithubMcp(), "已完成 GitHub API 额度检查");
+    const result = await action.execute(
+      () => api.checkBuiltinMcp(view.id),
+      `已完成 ${view.navLabel} 状态检查`,
+    );
     if (result.ok) refresh();
   };
 
+  const enabledToolCount = view.toolsets.length
+    ? view.tools.filter((tool) => !tool.toolset || toolsets.includes(tool.toolset)).length
+    : view.tools.length;
+
   return (
     <Section
-      title="GitHub MCP（内置只读）"
-      description="支持组织仓库列表、README 详情与 commit 分页统计（单仓硬上限 500 条）。配置后到 Agent 配置页勾选分配给主 Agent 或深度并发调研（Dig）。"
+      title={view.title}
+      description={view.description}
       action={
         <div className="row">
-          <Button variant="ghost" disabled={action.pending} onClick={() => void check()}>
-            检查额度
-          </Button>
+          {view.supportsCheck && (
+            <Button variant="ghost" disabled={action.pending} onClick={() => void check()}>
+              检查状态
+            </Button>
+          )}
           <Button
             variant="primary"
             disabled={!dirty || action.pending}
@@ -535,67 +591,154 @@ function GitHubSettings({
       <div className="surface-body stack">
         <div className="row wrap">
           <Checkbox
-            label="启用内置 GitHub MCP"
+            label={`启用 ${view.navLabel}`}
             checked={enabled}
             disabled={action.pending}
             onChange={(event) => setEnabled(event.target.checked)}
           />
-          <Badge
-            tone={
-              view.status === "ok"
-                ? "success"
-                : view.status === "auth" || view.status === "limited"
-                  ? "warning"
-                  : "neutral"
-            }
-          >
-            {statusText[view.status]}
-            {view.remaining !== null && view.limit !== null
-              ? ` · ${view.remaining} / ${view.limit}`
-              : ""}
-          </Badge>
-          <span className="caption">
-            {view.hasToken
-              ? "已配置 Token（5,000 次/小时）"
-              : "未配置 Token（匿名公开 60 次/小时）"}
-          </span>
+          {view.supportsCheck && (
+            <Badge
+              tone={
+                view.status === "ok"
+                  ? "success"
+                  : view.status === "auth" || view.status === "limited"
+                    ? "warning"
+                    : "neutral"
+              }
+            >
+              {statusText[view.status]}
+            </Badge>
+          )}
+          {view.statusSummary && <span className="caption">{view.statusSummary}</span>}
         </div>
 
-        <div className="compact-stack">
-          <PasswordField
-            label="GitHub Personal Access Token（可选）"
-            description="推荐 Fine-grained PAT（仅公开只读即可，申请页：github.com/settings/personal-access-tokens/new）。留空保持当前凭据不变。"
-            placeholder={view.hasToken ? "已加密保存，输入新值可替换" : "github_pat_... 或 ghp_..."}
-            value={token}
-            disabled={action.pending || clearToken}
-            onChange={(event) => setToken(event.target.value)}
-          />
-          {view.hasToken && (
-            <Checkbox
-              label="清除已保存的 GitHub Token（切回匿名公开 API）"
-              checked={clearToken}
+        {view.fields.map((field) => {
+          if (field.kind === "secret") {
+            const cleared = Boolean(clearedSecrets[field.key]);
+            return (
+              <div className="compact-stack" key={field.key}>
+                <PasswordField
+                  label={field.label}
+                  description={field.description}
+                  placeholder={field.placeholder}
+                  value={secrets[field.key] ?? ""}
+                  disabled={action.pending || cleared}
+                  onChange={(event) =>
+                    setSecrets((current) => ({ ...current, [field.key]: event.target.value }))
+                  }
+                />
+                {field.hasValue && (
+                  <Checkbox
+                    label={field.clearLabel ?? `清除已保存的 ${field.label}`}
+                    checked={cleared}
+                    disabled={action.pending}
+                    onChange={(event) => {
+                      const next = event.target.checked;
+                      setClearedSecrets((current) => ({ ...current, [field.key]: next }));
+                      if (next) setSecrets((current) => ({ ...current, [field.key]: "" }));
+                    }}
+                  />
+                )}
+              </div>
+            );
+          }
+          if (field.kind === "boolean") {
+            return (
+              <Checkbox
+                key={field.key}
+                label={field.label}
+                checked={Boolean(values[field.key])}
+                disabled={action.pending}
+                onChange={(event) =>
+                  setValues((current) => ({ ...current, [field.key]: event.target.checked }))
+                }
+              />
+            );
+          }
+          if (field.kind === "number") {
+            return (
+              <Input
+                key={field.key}
+                type="number"
+                label={field.label}
+                description={field.description}
+                min={field.min}
+                max={field.max}
+                value={String(values[field.key] ?? field.value)}
+                disabled={action.pending}
+                onChange={(event) =>
+                  setValues((current) => ({
+                    ...current,
+                    [field.key]: Number(event.target.value),
+                  }))
+                }
+              />
+            );
+          }
+          return (
+            <Input
+              key={field.key}
+              label={field.label}
+              description={field.description}
+              placeholder={field.placeholder}
+              value={String(values[field.key] ?? field.value)}
               disabled={action.pending}
-              onChange={(event) => {
-                setClearToken(event.target.checked);
-                if (event.target.checked) setToken("");
-              }}
+              onChange={(event) =>
+                setValues((current) => ({ ...current, [field.key]: event.target.value }))
+              }
             />
-          )}
-        </div>
+          );
+        })}
+
+        {view.toolsets.length > 0 ? (
+          <div className="compact-stack">
+            <span className="caption">
+              工具集（已启用 {toolsets.length}/{view.toolsets.length} 组 · {enabledToolCount}{" "}
+              个只读工具）
+            </span>
+            <div className="stack">
+              {view.toolsets.map((group) => {
+                const groupTools = view.tools.filter((tool) => tool.toolset === group.id);
+                const checked = toolsets.includes(group.id);
+                return (
+                  <div className="compact-stack" key={group.id}>
+                    <div className="row wrap spread">
+                      <Checkbox
+                        label={group.label}
+                        checked={checked}
+                        disabled={action.pending}
+                        onChange={(event) => toggleToolset(group.id, event.target.checked)}
+                      />
+                      <Badge tone="neutral">{groupTools.length} 个</Badge>
+                    </div>
+                    <ul className="tools-list">
+                      {groupTools.map((tool) => (
+                        <li className="word-wrap" key={tool.name}>
+                          <code>{tool.name}</code>
+                          <p className="caption">{tool.description}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="compact-stack">
+            <span className="caption">内置工具（{view.tools.length} 个）</span>
+            <ul className="tools-list">
+              {view.tools.map((tool) => (
+                <li className="word-wrap" key={tool.name}>
+                  <code>{tool.name}</code>
+                  <p className="caption">{tool.description}</p>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         <ActionFeedback error={action.error} success={action.success} />
-
-        <div className="compact-stack">
-          <span className="caption">内置只读工具（{view.tools.length} 个）</span>
-          <ul className="tools-list">
-            {view.tools.map((tool) => (
-              <li className="word-wrap" key={tool.name}>
-                <code>{tool.name}</code>
-                <p className="caption">{tool.description}</p>
-              </li>
-            ))}
-          </ul>
-        </div>
       </div>
     </Section>
   );

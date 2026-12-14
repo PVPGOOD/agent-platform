@@ -2,66 +2,57 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { z } from "zod";
-
-const ownerSlug = z
-  .string()
-  .trim()
-  .min(1)
-  .max(100)
-  .regex(/^[A-Za-z0-9_.-]+$/, "必须是合法的 GitHub 组织/用户名");
-const repoSlug = z
-  .string()
-  .trim()
-  .min(1)
-  .max(120)
-  .regex(/^[A-Za-z0-9_.-]+$/, "必须是合法的 GitHub 仓库名");
-
-export const githubListReposName = "github_list_repos";
-export const githubListReposDescription =
-  "列出指定 GitHub 组织或用户下的公开仓库列表（含仓库名、简介、语言、最近推送时间与链接）。";
-export const githubListReposInput = z.strictObject({
-  owner: ownerSlug.describe("GitHub 组织名或用户名，例如 ShirokaProject"),
-  type: z.enum(["auto", "org", "user"]).optional().describe("默认 auto，先按组织查再回退个人"),
-  limit: z.number().int().min(1).max(100).optional().describe("返回仓库数量上限，默认 50"),
-});
-export const githubListReposSchema = z.toJSONSchema(githubListReposInput, { io: "input" });
-
-export const githubRepoInfoName = "github_repo_info";
-export const githubRepoInfoDescription =
-  "获取指定 GitHub 仓库的详细信息、语言分布与 README 内容摘要。";
-export const githubRepoInfoInput = z.strictObject({
-  owner: ownerSlug.describe("GitHub 组织名或用户名"),
-  repo: repoSlug.describe("仓库名，例如 ShiroBot"),
-  includeReadme: z.boolean().optional().describe("是否抓取 README，默认 true"),
-});
-export const githubRepoInfoSchema = z.toJSONSchema(githubRepoInfoInput, { io: "input" });
-
-export const githubRepoCommitsName = "github_repo_commits";
-export const githubRepoCommitsDescription =
-  "分页拉取指定 GitHub 仓库的 commit 记录（支持翻页，单次硬上限 500 条），并返回精确的提交者统计、最近提交时间与提交频率汇总。";
-export const githubRepoCommitsInput = z.strictObject({
-  owner: ownerSlug.describe("GitHub 组织名或用户名"),
-  repo: repoSlug.describe("仓库名"),
-  branch: z.string().trim().min(1).max(120).optional().describe("分支名或 SHA，默认使用默认分支"),
-  since: z.string().trim().min(10).max(30).optional().describe("起始时间（YYYY-MM-DD 或 ISO8601）"),
-  until: z.string().trim().min(10).max(30).optional().describe("结束时间（YYYY-MM-DD 或 ISO8601）"),
-  maxCommits: z
-    .number()
-    .int()
-    .min(1)
-    .max(500)
-    .optional()
-    .describe("最多拉取的 commit 条数（硬上限 500），默认 100"),
-});
-export const githubRepoCommitsSchema = z.toJSONSchema(githubRepoCommitsInput, { io: "input" });
-
-export const githubToolNames = [
+import type { z } from "zod";
+import {
+  githubGetCommitDescription,
+  githubGetCommitInput,
+  githubGetCommitName,
+  githubGetFileContentsDescription,
+  githubGetFileContentsInput,
+  githubGetFileContentsName,
+  githubGetIssueDescription,
+  githubGetIssueInput,
+  githubGetIssueName,
+  githubGetPullRequestDescription,
+  githubGetPullRequestInput,
+  githubGetPullRequestName,
+  githubListBranchesDescription,
+  githubListBranchesInput,
+  githubListBranchesName,
+  githubListIssuesDescription,
+  githubListIssuesInput,
+  githubListIssuesName,
+  githubListPullRequestsDescription,
+  githubListPullRequestsInput,
+  githubListPullRequestsName,
+  githubListReleasesDescription,
+  githubListReleasesInput,
+  githubListReleasesName,
+  githubListReposDescription,
+  githubListReposInput,
   githubListReposName,
-  githubRepoInfoName,
+  githubListWorkflowRunsDescription,
+  githubListWorkflowRunsInput,
+  githubListWorkflowRunsName,
+  githubListWorkflowsDescription,
+  githubListWorkflowsInput,
+  githubListWorkflowsName,
+  githubRepoCommitsDescription,
+  githubRepoCommitsInput,
   githubRepoCommitsName,
-] as const;
-export type GitHubToolName = (typeof githubToolNames)[number];
+  githubRepoInfoDescription,
+  githubRepoInfoInput,
+  githubRepoInfoName,
+  githubSearchCodeDescription,
+  githubSearchCodeInput,
+  githubSearchCodeName,
+  githubSearchRepositoriesDescription,
+  githubSearchRepositoriesInput,
+  githubSearchRepositoriesName,
+  type GitHubToolName,
+} from "./github-schemas.js";
+
+export * from "./github-schemas.js";
 
 export interface GitHubRateStatus {
   status: "ok" | "auth" | "limited" | "unavailable";
@@ -81,12 +72,28 @@ function normalizeIso(value: string | undefined, endOfDay = false): string | und
   return value;
 }
 
+function truncateText(text: string | null | undefined, maxChars: number): string {
+  if (!text) return "";
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}\n...(truncated)`;
+}
+
+function encodeRepoPath(rawPath: string | undefined): string {
+  const cleaned = (rawPath ?? "").trim().replace(/^\/+|\/+$/g, "");
+  if (!cleaned) return "";
+  return cleaned
+    .split("/")
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
 export class GitHubClient {
   constructor(private readonly request: typeof fetch = fetch) {}
 
-  private headers(token?: string): Record<string, string> {
+  private headers(token?: string, accept = "application/vnd.github+json"): Record<string, string> {
     return {
-      accept: "application/vnd.github+json",
+      accept,
       "user-agent": "agent-platform-github-mcp",
       "x-github-api-version": "2022-11-28",
       ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -97,12 +104,13 @@ export class GitHubClient {
     path: string,
     token?: string,
     signal?: AbortSignal,
+    accept?: string,
   ): Promise<{ ok: true; data: T } | { ok: false; status: number; message: string }> {
     const deadline = AbortSignal.timeout(12_000);
     const merged = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const response = await this.request(`${API_BASE}${path}`, {
       method: "GET",
-      headers: this.headers(token),
+      headers: this.headers(token, accept),
       signal: merged,
     });
     if (!response.ok) {
@@ -117,10 +125,20 @@ export class GitHubClient {
         };
       }
       if (response.status === 401) {
-        return { ok: false, status: 401, message: "GitHub Token 无效或已过期" };
+        return {
+          ok: false,
+          status: 401,
+          message: token
+            ? "GitHub Token 无效或已过期"
+            : "该 GitHub API 需要配置 Token（请在「工具与 MCP → GitHub」填写）",
+        };
       }
       if (response.status === 404) {
-        return { ok: false, status: 404, message: "未找到对应的 GitHub 组织、用户或仓库" };
+        return {
+          ok: false,
+          status: 404,
+          message: "未找到对应的 GitHub 资源（组织、仓库、路径或编号）",
+        };
       }
       return {
         ok: false,
@@ -262,7 +280,7 @@ export class GitHubClient {
         readmeRes.data.encoding === "base64"
           ? Buffer.from(readmeRes.data.content.replace(/\s+/g, ""), "base64").toString("utf8")
           : readmeRes.data.content;
-      readme = decoded.length > 6000 ? `${decoded.slice(0, 6000)}\n...(truncated)` : decoded;
+      readme = truncateText(decoded, 6000);
     }
     return {
       fullName: meta.data.full_name,
@@ -278,6 +296,164 @@ export class GitHubClient {
       htmlUrl: meta.data.html_url,
       languages: langs.ok ? langs.data : {},
       ...(readme !== null ? { readme } : {}),
+    };
+  }
+
+  async getFileContents(
+    input: z.infer<typeof githubGetFileContentsInput>,
+    token?: string,
+    signal?: AbortSignal,
+  ) {
+    const owner = encodeURIComponent(input.owner);
+    const repo = encodeURIComponent(input.repo);
+    const encodedPath = encodeRepoPath(input.path);
+    const params = new URLSearchParams();
+    if (input.ref) params.set("ref", input.ref);
+    const query = params.size ? `?${params.toString()}` : "";
+    const endpoint = encodedPath
+      ? `/repos/${owner}/${repo}/contents/${encodedPath}${query}`
+      : `/repos/${owner}/${repo}/contents${query}`;
+
+    type RawEntry = {
+      type: "file" | "dir" | "symlink" | "submodule";
+      name: string;
+      path: string;
+      size?: number;
+      sha?: string;
+      html_url?: string;
+      encoding?: string;
+      content?: string;
+      target?: string;
+      submodule_git_url?: string;
+    };
+
+    const res = await this.getJson<RawEntry | RawEntry[]>(endpoint, token, signal);
+    if (!res.ok) throw new Error(res.message);
+
+    if (Array.isArray(res.data)) {
+      const sorted = [...res.data].sort((a, b) => {
+        if (a.type === "dir" && b.type !== "dir") return -1;
+        if (a.type !== "dir" && b.type === "dir") return 1;
+        return a.name.localeCompare(b.name);
+      });
+      const limit = 200;
+      return {
+        repo: `${input.owner}/${input.repo}`,
+        path: (input.path ?? "").trim().replace(/^\/+|\/+$/g, "") || "/",
+        ref: input.ref ?? "default",
+        type: "dir" as const,
+        total: sorted.length,
+        truncated: sorted.length > limit,
+        entries: sorted.slice(0, limit).map((item) => ({
+          name: item.name,
+          path: item.path,
+          type: item.type,
+          size: item.size ?? 0,
+        })),
+      };
+    }
+
+    const file = res.data;
+    if (file.type === "symlink" || file.type === "submodule") {
+      return {
+        repo: `${input.owner}/${input.repo}`,
+        path: file.path,
+        ref: input.ref ?? "default",
+        type: file.type,
+        target: file.target ?? file.submodule_git_url ?? null,
+        htmlUrl: file.html_url ?? null,
+      };
+    }
+
+    if (!file.content) {
+      return {
+        repo: `${input.owner}/${input.repo}`,
+        path: file.path,
+        ref: input.ref ?? "default",
+        type: "file" as const,
+        size: file.size ?? 0,
+        htmlUrl: file.html_url ?? null,
+        content: null,
+        note: "文件内容为空或超过 GitHub Contents API 单文件 1MB 限制",
+      };
+    }
+
+    const buffer =
+      file.encoding === "base64"
+        ? Buffer.from(file.content.replace(/\s+/g, ""), "base64")
+        : Buffer.from(file.content, "utf8");
+
+    // Detect likely binary content via NUL byte check in the first 4KB
+    const sample = buffer.subarray(0, 4096);
+    if (sample.includes(0)) {
+      return {
+        repo: `${input.owner}/${input.repo}`,
+        path: file.path,
+        ref: input.ref ?? "default",
+        type: "file" as const,
+        size: file.size ?? buffer.length,
+        binary: true,
+        htmlUrl: file.html_url ?? null,
+        note: "该文件为二进制文件，已跳过文本解码",
+      };
+    }
+
+    const text = buffer.toString("utf8");
+    const lines = text.split(/\r?\n/);
+    const totalLines = lines.length;
+    const startLine = Math.min(Math.max(1, input.startLine ?? 1), totalLines);
+    const requestedEnd = input.endLine ? Math.min(input.endLine, totalLines) : totalLines;
+    const endLine = Math.max(startLine, requestedEnd);
+
+    const sliced = lines.slice(startLine - 1, endLine).join("\n");
+    const maxChars = 12_000;
+    const truncated = sliced.length > maxChars || endLine < totalLines;
+    const content =
+      sliced.length > maxChars ? `${sliced.slice(0, maxChars)}\n...(truncated)` : sliced;
+
+    return {
+      repo: `${input.owner}/${input.repo}`,
+      path: file.path,
+      ref: input.ref ?? "default",
+      type: "file" as const,
+      size: file.size ?? buffer.length,
+      sha: file.sha ?? null,
+      totalLines,
+      startLine,
+      endLine,
+      truncated,
+      htmlUrl: file.html_url ?? null,
+      content,
+    };
+  }
+
+  async listBranches(
+    input: z.infer<typeof githubListBranchesInput>,
+    token?: string,
+    signal?: AbortSignal,
+  ) {
+    const owner = encodeURIComponent(input.owner);
+    const repo = encodeURIComponent(input.repo);
+    const limit = input.limit ?? 30;
+    type RawBranch = {
+      name: string;
+      protected: boolean;
+      commit?: { sha?: string };
+    };
+    const res = await this.getJson<RawBranch[]>(
+      `/repos/${owner}/${repo}/branches?per_page=${limit}`,
+      token,
+      signal,
+    );
+    if (!res.ok) throw new Error(res.message);
+    return {
+      repo: `${input.owner}/${input.repo}`,
+      total: res.data.length,
+      branches: res.data.slice(0, limit).map((b) => ({
+        name: b.name,
+        sha: b.commit?.sha?.slice(0, 12) ?? null,
+        protected: Boolean(b.protected),
+      })),
     };
   }
 
@@ -400,6 +576,576 @@ export class GitHubClient {
       })),
     };
   }
+
+  async getCommit(
+    input: z.infer<typeof githubGetCommitInput>,
+    token?: string,
+    signal?: AbortSignal,
+  ) {
+    const owner = encodeURIComponent(input.owner);
+    const repo = encodeURIComponent(input.repo);
+    const sha = encodeURIComponent(input.sha);
+    const includePatch = input.includePatch !== false;
+    type RawCommitDetail = {
+      sha: string;
+      html_url: string;
+      commit?: {
+        message?: string;
+        author?: { name?: string; date?: string };
+      };
+      author?: { login?: string } | null;
+      stats?: { additions?: number; deletions?: number; total?: number };
+      files?: {
+        filename: string;
+        status: string;
+        additions: number;
+        deletions: number;
+        changes: number;
+        patch?: string;
+      }[];
+    };
+    const res = await this.getJson<RawCommitDetail>(
+      `/repos/${owner}/${repo}/commits/${sha}`,
+      token,
+      signal,
+    );
+    if (!res.ok) throw new Error(res.message);
+    const allFiles = res.data.files ?? [];
+    let patchBudget = 8_000;
+    const files = allFiles.slice(0, 40).map((f) => {
+      let patch: string | undefined;
+      if (includePatch && f.patch && patchBudget > 0) {
+        const cap = Math.min(1200, patchBudget);
+        patch = truncateText(f.patch, cap);
+        patchBudget -= patch.length;
+      }
+      return {
+        filename: f.filename,
+        status: f.status,
+        additions: f.additions,
+        deletions: f.deletions,
+        ...(patch !== undefined ? { patch } : {}),
+      };
+    });
+    return {
+      repo: `${input.owner}/${input.repo}`,
+      sha: res.data.sha,
+      htmlUrl: res.data.html_url,
+      author: res.data.author?.login ?? res.data.commit?.author?.name ?? "unknown",
+      date: res.data.commit?.author?.date ?? null,
+      message: truncateText(res.data.commit?.message, 2000),
+      stats: {
+        additions: res.data.stats?.additions ?? 0,
+        deletions: res.data.stats?.deletions ?? 0,
+        total: res.data.stats?.total ?? 0,
+      },
+      totalFiles: allFiles.length,
+      filesTruncated: allFiles.length > 40,
+      files,
+    };
+  }
+
+  async listReleases(
+    input: z.infer<typeof githubListReleasesInput>,
+    token?: string,
+    signal?: AbortSignal,
+  ) {
+    const owner = encodeURIComponent(input.owner);
+    const repo = encodeURIComponent(input.repo);
+    const limit = input.limit ?? 10;
+    type RawRelease = {
+      tag_name: string;
+      name: string | null;
+      draft: boolean;
+      prerelease: boolean;
+      published_at: string | null;
+      body: string | null;
+      html_url: string;
+      author?: { login?: string } | null;
+      assets?: { name: string; size: number; download_count: number }[];
+    };
+    const res = await this.getJson<RawRelease[]>(
+      `/repos/${owner}/${repo}/releases?per_page=${limit}`,
+      token,
+      signal,
+    );
+    if (!res.ok) throw new Error(res.message);
+    return {
+      repo: `${input.owner}/${input.repo}`,
+      total: res.data.length,
+      releases: res.data.slice(0, limit).map((rel) => ({
+        tagName: rel.tag_name,
+        name: rel.name ?? rel.tag_name,
+        draft: rel.draft,
+        prerelease: rel.prerelease,
+        publishedAt: rel.published_at,
+        author: rel.author?.login ?? null,
+        body: truncateText(rel.body, 1500),
+        assets: (rel.assets ?? []).slice(0, 10).map((a) => ({
+          name: a.name,
+          size: a.size,
+          downloads: a.download_count,
+        })),
+        htmlUrl: rel.html_url,
+      })),
+    };
+  }
+
+  async searchRepositories(
+    input: z.infer<typeof githubSearchRepositoriesInput>,
+    token?: string,
+    signal?: AbortSignal,
+  ) {
+    const limit = input.limit ?? 10;
+    const params = new URLSearchParams({
+      q: input.query,
+      per_page: String(limit),
+    });
+    if (input.sort) params.set("sort", input.sort);
+    type RawSearchRepos = {
+      total_count: number;
+      items: {
+        full_name: string;
+        description: string | null;
+        language: string | null;
+        default_branch: string;
+        stargazers_count: number;
+        forks_count: number;
+        archived: boolean;
+        pushed_at: string | null;
+        html_url: string;
+      }[];
+    };
+    const res = await this.getJson<RawSearchRepos>(
+      `/search/repositories?${params.toString()}`,
+      token,
+      signal,
+    );
+    if (!res.ok) throw new Error(res.message);
+    return {
+      query: input.query,
+      totalCount: res.data.total_count,
+      items: res.data.items.slice(0, limit).map((repo) => ({
+        fullName: repo.full_name,
+        description: repo.description ?? "",
+        language: repo.language,
+        defaultBranch: repo.default_branch,
+        stars: repo.stargazers_count,
+        forks: repo.forks_count,
+        archived: repo.archived,
+        pushedAt: repo.pushed_at,
+        htmlUrl: repo.html_url,
+      })),
+    };
+  }
+
+  async searchCode(
+    input: z.infer<typeof githubSearchCodeInput>,
+    token?: string,
+    signal?: AbortSignal,
+  ) {
+    const limit = input.limit ?? 10;
+    const params = new URLSearchParams({
+      q: input.query,
+      per_page: String(limit),
+    });
+    type RawSearchCode = {
+      total_count: number;
+      items: {
+        name: string;
+        path: string;
+        html_url: string;
+        repository: { full_name: string };
+        text_matches?: { fragment?: string }[];
+      }[];
+    };
+    const res = await this.getJson<RawSearchCode>(
+      `/search/code?${params.toString()}`,
+      token,
+      signal,
+      "application/vnd.github.text-match+json",
+    );
+    if (!res.ok) throw new Error(res.message);
+    return {
+      query: input.query,
+      totalCount: res.data.total_count,
+      items: res.data.items.slice(0, limit).map((item) => ({
+        repo: item.repository.full_name,
+        path: item.path,
+        name: item.name,
+        htmlUrl: item.html_url,
+        fragments: (item.text_matches ?? [])
+          .map((m) => truncateText(m.fragment, 300))
+          .filter(Boolean)
+          .slice(0, 2),
+      })),
+    };
+  }
+
+  async listIssues(
+    input: z.infer<typeof githubListIssuesInput>,
+    token?: string,
+    signal?: AbortSignal,
+  ) {
+    const owner = encodeURIComponent(input.owner);
+    const repo = encodeURIComponent(input.repo);
+    const limit = input.limit ?? 20;
+    const params = new URLSearchParams({
+      state: input.state ?? "open",
+      sort: input.sort ?? "updated",
+      per_page: String(Math.min(100, limit * 2)),
+    });
+    if (input.labels) params.set("labels", input.labels);
+    type RawIssue = {
+      number: number;
+      title: string;
+      state: string;
+      user?: { login?: string } | null;
+      labels?: ({ name?: string } | string)[];
+      comments: number;
+      created_at: string;
+      updated_at: string;
+      html_url: string;
+      pull_request?: unknown;
+    };
+    const res = await this.getJson<RawIssue[]>(
+      `/repos/${owner}/${repo}/issues?${params.toString()}`,
+      token,
+      signal,
+    );
+    if (!res.ok) throw new Error(res.message);
+    const issues = res.data.filter((item) => !item.pull_request).slice(0, limit);
+    return {
+      repo: `${input.owner}/${input.repo}`,
+      state: input.state ?? "open",
+      total: issues.length,
+      issues: issues.map((item) => ({
+        number: item.number,
+        title: item.title,
+        state: item.state,
+        author: item.user?.login ?? null,
+        labels: (item.labels ?? [])
+          .map((l) => (typeof l === "string" ? l : (l.name ?? "")))
+          .filter(Boolean),
+        comments: item.comments,
+        createdAt: item.created_at,
+        updatedAt: item.updated_at,
+        htmlUrl: item.html_url,
+      })),
+    };
+  }
+
+  async getIssue(input: z.infer<typeof githubGetIssueInput>, token?: string, signal?: AbortSignal) {
+    const owner = encodeURIComponent(input.owner);
+    const repo = encodeURIComponent(input.repo);
+    const includeComments = input.includeComments !== false;
+    type RawIssueDetail = {
+      number: number;
+      title: string;
+      state: string;
+      body: string | null;
+      user?: { login?: string } | null;
+      labels?: ({ name?: string } | string)[];
+      assignees?: { login?: string }[];
+      comments: number;
+      created_at: string;
+      updated_at: string;
+      closed_at: string | null;
+      html_url: string;
+    };
+    type RawComment = {
+      id: number;
+      user?: { login?: string } | null;
+      body: string | null;
+      created_at: string;
+    };
+    const [issueRes, commentsRes] = await Promise.all([
+      this.getJson<RawIssueDetail>(
+        `/repos/${owner}/${repo}/issues/${input.issueNumber}`,
+        token,
+        signal,
+      ),
+      includeComments
+        ? this.getJson<RawComment[]>(
+            `/repos/${owner}/${repo}/issues/${input.issueNumber}/comments?per_page=20`,
+            token,
+            signal,
+          )
+        : Promise.resolve(null),
+    ]);
+    if (!issueRes.ok) throw new Error(issueRes.message);
+    return {
+      repo: `${input.owner}/${input.repo}`,
+      number: issueRes.data.number,
+      title: issueRes.data.title,
+      state: issueRes.data.state,
+      author: issueRes.data.user?.login ?? null,
+      labels: (issueRes.data.labels ?? [])
+        .map((l) => (typeof l === "string" ? l : (l.name ?? "")))
+        .filter(Boolean),
+      assignees: (issueRes.data.assignees ?? []).map((a) => a.login).filter(Boolean),
+      body: truncateText(issueRes.data.body, 4000),
+      commentsCount: issueRes.data.comments,
+      createdAt: issueRes.data.created_at,
+      updatedAt: issueRes.data.updated_at,
+      closedAt: issueRes.data.closed_at,
+      htmlUrl: issueRes.data.html_url,
+      ...(commentsRes && commentsRes.ok
+        ? {
+            comments: commentsRes.data.map((c) => ({
+              author: c.user?.login ?? null,
+              createdAt: c.created_at,
+              body: truncateText(c.body, 800),
+            })),
+          }
+        : {}),
+    };
+  }
+
+  async listPullRequests(
+    input: z.infer<typeof githubListPullRequestsInput>,
+    token?: string,
+    signal?: AbortSignal,
+  ) {
+    const owner = encodeURIComponent(input.owner);
+    const repo = encodeURIComponent(input.repo);
+    const limit = input.limit ?? 20;
+    const params = new URLSearchParams({
+      state: input.state ?? "open",
+      sort: input.sort ?? "updated",
+      direction: "desc",
+      per_page: String(limit),
+    });
+    if (input.base) params.set("base", input.base);
+    type RawPr = {
+      number: number;
+      title: string;
+      state: string;
+      draft?: boolean;
+      user?: { login?: string } | null;
+      head?: { ref?: string };
+      base?: { ref?: string };
+      created_at: string;
+      updated_at: string;
+      merged_at: string | null;
+      html_url: string;
+    };
+    const res = await this.getJson<RawPr[]>(
+      `/repos/${owner}/${repo}/pulls?${params.toString()}`,
+      token,
+      signal,
+    );
+    if (!res.ok) throw new Error(res.message);
+    return {
+      repo: `${input.owner}/${input.repo}`,
+      state: input.state ?? "open",
+      total: res.data.length,
+      pullRequests: res.data.slice(0, limit).map((pr) => ({
+        number: pr.number,
+        title: pr.title,
+        state: pr.state,
+        draft: Boolean(pr.draft),
+        author: pr.user?.login ?? null,
+        head: pr.head?.ref ?? null,
+        base: pr.base?.ref ?? null,
+        createdAt: pr.created_at,
+        updatedAt: pr.updated_at,
+        mergedAt: pr.merged_at,
+        htmlUrl: pr.html_url,
+      })),
+    };
+  }
+
+  async getPullRequest(
+    input: z.infer<typeof githubGetPullRequestInput>,
+    token?: string,
+    signal?: AbortSignal,
+  ) {
+    const owner = encodeURIComponent(input.owner);
+    const repo = encodeURIComponent(input.repo);
+    const includeFiles = input.includeFiles !== false;
+    const includeComments = input.includeComments !== false;
+    type RawPrDetail = {
+      number: number;
+      title: string;
+      state: string;
+      draft?: boolean;
+      merged?: boolean;
+      mergeable_state?: string;
+      body: string | null;
+      user?: { login?: string } | null;
+      head?: { ref?: string; sha?: string };
+      base?: { ref?: string; sha?: string };
+      commits?: number;
+      additions?: number;
+      deletions?: number;
+      changed_files?: number;
+      created_at: string;
+      updated_at: string;
+      merged_at: string | null;
+      html_url: string;
+    };
+    type RawPrFile = {
+      filename: string;
+      status: string;
+      additions: number;
+      deletions: number;
+    };
+    type RawComment = {
+      user?: { login?: string } | null;
+      body: string | null;
+      created_at: string;
+    };
+    const [prRes, filesRes, commentsRes] = await Promise.all([
+      this.getJson<RawPrDetail>(`/repos/${owner}/${repo}/pulls/${input.pullNumber}`, token, signal),
+      includeFiles
+        ? this.getJson<RawPrFile[]>(
+            `/repos/${owner}/${repo}/pulls/${input.pullNumber}/files?per_page=40`,
+            token,
+            signal,
+          )
+        : Promise.resolve(null),
+      includeComments
+        ? this.getJson<RawComment[]>(
+            `/repos/${owner}/${repo}/issues/${input.pullNumber}/comments?per_page=20`,
+            token,
+            signal,
+          )
+        : Promise.resolve(null),
+    ]);
+    if (!prRes.ok) throw new Error(prRes.message);
+    return {
+      repo: `${input.owner}/${input.repo}`,
+      number: prRes.data.number,
+      title: prRes.data.title,
+      state: prRes.data.state,
+      draft: Boolean(prRes.data.draft),
+      merged: Boolean(prRes.data.merged),
+      author: prRes.data.user?.login ?? null,
+      head: prRes.data.head?.ref ?? null,
+      base: prRes.data.base?.ref ?? null,
+      commits: prRes.data.commits ?? 0,
+      additions: prRes.data.additions ?? 0,
+      deletions: prRes.data.deletions ?? 0,
+      changedFiles: prRes.data.changed_files ?? 0,
+      body: truncateText(prRes.data.body, 4000),
+      createdAt: prRes.data.created_at,
+      updatedAt: prRes.data.updated_at,
+      mergedAt: prRes.data.merged_at,
+      htmlUrl: prRes.data.html_url,
+      ...(filesRes && filesRes.ok
+        ? {
+            files: filesRes.data.map((f) => ({
+              filename: f.filename,
+              status: f.status,
+              additions: f.additions,
+              deletions: f.deletions,
+            })),
+          }
+        : {}),
+      ...(commentsRes && commentsRes.ok
+        ? {
+            comments: commentsRes.data.map((c) => ({
+              author: c.user?.login ?? null,
+              createdAt: c.created_at,
+              body: truncateText(c.body, 800),
+            })),
+          }
+        : {}),
+    };
+  }
+
+  async listWorkflows(
+    input: z.infer<typeof githubListWorkflowsInput>,
+    token?: string,
+    signal?: AbortSignal,
+  ) {
+    const owner = encodeURIComponent(input.owner);
+    const repo = encodeURIComponent(input.repo);
+    const limit = input.limit ?? 30;
+    type RawWorkflows = {
+      total_count: number;
+      workflows: {
+        id: number;
+        name: string;
+        path: string;
+        state: string;
+        html_url: string;
+      }[];
+    };
+    const res = await this.getJson<RawWorkflows>(
+      `/repos/${owner}/${repo}/actions/workflows?per_page=${limit}`,
+      token,
+      signal,
+    );
+    if (!res.ok) throw new Error(res.message);
+    return {
+      repo: `${input.owner}/${input.repo}`,
+      totalCount: res.data.total_count,
+      workflows: res.data.workflows.slice(0, limit).map((wf) => ({
+        id: wf.id,
+        name: wf.name,
+        path: wf.path,
+        state: wf.state,
+        htmlUrl: wf.html_url,
+      })),
+    };
+  }
+
+  async listWorkflowRuns(
+    input: z.infer<typeof githubListWorkflowRunsInput>,
+    token?: string,
+    signal?: AbortSignal,
+  ) {
+    const owner = encodeURIComponent(input.owner);
+    const repo = encodeURIComponent(input.repo);
+    const limit = input.limit ?? 15;
+    const params = new URLSearchParams({ per_page: String(limit) });
+    if (input.branch) params.set("branch", input.branch);
+    if (input.status) params.set("status", input.status);
+    const endpoint = input.workflowId
+      ? `/repos/${owner}/${repo}/actions/workflows/${encodeURIComponent(input.workflowId)}/runs?${params.toString()}`
+      : `/repos/${owner}/${repo}/actions/runs?${params.toString()}`;
+    type RawRuns = {
+      total_count: number;
+      workflow_runs: {
+        id: number;
+        name: string | null;
+        run_number: number;
+        event: string;
+        status: string | null;
+        conclusion: string | null;
+        head_branch: string | null;
+        head_sha: string;
+        created_at: string;
+        updated_at: string;
+        html_url: string;
+      }[];
+    };
+    const res = await this.getJson<RawRuns>(endpoint, token, signal);
+    if (!res.ok) throw new Error(res.message);
+    return {
+      repo: `${input.owner}/${input.repo}`,
+      totalCount: res.data.total_count,
+      runs: res.data.workflow_runs.slice(0, limit).map((run) => ({
+        id: run.id,
+        name: run.name ?? "workflow",
+        runNumber: run.run_number,
+        event: run.event,
+        status: run.status,
+        conclusion: run.conclusion,
+        branch: run.head_branch,
+        sha: run.head_sha.slice(0, 7),
+        createdAt: run.created_at,
+        updatedAt: run.updated_at,
+        htmlUrl: run.html_url,
+      })),
+    };
+  }
+}
+
+function wrapJson(data: unknown) {
+  return { content: [{ type: "text" as const, text: JSON.stringify(data) }] };
 }
 
 export async function callGitHubMcp(
@@ -409,35 +1155,89 @@ export async function callGitHubMcp(
   rawArgs: unknown,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const server = new McpServer({ name: "builtin-github", version: "1.0.0" });
+  const server = new McpServer({ name: "builtin-github", version: "2.0.0" });
+
   server.registerTool(
     githubListReposName,
     { description: githubListReposDescription, inputSchema: githubListReposInput },
-    async (args) => ({
-      content: [
-        { type: "text", text: JSON.stringify(await client.listRepos(args, token, signal)) },
-      ],
-    }),
+    async (args) => wrapJson(await client.listRepos(args, token, signal)),
   );
   server.registerTool(
     githubRepoInfoName,
     { description: githubRepoInfoDescription, inputSchema: githubRepoInfoInput },
-    async (args) => ({
-      content: [{ type: "text", text: JSON.stringify(await client.repoInfo(args, token, signal)) }],
-    }),
+    async (args) => wrapJson(await client.repoInfo(args, token, signal)),
+  );
+  server.registerTool(
+    githubGetFileContentsName,
+    { description: githubGetFileContentsDescription, inputSchema: githubGetFileContentsInput },
+    async (args) => wrapJson(await client.getFileContents(args, token, signal)),
+  );
+  server.registerTool(
+    githubListBranchesName,
+    { description: githubListBranchesDescription, inputSchema: githubListBranchesInput },
+    async (args) => wrapJson(await client.listBranches(args, token, signal)),
   );
   server.registerTool(
     githubRepoCommitsName,
     { description: githubRepoCommitsDescription, inputSchema: githubRepoCommitsInput },
-    async (args) => ({
-      content: [
-        { type: "text", text: JSON.stringify(await client.repoCommits(args, token, signal)) },
-      ],
-    }),
+    async (args) => wrapJson(await client.repoCommits(args, token, signal)),
+  );
+  server.registerTool(
+    githubGetCommitName,
+    { description: githubGetCommitDescription, inputSchema: githubGetCommitInput },
+    async (args) => wrapJson(await client.getCommit(args, token, signal)),
+  );
+  server.registerTool(
+    githubListReleasesName,
+    { description: githubListReleasesDescription, inputSchema: githubListReleasesInput },
+    async (args) => wrapJson(await client.listReleases(args, token, signal)),
+  );
+  server.registerTool(
+    githubSearchRepositoriesName,
+    {
+      description: githubSearchRepositoriesDescription,
+      inputSchema: githubSearchRepositoriesInput,
+    },
+    async (args) => wrapJson(await client.searchRepositories(args, token, signal)),
+  );
+  server.registerTool(
+    githubSearchCodeName,
+    { description: githubSearchCodeDescription, inputSchema: githubSearchCodeInput },
+    async (args) => wrapJson(await client.searchCode(args, token, signal)),
+  );
+  server.registerTool(
+    githubListIssuesName,
+    { description: githubListIssuesDescription, inputSchema: githubListIssuesInput },
+    async (args) => wrapJson(await client.listIssues(args, token, signal)),
+  );
+  server.registerTool(
+    githubGetIssueName,
+    { description: githubGetIssueDescription, inputSchema: githubGetIssueInput },
+    async (args) => wrapJson(await client.getIssue(args, token, signal)),
+  );
+  server.registerTool(
+    githubListPullRequestsName,
+    { description: githubListPullRequestsDescription, inputSchema: githubListPullRequestsInput },
+    async (args) => wrapJson(await client.listPullRequests(args, token, signal)),
+  );
+  server.registerTool(
+    githubGetPullRequestName,
+    { description: githubGetPullRequestDescription, inputSchema: githubGetPullRequestInput },
+    async (args) => wrapJson(await client.getPullRequest(args, token, signal)),
+  );
+  server.registerTool(
+    githubListWorkflowsName,
+    { description: githubListWorkflowsDescription, inputSchema: githubListWorkflowsInput },
+    async (args) => wrapJson(await client.listWorkflows(args, token, signal)),
+  );
+  server.registerTool(
+    githubListWorkflowRunsName,
+    { description: githubListWorkflowRunsDescription, inputSchema: githubListWorkflowRunsInput },
+    async (args) => wrapJson(await client.listWorkflowRuns(args, token, signal)),
   );
 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const mcpClient = new Client({ name: "agent-platform-github-client", version: "1.0.0" });
+  const mcpClient = new Client({ name: "agent-platform-github-client", version: "2.0.0" });
   await server.connect(serverTransport);
   await mcpClient.connect(clientTransport);
   try {

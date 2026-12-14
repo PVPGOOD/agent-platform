@@ -5,14 +5,14 @@ import { ToolPolicyError, type ToolCatalogEntry } from "@agent-platform/tools";
 import { HttpError } from "./errors.js";
 import type { McpExtensions } from "./mcp.js";
 import { searchMcpToolId, type SearchMcpConfiguration } from "./search-mcp.js";
-import type { GitHubMcpConfiguration } from "./github-mcp.js";
+import type { BuiltinMcpRegistry } from "./builtin-mcp.js";
 
 export class AgentMcp {
   constructor(
     private readonly store: PlatformStore,
     private readonly mcp: McpExtensions,
     private readonly search: SearchMcpConfiguration,
-    private readonly github?: GitHubMcpConfiguration,
+    private readonly builtins?: BuiltinMcpRegistry,
   ) {}
 
   private read(id: string) {
@@ -25,7 +25,6 @@ export class AgentMcp {
     if (!configurableAgents.some(({ agent, kind }) => kind !== "internal" && agent.id === id))
       throw new HttpError(404, "AGENT_NOT_FOUND", "未找到可配置的 Agent");
     const search = this.search.view();
-    const github = this.github?.view();
     return {
       ...this.read(id),
       tools: [
@@ -35,14 +34,7 @@ export class AgentMcp {
           server: "Exa + Tavily",
           available: search.enabled,
         },
-        ...(github
-          ? github.tools.map((tool) => ({
-              id: tool.name,
-              name: tool.name,
-              server: "GitHub",
-              available: github.enabled,
-            }))
-          : []),
+        ...(this.builtins?.agentToolViews() ?? []),
         ...this.mcp.catalog().servers.flatMap((server) =>
           server.tools.map((tool) => ({
             id: tool.id,
@@ -78,7 +70,7 @@ export class AgentMcp {
       return [];
     const selected = this.read(id).toolIds;
     if (!selected.length) return [];
-    return [...this.search.tools(), ...(this.github?.tools() ?? []), ...this.mcp.tools()]
+    return [...this.search.tools(), ...(this.builtins?.tools() ?? []), ...this.mcp.tools()]
       .filter((entry) => selected.includes(entry.contract.name))
       .map((entry) => ({
         ...entry,

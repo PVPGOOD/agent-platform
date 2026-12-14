@@ -54,31 +54,91 @@ export const searchMcpCheckSchema = z
   .default({});
 export type SearchMcpCheck = z.output<typeof searchMcpCheckSchema>;
 
-export const githubMcpSchema = z.object({
+export const builtinMcpIcons = ["git-branch", "terminal", "search", "globe", "wrench"] as const;
+export type BuiltinMcpIcon = (typeof builtinMcpIcons)[number];
+
+export const builtinMcpFieldSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("secret"),
+    key: z.string(),
+    label: z.string(),
+    description: z.string().optional(),
+    placeholder: z.string().optional(),
+    hasValue: z.boolean(),
+    clearLabel: z.string().optional(),
+  }),
+  z.object({
+    kind: z.literal("text"),
+    key: z.string(),
+    label: z.string(),
+    description: z.string().optional(),
+    placeholder: z.string().optional(),
+    value: z.string(),
+  }),
+  z.object({
+    kind: z.literal("boolean"),
+    key: z.string(),
+    label: z.string(),
+    description: z.string().optional(),
+    value: z.boolean(),
+  }),
+  z.object({
+    kind: z.literal("number"),
+    key: z.string(),
+    label: z.string(),
+    description: z.string().optional(),
+    value: z.number(),
+    min: z.number().optional(),
+    max: z.number().optional(),
+  }),
+]);
+export type BuiltinMcpField = z.infer<typeof builtinMcpFieldSchema>;
+
+export const builtinMcpToolSchema = z.object({
+  name: z.string(),
+  toolset: z.string().optional(),
+  description: z.string(),
+});
+
+export const builtinMcpToolsetSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  enabled: z.boolean(),
+});
+
+export const builtinMcpViewSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  navLabel: z.string(),
+  icon: z.enum(builtinMcpIcons),
+  description: z.string(),
   revision: z.number().int().positive(),
   enabled: z.boolean(),
-  hasToken: z.boolean(),
+  supportsCheck: z.boolean(),
   status: z.enum(["unchecked", "ok", "auth", "limited", "unavailable"]),
-  remaining: z.number().int().nullable(),
-  limit: z.number().int().nullable(),
-  resetAt: z.string().nullable(),
+  statusSummary: z.string().nullable(),
   checkedAt: z.string().nullable(),
-  tools: z.array(
-    z.object({
-      name: z.string(),
-      description: z.string(),
-    }),
-  ),
+  fields: z.array(builtinMcpFieldSchema),
+  toolsets: z.array(builtinMcpToolsetSchema),
+  tools: z.array(builtinMcpToolSchema),
 });
-export const githubMcpPatchSchema = z
+
+export const builtinMcpPatchSchema = z
   .object({
     revision: z.number().int().positive(),
     enabled: z.boolean(),
-    token: z.string().trim().min(1).max(256).nullable().optional(),
+    toolsets: z
+      .array(z.string().min(1).max(64))
+      .refine((list) => new Set(list).size === list.length)
+      .optional(),
+    values: z.record(z.string(), z.union([z.string(), z.boolean(), z.number()])).optional(),
+    secrets: z.record(z.string(), z.string().trim().min(1).max(512).nullable()).optional(),
   })
   .strict();
-export type GitHubMcpView = z.infer<typeof githubMcpSchema>;
-export type GitHubMcpPatch = z.infer<typeof githubMcpPatchSchema>;
+
+export type BuiltinMcpView = z.infer<typeof builtinMcpViewSchema>;
+export type BuiltinMcpPatch = z.infer<typeof builtinMcpPatchSchema>;
+
 export const mcpSwitchSchema = z
   .object({
     revision: z.number().int().positive(),
@@ -90,7 +150,7 @@ export const agentMcpSelectionSchema = z
     revision: z.number().int().positive(),
     toolIds: z
       .array(z.string().min(1).max(64))
-      .max(32)
+      .max(64)
       .refine((ids) => new Set(ids).size === ids.length),
   })
   .strict();

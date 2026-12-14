@@ -21,6 +21,7 @@ import { useAction } from "../hooks/useAction.js";
 import { formatPercent, formatTokens, number, time } from "../lib/format.js";
 import { AnswerMarkdown } from "./workbench/AnswerMarkdown.js";
 import { ExecutionInspector } from "./workbench/ExecutionInspector.js";
+import { MessageToolsSummary } from "./workbench/MessageToolsSummary.js";
 import { PendingRunBubble } from "./workbench/PendingRunBubble.js";
 import {
   ConversationDirectory,
@@ -213,6 +214,11 @@ export function Workbench({
       (panel?.querySelector<HTMLButtonElement>('[aria-pressed="true"]') ?? panel)?.focus();
     });
   }
+  useEffect(() => {
+    if (!deletion.success) return;
+    const timer = window.setTimeout(() => deletion.reset(), 3000);
+    return () => window.clearTimeout(timer);
+  }, [deletion.success, deletion.reset]);
   const pending = data?.runs.filter((run) => ["pending", "running"].includes(run.state)) ?? [];
   const deliveredCountFor = (runId: string) =>
     data?.messages.filter((message) => message.self && message.runId === runId).length ?? 0;
@@ -384,22 +390,39 @@ export function Workbench({
             {!data && resource.loading ? (
               <Skeleton rows={4} />
             ) : data?.messages.length ? (
-              data.messages.map((message) => {
+              data.messages.map((message, index) => {
+                const prev = data.messages[index - 1];
+                const next = data.messages[index + 1];
+                const sameRunAsPrev = Boolean(
+                  message.self && message.runId && prev?.self && prev.runId === message.runId,
+                );
+                const sameRunAsNext = Boolean(
+                  message.self && message.runId && next?.self && next.runId === message.runId,
+                );
+                const runIsPending = Boolean(
+                  message.runId && pending.some((item) => item.id === message.runId),
+                );
                 const run = runById(message.runId);
                 const toolCalls = run?.trace.filter((entry) => entry.stage === "tool.start") ?? [];
+                const showTools = message.self && !sameRunAsPrev && toolCalls.length > 0;
+                const showInspect =
+                  message.self && Boolean(message.runId) && !sameRunAsNext && !runIsPending;
                 return (
                   <article
                     key={message.id}
-                    className={`workbench-message ${message.self ? "workbench-message--assistant" : ""} ${message.runId === inspectedRun && message.self ? "is-inspected" : ""}`}
+                    className={`workbench-message ${message.self ? "workbench-message--assistant" : ""} ${sameRunAsPrev ? "workbench-message--continuation" : ""} ${message.runId === inspectedRun && message.self ? "is-inspected" : ""}`}
                   >
                     <div className="workbench-bubble">
-                      <div className="message-meta">
-                        {message.self ? (
-                          <Bot size={16} strokeWidth={1.75} aria-hidden="true" />
-                        ) : (
-                          <MessageSquare size={16} strokeWidth={1.75} aria-hidden="true" />
-                        )}
-                        <strong>{message.sender}</strong>
+                      <div
+                        className={`message-meta ${sameRunAsPrev ? "message-meta--compact" : ""}`}
+                      >
+                        {!sameRunAsPrev &&
+                          (message.self ? (
+                            <Bot size={16} strokeWidth={1.75} aria-hidden="true" />
+                          ) : (
+                            <MessageSquare size={16} strokeWidth={1.75} aria-hidden="true" />
+                          ))}
+                        {!sameRunAsPrev && <strong>{message.sender}</strong>}
                         <time dateTime={message.sentAt}>{time(message.sentAt)}</time>
                         <Button
                           variant="ghost"
@@ -416,23 +439,15 @@ export function Workbench({
                       </div>
                       {message.self ? (
                         <>
-                          {toolCalls.length > 0 && (
-                            <details className="message-tools">
-                              <summary>
-                                <Wrench size={12} strokeWidth={1.75} aria-hidden="true" />
-                                工具调用 · {toolCalls.length}
-                              </summary>
-                              <ul>
-                                {toolCalls.map((entry, index) => (
-                                  <li key={`${message.id}-tool-${index}`}>
-                                    <code>{entry.detail}</code>
-                                  </li>
-                                ))}
-                              </ul>
-                            </details>
+                          {showTools && (
+                            <MessageToolsSummary
+                              api={api}
+                              runId={message.runId}
+                              fallback={toolCalls}
+                            />
                           )}
                           <AnswerMarkdown text={message.text} />
-                          {message.runId && (
+                          {showInspect && (
                             <button
                               type="button"
                               className="answer-inspect"
