@@ -159,8 +159,9 @@ export class AgentRunner {
                 ...structuredClone(messages),
                 {
                   role: "user" as const,
-                  content:
-                    "已到取证轮数上限。请勿再调用工具，现在直接用已有结果写出核心结论、关键依据/来源和未确认事项，保持精炼、避免贴大段原文。",
+                  content: agent.personaName
+                    ? `已到取证轮数上限。请勿再调用工具，保持 ${agent.personaName} 自己的熟人聊天口吻，用已有结果精炼写出核心结论、关键依据/来源和未确认事项，避免贴大段原文。`
+                    : "已到取证轮数上限。请勿再调用工具，现在直接用已有结果写出核心结论、关键依据/来源和未确认事项，保持精炼、避免贴大段原文。",
                 },
               ]
             : structuredClone(messages);

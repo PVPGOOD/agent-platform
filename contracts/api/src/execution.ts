@@ -33,6 +33,7 @@ export const executionNodeSchema = z.object({
 export const executionViewSchema = z.object({
   runId: z.string(),
   nodes: z.array(executionNodeSchema),
+  samplingTier: z.enum(["casual", "lookup", "deep"]).optional(),
 });
 export const toolViewSchema = z.object({
   name: z.string(),

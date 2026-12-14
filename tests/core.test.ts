@@ -4,6 +4,7 @@ import {
   AgentPlatform,
   AgentRunner,
   decideScene,
+  parseSamplingTier,
   TransportError,
   type Transport,
 } from "@agent-platform/core";
@@ -409,4 +410,10 @@ test("tools fail closed for external actions and missing guard", async () => {
 });
 test("mock executor never claims LSP verification", async () => {
   assert.equal((await new MockExecutor().diagnose()).verified, false);
+});
+test("parseSamplingTier extracts casual/lookup/deep labels cleanly", () => {
+  assert.equal(parseSamplingTier("casual"), "casual");
+  assert.equal(parseSamplingTier("  LOOKUP\n"), "lookup");
+  assert.equal(parseSamplingTier("标签：deep"), "deep");
+  assert.equal(parseSamplingTier("unknown"), null);
 });

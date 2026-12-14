@@ -2,7 +2,12 @@ import { useEffect, useState } from "react";
 import type { ApiClient, ExecutionNodeView } from "@agent-platform/api-contracts";
 import { formatDuration, formatPercent, formatTokens } from "../../lib/format.js";
 
-const executionCache = new Map<string, ExecutionNodeView[]>();
+interface CachedExecution {
+  nodes: ExecutionNodeView[];
+  samplingTier?: "casual" | "lookup" | "deep" | undefined;
+}
+
+const executionCache = new Map<string, CachedExecution>();
 const MAX_CACHE = 100;
 
 interface RunStatsSummary {
@@ -62,14 +67,12 @@ function summarizeRun(nodes: ExecutionNodeView[]): RunStatsSummary | null {
 }
 
 export function MessageRunStats({ api, runId }: { api: ApiClient; runId: string }) {
-  const [nodes, setNodes] = useState<ExecutionNodeView[] | null>(
-    () => executionCache.get(runId) ?? null,
-  );
+  const [data, setData] = useState<CachedExecution | null>(() => executionCache.get(runId) ?? null);
 
   useEffect(() => {
     const cached = executionCache.get(runId);
     if (cached) {
-      setNodes(cached);
+      setData(cached);
       return;
     }
     let cancelled = false;
@@ -81,21 +84,25 @@ export function MessageRunStats({ api, runId }: { api: ApiClient; runId: string 
           const oldest = executionCache.keys().next().value;
           if (oldest) executionCache.delete(oldest);
         }
-        executionCache.set(runId, res.nodes);
-        setNodes(res.nodes);
+        const entry: CachedExecution = { nodes: res.nodes, samplingTier: res.samplingTier };
+        executionCache.set(runId, entry);
+        setData(entry);
       })
       .catch(() => {
-        if (!cancelled) setNodes([]);
+        if (!cancelled) setData({ nodes: [] });
       });
     return () => {
       cancelled = true;
     };
   }, [api, runId]);
 
-  const stats = nodes ? summarizeRun(nodes) : null;
+  const stats = data ? summarizeRun(data.nodes) : null;
   if (!stats) return null;
 
   const items: string[] = [];
+  if (data?.samplingTier) {
+    items.push(`路由 ${data.samplingTier}`);
+  }
   if (stats.inputTokens > 0 || stats.outputTokens > 0) {
     items.push(`Token 入 ${formatTokens(stats.inputTokens)} · 出 ${formatTokens(stats.outputTokens)}`);
   }
