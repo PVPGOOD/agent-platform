@@ -11,7 +11,10 @@ export interface SamplingRouteResult {
   durationMs: number;
 }
 
-const TIER_PRESETS: Record<SamplingTier, { temperature: number; reasoningEffort: ReasoningEffort }> = {
+const TIER_PRESETS: Record<
+  SamplingTier,
+  { temperature: number; reasoningEffort: ReasoningEffort }
+> = {
   casual: { temperature: 0.95, reasoningEffort: "low" },
   lookup: { temperature: 0.7, reasoningEffort: "medium" },
   deep: { temperature: 0.3, reasoningEffort: "high" },
@@ -60,7 +63,10 @@ export async function routeAdaptiveSampling(
   const combined = AbortSignal.any([signal, timeout]);
   const snippet = recentContext
     .slice(-4)
-    .map((m) => `${m.role === "assistant" ? "ATRI" : "群友"}: ${m.content.replace(/\s+/g, " ").slice(0, 140)}`)
+    .map(
+      (m) =>
+        `${m.role === "assistant" ? "ATRI" : "群友"}: ${m.content.replace(/\s+/g, " ").slice(0, 140)}`,
+    )
     .join("\n");
   const prompt = [
     snippet ? `[最近上下文]\n${snippet}` : "",

@@ -41,7 +41,13 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         .enum(["latest", "earliest"])
         .optional()
         .describe("读取方向：latest（默认，最近消息）或 earliest（最早消息）"),
-      query: z.string().trim().min(1).max(120).optional().describe("可选：按关键词检索本会话全量历史消息"),
+      query: z
+        .string()
+        .trim()
+        .min(1)
+        .max(120)
+        .optional()
+        .describe("可选：按关键词检索本会话全量历史消息"),
       sender: z.string().trim().min(1).max(80).optional().describe("可选：按发言人昵称或 ID 过滤"),
     })
     .strict();

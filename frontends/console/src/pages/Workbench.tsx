@@ -452,106 +452,135 @@ export function Workbench({
                 {allMessages.map((message, index) => {
                   const prev = allMessages[index - 1];
                   const next = allMessages[index + 1];
-                const sameRunAsPrev = Boolean(
-                  message.self && message.runId && prev?.self && prev.runId === message.runId,
-                );
-                const sameRunAsNext = Boolean(
-                  message.self && message.runId && next?.self && next.runId === message.runId,
-                );
-                const runIsPending = Boolean(
-                  message.runId && pending.some((item) => item.id === message.runId),
-                );
-                const run = runById(message.runId);
-                const toolCalls = run?.trace.filter((entry) => entry.stage === "tool.start") ?? [];
-                const showTools = message.self && !sameRunAsPrev && toolCalls.length > 0;
-                const showInspect =
-                  message.self && Boolean(message.runId) && !sameRunAsNext && !runIsPending;
-                return (
-                  <article
-                    key={message.id}
-                    className={`workbench-message ${message.self ? "workbench-message--assistant" : ""} ${sameRunAsPrev ? "workbench-message--continuation" : ""} ${message.runId === inspectedRun && message.self ? "is-inspected" : ""}`}
-                  >
-                    <div className="workbench-bubble">
-                      <div
-                        className={`message-meta ${sameRunAsPrev ? "message-meta--compact" : ""}`}
-                      >
-                        {!sameRunAsPrev &&
-                          (message.self ? (
-                            <Bot size={16} strokeWidth={1.75} aria-hidden="true" />
-                          ) : (
-                            <MessageSquare size={16} strokeWidth={1.75} aria-hidden="true" />
-                          ))}
-                        {!sameRunAsPrev && <strong>{message.sender}</strong>}
-                        <time dateTime={message.sentAt}>{time(message.sentAt)}</time>
-                        <Button
-                          variant="ghost"
-                          iconOnly
-                          aria-label={`引用 ${message.sender} 的消息`}
-                          disabled={!writable}
-                          onClick={() => {
-                            setQuote(message);
-                            composer.current?.focus();
-                          }}
+                  const sameRunAsPrev = Boolean(
+                    message.self && message.runId && prev?.self && prev.runId === message.runId,
+                  );
+                  const sameRunAsNext = Boolean(
+                    message.self && message.runId && next?.self && next.runId === message.runId,
+                  );
+                  const runIsPending = Boolean(
+                    message.runId && pending.some((item) => item.id === message.runId),
+                  );
+                  const run = runById(message.runId);
+                  const toolCalls =
+                    run?.trace.filter((entry) => entry.stage === "tool.start") ?? [];
+                  const showTools = message.self && !sameRunAsPrev && toolCalls.length > 0;
+                  const showInspect =
+                    message.self && Boolean(message.runId) && !sameRunAsNext && !runIsPending;
+                  return (
+                    <article
+                      key={message.id}
+                      className={`workbench-message ${message.self ? "workbench-message--assistant" : ""} ${sameRunAsPrev ? "workbench-message--continuation" : ""} ${message.runId === inspectedRun && message.self ? "is-inspected" : ""}`}
+                    >
+                      <div className="workbench-bubble">
+                        <div
+                          className={`message-meta ${sameRunAsPrev ? "message-meta--compact" : ""}`}
                         >
-                          <CornerUpLeft size={16} strokeWidth={1.75} aria-hidden="true" />
-                        </Button>
-                      </div>
-                      {message.self ? (
-                        <>
-                          {showTools && (
-                            <MessageToolsSummary
-                              api={api}
-                              runId={message.runId}
-                              fallback={toolCalls}
-                            />
-                          )}
-                          <AnswerMarkdown text={message.text} />
-                          {showInspect && (
-                            <div className="answer-footer">
-                              <button
-                                type="button"
-                                className="answer-inspect"
-                                aria-label={`查看此回答的请求详情 ${message.externalId.slice(0, 8)}`}
-                                onClick={(event) => inspect(message.runId!, event.currentTarget)}
-                              >
-                                <Activity size={12} strokeWidth={1.75} aria-hidden="true" />
-                                请求详情
-                                <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
-                              </button>
-                              <MessageRunStats api={api} runId={message.runId!} />
-                            </div>
-                          )}
-                        </>
-                      ) : (
-                        <p className="message-content">{message.text}</p>
-                      )}
-                      {message.attachments && message.attachments.length > 0 && (
-                        <div className="message-attachments">
-                          {message.attachments.map((att, idx) => {
-                            const label = att.fileName ?? att.summary ?? att.kind;
-                            const sizeLabel =
-                              att.size != null
-                                ? att.size < 1024
-                                  ? `${att.size} B`
-                                  : att.size < 1024 * 1024
-                                    ? `${(att.size / 1024).toFixed(1)} KB`
-                                    : `${(att.size / (1024 * 1024)).toFixed(1)} MB`
-                                : null;
-                            if (att.kind === "image" && att.downloadUrl) {
-                              return (
-                                <a
-                                  key={`${message.id}-att-${idx}`}
-                                  className="message-attachment-image"
-                                  href={att.downloadUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  title={`查看原图：${label}`}
+                          {!sameRunAsPrev &&
+                            (message.self ? (
+                              <Bot size={16} strokeWidth={1.75} aria-hidden="true" />
+                            ) : (
+                              <MessageSquare size={16} strokeWidth={1.75} aria-hidden="true" />
+                            ))}
+                          {!sameRunAsPrev && <strong>{message.sender}</strong>}
+                          <time dateTime={message.sentAt}>{time(message.sentAt)}</time>
+                          <Button
+                            variant="ghost"
+                            iconOnly
+                            aria-label={`引用 ${message.sender} 的消息`}
+                            disabled={!writable}
+                            onClick={() => {
+                              setQuote(message);
+                              composer.current?.focus();
+                            }}
+                          >
+                            <CornerUpLeft size={16} strokeWidth={1.75} aria-hidden="true" />
+                          </Button>
+                        </div>
+                        {message.self ? (
+                          <>
+                            {showTools && (
+                              <MessageToolsSummary
+                                api={api}
+                                runId={message.runId}
+                                fallback={toolCalls}
+                              />
+                            )}
+                            <AnswerMarkdown text={message.text} />
+                            {showInspect && (
+                              <div className="answer-footer">
+                                <button
+                                  type="button"
+                                  className="answer-inspect"
+                                  aria-label={`查看此回答的请求详情 ${message.externalId.slice(0, 8)}`}
+                                  onClick={(event) => inspect(message.runId!, event.currentTarget)}
                                 >
-                                  <img src={att.downloadUrl} alt={label} loading="lazy" />
-                                </a>
-                              );
-                            }
-                            if (att.kind === "audio" && att.downloadUrl) {
+                                  <Activity size={12} strokeWidth={1.75} aria-hidden="true" />
+                                  请求详情
+                                  <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
+                                </button>
+                                <MessageRunStats api={api} runId={message.runId!} />
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <p className="message-content">{message.text}</p>
+                        )}
+                        {message.attachments && message.attachments.length > 0 && (
+                          <div className="message-attachments">
+                            {message.attachments.map((att, idx) => {
+                              const label = att.fileName ?? att.summary ?? att.kind;
+                              const sizeLabel =
+                                att.size != null
+                                  ? att.size < 1024
+                                    ? `${att.size} B`
+                                    : att.size < 1024 * 1024
+                                      ? `${(att.size / 1024).toFixed(1)} KB`
+                                      : `${(att.size / (1024 * 1024)).toFixed(1)} MB`
+                                  : null;
+                              if (att.kind === "image" && att.downloadUrl) {
+                                return (
+                                  <a
+                                    key={`${message.id}-att-${idx}`}
+                                    className="message-attachment-image"
+                                    href={att.downloadUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    title={`查看原图：${label}`}
+                                  >
+                                    <img src={att.downloadUrl} alt={label} loading="lazy" />
+                                  </a>
+                                );
+                              }
+                              if (att.kind === "audio" && att.downloadUrl) {
+                                return (
+                                  <div
+                                    key={`${message.id}-att-${idx}`}
+                                    className="message-attachment-card"
+                                  >
+                                    <div className="row wrap spread">
+                                      <span className="row">
+                                        <Music size={14} strokeWidth={1.75} aria-hidden="true" />
+                                        <span>{label}</span>
+                                        {sizeLabel && <span className="caption">{sizeLabel}</span>}
+                                      </span>
+                                      <a
+                                        className="message-attachment-download"
+                                        href={att.downloadUrl}
+                                        download={att.fileName ?? true}
+                                      >
+                                        <Download size={13} strokeWidth={1.75} aria-hidden="true" />
+                                        下载
+                                      </a>
+                                    </div>
+                                    <audio controls preload="none" src={att.downloadUrl} />
+                                    {att.transcript && (
+                                      <span className="caption">转写：{att.transcript}</span>
+                                    )}
+                                  </div>
+                                );
+                              }
+                              const Icon = att.kind === "video" ? Film : FileText;
                               return (
                                 <div
                                   key={`${message.id}-att-${idx}`}
@@ -559,75 +588,47 @@ export function Workbench({
                                 >
                                   <div className="row wrap spread">
                                     <span className="row">
-                                      <Music size={14} strokeWidth={1.75} aria-hidden="true" />
-                                      <span>{label}</span>
+                                      <Icon size={14} strokeWidth={1.75} aria-hidden="true" />
+                                      <span className="word-wrap">{label}</span>
                                       {sizeLabel && <span className="caption">{sizeLabel}</span>}
                                     </span>
-                                    <a
-                                      className="message-attachment-download"
-                                      href={att.downloadUrl}
-                                      download={att.fileName ?? true}
-                                    >
-                                      <Download size={13} strokeWidth={1.75} aria-hidden="true" />
-                                      下载
-                                    </a>
+                                    {att.downloadUrl && (
+                                      <a
+                                        className="message-attachment-download"
+                                        href={att.downloadUrl}
+                                        download={att.fileName ?? true}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                      >
+                                        <Download size={13} strokeWidth={1.75} aria-hidden="true" />
+                                        下载
+                                      </a>
+                                    )}
                                   </div>
-                                  <audio controls preload="none" src={att.downloadUrl} />
-                                  {att.transcript && (
-                                    <span className="caption">转写：{att.transcript}</span>
-                                  )}
                                 </div>
                               );
-                            }
-                            const Icon = att.kind === "video" ? Film : FileText;
-                            return (
-                              <div
-                                key={`${message.id}-att-${idx}`}
-                                className="message-attachment-card"
+                            })}
+                          </div>
+                        )}
+                        {!message.self && run?.state === "failed" && (
+                          <Alert
+                            tone="danger"
+                            title="这次执行未完成"
+                            action={
+                              <Button
+                                variant="ghost"
+                                onClick={(event) => inspect(run.id, event.currentTarget)}
                               >
-                                <div className="row wrap spread">
-                                  <span className="row">
-                                    <Icon size={14} strokeWidth={1.75} aria-hidden="true" />
-                                    <span className="word-wrap">{label}</span>
-                                    {sizeLabel && <span className="caption">{sizeLabel}</span>}
-                                  </span>
-                                  {att.downloadUrl && (
-                                    <a
-                                      className="message-attachment-download"
-                                      href={att.downloadUrl}
-                                      download={att.fileName ?? true}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                    >
-                                      <Download size={13} strokeWidth={1.75} aria-hidden="true" />
-                                      下载
-                                    </a>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                      {!message.self && run?.state === "failed" && (
-                        <Alert
-                          tone="danger"
-                          title="这次执行未完成"
-                          action={
-                            <Button
-                              variant="ghost"
-                              onClick={(event) => inspect(run.id, event.currentTarget)}
-                            >
-                              查看
-                            </Button>
-                          }
-                        >
-                          {run.error}
-                        </Alert>
-                      )}
-                    </div>
-                  </article>
-                );
+                                查看
+                              </Button>
+                            }
+                          >
+                            {run.error}
+                          </Alert>
+                        )}
+                      </div>
+                    </article>
+                  );
                 })}
               </>
             ) : (

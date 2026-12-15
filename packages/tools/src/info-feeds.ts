@@ -788,9 +788,10 @@ export class InfoFeedsClient {
         .slice(0, 25)
         .flatMap((v): InfoItem[] => {
           if (!v.cveID) return [];
-          const title = `${v.cveID}: ${v.vendorProject ?? ""} ${v.product ?? ""} — ${v.vulnerabilityName ?? ""}`
-            .replace(/\s+/g, " ")
-            .trim();
+          const title =
+            `${v.cveID}: ${v.vendorProject ?? ""} ${v.product ?? ""} — ${v.vulnerabilityName ?? ""}`
+              .replace(/\s+/g, " ")
+              .trim();
           return [
             {
               id: `cisa_kev:${v.cveID}`,
@@ -843,7 +844,10 @@ export class InfoFeedsClient {
             category: "security",
             title: `${sev}${idTag}: ${pkgPrefix}${adv.summary ?? ""}`.trim().slice(0, 200),
             url: adv.html_url,
-            summary: (adv.description ?? adv.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 360),
+            summary: (adv.description ?? adv.summary ?? "")
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 360),
             publishedAt: toIsoDate(adv.published_at),
             tags: [
               ...preset.tags,

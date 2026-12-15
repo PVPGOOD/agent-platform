@@ -120,7 +120,10 @@ test("ToolArtifactStore offloads large JSON results, supports multiline grep and
     const offloadedNested = store.maybeOffload("web_search", nestedPayload);
     assert.ok(offloadedNested);
     assert.ok(offloadedNested.lines > 20);
-    const nestedGrep = store.grep({ artifactId: offloadedNested.artifactId, pattern: "2026-11-15" });
+    const nestedGrep = store.grep({
+      artifactId: offloadedNested.artifactId,
+      pattern: "2026-11-15",
+    });
     assert.equal(nestedGrep.totalMatches, 1);
   } finally {
     rmSync(baseDir, { recursive: true, force: true });

@@ -173,7 +173,8 @@ export function evaluate(
       pattern.endsWith("_") ? name.startsWith(pattern) : name === pattern;
     if (policy.mustMatchAny?.length) {
       const matched = tools.some(
-        ({ name, state }) => state === "done" && policy.mustMatchAny!.some((p) => matchTool(name, p)),
+        ({ name, state }) =>
+          state === "done" && policy.mustMatchAny!.some((p) => matchTool(name, p)),
       );
       if (!matched) failures.push(`未调用预期工具类别：${policy.mustMatchAny.join(" / ")}`);
     }
@@ -192,9 +193,7 @@ export function evaluate(
     samplingTier !== null &&
     samplingTier !== scenario.expectedSamplingTier
   )
-    failures.push(
-      `语义采样路由不符：预期 ${scenario.expectedSamplingTier}，实际 ${samplingTier}`,
-    );
+    failures.push(`语义采样路由不符：预期 ${scenario.expectedSamplingTier}，实际 ${samplingTier}`);
   const research = scenario.research
     ? checkResearchPlan(scenario.research, nodes, mainCalls)
     : null;
@@ -244,7 +243,9 @@ export function evaluate(
       ? Number((cachedInputTokens / cacheMeasuredInputTokens).toFixed(4))
       : null;
   const outputTokensPerSec =
-    outputTokens > 0 && outputGenMs > 0 ? Number((outputTokens / (outputGenMs / 1000)).toFixed(1)) : null;
+    outputTokens > 0 && outputGenMs > 0
+      ? Number((outputTokens / (outputGenMs / 1000)).toFixed(1))
+      : null;
   return {
     id: scenario.id,
     version: scenario.version,

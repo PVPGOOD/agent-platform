@@ -284,7 +284,8 @@ export class ApiClient {
     );
   }
   infoFeedsPreview(params?: {
-    category?: "all" | "daily_digests" | "ai" | "engineering" | "papers" | "official_blogs" | "security";
+    category?:
+      "all" | "daily_digests" | "ai" | "engineering" | "papers" | "official_blogs" | "security";
     timeRange?: "24h" | "7d" | "30d";
     refresh?: boolean;
   }) {

@@ -280,7 +280,8 @@ export class ArchiveRepository {
     for (const row of rows) {
       const archived = JSON.parse(String(row.data)) as ArchivedMessage;
       if (sender) {
-        const hay = `${archived.message.sender.nickname ?? ""} ${archived.message.sender.userId}`.toLowerCase();
+        const hay =
+          `${archived.message.sender.nickname ?? ""} ${archived.message.sender.userId}`.toLowerCase();
         if (!hay.includes(sender)) continue;
       }
       if (q) {

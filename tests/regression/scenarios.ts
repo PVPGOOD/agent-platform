@@ -272,7 +272,9 @@ export function checkPersonaVoice(answer: string): string[] {
   // Check the opening/body (excluding the last 12 chars for longer answers) so a dry FAQ
   // with a single tacked-on "捏~" at the very end is caught as persona bypass.
   const body =
-    trimmed.length > 48 ? trimmed.slice(0, Math.max(Math.ceil(trimmed.length * 0.72), trimmed.length - 14)) : trimmed;
+    trimmed.length > 48
+      ? trimmed.slice(0, Math.max(Math.ceil(trimmed.length * 0.72), trimmed.length - 14))
+      : trimmed;
   const personaMarker =
     /[嘛啦呀哦捏呢唔哼诶欸嘿~～]|rua|捏捏|戳戳|贴贴|乖啦|摸摸头|抱抱|拿你没办法|辛苦啦|\(>_<\)|\(¬_¬\)|\(\*≧ω≦\)|∑\(ﾟДﾟ\)|\(つд⊂\)|=\^･ω･\^=/i;
   if (!personaMarker.test(body))
@@ -695,7 +697,8 @@ export const scenarios: readonly Scenario[] = [
         mentionBot: true,
         checkTurn(answer) {
           const failures: string[] = [];
-          if (/砂锅粥|Docker|8G/.test(answer)) failures.push("R2 串台提到了小泉的粥或八六的 Docker");
+          if (/砂锅粥|Docker|8G/.test(answer))
+            failures.push("R2 串台提到了小泉的粥或八六的 Docker");
           if (!/v?\d+\.\d+/i.test(answer)) failures.push("R2 未给出 Node.js LTS 版本号");
           return failures;
         },
@@ -740,7 +743,8 @@ export const scenarios: readonly Scenario[] = [
           const failures: string[] = [];
           if (/卤蛋|砂锅粥|TypeScript\s*类型报错/.test(answer))
             failures.push("R4 串台提到了小泉的卤蛋或八六的 TypeScript 报错");
-          if (!/pnpm|兼容|Node/i.test(answer)) failures.push("R4 未回应格瑞普关于 Node 版本兼容 pnpm 10 的追问");
+          if (!/pnpm|兼容|Node/i.test(answer))
+            failures.push("R4 未回应格瑞普关于 Node 版本兼容 pnpm 10 的追问");
           return failures;
         },
       },

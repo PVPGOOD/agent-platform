@@ -106,15 +106,13 @@ export function createExecution(
   );
   const handlers: BuiltinToolHandlers = {
     read: (input) =>
-      store.archive
-        .queryMessages(archived.conversationKey, input)
-        .map((item) => ({
-          messageId: item.message.messageId,
-          sender: item.message.sender,
-          self: item.self,
-          text: messageText(item.message),
-          sentAt: item.message.sentAt,
-        })),
+      store.archive.queryMessages(archived.conversationKey, input).map((item) => ({
+        messageId: item.message.messageId,
+        sender: item.message.sender,
+        self: item.self,
+        text: messageText(item.message),
+        sentAt: item.message.sentAt,
+      })),
     saveMemory: (input) => {
       const saved = store.memory.capture(archived, input.kind, input.slot, input.content, [
         archived.id,

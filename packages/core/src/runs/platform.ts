@@ -263,7 +263,9 @@ export class AgentPlatform {
         const mentions = msg.segments.flatMap((seg) => (seg.type === "mention" ? [seg.user] : []));
         if (mentions.some((u) => u.userId === this.botUserId)) return "";
         if (mentions.length > 0) {
-          const targets = mentions.map((u) => `@${u.nickname?.trim() || u.userId.slice(0, 8)}`).join(" ");
+          const targets = mentions
+            .map((u) => `@${u.nickname?.trim() || u.userId.slice(0, 8)}`)
+            .join(" ");
           return ` -> ${targets}`;
         }
         return " [群内闲聊]";
@@ -272,7 +274,8 @@ export class AgentPlatform {
         .filter(Boolean)
         .join("\n\n");
       const currentSpeaker = formatSpeaker(archived.message.sender);
-      const currentName = archived.message.sender.nickname?.trim() || archived.message.sender.userId;
+      const currentName =
+        archived.message.sender.nickname?.trim() || archived.message.sender.userId;
       const personaAnchor = agent.personaName
         ? `以 ${agent.personaName} 自己的清爽口吻自然作答`
         : "";

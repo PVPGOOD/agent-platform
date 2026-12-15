@@ -230,7 +230,13 @@ export const sandboxExportFileDescription =
   "将 Alpine 沙箱 /workspace 中修改或生成的文件上传到连接器（如 ShiroBot QQ 连接器），默认直接发送到当前聊天群/会话（sendToChat=true），并返回 mediaId 与下载链接。提示：QQ 发图片（kind='image'）仅支持 PNG/JPG/GIF/WEBP（SVG 可先在容器内转成 PNG 再用 kind='image'，或直接用 kind='file' 作为文件发送）。";
 export const sandboxExportFileInput = z.strictObject({
   path: relativeCwd.min(1).describe("必填：/workspace 下要上传的相对文件路径"),
-  fileName: z.string().trim().min(1).max(160).optional().describe("可选：导出文件名，默认取原文件名"),
+  fileName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(160)
+    .optional()
+    .describe("可选：导出文件名，默认取原文件名"),
   mimeType: z.string().trim().min(3).max(120).optional().describe("可选：MIME 类型，默认自动推断"),
   kind: z
     .enum(["file", "image", "audio", "video"])
@@ -737,7 +743,7 @@ export class DockerSandboxClient {
       'const fs=require("node:fs");',
       "const [target, sRaw, eRaw] = process.argv.slice(1);",
       'const raw = fs.readFileSync(target, "utf8");',
-      'const lines = raw.split(/\\r?\\n/);',
+      "const lines = raw.split(/\\r?\\n/);",
       "const start = Math.max(1, Number(sRaw) || 1);",
       "const end = Math.min(lines.length, Number(eRaw) || lines.length);",
       "const sliced = lines.slice(start - 1, end).map((line, i) => `${start + i}: ${line}`).join('\\n');",
@@ -761,7 +767,9 @@ export class DockerSandboxClient {
       signal,
     );
     if (res.exitCode !== 0) {
-      throw new Error(`读取沙箱文件失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`);
+      throw new Error(
+        `读取沙箱文件失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`,
+      );
     }
     const parsed = JSON.parse(res.stdout) as {
       path: string;
@@ -804,7 +812,9 @@ export class DockerSandboxClient {
       bytes,
     );
     if (res.exitCode !== 0) {
-      throw new Error(`写入沙箱文件失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`);
+      throw new Error(
+        `写入沙箱文件失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`,
+      );
     }
     return { path: cleanPath, bytes: bytes.length };
   }
@@ -837,7 +847,17 @@ export class DockerSandboxClient {
 
     if (input.unifiedDiff) {
       const res = await this.runDocker(
-        ["exec", "-i", "-w", "/workspace", options.containerName, "patch", "-p0", "--forward", target],
+        [
+          "exec",
+          "-i",
+          "-w",
+          "/workspace",
+          options.containerName,
+          "patch",
+          "-p0",
+          "--forward",
+          target,
+        ],
         20_000,
         signal,
         Buffer.from(input.unifiedDiff, "utf8"),
@@ -865,7 +885,7 @@ export class DockerSandboxClient {
       '  let text = fs.readFileSync(target, "utf8");',
       "  for (let i = 0; i < edits.length; i++) {",
       "    if (!text.includes(edits[i].target)) {",
-      '      console.error(`Edit #${i + 1} target not found`);',
+      "      console.error(`Edit #${i + 1} target not found`);",
       "      process.exit(2);",
       "    }",
       "  }",
@@ -886,7 +906,9 @@ export class DockerSandboxClient {
       Buffer.from(JSON.stringify(input.edits), "utf8"),
     );
     if (res.exitCode !== 0) {
-      throw new Error(`修补沙箱文件失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`);
+      throw new Error(
+        `修补沙箱文件失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`,
+      );
     }
     const parsed = JSON.parse(res.stdout) as {
       patched: true;
@@ -955,7 +977,9 @@ export class DockerSandboxClient {
       signal,
     );
     if (res.exitCode !== 0) {
-      throw new Error(`读取待上传文件失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`);
+      throw new Error(
+        `读取待上传文件失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`,
+      );
     }
     const bytes = res.stdoutBuffer ?? Buffer.from(res.stdout, "utf8");
     if (bytes.length > 20 * 1024 * 1024) {
@@ -1032,7 +1056,12 @@ function guessMimeFromFileName(fileName: string): string {
   const lower = fileName.toLowerCase();
   if (lower.endsWith(".json")) return "application/json";
   if (lower.endsWith(".md")) return "text/markdown; charset=utf-8";
-  if (lower.endsWith(".txt") || lower.endsWith(".log") || lower.endsWith(".diff") || lower.endsWith(".patch"))
+  if (
+    lower.endsWith(".txt") ||
+    lower.endsWith(".log") ||
+    lower.endsWith(".diff") ||
+    lower.endsWith(".patch")
+  )
     return "text/plain; charset=utf-8";
   if (lower.endsWith(".csv")) return "text/csv; charset=utf-8";
   if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html; charset=utf-8";
@@ -1071,21 +1100,27 @@ export async function callSandboxMcp(
     sandboxReadFileName,
     { description: sandboxReadFileDescription, inputSchema: sandboxReadFileInput },
     async (args) => ({
-      content: [{ type: "text", text: JSON.stringify(await client.readFile(args, options, signal)) }],
+      content: [
+        { type: "text", text: JSON.stringify(await client.readFile(args, options, signal)) },
+      ],
     }),
   );
   server.registerTool(
     sandboxWriteFileName,
     { description: sandboxWriteFileDescription, inputSchema: sandboxWriteFileInput },
     async (args) => ({
-      content: [{ type: "text", text: JSON.stringify(await client.writeFile(args, options, signal)) }],
+      content: [
+        { type: "text", text: JSON.stringify(await client.writeFile(args, options, signal)) },
+      ],
     }),
   );
   server.registerTool(
     sandboxPatchFileName,
     { description: sandboxPatchFileDescription, inputSchema: sandboxPatchFileInput },
     async (args) => ({
-      content: [{ type: "text", text: JSON.stringify(await client.patchFile(args, options, signal)) }],
+      content: [
+        { type: "text", text: JSON.stringify(await client.patchFile(args, options, signal)) },
+      ],
     }),
   );
   server.registerTool(

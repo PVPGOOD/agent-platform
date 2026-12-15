@@ -388,9 +388,13 @@ async function main() {
         await runScenario(idx);
       }
     };
-    await Promise.all(Array.from({ length: Math.min(concurrency, selected.length) }, () => worker()));
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, selected.length) }, () => worker()),
+    );
     await active.platform.idle();
-    report.results.push(...orderedResults.filter((r): r is NonNullable<typeof r> => r !== undefined));
+    report.results.push(
+      ...orderedResults.filter((r): r is NonNullable<typeof r> => r !== undefined),
+    );
     const passedCount = report.results.filter(({ passed }) => passed).length;
     const failedCount = report.results.length - passedCount;
     const cacheRates = report.results
