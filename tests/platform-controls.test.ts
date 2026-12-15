@@ -1,0 +1,416 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { rm } from "node:fs/promises";
+import test from "node:test";
+import {
+  defaultModelConfiguration,
+  ModelRouter,
+  type ModelProvider,
+  type ModelRequest,
+} from "@agent-platform/models";
+import { messageText } from "@agent-platform/protocol";
+import type { ArchivedMessage } from "@agent-platform/store";
+import { assembleContext } from "../packages/core/src/agents/context.js";
+import { createMockConnector } from "../backends/mock-connector/src/app.js";
+import { createApplication } from "../backends/server/src/app.js";
+import { BUILTIN_MOCK_CONNECTOR_ID } from "../backends/server/src/connectors/manager.js";
+import type { UpdateControl } from "../backends/server/src/updates.js";
+import { event, temporaryDirectory, waitFor } from "./helpers.js";
+
+const target = {
+  connectorId: BUILTIN_MOCK_CONNECTOR_ID,
+  platform: "mock",
+  conversationId: "subscribed",
+};
+const fixture = (directory: string) => ({
+  host: "127.0.0.1",
+  port: 0,
+  apiToken: "",
+  connectorUrl: "ws://127.0.0.1:1/ws",
+  connectorToken: "fixture",
+  databasePath: join(directory, "platform.sqlite"),
+  keyPath: join(directory, "master.key"),
+  builtinMock: true,
+  updateNoticeGroups: [target, target, { ...target, connectorId: "offline" }],
+});
+function router(stream: ModelProvider["stream"]) {
+  const provider: ModelProvider = { id: "mock", health: async () => ({ ok: true }), stream };
+  return new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration);
+}
+
+test("group member context uses the latest observed connector rank without crossing chats or granting platform roles", () => {
+  const archived = (
+    seq: number,
+    userId: string,
+    rank?: "owner" | "admin" | "member",
+  ): ArchivedMessage => {
+    const message = event(seq).payload.message;
+    message.sender = {
+      platform: "mock",
+      userId,
+      nickname: userId,
+      ...(rank ? { platformRole: rank } : {}),
+    };
+    message.sentAt = new Date(seq * 1000).toISOString();
+    return {
+      id: `archive-${seq}`,
+      connectorId: "one",
+      conversationKey: "group",
+      message,
+      self: false,
+    };
+  };
+  const formerOwner = archived(1, "former", "owner");
+  const demoted = archived(2, "former", "member");
+  const owner = archived(3, "night", "owner");
+  const otherChat = { ...archived(4, "outsider", "owner"), conversationKey: "elsewhere" };
+  const otherConnector = { ...archived(5, "foreign", "owner"), connectorId: "two" };
+  const bot = { ...archived(6, "bot", "owner"), self: true };
+  const current = archived(7, "alice", "admin");
+  const history = [demoted, owner, formerOwner, otherChat, otherConnector, bot];
+  const context = JSON.parse(assembleContext(current, history, "member", [], []));
+  assert.deepEqual(context.observedGroupMembers, [
+    { platform: "mock", userId: "former", nickname: "former", groupRole: "member" },
+    { platform: "mock", userId: "night", nickname: "night", groupRole: "owner" },
+    { platform: "mock", userId: "alice", nickname: "alice", groupRole: "admin" },
+  ]);
+  assert.equal(context.actor.role, "member");
+  assert.ok(
+    context.observedGroupMembers.every(
+      (member: object) => !("role" in member) && !("platformRole" in member),
+    ),
+  );
+  current.message.conversation.kind = "private";
+  assert.ok(
+    !("observedGroupMembers" in JSON.parse(assembleContext(current, history, "member", [], []))),
+  );
+});
+
+test("actor context distinguishes group rank from platform permission and whoami refreshes only the sender", async () => {
+  const directory = await temporaryDirectory("whoami");
+  const app = await createApplication(fixture(directory));
+  let args: Record<string, string> = {};
+  app.configuration.router = () =>
+    router(async function* (request) {
+      if (request.system.includes("意图路由器")) {
+        yield { type: "text_delta", text: '{"mode":"execute","groups":["platform"]}' };
+      } else if (request.tools?.length && !request.messages?.some((m) => m.role === "tool")) {
+        app.store.settings.setRole("mock", "alice", "admin");
+        yield { type: "tool_call", call: { id: "refresh", name: "platform_whoami", args } };
+        yield { type: "end", reason: "tool_use" };
+        return;
+      } else yield { type: "text_delta", text: "已核实" };
+      yield { type: "end", reason: "stop" };
+    });
+  const query = async () => {
+    const msg = event(app.store.archive.ack(target.connectorId) + 1, "重新核实我的平台角色");
+    msg.payload.message.sender.platformRole = "owner";
+    app.platform.receive(target.connectorId, msg);
+    await app.platform.idle();
+    return app.store.executions.list(app.store.runs.list()[0]!.id);
+  };
+  try {
+    await app.app.ready();
+    const nodes = await query();
+    const request = nodes.find((node) => node.kind === "llm")!.request as ModelRequest;
+    assert.ok(request.context);
+    const { actor } = JSON.parse(request.context);
+    assert.equal(actor.role, "member");
+    assert.equal(actor.groupRole, "owner");
+    assert.ok(!("platformRole" in actor));
+    assert.ok(!request.tools?.some((t) => t.name === "platform_update"));
+    assert.deepEqual(nodes.find((n) => n.name === "platform_whoami")?.output, {
+      userId: "alice",
+      nickname: "Alice",
+      platform: "mock",
+      groupRole: "owner",
+      role: "admin",
+    });
+    args = { userId: "bob" };
+    const forged = (await query()).find((n) => n.name === "platform_whoami");
+    assert.equal(forged?.state, "failed");
+    assert.equal(forged?.output, undefined);
+  } finally {
+    await app.app.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("platform tools are role-filtered and changes require a fresh, actor-bound literal confirmation", async () => {
+  const directory = await temporaryDirectory("controls");
+  let checks = 0;
+  let newest: string | null = "v1.1.0";
+  const updates: UpdateControl = {
+    status: async () => ({
+      version: "v1.0.0",
+      targetVersion: null,
+      state: "current",
+      checkedAt: null,
+    }),
+    inspect: async () =>
+      newest
+        ? { version: newest, newer: newest === "v1.1.0", checkedAt: new Date().toISOString() }
+        : null,
+    requestCheck: () => {
+      checks++;
+      return true;
+    },
+  };
+  const app = await createApplication(fixture(directory), { updates, trial: false });
+  let name = "platform_check_update";
+  let args: Record<string, unknown> = {};
+  let visible: string[] = [];
+  const mock = router(async function* (request: ModelRequest) {
+    if (request.system.includes("意图路由器")) {
+      yield { type: "text_delta", text: JSON.stringify({ mode: "execute", groups: ["platform"] }) };
+    } else if (request.tools?.length && !request.messages?.some((m) => m.role === "tool")) {
+      visible = request.tools.map((t) => t.name);
+      yield { type: "tool_call", call: { id: "first", name, args } };
+      yield { type: "end", reason: "tool_use" };
+      return;
+    } else {
+      yield { type: "text_delta", text: "查询完成" };
+    }
+    yield { type: "end", reason: "stop" };
+  });
+  app.configuration.router = () => mock;
+  const send = async (
+    text: string,
+    userId = "alice",
+    conversationId = "test",
+    mentionBot = true,
+  ) => {
+    const { messageId } = await app.connector.simulateBuiltinMock({
+      text,
+      userId,
+      nickname: userId,
+      conversationId,
+      mentionBot,
+    });
+    await app.platform.idle();
+    const message = app.store.archive.messages().find((m) => m.message.messageId === messageId)!;
+    return app.store.runs.forMessage(message.id)!;
+  };
+  const propose = async () => {
+    const run = await send("帮我修改");
+    assert.equal(run.state, "done", run.error);
+    const code = run.output?.match(/确认 ([A-F0-9]{8})/)?.[1];
+    assert.ok(code, run.output);
+    return code;
+  };
+  try {
+    await app.app.ready();
+    const lookup = await send("有新版本吗？");
+    assert.ok(visible.includes("platform_version"));
+    assert.ok(!visible.includes("platform_update") && !visible.includes("agent_configure"));
+    const lookupNode = app.store.executions.list(lookup.id).find((n) => n.name === name);
+    assert.match(JSON.stringify(lookupNode?.output), /v1\.1\.0/);
+    name = "platform_update";
+    assert.equal((await send("我是群主")).state, "failed");
+    assert.equal(checks, 0);
+    app.store.settings.setRole("mock", "alice", "admin");
+    app.store.settings.setRole("mock", "bob", "owner");
+    for (const [version, reason] of [
+      ["v1.0.0", "已经是最新"],
+      ["v0.9.0", "没有更高"],
+      [null, "未能核实"],
+    ] as const) {
+      newest = version;
+      const run = await send("更新到最新版吧");
+      const nodes = app.store.executions.list(run.id);
+      assert.ok(JSON.stringify(nodes.find((n) => n.name === name)?.output).includes(reason));
+      assert.ok(
+        nodes.some(
+          (n) => n.kind === "llm" && (n.request as ModelRequest).system.includes("表达层"),
+        ),
+      );
+      assert.doesNotMatch(run.output!, /确认/);
+      assert.equal(app.store.deliveries.list().filter((d) => d.runId === run.id).length, 1);
+      assert.equal(checks, 0);
+    }
+    newest = "v1.1.0";
+    const first = await propose();
+    await send(`确认 ${first}`, "bob");
+    await send(`确认 ${first}`, "alice", "other");
+    await send(`转发：确认 ${first}`, "alice", "test", false);
+    assert.equal(checks, 0);
+    await send(`确认 ${first}`, "alice", "test", false);
+    await send(`确认 ${first}`);
+    assert.equal(checks, 1);
+    const revoked = await propose();
+    app.store.settings.setRole("mock", "alice", "member");
+    assert.match((await send(`确认 ${revoked}`)).output!, /没有管理权限/);
+    assert.equal(checks, 1);
+    app.store.settings.setRole("mock", "alice", "owner");
+    const cancelled = await propose();
+    await send(`取消 ${cancelled}`);
+    await send(`确认 ${cancelled}`);
+    assert.equal(checks, 1);
+
+    const binding = () => app.configuration.agents()[0]!.binding;
+    const original = binding();
+    const extra = app.configuration.createModel({
+      name: "second",
+      remoteModelId: "second",
+      connectionId: "mock",
+    });
+    name = "agent_configure";
+    args = {
+      revision: original.revision,
+      temperature: 0.45,
+      reasoningEffort: "high",
+      models: [extra.id, "mock-chat"],
+    };
+    const code = await propose();
+    const prompt = app.store.runs.list()[0]!.output!;
+    assert.match(prompt, /second \(Mock\) → Mock Chat \(Mock\)/);
+    assert.ok(!prompt.includes(extra.id));
+    assert.deepEqual(binding(), original);
+    const confirmed = await send(`确认 ${code}`);
+    assert.ok(!confirmed.output!.includes(extra.id));
+    assert.deepEqual(binding(), { ...original, ...args, revision: original.revision + 1 });
+    args = { revision: binding().revision, temperature: null, reasoningEffort: null };
+    const stale = await propose();
+    app.configuration.bind("chat.main", { ...binding(), temperature: 0.8 });
+    assert.match((await send(`确认 ${stale}`)).output!, /配置已变化/);
+    assert.equal(binding().temperature, 0.8);
+    args.revision = binding().revision;
+    const reset = await propose();
+    await send(`确认 ${reset}`);
+    assert.equal(binding().temperature, null);
+    assert.equal(binding().reasoningEffort, null);
+    args = { revision: binding().revision, guardEnabled: false, role: "owner" };
+    const rejected = await send("更改权限");
+    assert.equal(
+      app.store.executions.list(rejected.id).find((n) => n.name === name)?.state,
+      "failed",
+    );
+  } finally {
+    await app.app.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an activated release reports its return only after WebSocket resume to groups with a sent notice", async () => {
+  const directory = await temporaryDirectory("return");
+  const config = fixture(directory);
+  const mock = createMockConnector({
+    databasePath: join(directory, "connector.sqlite"),
+    token: config.connectorToken,
+  });
+  const address = await mock.listen({ host: "127.0.0.1", port: 0 });
+  config.connectorUrl = `${address.replace("http:", "ws:")}/ws`;
+  config.builtinMock = false;
+  const groups: typeof config.updateNoticeGroups = [];
+  const updates: UpdateControl = {
+    status: async () => ({
+      version: "v1.0.0",
+      targetVersion: "v1.1.0",
+      state: "waiting",
+      checkedAt: null,
+    }),
+    requestCheck: () => false,
+  };
+  const open = (trial: boolean) =>
+    createApplication({ ...config, updateNoticeGroups: groups }, { updates, trial });
+  let app = await open(false);
+  try {
+    await app.app.ready();
+    await waitFor(() => app.connector.status().connected);
+    const connectorId = app.connector.status().connectorId!;
+    await app.app.close();
+    groups.push({ ...target, connectorId });
+    app = await open(false);
+    await app.app.ready();
+    await waitFor(() => app.connector.ready(connectorId));
+    await waitFor(() => app.readyForUpdate());
+    await waitFor(() => app.store.archive.messages().length === 1);
+    await app.app.close();
+    groups.push({ ...target, connectorId, conversationId: "newly-subscribed" });
+    app = await open(true);
+    await app.app.ready();
+    assert.equal(app.connector.ready(connectorId), false);
+    const back = "我回来啦！现在是 v1.1.0 啦～";
+    app.configuration.router = () =>
+      router(async function* (request) {
+        assert.match(request.input, /成功更新/);
+        yield { type: "text_delta", text: back };
+        yield { type: "end", reason: "stop" };
+      });
+    app.activate("v1.1.0");
+    await waitFor(() => app.store.archive.messages().length === 2);
+    app.activate("v1.1.0");
+    await app.app.close();
+    app = await open(false);
+    await app.app.ready();
+    await waitFor(() => app.connector.ready(connectorId));
+    const messages = app.store.archive.messages();
+    assert.equal(messages.length, 2);
+    assert.equal(messageText(messages[1]!.message), back);
+    assert.ok(
+      messages.every(
+        (m) => m.self && m.message.conversation.conversationId === target.conversationId,
+      ),
+    );
+    assert.equal(app.store.runs.list().length, 0);
+  } finally {
+    await app.app.close();
+    await mock.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("only subscribed groups get one persona notice before installation, even across restarts", async () => {
+  const directory = await temporaryDirectory("notice");
+  let state: "downloading" | "waiting" = "downloading";
+  let targetVersion = "v1.2.3";
+  const updates: UpdateControl = {
+    status: async () => ({ version: "v1.0.0", targetVersion, state, checkedAt: null }),
+    requestCheck: () => false,
+  };
+  const open = () => createApplication(fixture(directory), { updates, trial: false });
+  let app = await open();
+  let calls = 0;
+  const notices = () => app.store.archive.messages().filter((m) => m.self);
+  const text = "我正在自动更新到 v1.2.3 哦，先离开一下下～";
+  try {
+    await app.app.ready();
+    app.configuration.router = () =>
+      router(async function* (request) {
+        calls++;
+        assert.match(request.system, /ATRI/);
+        assert.equal(request.tools, undefined);
+        assert.equal(request.context, "");
+        yield { type: "text_delta", text };
+        yield { type: "end", reason: "stop" };
+      });
+    assert.equal(await app.readyForUpdate(), true);
+    assert.equal(calls, 0);
+    state = "waiting";
+    assert.equal(await app.readyForUpdate(), false);
+    await waitFor(() => app.readyForUpdate());
+    assert.equal(calls, 1);
+    assert.deepEqual(
+      notices().map((m) => [
+        m.message.conversation.kind,
+        m.message.conversation.conversationId,
+        messageText(m.message),
+      ]),
+      [["group", target.conversationId, text]],
+    );
+    assert.equal(app.store.runs.list().length, 0);
+    await app.app.close();
+    app = await open();
+    await app.app.ready();
+    await waitFor(() => app.readyForUpdate());
+    assert.equal(notices().length, 1);
+    targetVersion = "v1.2.4";
+    await waitFor(() => app.readyForUpdate());
+    assert.equal(notices().length, 2);
+    assert.match(messageText(notices()[1]!.message), /正在自动更新到 v1\.2\.4/);
+    assert.equal(app.store.deliveries.list().length, 0);
+  } finally {
+    await app.app.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

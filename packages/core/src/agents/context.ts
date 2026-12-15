@@ -118,6 +118,10 @@ export function partitionGroupHistory(
   return { direct, ambient: ambient.slice(-6) };
 }
 
+export function actorContext({ platformRole, ...sender }: UserRef, role: Role) {
+  return { ...sender, role, ...(platformRole ? { groupRole: platformRole } : {}) };
+}
+
 export function assembleContext(
   current: ArchivedMessage,
   history: ArchivedMessage[],
@@ -130,11 +134,32 @@ export function assembleContext(
 ): string {
   const currentIso = now();
   const localTime = formatLocalTime(currentIso);
+  const members = new Map<string, Omit<UserRef, "platformRole"> & { groupRole?: string }>();
+  if (current.message.conversation.kind !== "private") {
+    const observed = history
+      .filter(
+        (item) =>
+          !item.self &&
+          item.connectorId === current.connectorId &&
+          item.conversationKey === current.conversationKey &&
+          item.id !== current.id,
+      )
+      .sort((a, b) => a.message.sentAt.localeCompare(b.message.sentAt));
+    for (const item of [...observed, current]) {
+      if (item.self) continue;
+      const { platformRole, ...sender } = item.message.sender;
+      members.set(`${sender.platform}:${sender.userId}`, {
+        ...sender,
+        ...(platformRole ? { groupRole: platformRole } : {}),
+      });
+    }
+  }
   // Stable instructions stay in system; dynamic data is passed separately at the end.
   return JSON.stringify({
     conversation: current.message.conversation,
     historyMessageCount: history.length,
-    actor: { ...current.message.sender, role },
+    actor: actorContext(current.message.sender, role),
+    ...(members.size ? { observedGroupMembers: [...members.values()] } : {}),
     time: currentIso,
     date: localTime.slice(0, 10),
     localTime,

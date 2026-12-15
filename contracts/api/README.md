@@ -34,6 +34,8 @@
 
 `system.memory` 是独立的记忆整理员。为它保存模型绑定后，才会在新消息归档后异步整理；不回填历史，不继承主模型，也不调用工具。
 
+`GET /api/v1/tools` 返回主 Agent 的工具目录，`requiredRole` 表示最低平台角色。实际每轮按发言人权限和工具组裁剪。平台管理工具只在主 Agent 中提供，群内确认不通过 HTTP 接收。
+
 `GET /identities` 列出已上报的身份；`PUT /identities/{id}/role` 用 `revision` 和 `role` 更新平台角色。`system.guard` 使用同一 Agent 模型配置接口，支持 `guardEnabled`。
 
 在仓库根目录安装依赖后，可在本目录运行 `corepack pnpm build` 或 `corepack pnpm typecheck`。新增前端通过 `workspace:*` 依赖本包，不复制一份类型。

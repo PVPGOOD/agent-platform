@@ -337,16 +337,23 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     });
     assert.equal((await call("GET", "/conversations/missing/usage")).statusCode, 404);
     const tools = (await call("GET", "/tools")).json();
-    assert.equal(tools.length, 7);
+    assert.ok(
+      tools.some(
+        (t: { name: string; requiredRole: string }) =>
+          t.name === "platform_update" && t.requiredRole === "admin",
+      ),
+    );
     const request = execution
       .json()
       .nodes.find((node: { kind: string }) => node.kind === "llm").request;
     assert.deepEqual(
-      tools.map(({ name, description, inputSchema }: (typeof request.tools)[number]) => ({
-        name,
-        description,
-        inputSchema,
-      })),
+      tools
+        .filter((tool: { requiredRole: string }) => tool.requiredRole === "member")
+        .map(({ name, description, inputSchema }: (typeof request.tools)[number]) => ({
+          name,
+          description,
+          inputSchema,
+        })),
       request.tools,
     );
     assert.deepEqual(

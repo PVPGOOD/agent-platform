@@ -15,6 +15,8 @@
 AGENT_UPDATE_DOWNLOAD_PROXY=https://gh.qwq.lu/
 # 可选，固定 Ed25519 公钥（base64 SPKI）
 # AGENT_UPDATE_PUBLIC_KEY=...
+# 可选：安装前预告、升级成功后报到的群。填写实际连接器 ID、平台和群号，多个群放在同一数组内。
+# AGENT_UPDATE_NOTICE_GROUPS='[{"connectorId":"shirobot-qq","platform":"qq","conversationId":"123456"}]'
 HOST=127.0.0.1
 PORT=3100
 CONNECTOR_URL=ws://127.0.0.1:3102/ws

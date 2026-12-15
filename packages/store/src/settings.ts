@@ -15,9 +15,10 @@ const identityQuery = `SELECT o.id,o.platform,o.user_id AS userId,o.nickname,o.r
 export class SettingsRepository {
   constructor(private readonly db: StoreDatabase) {}
   role(message: Message): Role {
-    const row = this.db.sql
-      .prepare("SELECT role FROM identities WHERE id=?")
-      .get(identityKey(message.sender));
+    return this.roleFor(identityKey(message.sender));
+  }
+  roleFor(actorId: string): Role {
+    const row = this.db.sql.prepare("SELECT role FROM identities WHERE id=?").get(actorId);
     return row ? (row.role as Role) : "member";
   }
   setRole(platform: string, userId: string, role: Role): void {

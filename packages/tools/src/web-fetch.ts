@@ -568,7 +568,7 @@ export class WebFetchClient {
             return {
               url,
               status: "failed" as const,
-              error: `不支持的图片类型：${rawMime || "unknown"}`,
+              error: "返回的内容不是支持的图片格式",
             };
           }
           const bytes = await readLimitedBytes(response, maxBytes + 1);
@@ -591,11 +591,12 @@ export class WebFetchClient {
               fileName: `candidate-${idx + 1}.${ext}`,
             },
           };
-        } catch (error) {
+        } catch {
+          signal?.throwIfAborted();
           return {
-            url,
+            url: null,
             status: "failed" as const,
-            error: error instanceof Error ? error.message : "图片抓取失败",
+            error: "无法获取这张图片",
           };
         }
       }),

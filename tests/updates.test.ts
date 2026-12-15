@@ -42,7 +42,8 @@ for (const outcome of ["updated", "rolled_back"] as const) {
         `
       const fs = require("node:fs");
       const path = require("node:path");
-      process.on("message", ({type}) => {
+      process.on("message", ({type,latest}) => {
+        if (type === "update-info") fs.writeFileSync(path.join(process.env.AGENT_UPDATE_DIRECTORY,"inspected"), JSON.stringify(latest));
         if (type === "stop-if-idle" && fs.existsSync(path.join(process.env.AGENT_UPDATE_DIRECTORY, "busy")))
           process.send({type: "busy"});
         else if (type === "stop-if-idle" || type === "stop") process.exit(0);
@@ -50,6 +51,11 @@ for (const outcome of ["updated", "rolled_back"] as const) {
       process.on("disconnect", () => process.exit(0));
       setInterval(() => {
         const request = path.join(process.env.AGENT_UPDATE_DIRECTORY, "check");
+        const inspect = path.join(process.env.AGENT_UPDATE_DIRECTORY, "inspect");
+        if (fs.existsSync(inspect)) {
+          fs.unlinkSync(inspect);
+          process.send({type:"inspect-update", id:"lookup"});
+        }
         if (fs.existsSync(request)) {
           fs.unlinkSync(request);
           process.send({type: "check-update"});
@@ -150,6 +156,18 @@ for (const outcome of ["updated", "rolled_back"] as const) {
       };
       await waitFor(async () => (await status())?.state === "current", 10_000);
       await writeFile(join(fixture, "latest"), update);
+      await writeFile(join(root, "inspect"), "");
+      await waitFor(() =>
+        readFile(join(root, "inspected")).then(
+          () => true,
+          () => false,
+        ),
+      );
+      const inspection = JSON.parse(await readFile(join(root, "inspected"), "utf8"));
+      assert.equal(inspection.version, update);
+      assert.equal(inspection.newer, true);
+      assert.equal((await status()).state, "current");
+      await assert.rejects(readFile(join(fixture, "mirrored")), { code: "ENOENT" });
       await writeFile(join(root, "check"), "");
       await waitFor(async () => (await status())?.state === "waiting", 10_000);
       if (outcome === "rolled_back")

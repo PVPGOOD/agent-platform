@@ -57,6 +57,10 @@ export class AgentPlatform {
       definition,
     private readonly guardEnabled: () => boolean = () => true,
     private readonly mediaToken?: (connectorId: string, url: string) => string | undefined,
+    private readonly handleCommand?: (
+      message: ArchivedMessage,
+      run: RunRecord,
+    ) => string | undefined,
   ) {
     this.runner = new AgentRunner(router);
     this.delivery = new DeliveryQueue(store, transport);
@@ -217,24 +221,58 @@ export class AgentPlatform {
   private async execute(archived: ArchivedMessage): Promise<void> {
     const run = this.store.runs.create(archived);
     const recoveryReply = archived.replay === "reply";
+    let controlTurn = false;
     try {
       run.state = "running";
       const role = this.store.settings.role(archived.message);
       this.trace(run, "identity", `连接器身份映射，角色=${role}`);
+      const command = !archived.replay && this.handleCommand?.(archived, run);
+      controlTurn = !!command;
       const quoted = this.quotesFor(archived);
       const scene = decideScene(
         archived.message,
         this.botUserId,
         quoted.some((m) => m.self),
       );
-      this.trace(run, "scene", scene.reason);
-      if (!scene.respond) {
+      this.trace(run, "scene", command ? "平台操作确认" : scene.reason);
+      if (!command && !scene.respond) {
         run.state = "done";
         this.store.runs.save(run);
         return;
       }
       if (recoveryReply)
         this.trace(run, "connector.replay", "合并离线消息，只发送一次恢复在线回复");
+      const makeDelivery = (text: string, withQuote: boolean): DeliveryRecord => {
+        const id = crypto.randomUUID();
+        return {
+          id,
+          connectorId: archived.connectorId,
+          runId: run.id,
+          state: "pending",
+          action: {
+            v: 1,
+            kind: "action",
+            id,
+            ts: now(),
+            payload: {
+              type: "message.send",
+              conversation: archived.message.conversation,
+              segments: [
+                ...(withQuote
+                  ? [{ type: "quote" as const, messageId: archived.message.messageId }]
+                  : []),
+                { type: "text" as const, text },
+              ],
+            },
+          },
+        };
+      };
+      if (command) {
+        run.output = command;
+        this.store.commitOutput(run, makeDelivery(command, true));
+        await this.delivery.flush(archived.connectorId);
+        return;
+      }
       const recent = this.store.archive.historyThrough(
         archived.id,
         archived.conversationKey,
@@ -265,31 +303,6 @@ export class AgentPlatform {
         ? configured.responseSegment
         : undefined;
       const splitDeliveries = segmentConfig?.splitDeliveries && !recoveryReply;
-      const makeDelivery = (text: string, withQuote: boolean): DeliveryRecord => {
-        const id = crypto.randomUUID();
-        return {
-          id,
-          connectorId: archived.connectorId,
-          runId: run.id,
-          state: "pending",
-          action: {
-            v: 1,
-            kind: "action",
-            id,
-            ts: now(),
-            payload: {
-              type: "message.send",
-              conversation: archived.message.conversation,
-              segments: [
-                ...(withQuote
-                  ? [{ type: "quote" as const, messageId: archived.message.messageId }]
-                  : []),
-                { type: "text" as const, text },
-              ],
-            },
-          },
-        };
-      };
       let totalDelivered = 0;
       let deliveryChain = Promise.resolve();
       const onSegment = splitDeliveries
@@ -335,7 +348,7 @@ export class AgentPlatform {
       const currentName =
         archived.message.sender.nickname?.trim() || archived.message.sender.userId;
       const personaAnchor = agent.personaName
-        ? `以 ${agent.personaName} 自己的清爽口吻自然作答`
+        ? `以 ${agent.personaName} 自己的口吻回应，遵循互动原则，先完成邀请，再自然发挥。`
         : "";
       const quoteHint = quoted[0]
         ? `\n（引用 ${quoted[0].self ? "你" : formatSpeaker(quoted[0].message.sender)}：「${contextualMessageText(quoted[0].message, this.botUserId).replace(/\s+/g, " ").trim().slice(0, 120)}」）`
@@ -459,30 +472,44 @@ export class AgentPlatform {
         );
 
         // Stage 2: Dedicated ATRI voice/expression layer (0 tools, full L2 memory, streaming segments).
-        if (configured.persona?.enabled && execResult.output.trim().length > 0) {
+        if (
+          execResult.reply?.mode !== "confirmation" &&
+          configured.persona?.enabled &&
+          execResult.output.trim().length > 0
+        ) {
           const voiceStarted = performance.now();
+          const brief = execResult.reply?.mode === "brief";
           const voiceAgent: AgentDefinition = {
             ...configured,
-            instruction: composeVoiceInstruction(configured.persona, segmentConfig),
+            instruction: composeVoiceInstruction(
+              configured.persona,
+              brief ? undefined : segmentConfig,
+            ),
+            responseSegment: brief ? undefined : segmentConfig,
             temperature: configured.temperature ?? 0.75,
-            reasoningEffort: "low",
+            reasoningEffort: brief ? "none" : "low",
             allowedTools: [],
             maxToolRounds: 1,
           };
           const voiceUserMessage = [
             `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}`,
             `[用户原始提问]\n${contextualInput}`,
-            `[上游执行器已核实的纯事实报告（严禁篡改其中的版本、日期、数字、代码与原始 URL）]\n${execResult.output}`,
+            `[回答依据]\n${execResult.output}`,
+            ...(brief
+              ? [
+                  "用自己的口吻轻快地回一句，保留版本号，40 字左右，纯文本。只说现状，不要暗示刚执行了操作，不追问。",
+                ]
+              : []),
           ].join("\n\n");
           result = await this.runner.run(
             voiceAgent,
             {
               input: userInput,
               userMessage: voiceUserMessage,
-              context: fullContext,
+              context: brief ? "" : fullContext,
               signal: this.abort.signal,
-              ...(onSegment ? { onSegment } : {}),
-              messages: historyMessages.slice(-6),
+              ...(onSegment && !brief ? { onSegment } : {}),
+              messages: brief ? [] : historyMessages.slice(-6),
               execution: createExecution(
                 this.store,
                 this.runner,
@@ -504,6 +531,14 @@ export class AgentPlatform {
             },
             (stage, detail) => this.trace(run, stage, detail),
           );
+          if (brief && execResult.reply) {
+            const { preserve } = execResult.reply;
+            const text = result.output.trim();
+            result =
+              text.length > 80 || /[\r\n<>]/.test(text) || (preserve && !text.includes(preserve))
+                ? execResult
+                : { ...result, output: text, reply: execResult.reply };
+          }
           this.trace(run, "voice.polish", `ms=${Math.round(performance.now() - voiceStarted)}`);
         } else {
           result = execResult;
@@ -561,7 +596,10 @@ export class AgentPlatform {
         );
       }
       await deliveryChain;
-      const finalized = finalizeSegments(result.output, segmentConfig);
+      controlTurn = !!result.reply;
+      const finalized = controlTurn
+        ? [result.output]
+        : finalizeSegments(result.output, segmentConfig);
       if (segmentConfig) {
         this.trace(run, "delivery.segments", `共拆分 ${finalized.length} 段`);
       }
@@ -594,7 +632,7 @@ export class AgentPlatform {
       this.store.runs.save(run);
       this.store.settings.audit("run.failed", { runId: run.id, error: run.error });
     } finally {
-      if (!recoveryReply) {
+      if (!recoveryReply && !controlTurn) {
         this.scheduleMemoryJob(archived, run.output);
         this.scheduleCompact(archived);
       }
