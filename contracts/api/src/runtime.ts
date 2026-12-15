@@ -103,11 +103,23 @@ const connectorStatusSchema = z.object({
 });
 const connectorViewSchema = connectorStatusSchema.extend({ name: z.string() });
 export type ConnectorView = z.infer<typeof connectorViewSchema>;
+export const buildInfoSchema = z.object({
+  version: z.string().nullable(),
+  commit: z
+    .string()
+    .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+    .nullable(),
+  timestamp: z.iso.datetime(),
+  development: z.boolean(),
+});
+export type BuildInfo = z.infer<typeof buildInfoSchema>;
 export const healthSchema = z.object({
   ok: z.boolean(),
+  build: buildInfoSchema.optional(),
   connector: connectorStatusSchema,
   connectors: z.array(connectorViewSchema),
 });
+export type HealthView = z.infer<typeof healthSchema>;
 export const updateStatusSchema = z.object({
   version: z.string().nullable(),
   targetVersion: z.string().nullable(),

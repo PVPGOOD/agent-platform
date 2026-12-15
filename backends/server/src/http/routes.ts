@@ -12,6 +12,7 @@ import {
   deliveryViewSchema,
   errorSchema,
   healthSchema,
+  type BuildInfo,
   updateCheckSchema,
   updateStatusSchema,
   messageViewSchema,
@@ -74,6 +75,7 @@ export function registerRoutes(
   app: FastifyInstance,
   dependencies: {
     store: PlatformStore;
+    build: BuildInfo | undefined;
     configuration: ConfigurationService;
     connector: ConnectorManager;
     tools: typeof agentToolCatalog;
@@ -178,6 +180,7 @@ export function registerRoutes(
   });
   route("GET", "/health", healthSchema, () => ({
     ok: true,
+    build: dependencies.build,
     connector: connector.status(),
     connectors: connector.statuses(),
   }));

@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import type { BuildInfo } from "@agent-platform/api-contracts";
 
 export const projectRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const envSchema = z.object({
@@ -42,6 +43,7 @@ export const mcpEndpointsSchema = z
   )
   .refine((value) => Object.keys(value).length <= 8);
 export interface ServerConfig {
+  build?: BuildInfo;
   host: string;
   port: number;
   connectorUrl: string;

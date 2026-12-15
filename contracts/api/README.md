@@ -6,6 +6,8 @@
 
 `GET /health` 的 `connectors` 列出各连接器的名称、ID 和在线状态；原 `connector` 字段仍表示默认连接器。
 
+`ApiClient.health()` 的可选 `build` 字段描述服务端构建：`version`、完整 `commit`（缺失时分别为 `null`）、`timestamp`（生成构建信息的 UTC ISO 时间）和 `development`。旧版服务端可能不返回此字段。
+
 `POST /simulator/messages` 可传 `connectorId` 指定在线的 Mock 连接器；省略时沿用默认连接器。真实连接器不接受模拟消息。
 
 消息附件的下载链接使用 `/api/v1/media/{connectorId}/{mediaId}`，由该连接器提供文件。旧版未指定连接器的链接仍走默认连接器。

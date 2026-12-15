@@ -49,6 +49,7 @@ import {
   pageSchema,
   runViewSchema,
   simulatorResultSchema,
+  type HealthView,
   type SimulatorMessage,
 } from "./runtime.js";
 
@@ -91,7 +92,7 @@ export class ApiClient {
     }
     return schema.parse(json);
   }
-  health() {
+  health(): Promise<HealthView> {
     return this.request("/health", healthSchema);
   }
   updateStatus() {

@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
+import { buildInfoSchema } from "@agent-platform/api-contracts";
 import { createApplication } from "./app.js";
 import { projectRoot, readConfig } from "./config.js";
 import { managedUpdates } from "./updates.js";
@@ -19,6 +20,14 @@ setDefaultCACertificates([
   ...new Set([...getCACertificates("default"), ...getCACertificates("system")]),
 ]);
 const config = readConfig();
+config.build = buildInfoSchema.parse(
+  import.meta.url.endsWith(".ts")
+    ? (await import(new URL("../../../deploy/build-info.ts", import.meta.url).href)).buildInfo(
+        projectRoot,
+        true,
+      )
+    : JSON.parse(await readFile(new URL("./build-info.json", import.meta.url), "utf8")),
+);
 const processLock = updateDirectory
   ? new DatabaseSync(resolve(updateDirectory, "platform-process.sqlite"))
   : undefined;
