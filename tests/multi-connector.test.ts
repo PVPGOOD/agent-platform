@@ -115,7 +115,7 @@ test("builtin mock connector coexists with external connectors and persists conv
   let instance: Awaited<ReturnType<typeof createApplication>> | undefined;
   try {
     const extUrl = await external.listen({ host: "127.0.0.1", port: 0 });
-    const active = (instance = await createApplication({
+    const config = {
       host: "127.0.0.1",
       port: 3100,
       apiToken: "",
@@ -124,7 +124,8 @@ test("builtin mock connector coexists with external connectors and persists conv
       builtinMock: true,
       databasePath: join(directory, "platform.sqlite"),
       keyPath: join(directory, "master.key"),
-    }));
+    };
+    const active = (instance = await createApplication(config));
     await active.app.ready();
     await waitFor(() => active.connector.statuses().every(({ connected }) => connected));
     const health = healthSchema.parse((await active.app.inject("/api/v1/health")).json());
@@ -132,17 +133,19 @@ test("builtin mock connector coexists with external connectors and persists conv
     const builtin = health.connectors.find((c) => c.connectorId === "mock-builtin");
     assert.ok(builtin && builtin.connected && builtin.name === "本地 Mock");
 
-    const res = await active.app.inject({
-      method: "POST",
-      url: "/api/v1/simulator/messages",
-      payload: {
-        connectorId: "mock-builtin",
-        conversationId: "local-debug-room",
-        userId: "alice",
-        nickname: "Alice",
-        text: "hello builtin mock",
-      },
-    });
+    const simulate = (app: typeof active.app) =>
+      app.inject({
+        method: "POST",
+        url: "/api/v1/simulator/messages",
+        payload: {
+          connectorId: "mock-builtin",
+          conversationId: "local-debug-room",
+          userId: "alice",
+          nickname: "Alice",
+          text: "hello builtin mock",
+        },
+      });
+    const res = await simulate(active.app);
     assert.equal(res.statusCode, 201);
     await waitFor(
       () =>
@@ -162,6 +165,31 @@ test("builtin mock connector coexists with external connectors and persists conv
     });
     assert.equal(extRes.statusCode, 201);
     await waitFor(() => active.store.archive.conversations().length === 2);
+
+    await active.platform.idle();
+    const room = active.store.archive
+      .conversations()
+      .find((c) => c.connectorId === "mock-builtin")!;
+    const ack = active.store.archive.ack("mock-builtin");
+    const deleted = await active.app.inject({
+      method: "DELETE",
+      url: `/api/v1/conversations/${encodeURIComponent(room.id)}`,
+    });
+    assert.equal(deleted.statusCode, 200);
+    await active.app.close();
+
+    const restarted = (instance = await createApplication(config));
+    await restarted.app.ready();
+    const next = await simulate(restarted.app);
+    assert.equal(next.statusCode, 201);
+    await restarted.platform.idle();
+    const messages = restarted.store.archive.messages(room.id);
+    assert.deepEqual(
+      messages.map((m) => m.self),
+      [false, true],
+    );
+    assert.equal(messages[0]?.message.messageId, next.json().messageId);
+    assert.equal(restarted.store.archive.ack("mock-builtin"), ack + 2);
   } finally {
     await instance?.app.close();
     await external.close();

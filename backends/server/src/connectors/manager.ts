@@ -32,20 +32,14 @@ export class ConnectorManager implements Transport {
   private readonly entries;
   private readonly builtinMockEnabled: boolean;
   private readonly callbacks: Omit<ConnectorCallbacks, "claim">;
-  private builtinMockSeq = 0;
 
   constructor(
     config: ServerConfig,
-    store: PlatformStore,
+    private readonly store: PlatformStore,
     callbacks: Omit<ConnectorCallbacks, "claim">,
   ) {
     this.callbacks = callbacks;
     this.builtinMockEnabled = Boolean(config.builtinMock);
-    if (this.builtinMockEnabled) {
-      this.builtinMockSeq = store.archive
-        .messages()
-        .filter((item) => item.connectorId === BUILTIN_MOCK_CONNECTOR_ID).length;
-    }
     const connect = (name: string, endpoint: ConnectorEndpoint) => {
       const connection = new ConnectorConnection(endpoint.url, endpoint.token, store, {
         ...callbacks,
@@ -101,7 +95,7 @@ export class ConnectorManager implements Transport {
   ): Promise<{ seq: number; messageId: string }> {
     if (!this.builtinMockEnabled)
       throw new TransportError("not_sent", "Builtin mock connector disabled");
-    const seq = ++this.builtinMockSeq;
+    const seq = this.store.archive.ack(BUILTIN_MOCK_CONNECTOR_ID) + 1;
     const messageId = crypto.randomUUID();
     const sentAt = now();
     const segments: Segment[] = [
@@ -166,7 +160,7 @@ export class ConnectorManager implements Transport {
 
   async send(id: string, action: SendAction): Promise<{ messageId: string }> {
     if (this.builtinMockEnabled && id === BUILTIN_MOCK_CONNECTOR_ID) {
-      const seq = ++this.builtinMockSeq;
+      const seq = this.store.archive.ack(BUILTIN_MOCK_CONNECTOR_ID) + 1;
       const messageId = crypto.randomUUID();
       const sentAt = now();
       const event: MessageEvent = {
