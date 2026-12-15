@@ -305,7 +305,7 @@ export class ConfigurationService {
       ...(isMain
         ? {
             instruction: composeChatInstruction(definition.instruction, persona, responseSegment),
-            ...(persona?.enabled ? { personaName: persona.name } : {}),
+            ...(persona?.enabled ? { personaName: persona.name, persona } : {}),
             responseSegment,
           }
         : {}),
