@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { WebSocketServer, WebSocket } from "ws";
-import { simulatorMessageSchema } from "@agent-platform/api-contracts";
+import { mockMessageSchema } from "@agent-platform/api-contracts";
 import {
   decodeFrame,
   encodeFrame,
@@ -121,7 +121,7 @@ export function createMockConnector(options: { databasePath: string; token: stri
   app.post("/messages", async (request, reply) => {
     if (request.headers.authorization !== `Bearer ${options.token}` || request.headers.origin)
       return reply.code(403).send({ error: "Forbidden" });
-    const parsed = simulatorMessageSchema.safeParse(request.body);
+    const parsed = mockMessageSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "Invalid simulator message" });
     const input = parsed.data;
     const segments: Segment[] = [{ type: "text", text: input.text }];
@@ -143,9 +143,11 @@ export function createMockConnector(options: { databasePath: string; token: stri
     broadcast(log.append(message, false));
     return reply.code(201).send({ messageId: message.messageId });
   });
-  app.addHook("onClose", async () => {
+  app.addHook("preClose", async () => {
     for (const client of wss.clients) client.terminate();
     await new Promise<void>((resolve) => wss.close(() => resolve()));
+  });
+  app.addHook("onClose", async () => {
     log.close();
   });
   return app;

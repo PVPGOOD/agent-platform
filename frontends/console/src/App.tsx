@@ -103,7 +103,8 @@ export function App() {
   useEffect(() => {
     document.title = `${pages.find((item) => item.id === page)?.label ?? "调试台"} · Agent platform`;
   }, [page]);
-  const connected = Boolean(health.data?.connector.connected && !health.error);
+  const connectors = health.error ? [] : (health.data?.connectors ?? []);
+  const onlineCount = connectors.filter((connector) => connector.connected).length;
   return (
     <div className={`app-shell ${sidebarCollapsed ? "app-shell--collapsed" : ""}`}>
       <a className="skip-link" href="#main-content">
@@ -193,16 +194,21 @@ export function App() {
           </div>
           <div className="row">
             <span
-              className={`status-pill status-pill--${health.error ? "danger" : connected ? "success" : "warning"}`}
+              className={`status-pill status-pill--${health.error ? "danger" : onlineCount > 0 && onlineCount === connectors.length ? "success" : "warning"}`}
+              title={connectors
+                .map(({ name, connected }) => `${name}：${connected ? "在线" : "离线"}`)
+                .join("\n")}
             >
               <span className="status-dot" aria-hidden="true" />
               {health.loading
                 ? "检查中"
                 : health.error
                   ? "平台未连接"
-                  : connected
-                    ? "连接器在线"
-                    : "连接器离线"}
+                  : connectors.length > 1
+                    ? `连接器 ${onlineCount}/${connectors.length} 在线`
+                    : onlineCount > 0
+                      ? "连接器在线"
+                      : "连接器离线"}
             </span>
             <Button
               variant="ghost"
@@ -219,13 +225,7 @@ export function App() {
           className={`page-container ${page === "simulator" ? "page-container--workbench" : page === "providers" ? "page-container--providers" : ""}`}
           tabIndex={-1}
         >
-          {page === "simulator" && (
-            <Workbench
-              api={api}
-              connected={connected}
-              connectorId={health.data?.connector.connectorId ?? null}
-            />
-          )}
+          {page === "simulator" && <Workbench api={api} connectors={connectors} />}
           {page === "runs" && <Runs api={api} />}
           {page === "memory" && <Memory api={api} />}
           {page === "providers" && <Providers api={api} />}

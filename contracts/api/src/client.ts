@@ -46,6 +46,7 @@ import {
   messageViewSchema,
   pageSchema,
   runViewSchema,
+  simulatorResultSchema,
   type SimulatorMessage,
 } from "./runtime.js";
 
@@ -312,6 +313,6 @@ export class ApiClient {
     return this.request("/deliveries", z.array(deliveryViewSchema));
   }
   simulate(input: SimulatorMessage) {
-    return this.request("/simulator/messages", z.object({ messageId: z.string() }), "POST", input);
+    return this.request("/simulator/messages", simulatorResultSchema, "POST", input);
   }
 }

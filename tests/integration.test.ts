@@ -7,6 +7,89 @@ import { createMockConnector } from "../backends/mock-connector/src/app.js";
 import { CredentialVault } from "../backends/server/src/credentials.js";
 import { waitFor, temporaryDirectory } from "./helpers.js";
 
+test("reconnect archives offline messages and sends one contextual reply per addressed conversation", async () => {
+  const directory = await temporaryDirectory("reconnect");
+  const token = "integration-test-connector-token";
+  const mock = createMockConnector({ databasePath: join(directory, "connector.sqlite"), token });
+  const address = await mock.listen({ host: "127.0.0.1", port: 0 });
+  const config = {
+    host: "127.0.0.1",
+    port: 3100,
+    connectorUrl: `${address.replace("http:", "ws:")}/ws`,
+    connectorToken: token,
+    databasePath: join(directory, "platform.sqlite"),
+    keyPath: join(directory, "master.key"),
+    apiToken: "",
+  };
+  let instance = await createApplication(config);
+  const post = async (conversationId: string, text: string, mentionBot = false) => {
+    const response = await mock.inject({
+      method: "POST",
+      url: "/messages",
+      headers: { authorization: `Bearer ${token}` },
+      payload: { conversationId, text, mentionBot, userId: "alice", nickname: "Alice" },
+    });
+    assert.equal(response.statusCode, 201);
+    return response.json().messageId as string;
+  };
+  try {
+    const first = await post("addressed", "第一条离线呼叫", true);
+    await post("addressed", "离线期间讨论了周六集合");
+    const latest = await post("addressed", "还在吗？", true);
+    await post("quiet", "另一群的普通闲聊");
+
+    await instance.app.ready();
+    await waitFor(() => instance.connector.status().connected);
+    await instance.platform.idle();
+    const archived = instance.store.archive.messages();
+    const runs = instance.store.runs.list();
+    assert.equal(archived.filter((message) => !message.self).length, 4);
+    assert.equal(runs.length, 1);
+    assert.equal(
+      runs[0]?.messageId,
+      archived.find((item) => item.message.messageId === latest)?.id,
+    );
+    const firstMessage = archived.find((item) => item.message.messageId === first)!;
+    assert.equal(instance.store.runs.forMessage(firstMessage.id), undefined);
+    const modelCalls = instance.store.executions
+      .list(runs[0]!.id)
+      .filter((node) => node.kind === "llm");
+    assert.equal(modelCalls.length, 1);
+    const request = modelCalls[0]?.request as {
+      system: string;
+      messages: unknown;
+      tools?: unknown;
+    };
+    assert.match(request.system, /连接刚恢复/);
+    assert.match(JSON.stringify(request.messages), /离线期间讨论了周六集合/);
+    assert.equal(request.tools, undefined);
+    const [delivery] = instance.store.deliveries.list();
+    assert.equal(instance.store.deliveries.list().length, 1);
+    assert.equal(delivery?.state, "sent");
+    assert.deepEqual(delivery?.action.payload.segments[0], { type: "quote", messageId: latest });
+
+    await instance.app.close();
+    instance = await createApplication(config);
+    await instance.app.ready();
+    await waitFor(() => instance.connector.status().connected);
+    await instance.platform.idle();
+    assert.equal(instance.store.runs.list().length, 1);
+
+    const live = await post("addressed", "这条是恢复在线之后发的", true);
+    await waitFor(
+      () => instance.store.deliveries.list().filter((item) => item.state === "sent").length === 2,
+    );
+    const liveMessage = instance.store.archive
+      .messages()
+      .find((item) => item.message.messageId === live)!;
+    assert.ok(instance.store.runs.forMessage(liveMessage.id));
+  } finally {
+    await instance.app.close();
+    await mock.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("credential vault roundtrip and tamper rejection", async () => {
   const directory = await temporaryDirectory("vault");
   try {

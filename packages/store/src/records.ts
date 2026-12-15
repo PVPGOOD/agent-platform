@@ -7,6 +7,7 @@ export interface ArchivedMessage {
   message: Message;
   self: boolean;
   receivedAt?: string;
+  replay?: "pending" | "archived" | "reply";
 }
 export interface RunRecord {
   id: string;

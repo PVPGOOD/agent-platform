@@ -8,7 +8,7 @@ import { AgentPlatform, agentToolCatalog } from "@agent-platform/core";
 import { PlatformStore } from "@agent-platform/store";
 import { CredentialVault } from "./credentials.js";
 import { ConfigurationService } from "./configuration.js";
-import { ConnectorConnection } from "./connectors/connection.js";
+import { ConnectorManager, connectorHttpUrl } from "./connectors/manager.js";
 import { registerRoutes } from "./http/routes.js";
 import { HttpError } from "./errors.js";
 import { McpExtensions } from "./mcp.js";
@@ -32,62 +32,50 @@ export async function createApplication(config: ServerConfig) {
   const searchMcp = new SearchMcpConfiguration(store, vault);
   const infoFeedsMcp = new InfoFeedsMcpConfiguration(store);
   let platform: AgentPlatform;
-  const connector = new ConnectorConnection(config.connectorUrl, config.connectorToken, store, {
-    event: (id, event) => platform.receive(id, event),
+  const connector = new ConnectorManager(config, store, {
+    event: (id, event, replay) => platform.receive(id, event, replay),
+    replayComplete: (id) => platform.completeReplay(id),
     ready: (id) => platform.flush(id),
   });
-  const connectorMediaBaseUrl = (() => {
-    try {
-      const parsed = new URL(config.connectorUrl);
-      parsed.protocol = parsed.protocol === "wss:" ? "https:" : "http:";
-      parsed.search = "";
-      parsed.hash = "";
-      return parsed.toString().replace(/\/+$/, "");
-    } catch {
-      return undefined;
-    }
-  })();
   const builtinMcps = new BuiltinMcpRegistry()
     .register(new GitHubMcpConfiguration(store, vault))
     .register(new WebFetchMcpConfiguration(store))
     .register(
-      new SandboxMcpConfiguration(
-        store,
-        undefined,
-        connectorMediaBaseUrl
-          ? {
-              baseUrl: connectorMediaBaseUrl,
-              token: config.connectorToken,
-              publicBasePath: "/api/v1/media/",
-              sendMedia: async (conversationKey, media) => {
-                const sample = store.archive.messages(conversationKey).at(-1);
-                if (!sample) return { sent: false, error: "找不到当前会话上下文" };
-                const res = await connector.send(sample.connectorId, {
-                  v: 1,
-                  kind: "action",
-                  id: crypto.randomUUID(),
-                  ts: new Date().toISOString(),
-                  payload: {
-                    type: "message.send",
-                    conversation: sample.message.conversation,
-                    segments: [
-                      {
-                        type: "media",
-                        kind: media.kind,
-                        mediaId: media.mediaId,
-                        ...(media.url ? { url: media.url } : {}),
-                        fileName: media.fileName,
-                        mimeType: media.mimeType,
-                        size: media.size,
-                      },
-                    ],
+      new SandboxMcpConfiguration(store, undefined, (conversationKey) => {
+        const sample = store.archive.messages(conversationKey).at(-1);
+        if (!sample) return undefined;
+        const endpoint = connector.endpoint(sample.connectorId);
+        if (!endpoint) return undefined;
+        return {
+          baseUrl: connectorHttpUrl(endpoint).href,
+          token: endpoint.token,
+          publicBasePath: `/api/v1/media/${encodeURIComponent(sample.connectorId)}/`,
+          sendMedia: async (_, media) => {
+            const res = await connector.send(sample.connectorId, {
+              v: 1,
+              kind: "action",
+              id: crypto.randomUUID(),
+              ts: new Date().toISOString(),
+              payload: {
+                type: "message.send",
+                conversation: sample.message.conversation,
+                segments: [
+                  {
+                    type: "media",
+                    kind: media.kind,
+                    mediaId: media.mediaId,
+                    ...(media.url ? { url: media.url } : {}),
+                    fileName: media.fileName,
+                    mimeType: media.mimeType,
+                    size: media.size,
                   },
-                });
-                return { sent: true, messageId: res.messageId };
+                ],
               },
-            }
-          : undefined,
-      ),
+            });
+            return { sent: true, messageId: res.messageId };
+          },
+        };
+      }),
     )
     .register(infoFeedsMcp);
   const mcp = new McpExtensions(store, config.mcpEndpoints ?? {});
@@ -102,7 +90,11 @@ export async function createApplication(config: ServerConfig) {
     tools,
     (definition) => configuration.agent(definition),
     () => configuration.guardEnabled(),
-    config.connectorToken,
+    (id, url) => {
+      const endpoint = connector.endpoint(id);
+      if (endpoint && new URL(url).origin === connectorHttpUrl(endpoint).origin)
+        return endpoint.token;
+    },
   );
   const localHosts = new Set(["127.0.0.1", "localhost", "[::1]", config.host]);
   app.addHook("onRequest", async (request, reply) => {
@@ -160,7 +152,6 @@ export async function createApplication(config: ServerConfig) {
     store,
     configuration,
     connector,
-    config,
     tools,
     mcp,
     searchMcp,

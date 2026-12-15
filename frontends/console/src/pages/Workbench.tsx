@@ -14,11 +14,17 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import type { ApiClient, ConversationView, MessageView } from "@agent-platform/api-contracts";
+import type {
+  ApiClient,
+  ConnectorView,
+  ConversationView,
+  MessageView,
+} from "@agent-platform/api-contracts";
 import { ActionFeedback } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
 import { Checkbox, Input } from "../components/ui/Fields.js";
 import { Dialog } from "../components/ui/Dialog.js";
+import { Select } from "../components/ui/Select.js";
 import { Alert, Badge, EmptyState, LoadError, Skeleton } from "../components/ui/Feedback.js";
 import { useResource } from "../hooks/useResource.js";
 import { useAction } from "../hooks/useAction.js";
@@ -40,15 +46,7 @@ const newConversationId = () =>
     byte.toString(16).padStart(2, "0"),
   ).join("")}`;
 
-export function Workbench({
-  api,
-  connected,
-  connectorId,
-}: {
-  api: ApiClient;
-  connected: boolean;
-  connectorId: string | null;
-}) {
+export function Workbench({ api, connectors }: { api: ApiClient; connectors: ConnectorView[] }) {
   const [selected, setSelected] = useState("");
   const [activeDraft, setActiveDraft] = useState<LocalConversation | null>(null);
   const [emptyDraftId, setEmptyDraftId] = useState(newConversationId);
@@ -62,6 +60,7 @@ export function Workbench({
   const [inspectedRun, setInspectedRun] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [newGroup, setNewGroup] = useState("");
+  const [newConnectorId, setNewConnectorId] = useState("");
   const [renameTarget, setRenameTarget] = useState<ConversationView | LocalConversation | null>(
     null,
   );
@@ -121,21 +120,21 @@ export function Workbench({
       ? formatPercent(cachedInput / measuredInput)
       : null;
   const missingCacheCalls = counts?.missingCacheCalls ?? 0;
-  const canCreate = connected && Boolean(connectorId?.startsWith("mock-"));
+  const mockOptions = connectors.flatMap(({ connected, connectorId, name }) =>
+    connected && connectorId?.startsWith("mock-") ? [{ value: connectorId, label: name }] : [],
+  );
+  const canCreate = mockOptions.length > 0;
+  const onlyMockId = mockOptions.length === 1 ? mockOptions[0]?.value : undefined;
+  const selectedMockOnline = mockOptions.some((option) => option.value === newConnectorId);
   const emptyDraft =
-    !activeDraft &&
-    directory.data &&
-    !directory.error &&
-    !conversations.length &&
-    canCreate &&
-    connectorId
-      ? { connectorId, externalId: emptyDraftId }
+    !activeDraft && directory.data && !directory.error && !conversations.length && onlyMockId
+      ? { connectorId: onlyMockId, externalId: emptyDraftId }
       : null;
   const targetGroup = current?.externalId ?? activeDraft?.externalId ?? emptyDraft?.externalId;
   const sourceId = current?.connectorId ?? activeDraft?.connectorId ?? emptyDraft?.connectorId;
+  const sourceConnector = connectors.find((connector) => connector.connectorId === sourceId);
   const writable =
-    canCreate &&
-    Boolean(targetGroup && sourceId === connectorId) &&
+    Boolean(targetGroup && mockOptions.some((option) => option.value === sourceId)) &&
     (!current || current.platform === "mock");
   const [olderState, setOlderState] = useState<{
     conversationId: string;
@@ -290,7 +289,8 @@ export function Workbench({
   }, [data?.messages.length, pending.length, selectionKey, scrollIfNearBottom]);
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!writable || !targetGroup || action.pending || !text.trim() || !user.trim()) return;
+    if (!writable || !sourceId || !targetGroup || action.pending || !text.trim() || !user.trim())
+      return;
     if (emptyDraft) {
       setSelected("");
       setActiveDraft(emptyDraft);
@@ -300,6 +300,7 @@ export function Workbench({
     const result = await action.execute(
       () =>
         api.simulate({
+          connectorId: sourceId,
           userId: user.trim(),
           nickname: nickname.trim() || user.trim(),
           conversationId: targetGroup,
@@ -324,6 +325,7 @@ export function Workbench({
         <ConversationDirectory
           panelRef={directoryPanel}
           conversations={conversations}
+          connectors={connectors}
           drafts={drafts.filter((draft) => !archivedDraft(draft))}
           selected={selectionKey}
           canCreate={canCreate}
@@ -339,6 +341,7 @@ export function Workbench({
           }}
           onCreate={() => {
             setNewGroup(newConversationId());
+            setNewConnectorId(onlyMockId ?? "");
             setCreating(true);
           }}
           onRename={(target) => {
@@ -416,8 +419,12 @@ export function Workbench({
                 </div>
               </dl>
             )}
-            {sourceId && (sourceId !== connectorId || !connected) && (
-              <Badge tone="neutral">只读会话</Badge>
+            {sourceId && (
+              <Badge tone="neutral">
+                {sourceConnector?.connected
+                  ? `${sourceConnector.name}${writable ? "" : " · 只读"}`
+                  : "连接器离线"}
+              </Badge>
             )}
           </div>
           {resource.error && (
@@ -798,8 +805,8 @@ export function Workbench({
             className="compact-stack"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!newGroup.trim() || !connectorId || !canCreate) return;
-              const draft = { connectorId, externalId: newGroup.trim() };
+              if (!newGroup.trim() || !selectedMockOnline) return;
+              const draft = { connectorId: newConnectorId, externalId: newGroup.trim() };
               const existing = archivedDraft(draft);
               if (existing) switchConversation(existing.id, null);
               else {
@@ -824,9 +831,22 @@ export function Workbench({
               required
               placeholder="例如：工具循环验证"
             />
+            <Select
+              label="Mock 连接器"
+              options={mockOptions}
+              value={selectedMockOnline ? newConnectorId : ""}
+              onValueChange={setNewConnectorId}
+              disabled={!canCreate}
+              placeholder={canCreate ? "请选择在线连接器" : "没有在线的 Mock 连接器"}
+              {...(newConnectorId && !selectedMockOnline ? { error: "所选连接器已离线" } : {})}
+            />
             <div className="form-actions">
               <Button onClick={() => setCreating(false)}>取消</Button>
-              <Button variant="primary" type="submit" disabled={!canCreate}>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={!selectedMockOnline || !newGroup.trim()}
+              >
                 进入会话
               </Button>
             </div>

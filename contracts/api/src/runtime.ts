@@ -12,7 +12,7 @@ export const identityViewSchema = identityRolePatchSchema.extend({
 });
 export type IdentityView = z.infer<typeof identityViewSchema>;
 
-export const simulatorMessageSchema = z
+export const mockMessageSchema = z
   .object({
     userId: z.string().trim().min(1).max(100),
     nickname: z.string().trim().min(1).max(100),
@@ -22,6 +22,10 @@ export const simulatorMessageSchema = z
     quoteMessageId: z.string().optional(),
   })
   .strict();
+export const simulatorMessageSchema = mockMessageSchema.extend({
+  connectorId: z.string().min(1).optional(),
+});
+export const simulatorResultSchema = z.object({ messageId: z.string() });
 export const messageAttachmentSchema = z.object({
   kind: z.enum(["image", "audio", "video", "file"]),
   mediaId: z.string().optional(),
@@ -92,13 +96,17 @@ export const deliveryViewSchema = z.object({
   messageId: z.string().optional(),
   error: z.string().optional(),
 });
+const connectorStatusSchema = z.object({
+  connected: z.boolean(),
+  connectorId: z.string().nullable(),
+  error: z.string().nullable(),
+});
+const connectorViewSchema = connectorStatusSchema.extend({ name: z.string() });
+export type ConnectorView = z.infer<typeof connectorViewSchema>;
 export const healthSchema = z.object({
   ok: z.boolean(),
-  connector: z.object({
-    connected: z.boolean(),
-    connectorId: z.string().nullable(),
-    error: z.string().nullable(),
-  }),
+  connector: connectorStatusSchema,
+  connectors: z.array(connectorViewSchema),
 });
 export const errorSchema = z.object({
   error: z.object({

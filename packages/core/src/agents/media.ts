@@ -80,7 +80,7 @@ function guessImageMime(seg: MediaSegment): string {
 
 async function readMediaBytes(
   seg: MediaSegment,
-  connectorToken: string | undefined,
+  connectorToken: ((url: string) => string | undefined) | undefined,
   signal: AbortSignal,
 ): Promise<Buffer | null> {
   if (seg.localPath) {
@@ -99,9 +99,8 @@ async function readMediaBytes(
     const deadline = AbortSignal.timeout(15_000);
     const merged = AbortSignal.any([signal, deadline]);
     const headers: Record<string, string> = {};
-    if (connectorToken && seg.url && url === seg.url) {
-      headers.authorization = `Bearer ${connectorToken}`;
-    }
+    const token = seg.url ? connectorToken?.(url) : undefined;
+    if (token) headers.authorization = `Bearer ${token}`;
     const res = await fetch(url, { headers, signal: merged });
     if (!res.ok) return null;
     const len = Number(res.headers.get("content-length") ?? "0");
@@ -144,7 +143,7 @@ export async function loadConversationMedia(
   quoted: ArchivedMessage[],
   recent: ArchivedMessage[],
   signal: AbortSignal,
-  connectorToken?: string,
+  mediaToken?: (connectorId: string, url: string) => string | undefined,
 ): Promise<LoadedConversationMedia> {
   // Always load media from current message and explicitly quoted messages.
   // Only fall back to recent group media when the current turn has no direct/quoted
@@ -200,6 +199,7 @@ export async function loadConversationMedia(
   const imageNotes: string[] = [];
 
   for (const { msg, sourceLabel } of orderedMessages) {
+    const token = (url: string) => mediaToken?.(msg.connectorId, url);
     for (const seg of msg.message.segments) {
       if (seg.type !== "media") continue;
       const dedupeKey = seg.mediaId ?? seg.localPath ?? seg.url ?? seg.sourceUrl;
@@ -208,7 +208,7 @@ export async function loadConversationMedia(
 
       if (seg.kind === "image" || seg.mimeType?.startsWith("image/")) {
         if (imageCount >= MAX_IMAGES) continue;
-        const buf = await readMediaBytes(seg, connectorToken, signal);
+        const buf = await readMediaBytes(seg, token, signal);
         if (!buf) continue;
         attachments.push({
           kind: "image",
@@ -220,7 +220,7 @@ export async function loadConversationMedia(
         imageNotes.push(`图${imageCount}（来自${sourceLabel}）`);
       } else if (isPdfFile(seg)) {
         if (pdfCount + textCount >= MAX_DOCS) continue;
-        const buf = await readMediaBytes(seg, connectorToken, signal);
+        const buf = await readMediaBytes(seg, token, signal);
         if (!buf) continue;
         attachments.push({
           kind: "file",
@@ -231,7 +231,7 @@ export async function loadConversationMedia(
         pdfCount++;
       } else if (isTextFile(seg)) {
         if (pdfCount + textCount >= MAX_DOCS) continue;
-        const buf = await readMediaBytes(seg, connectorToken, signal);
+        const buf = await readMediaBytes(seg, token, signal);
         if (!buf || buf.subarray(0, 4096).includes(0)) continue;
         const decoded = buf.toString("utf8");
         const content =

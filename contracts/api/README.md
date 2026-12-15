@@ -3,6 +3,13 @@
 包名：`@agent-platform/api-contracts`。由调试台、平台服务和 mock 模拟入口共同引用，保持单一契约来源。
 
 - Zod Schema 同时提供运行时校验和 TypeScript 类型。
+
+`GET /health` 的 `connectors` 列出各连接器的名称、ID 和在线状态；原 `connector` 字段仍表示默认连接器。
+
+`POST /simulator/messages` 可传 `connectorId` 指定在线的 Mock 连接器；省略时沿用默认连接器。真实连接器不接受模拟消息。
+
+消息附件的下载链接使用 `/api/v1/media/{connectorId}/{mediaId}`，由该连接器提供文件。旧版未指定连接器的链接仍走默认连接器。
+
 - `ApiClient` 提供浏览器侧请求封装与响应校验。
 - 平台服务从相同 Schema 生成 OpenAPI。
 - 只能依赖跨端可运行的库，不导入后端实现、Node.js 内置模块、数据库或供应商 SDK。
