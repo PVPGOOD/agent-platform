@@ -111,6 +111,11 @@ export class AgentPlatform {
       await Promise.all([...this.active, ...this.backgroundTasks]);
     await this.delivery.idle();
   }
+  isIdle(): boolean {
+    return (
+      !this.queued.size && !this.active.size && !this.backgroundTasks.size && this.delivery.isIdle()
+    );
+  }
   private scheduleMemoryJob(archived: ArchivedMessage, assistantReply?: string): void {
     if (this.abort.signal.aborted) return;
     if (!this.router().options("memory", memoryAgent.id).length) return;

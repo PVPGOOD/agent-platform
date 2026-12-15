@@ -20,8 +20,12 @@ import { InfoFeedsMcpConfiguration } from "./info-feeds-mcp.js";
 import { BuiltinMcpRegistry } from "./builtin-mcp.js";
 import { AgentMcp } from "./agent-mcp.js";
 import { assertApiAccessConfig, projectRoot, type ServerConfig } from "./config.js";
+import type { UpdateControl } from "./updates.js";
 
-export async function createApplication(config: ServerConfig) {
+export async function createApplication(
+  config: ServerConfig,
+  deployment?: { updates: UpdateControl; trial: boolean },
+) {
   assertApiAccessConfig(config.host, config.apiToken);
   if (Object.keys(config.mcpEndpoints ?? {}).length && !config.apiToken.trim())
     throw new Error("MCP_ENDPOINTS requires an API_TOKEN for tool approval");
@@ -97,6 +101,11 @@ export async function createApplication(config: ServerConfig) {
     },
   );
   const localHosts = new Set(["127.0.0.1", "localhost", "[::1]", config.host]);
+  let serving = !deployment?.trial;
+  app.addHook("onRequest", async (request) => {
+    if (!serving && request.url !== "/api/v1/health")
+      throw new HttpError(503, "STARTING", "平台正在启动");
+  });
   app.addHook("onRequest", async (request, reply) => {
     if (!request.url.startsWith("/api/")) return;
     const hostname = new URL(`http://${request.headers.host ?? "invalid"}`).hostname;
@@ -158,6 +167,7 @@ export async function createApplication(config: ServerConfig) {
     builtinMcps,
     infoFeedsMcp,
     agentMcp,
+    updates: deployment?.updates,
   });
   const consoleDist = resolve(projectRoot, "frontends/console/dist");
   if (existsSync(consoleDist)) await app.register(fastifyStatic, { root: consoleDist });
@@ -170,12 +180,23 @@ export async function createApplication(config: ServerConfig) {
   });
   app.addHook("onReady", async () => {
     platform.recover();
-    connector.start();
+    if (serving) connector.start();
   });
   app.addHook("onClose", async () => {
     connector.stop();
     await platform.stop();
     store.close();
   });
-  return { app, platform, store, connector, configuration };
+  return {
+    app,
+    platform,
+    store,
+    connector,
+    configuration,
+    activate() {
+      if (serving) return;
+      serving = true;
+      connector.start();
+    },
+  };
 }

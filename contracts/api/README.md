@@ -35,3 +35,4 @@
 `GET /identities` 列出已上报的身份；`PUT /identities/{id}/role` 用 `revision` 和 `role` 更新平台角色。`system.guard` 使用同一 Agent 模型配置接口，支持 `guardEnabled`。
 
 在仓库根目录安装依赖后，可在本目录运行 `corepack pnpm build` 或 `corepack pnpm typecheck`。新增前端通过 `workspace:*` 依赖本包，不复制一份类型。
+生产发行包：`GET /api/v1/updates` 返回当前版本、目标版本、上次检查时间和更新状态。`POST /api/v1/updates/check` 接受一次异步检查请求，不接收版本、下载地址或安装参数；开发模式返回 `409 UPDATE_UNAVAILABLE`。两个接口使用现有 API 鉴权。

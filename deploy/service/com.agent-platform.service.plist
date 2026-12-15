@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.agent-platform.service</string>
+  <key>UserName</key><string>agent-platform</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>/opt/agent-platform/runtime/service.mjs</string>
+    <string>/opt/agent-platform</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ExitTimeOut</key><integer>75</integer>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>/opt/agent-platform/service.log</string>
+  <key>StandardErrorPath</key><string>/opt/agent-platform/service-error.log</string>
+</dict>
+</plist>

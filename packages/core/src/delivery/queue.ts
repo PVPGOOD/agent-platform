@@ -34,6 +34,9 @@ export class DeliveryQueue {
   async idle(): Promise<void> {
     await Promise.all(this.sending.values());
   }
+  isIdle(): boolean {
+    return this.sending.size === 0;
+  }
   private async drain(connectorId: string): Promise<void> {
     while (this.transport.ready(connectorId)) {
       const delivery = this.store.deliveries

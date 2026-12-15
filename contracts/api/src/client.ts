@@ -43,6 +43,8 @@ import {
   deliveryViewSchema,
   errorSchema,
   healthSchema,
+  updateStatusSchema,
+  updateCheckSchema,
   messageViewSchema,
   pageSchema,
   runViewSchema,
@@ -91,6 +93,12 @@ export class ApiClient {
   }
   health() {
     return this.request("/health", healthSchema);
+  }
+  updateStatus() {
+    return this.request("/updates", updateStatusSchema);
+  }
+  checkForUpdate() {
+    return this.request("/updates/check", updateCheckSchema, "POST");
   }
   providers() {
     return this.request("/providers", z.array(providerViewSchema));

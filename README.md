@@ -20,6 +20,8 @@ corepack pnpm dev
 
 启动后访问调试台 <http://127.0.0.1:5173>（服务端 API 位于 <http://127.0.0.1:3100>）。架构设计见 [docs/00-总览.md](docs/00-总览.md)，开发规范见 [AGENTS.md](AGENTS.md)。
 
+生产发行包和静默更新见[生产安装说明](deploy/README.md)。
+
 ## 贡献者
 
 感谢每一位为本项目贡献代码、反馈问题的朋友。

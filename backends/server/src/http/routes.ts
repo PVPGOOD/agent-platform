@@ -12,6 +12,8 @@ import {
   deliveryViewSchema,
   errorSchema,
   healthSchema,
+  updateCheckSchema,
+  updateStatusSchema,
   messageViewSchema,
   memoryCreateSchema,
   memoryDeleteResultSchema,
@@ -62,6 +64,7 @@ import type { SearchMcpConfiguration } from "../search-mcp.js";
 import type { BuiltinMcpRegistry } from "../builtin-mcp.js";
 import type { InfoFeedsMcpConfiguration } from "../info-feeds-mcp.js";
 import type { AgentMcp } from "../agent-mcp.js";
+import type { UpdateControl } from "../updates.js";
 
 export function registerRoutes(
   app: FastifyInstance,
@@ -75,6 +78,7 @@ export function registerRoutes(
     builtinMcps: BuiltinMcpRegistry;
     infoFeedsMcp: InfoFeedsMcpConfiguration;
     agentMcp: AgentMcp;
+    updates: UpdateControl | undefined;
   },
 ): void {
   const {
@@ -87,6 +91,7 @@ export function registerRoutes(
     builtinMcps,
     infoFeedsMcp,
     agentMcp,
+    updates,
   } = dependencies;
   const paths: Record<string, Record<string, unknown>> = {};
   const schemaJson = (schema: z.ZodType) =>
@@ -150,6 +155,23 @@ export function registerRoutes(
   const cursor = (request: FastifyRequest): number | undefined =>
     z.object({ cursor: z.coerce.number().int().positive().safe().optional() }).parse(request.query)
       .cursor;
+  route(
+    "GET",
+    "/updates",
+    updateStatusSchema,
+    async () =>
+      updates?.status() ?? {
+        version: null,
+        targetVersion: null,
+        checkedAt: null,
+        state: "unmanaged",
+      },
+  );
+  route("POST", "/updates/check", updateCheckSchema, () => {
+    if (!updates?.requestCheck())
+      throw new HttpError(409, "UPDATE_UNAVAILABLE", "当前服务未连接到更新器");
+    return { queued: true };
+  });
   route("GET", "/health", healthSchema, () => ({
     ok: true,
     connector: connector.status(),

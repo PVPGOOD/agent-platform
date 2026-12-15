@@ -108,6 +108,25 @@ export const healthSchema = z.object({
   connector: connectorStatusSchema,
   connectors: z.array(connectorViewSchema),
 });
+export const updateStatusSchema = z.object({
+  version: z.string().nullable(),
+  targetVersion: z.string().nullable(),
+  checkedAt: z.iso.datetime().nullable(),
+  state: z.enum([
+    "unmanaged",
+    "ready",
+    "checking",
+    "current",
+    "downloading",
+    "waiting",
+    "installing",
+    "updated",
+    "retrying",
+    "rolled_back",
+  ]),
+});
+export type UpdateStatus = z.infer<typeof updateStatusSchema>;
+export const updateCheckSchema = z.object({ queued: z.literal(true) });
 export const errorSchema = z.object({
   error: z.object({
     code: z.string(),

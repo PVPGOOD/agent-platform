@@ -213,7 +213,7 @@ export function App() {
             <Button
               variant="ghost"
               iconOnly
-              aria-label="打开 API 认证设置"
+              aria-label="打开控制台设置"
               onClick={() => setSettingsOpen(true)}
             >
               <KeyRound size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -276,6 +276,7 @@ export function App() {
       </Dialog>
       {settingsOpen && (
         <ConsoleSettings
+          api={api}
           theme={theme}
           accent={accent}
           setTheme={setTheme}
@@ -292,6 +293,7 @@ export function App() {
 }
 
 function ConsoleSettings({
+  api,
   theme,
   accent,
   setTheme,
@@ -299,6 +301,7 @@ function ConsoleSettings({
   setToken,
   onClose,
 }: {
+  api: ApiClient;
   theme: string;
   accent: string;
   setTheme(value: string): void;
@@ -338,6 +341,7 @@ function ConsoleSettings({
           ]}
           onChange={setAccent}
         />
+        <PlatformUpdates api={api} />
         <form
           className="settings-auth compact-stack"
           onSubmit={(event) => {
@@ -371,5 +375,67 @@ function ConsoleSettings({
         </form>
       </div>
     </Dialog>
+  );
+}
+
+const updateLabels = {
+  unmanaged: "当前为非托管运行",
+  ready: "等待检查",
+  checking: "正在检查",
+  current: "已是最新版本",
+  downloading: "正在下载",
+  waiting: "已下载，等待当前执行结束",
+  installing: "正在更新",
+  updated: "更新完成",
+  retrying: "暂时无法检查或下载，将自动重试",
+  rolled_back: "更新失败，已回滚",
+};
+
+function PlatformUpdates({ api }: { api: ApiClient }) {
+  const status = useResource(
+    useCallback(() => api.updateStatus(), [api]),
+    3000,
+  );
+  const action = useAction();
+  const info = status.data;
+  const disabled = info?.state === "unmanaged" || info?.state === "checking";
+  return (
+    <section className="settings-auth compact-stack" aria-label="平台更新">
+      <h2>平台更新</h2>
+      <div role="status">
+        {info ? (
+          <>
+            <p>{updateLabels[info.state]}</p>
+            {info.version && <p>当前版本：{info.version}</p>}
+            {info.targetVersion && <p>目标版本：{info.targetVersion}</p>}
+            {info.checkedAt && <p>上次检查：{new Date(info.checkedAt).toLocaleString()}</p>}
+          </>
+        ) : status.loading ? (
+          <p>正在读取更新状态…</p>
+        ) : null}
+      </div>
+      <ActionFeedback error={action.error ?? status.error} success={action.success} />
+      <div>
+        <Button
+          disabled={disabled || status.loading}
+          loading={action.pending}
+          onClick={() =>
+            void action.execute(
+              async () => {
+                if (status.error && !info) {
+                  status.refresh();
+                  return;
+                }
+                await api.checkForUpdate();
+                status.refresh();
+              },
+              info ? "已请求检查更新" : "",
+            )
+          }
+        >
+          {status.error && !info ? "重试" : "检查更新"}
+        </Button>
+      </div>
+    </section>
   );
 }

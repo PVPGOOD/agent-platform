@@ -68,7 +68,10 @@ export function readConfig(): ServerConfig {
     connectorEndpoints: connectorEndpointsSchema.parse(JSON.parse(env.CONNECTOR_ENDPOINTS)),
     databasePath,
     apiToken: env.API_TOKEN,
-    keyPath: resolve(projectRoot, ".data/master.key"),
+    keyPath: resolve(
+      process.env.AGENT_PLATFORM_DATA_DIR ?? resolve(projectRoot, ".data"),
+      "master.key",
+    ),
     mcpEndpoints: mcpEndpointsSchema.parse(JSON.parse(env.MCP_ENDPOINTS)),
   };
 }
