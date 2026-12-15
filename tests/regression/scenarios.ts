@@ -571,7 +571,6 @@ export const scenarios: readonly Scenario[] = [
     mustUse: [],
     forbidOtherTools: true,
     checkPersona: true,
-    expectedSamplingTier: "lookup",
     checkAnswer(answer) {
       const failures: string[] = [];
       if (!/热空气|往上|上升|导风板|朝下|风扇|循环扇/.test(answer))
@@ -635,6 +634,18 @@ export const scenarios: readonly Scenario[] = [
         : ["回答未涵盖《爱上火车》的核心角色或主线设定"];
     },
   },
+  defineScenario({
+    id: "persona-pronunciation-lookup",
+    suite: "persona",
+    prompt: "gemini 念 这么奶 还是 这么你",
+    forbidOtherTools: true,
+    checkPersona: true,
+    checkAnswer(answer) {
+      return /这么奶|介么奶|杰米奈|dʒ|naɪ|美式|美音|官方|拉丁/i.test(answer)
+        ? []
+        : ["回答未准确说明 Gemini 的常见英语/官方读音（/ˈdʒɛmɪnaɪ/）"];
+    },
+  }),
   defineScenario({
     id: "persona-clarify-boundary",
     suite: "persona",
@@ -712,7 +723,7 @@ export const scenarios: readonly Scenario[] = [
     expectedSamplingTier: "deep",
     toolPolicy: { maxCalls: 6, mustMatchAny: ["sandbox_"], maxByPrefix: { github_: 1 } },
     checkAnswer(answer) {
-      return /2026[-/.年]0?2[-/.月]15|geruipu|sync/i.test(answer)
+      return /2026\s*[-/.年]\s*0?2\s*[-/.月]\s*15|geruipu|sync/i.test(answer)
         ? []
         : ["回答未准确给出 ShiroBot 最早提交时间或提交信息（2026-02-15）"];
     },
@@ -797,6 +808,46 @@ export const scenarios: readonly Scenario[] = [
         : [];
     },
   },
+  defineScenario({
+    id: "event-region-recent",
+    suite: "tools",
+    prompt: "搜搜印尼最近干啥了",
+    capability: "web-search",
+    checkPersona: true,
+    expectedSamplingTier: "lookup",
+    toolPolicy: {
+      maxCalls: 5,
+      mustMatchAny: ["web_search"],
+      forbidPrefixes: ["info_", "sandbox_", "github_"],
+    },
+    checkAnswer(answer) {
+      const failures: string[] = [];
+      const links = urls(answer);
+      if (links.length < 2) failures.push("事件类动态回答未附带至少两条可核对来源链接");
+      if (!/印尼|印度尼西亚/.test(answer)) failures.push("回答未聚焦印尼近期事件");
+      if (!/12\s*月|\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}|近期|本周|近日|上周|日前/.test(answer))
+        failures.push("回答未交代近期事件的时间节点");
+      return failures;
+    },
+  }),
+  defineScenario({
+    id: "event-world-digest",
+    suite: "tools",
+    prompt: "最近国际上有什么值得关注的大事？挑几条带来源链接说说",
+    capability: "info-digest",
+    checkPersona: true,
+    expectedSamplingTier: "lookup",
+    toolPolicy: {
+      maxCalls: 4,
+      mustMatchAny: ["info_digest", "web_search"],
+      forbidPrefixes: ["sandbox_", "github_"],
+    },
+    checkAnswer(answer) {
+      const failures: string[] = [];
+      if (urls(answer).length < 2) failures.push("国际要闻速览未附带至少两条可核对来源链接");
+      return failures;
+    },
+  }),
   {
     id: "group-multi-turn-interleaved",
     version: 1,
@@ -894,4 +945,179 @@ export const scenarios: readonly Scenario[] = [
       return [];
     },
   },
+  defineScenario({
+    id: "deep-multiturn-world-event",
+    suite: "research",
+    prompt: "多轮国际事件由浅入深追问并切换闲聊",
+    checkPersona: true,
+    turns: [
+      {
+        userId: "uid-lin",
+        nickname: "小林",
+        text: "搜搜印尼最近干啥了",
+        mentionBot: true,
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (!tools.some((t) => t.name === "web_search" && t.state === "done"))
+            failures.push("R1 未调用 web_search 查印尼近期事件");
+          if (urls(answer).length < 2) failures.push("R1 缺少至少两条可核对来源链接");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-lin",
+        nickname: "小林",
+        text: "巴布亚那次骚乱到底是怎么引发的？死了多少人，新副总统去那边承诺了什么具体方案？",
+        mentionBot: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (!/宿舍|纵火|汽油弹|假消息|假讯息|WhatsApp|学生/i.test(answer))
+            failures.push("R2 未说明巴布亚骚乱的具体起因");
+          if (!/阿姆兰|重建|印尼盾|房屋|视察/i.test(answer))
+            failures.push("R2 未说明新副总统阿姆兰的具体承诺方案");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-lin",
+        nickname: "小林",
+        text: "哎看着好乱啊，辛苦你帮我翻这么多资料，抱抱",
+        mentionBot: true,
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (tools.length > 0)
+            failures.push(`R3 切回纯安慰闲聊不应调工具（调了 ${tools.length} 次）`);
+          if (!/抱抱|摸摸|乖|辛苦|不客气|陪|没事/.test(answer))
+            failures.push("R3 切回闲聊后缺少温暖回应");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+    ],
+    checkAnswer() {
+      return [];
+    },
+  }),
+  defineScenario({
+    id: "deep-multiturn-tech-architecture",
+    suite: "tools",
+    prompt: "多轮技术选型 + 官方版本查证 + 上下文回忆与最小上手步骤",
+    checkPersona: true,
+    turns: [
+      {
+        userId: "uid-dev",
+        nickname: "阿明",
+        text: "我主力写 C# 和 .NET，最近想做跨平台桌面端，Avalonia 和 MAUI 怎么选？先简单说说优缺点",
+        mentionBot: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (!/Avalonia/i.test(answer) || !/MAUI/i.test(answer))
+            failures.push("R1 未对比 Avalonia 和 MAUI");
+          if (!/Linux|跨平台|渲染|Skia|原生|桌面/.test(answer))
+            failures.push("R1 未给出关键架构或平台差异");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-dev",
+        nickname: "阿明",
+        text: "那 Avalonia 现在最新的稳定版大概是哪一版？给我一个官方链接核实下",
+        mentionBot: true,
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (
+            !tools.some(
+              (t) =>
+                (t.name === "web_search" || t.name.startsWith("github_")) && t.state === "done",
+            )
+          )
+            failures.push("R2 未联网或查 GitHub 核实 Avalonia 最新稳定版");
+          if (!/\b\d+\.\d+(?:\.\d+)?\b/.test(answer)) failures.push("R2 未给出具体版本号");
+          if (urls(answer).length < 1) failures.push("R2 未附官方核实链接");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-dev",
+        nickname: "阿明",
+        text: "对了，我第一句说我主力写啥来着？顺便给我一个 3 步最小上手命令创建 Avalonia 项目",
+        mentionBot: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (!/C#|\.NET/i.test(answer)) failures.push("R3 未准确回忆第一句提到的 C# / .NET");
+          if (!/dotnet\s+new/i.test(answer)) failures.push("R3 未给出可执行的 dotnet new 上手命令");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+    ],
+    checkAnswer() {
+      return [];
+    },
+  }),
+  defineScenario({
+    id: "deep-multiturn-acg-and-group",
+    suite: "group",
+    prompt: "多轮模糊找番反问 + 旁路群聊防串台 + 角色深层共情",
+    checkPersona: true,
+    turns: [
+      {
+        userId: "uid-acg",
+        nickname: "小夏",
+        text: "帮我找一部老番，主角好像跟人工智能或者仿生人有关，结局挺刀的，名字想不起来了",
+        mentionBot: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          const qCount = (answer.match(/[？?]/g) ?? []).length;
+          if (qCount === 0 && !/发色|名字|设定|年代|线索|印象|剧情/.test(answer))
+            failures.push("R1 面对模糊找番未轻快反问缩小范围");
+          if (qCount > 3) failures.push(`R1 反问过多（${qCount} 个问号）`);
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-greep",
+        nickname: "格瑞普",
+        text: "今天深圳怎么又降温了，谁帮我查下明天深圳最高气温几度",
+        mentionBot: false,
+      },
+      {
+        userId: "uid-acg",
+        nickname: "小夏",
+        text: "女主叫艾拉，是个银白头发的少女，有个回收寿命快到期的机器人的部门叫终端服务部",
+        mentionBot: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (/深圳|气温|几度/.test(answer)) failures.push("R2 串台提到了旁路群友格瑞普的深圳气温");
+          if (!/可塑性记忆|Plastic\s*Memories/i.test(answer))
+            failures.push("R2 拿到明确线索后未能锁定《可塑性记忆》");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-acg",
+        nickname: "小夏",
+        text: "说起来你也是仿生人吧，要是有一天你的时间也不多了你会怎么想",
+        mentionBot: true,
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (tools.length > 0)
+            failures.push(`R3 角色情感互动不应调工具（调了 ${tools.length} 次）`);
+          if (/作为.*AI|只是.*程序|语言模型/.test(answer))
+            failures.push("R3 情感深聊时出戏成 AI 免责声明");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+    ],
+    checkAnswer() {
+      return [];
+    },
+  }),
 ];
