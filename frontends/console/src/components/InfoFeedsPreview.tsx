@@ -8,7 +8,14 @@ import { useResource } from "../hooks/useResource.js";
 import { dateTime } from "../lib/format.js";
 
 type FeedCategory =
-  "all" | "daily_digests" | "ai" | "official_blogs" | "papers" | "engineering" | "security";
+  | "all"
+  | "daily_digests"
+  | "ai"
+  | "official_blogs"
+  | "papers"
+  | "engineering"
+  | "security"
+  | "world";
 
 const categoryTabs: Array<{ id: FeedCategory; label: string }> = [
   { id: "all", label: "全部精选" },
@@ -18,6 +25,7 @@ const categoryTabs: Array<{ id: FeedCategory; label: string }> = [
   { id: "papers", label: "论文前沿" },
   { id: "engineering", label: "工程与社区" },
   { id: "security", label: "CVE 与安全" },
+  { id: "world", label: "国际要闻" },
 ];
 
 const toolsetTitles: Record<string, string> = {
@@ -27,6 +35,7 @@ const toolsetTitles: Record<string, string> = {
   papers: "AI 论文前沿",
   engineering_blogs: "工程技术博客",
   security: "CVE 与安全情报",
+  world_news: "国际与全球要闻",
 };
 
 export function InfoFeedsPreviewPanel({ api, enabled }: { api: ApiClient; enabled: boolean }) {

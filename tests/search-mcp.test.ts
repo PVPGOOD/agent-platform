@@ -4,7 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { ApiClient } from "@agent-platform/api-contracts";
 import { PlatformStore } from "@agent-platform/store";
-import { HybridSearch, callSearchMcp } from "@agent-platform/tools";
+import { HybridSearch, callSearchMcp, parseGoogleNewsRss } from "@agent-platform/tools";
 import { AgentMcp } from "../backends/server/src/agent-mcp.js";
 import { createApplication } from "../backends/server/src/app.js";
 import { CredentialVault } from "../backends/server/src/credentials.js";
@@ -281,4 +281,100 @@ test("search credentials are durable and enabling the MCP does not grant any Age
     store.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("news search aggregates Google News RSS, caps per-host results and falls back when paid providers fail", async () => {
+  const sampleRss = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>印尼新副总统走访巴布亚 - 联合早报</title>
+    <link>https://news.google.com/rss/articles/item1</link>
+    <pubDate>Mon, 14 Dec 2026 12:00:00 GMT</pubDate>
+    <source url="https://www.zaobao.com.sg">联合早报</source>
+  </item>
+  <item>
+    <title>美印达成34亿美元合作协议 - 路透社</title>
+    <link>https://news.google.com/rss/articles/item2</link>
+    <pubDate>Sun, 13 Dec 2026 10:00:00 GMT</pubDate>
+    <source url="https://www.reuters.com">路透社</source>
+  </item>
+  <item>
+    <title>过旧的历史新闻 - 旧报</title>
+    <link>https://news.google.com/rss/articles/old</link>
+    <pubDate>Sun, 01 Nov 2026 10:00:00 GMT</pubDate>
+    <source url="https://old.example.org">旧报</source>
+  </item>
+</channel></rss>`;
+  const parsed = parseGoogleNewsRss(sampleRss, 5, "2026-12-08", "2026-12-16");
+  assert.equal(parsed.length, 2);
+  assert.ok(parsed[0]!.snippet.includes("联合早报"));
+  assert.equal(parsed[0]!.publishedAt, "2026-12-14");
+
+  const search = new HybridSearch(async (url) => {
+    const href = String(url);
+    if (href.includes("news.google.com/rss/search")) {
+      return new Response(sampleRss, {
+        status: 200,
+        headers: { "Content-Type": "application/rss+xml" },
+      });
+    }
+    return new Response(null, { status: 429 });
+  });
+  const result = await search.search(
+    { query: "印尼 近期 新闻", scope: "news", startDate: "2026-12-08", endDate: "2026-12-16" },
+    { exa: "fixture-exa", tavily: "fixture-tavily" },
+    new AbortController().signal,
+  );
+  assert.equal(result.providers.exa, "limited");
+  assert.equal(result.providers.tavily, "limited");
+  assert.equal(result.providers.google_news, "ok");
+  assert.equal(result.sources.length, 2);
+  assert.deepEqual(result.sources[0]!.providers, ["google_news"]);
+});
+
+test("deep web_search enables advanced provider depth and preserves longer evidence snippets", async () => {
+  const longText = "详细事实证据。".repeat(260);
+  const seen: Record<string, unknown> = {};
+  const search = new HybridSearch(async (url, options) => {
+    const href = String(url);
+    const body = JSON.parse(String(options?.body));
+    if (href.includes("exa.ai")) {
+      seen.exa = body;
+      return Response.json({
+        results: [
+          {
+            url: "https://reuters.com/world/sample-deep",
+            title: "Deep Sample",
+            highlights: ["要点一"],
+            text: longText,
+            publishedDate: "2026-12-15",
+          },
+        ],
+      });
+    }
+    seen.tavily = body;
+    return Response.json({
+      results: [
+        {
+          url: "https://apnews.com/article/sample-deep",
+          title: "AP Deep Sample",
+          content: longText,
+          published_date: "2026-12-15",
+        },
+      ],
+    });
+  });
+  const result = await search.search(
+    { query: "deep technical breakdown", scope: "docs", depth: "deep" },
+    { exa: "fixture-exa", tavily: "fixture-tavily" },
+    new AbortController().signal,
+  );
+  assert.equal((seen.tavily as { search_depth: string }).search_depth, "advanced");
+  assert.equal((seen.tavily as { chunks_per_source: number }).chunks_per_source, 3);
+  assert.equal(
+    (seen.exa as { contents: { text: { maxCharacters: number } } }).contents.text.maxCharacters,
+    1600,
+  );
+  assert.ok(result.sources[0]!.snippet.length > 1000);
+  assert.ok(result.sources[0]!.snippet.length <= 1600);
 });

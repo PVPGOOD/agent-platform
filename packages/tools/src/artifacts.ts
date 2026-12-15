@@ -2,7 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const DEFAULT_OFFLOAD_THRESHOLD_CHARS = 8_000;
+export const DEFAULT_OFFLOAD_THRESHOLD_CHARS = 16_000;
 const MAX_OFFLOAD_BYTES = 4 * 1024 * 1024;
 const MAX_GREP_OUTPUT_CHARS = 8_000;
 const MAX_LINE_PREVIEW_CHARS = 320;
