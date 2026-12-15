@@ -254,6 +254,7 @@ test("self-reported memory survives the history window and stays scoped to the s
     new MockProvider(0, (request) => {
       if (request.purpose === "memory") {
         assert.equal(request.tools, undefined);
+        if (request.system.includes("压缩整理员")) return '{"items":[]}';
         const { trigger, messages } = JSON.parse(request.input);
         const text = messages.find((message: { id: string }) => message.id === trigger).text;
         const match = fixtures.find(([input]) => input === text);
@@ -346,6 +347,67 @@ test("self-reported memory survives the history window and stays scoped to the s
       ),
       false,
     );
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("replay compacts idle history once and only drops raw context after a valid summary", async () => {
+  const requests: ModelRequest[] = [];
+  let attempts = 0;
+  const { platform, store } = setup(
+    new MockProvider(0, (request) => {
+      if (request.purpose === "memory") {
+        const { messages } = JSON.parse(request.input);
+        if (
+          messages[0]?.text !== "旧话题" ||
+          messages.length !== 1 ||
+          !request.system.includes("压缩整理员")
+        )
+          return '{"items":[]}';
+        if (++attempts === 1) return "invalid JSON";
+        return JSON.stringify({
+          items: [
+            { kind: "summary", slot: "发布", content: "旧话题摘要", evidence: [messages[0].id] },
+          ],
+        });
+      }
+      requests.push(request);
+      return "已收到";
+    }),
+    true,
+  );
+  try {
+    const old = event(1, "旧话题", false);
+    old.payload.message.sentAt = "2026-01-01T00:00:00Z";
+    const first = store.archive.ingest("mock", old)!;
+    const receive = (seq: number, text: string, replay: boolean) => {
+      const frame = event(seq, text, !replay);
+      frame.payload.message.sentAt = `2026-01-01T02:00:0${seq}Z`;
+      platform.receive("mock", frame, replay);
+      if (replay) platform.completeReplay("mock");
+    };
+    receive(2, "补传消息一", true);
+    await platform.idle();
+    assert.equal(attempts, 1);
+    assert.equal(store.memory.compactedThrough(first.conversationKey), undefined);
+
+    receive(3, "补传消息二", true);
+    await platform.idle();
+    platform.completeReplay("mock");
+    await platform.idle();
+    assert.equal(attempts, 2);
+    assert.equal(store.memory.compactedThrough(first.conversationKey), first.id);
+    assert.ok(store.archive.messageById(first.conversationKey, first.id));
+
+    receive(4, "接着聊", false);
+    await platform.idle();
+    assert.equal(requests.length, 1);
+    assert.match(requests[0]!.context!, /旧话题摘要/);
+    assert.doesNotMatch(JSON.stringify(requests[0]!.messages), /旧话题/);
+    assert.match(JSON.stringify(requests[0]!.messages), /补传消息一/);
+    assert.equal(attempts, 2);
   } finally {
     await platform.stop();
     store.close();

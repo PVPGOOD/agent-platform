@@ -71,12 +71,30 @@ export class ArchiveRepository {
           .all();
     return rows.map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
   }
-  historyThrough(id: string, key: string): ArchivedMessage[] {
+  historyThrough(id: string, key: string, after?: string): ArchivedMessage[] {
     return this.db.sql
       .prepare(
-        "SELECT data FROM (SELECT rowid,data FROM messages WHERE conversation_key=? AND rowid<=(SELECT rowid FROM messages WHERE id=?) ORDER BY rowid DESC LIMIT 30) ORDER BY rowid",
+        `SELECT data FROM (SELECT rowid,data FROM messages WHERE conversation_key=?
+          AND rowid<=(SELECT rowid FROM messages WHERE id=?)
+          AND rowid>COALESCE((SELECT rowid FROM messages WHERE id=? AND conversation_key=?),0)
+          ORDER BY rowid DESC LIMIT 30) ORDER BY rowid`,
       )
-      .all(key, id)
+      .all(key, id, after ?? null, key)
+      .map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
+  }
+  compactWindow(
+    current: ArchivedMessage,
+    after: string | undefined,
+    limit: number,
+  ): ArchivedMessage[] {
+    return this.db.sql
+      .prepare(
+        `SELECT data FROM messages WHERE conversation_key=?
+         AND rowid<=(SELECT rowid FROM messages WHERE id=?)
+         AND rowid>COALESCE((SELECT rowid FROM messages WHERE id=? AND conversation_key=?),0)
+         ORDER BY rowid LIMIT ?`,
+      )
+      .all(current.conversationKey, current.id, after ?? null, current.conversationKey, limit)
       .map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
   }
   quotedBefore(current: ArchivedMessage, externalIds: string[]): ArchivedMessage[] {
@@ -115,7 +133,7 @@ export class ArchiveRepository {
   completeReplay(
     connectorId: string,
     shouldReply: (message: ArchivedMessage) => boolean,
-  ): ArchivedMessage[] {
+  ): { replies: ArchivedMessage[]; latest: ArchivedMessage[] } {
     return this.db.transaction(() => {
       const pending = this.db.sql
         .prepare(
@@ -125,14 +143,16 @@ export class ArchiveRepository {
         .all(connectorId);
       const update = this.db.sql.prepare("UPDATE messages SET data=? WHERE id=?");
       const replies = new Map<string, ArchivedMessage>();
+      const latest = new Map<string, ArchivedMessage>();
       for (const row of pending) {
         const message = JSON.parse(String(row.data)) as ArchivedMessage;
         const reply = !replies.has(message.conversationKey) && shouldReply(message);
         message.replay = reply ? "reply" : "archived";
         update.run(JSON.stringify(message), message.id);
+        if (!latest.has(message.conversationKey)) latest.set(message.conversationKey, message);
         if (reply) replies.set(message.conversationKey, message);
       }
-      return [...replies.values()].reverse();
+      return { replies: [...replies.values()].reverse(), latest: [...latest.values()] };
     });
   }
   private customNames(): Record<string, string> {

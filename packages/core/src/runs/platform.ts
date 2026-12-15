@@ -31,6 +31,7 @@ import { DeliveryQueue, type Transport } from "../delivery/queue.js";
 export class AgentPlatform {
   private readonly active = new Set<Promise<void>>();
   private readonly backgroundTasks = new Set<Promise<void>>();
+  private readonly compactJobs = new Map<string, Promise<void>>();
   private readonly waiting = new Set<string>();
   private readonly ready = new Map<string, () => void>();
   private readonly queued = new Map<string, ArchivedMessage>();
@@ -62,7 +63,7 @@ export class AgentPlatform {
     return this.store.archive.ack(connectorId);
   }
   completeReplay(connectorId: string): void {
-    const replies = this.store.archive.completeReplay(
+    const { replies, latest } = this.store.archive.completeReplay(
       connectorId,
       (message) =>
         decideScene(
@@ -73,6 +74,7 @@ export class AgentPlatform {
     );
     for (const message of replies) this.queued.set(message.id, message);
     this.pump();
+    for (const message of latest) this.scheduleCompact(message);
   }
   private pump(): void {
     while (this.active.size - this.waiting.size < 8 && this.ready.size) {
@@ -123,17 +125,9 @@ export class AgentPlatform {
           this.abort.signal,
           assistantReply,
         );
-        const compacted = await compactConversationIfNeeded(
-          this.store,
-          this.runner,
-          configuredMemory,
-          archived,
-          this.abort.signal,
-        );
         this.store.settings.audit("memory.organized", {
           messageId: archived.id,
           accepted,
-          compacted,
         });
       } catch {
         if (!this.abort.signal.aborted)
@@ -142,6 +136,28 @@ export class AgentPlatform {
     })().finally(() => {
       this.backgroundTasks.delete(job);
     });
+    this.backgroundTasks.add(job);
+  }
+  private scheduleCompact(archived: ArchivedMessage): void {
+    const signal = this.abort.signal;
+    if (signal.aborted || !this.router().options("memory", memoryAgent.id).length) return;
+    const key = archived.conversationKey;
+    const job = (this.compactJobs.get(key) ?? Promise.resolve())
+      .then(async () => {
+        if (signal.aborted) return;
+        const agent = this.configure(memoryAgent);
+        while (await compactConversationIfNeeded(this.store, this.runner, agent, archived, signal))
+          this.store.settings.audit("memory.compacted", { messageId: archived.id });
+      })
+      .catch(() => {
+        if (!signal.aborted)
+          this.store.settings.audit("memory.compact_failed", { messageId: archived.id });
+      })
+      .finally(() => {
+        if (this.compactJobs.get(key) === job) this.compactJobs.delete(key);
+        this.backgroundTasks.delete(job);
+      });
+    this.compactJobs.set(key, job);
     this.backgroundTasks.add(job);
   }
   async stop(): Promise<void> {
@@ -207,7 +223,11 @@ export class AgentPlatform {
       }
       if (recoveryReply)
         this.trace(run, "connector.replay", "合并离线消息，只发送一次恢复在线回复");
-      const recent = this.store.archive.historyThrough(archived.id, archived.conversationKey);
+      const recent = this.store.archive.historyThrough(
+        archived.id,
+        archived.conversationKey,
+        this.store.memory.compactedThrough(archived.conversationKey),
+      );
       const configured = this.agent();
       const guardEnabled = this.guardEnabled();
       this.trace(
@@ -462,7 +482,10 @@ export class AgentPlatform {
       this.store.runs.save(run);
       this.store.settings.audit("run.failed", { runId: run.id, error: run.error });
     } finally {
-      if (!recoveryReply) this.scheduleMemoryJob(archived, run.output);
+      if (!recoveryReply) {
+        this.scheduleMemoryJob(archived, run.output);
+        this.scheduleCompact(archived);
+      }
     }
   }
 }
