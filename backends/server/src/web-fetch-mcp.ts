@@ -2,8 +2,13 @@ import { basename, dirname } from "node:path";
 import type { BuiltinMcpPatch, BuiltinMcpView } from "@agent-platform/api-contracts";
 import type { PlatformStore } from "@agent-platform/store";
 import {
+  callImageInspectMcp,
   callWebFetchMcp,
   detectHeadlessBrowser,
+  imageInspectDescription,
+  imageInspectInput,
+  imageInspectName,
+  imageInspectSchema,
   ToolPolicyError,
   WebFetchClient,
   webFetchDescription,
@@ -101,7 +106,10 @@ export class WebFetchMcpConfiguration implements BuiltinMcpPlugin {
         },
       ],
       toolsets: [],
-      tools: [{ name: webFetchName, description: webFetchDescription }],
+      tools: [
+        { name: webFetchName, description: webFetchDescription },
+        { name: imageInspectName, description: imageInspectDescription },
+      ],
     };
   }
 
@@ -189,6 +197,46 @@ export class WebFetchMcpConfiguration implements BuiltinMcpPlugin {
                 enableBrowserFallback: state.enableBrowserFallback,
                 timeoutMs: state.timeoutSeconds * 1000,
               },
+              input,
+              context.signal,
+            );
+          },
+        }),
+      },
+      {
+        contract: {
+          name: imageInspectName,
+          description: imageInspectDescription,
+          capability: "web.image_inspect",
+          risk: "read" as const,
+          requiredRole: "member" as const,
+          sideEffects: false,
+          idempotent: true,
+          scope: "conversation" as const,
+          timeoutMs: timeoutMs + 5_000,
+        },
+        inputSchema: imageInspectSchema,
+        assigned: true,
+        bind: () => ({
+          contract: {
+            name: imageInspectName,
+            description: imageInspectDescription,
+            capability: "web.image_inspect",
+            risk: "read" as const,
+            requiredRole: "member" as const,
+            sideEffects: false,
+            idempotent: true,
+            scope: "conversation" as const,
+            timeoutMs: timeoutMs + 5_000,
+          },
+          inputSchema: imageInspectSchema,
+          parseInput: (input) => imageInspectInput.parse(input),
+          handler: async (input, context) => {
+            const state = this.read();
+            if (!state.enabled) throw new ToolPolicyError("网页抓取工具已禁用");
+            return callImageInspectMcp(
+              this.client,
+              { timeoutMs: state.timeoutSeconds * 1000 },
               input,
               context.signal,
             );

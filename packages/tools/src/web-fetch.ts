@@ -39,10 +39,58 @@ export const webFetchInput = z.strictObject({
     .optional()
     .describe("返回正文最大字符数，默认 6500"),
   includeLinks: z.boolean().optional().describe("是否提取页面内关键链接（最多 25 条），默认 true"),
+  focus: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .optional()
+    .describe("可选：从正文定位一个字面词或短语，返回其附近的摘录；找不到时返回开头并注明"),
 });
+
+type WebFetchInput = z.infer<typeof webFetchInput>;
+
+function excerpt(text: string, { focus, maxChars = focus ? 4_500 : 6_500 }: WebFetchInput) {
+  const index = focus
+    ? (new RegExp(focus.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").exec(text)?.index ?? -1)
+    : -1;
+  const start = Math.min(
+    Math.max(0, index - Math.floor(maxChars / 5)),
+    Math.max(0, text.length - maxChars),
+  );
+  const end = start + maxChars;
+  return {
+    truncated: start > 0 || end < text.length,
+    content: `${start > 0 ? "...(truncated)\n" : ""}${text.slice(start, end)}${end < text.length ? "\n...(truncated)" : ""}`,
+    ...(focus ? { focusMatched: index >= 0 } : {}),
+  };
+}
 
 export const webFetchSchema = (() => {
   const { $schema: _, ...rest } = z.toJSONSchema(webFetchInput, { io: "input" });
+  return rest;
+})();
+
+export const imageInspectName = "image_inspect";
+export const imageInspectDescription =
+  "下载 1–3 张公开候选参考图并送入模型视觉上下文，用于与用户原图逐项比对特征（如识别二次元角色、游戏立绘、商品外观）。须先通过搜索找到直接图片 URL，单张上限 4MB，自带 SSRF 防护。";
+
+export const imageInspectInput = z.strictObject({
+  urls: z
+    .array(z.string().trim().url("必须是合法的 http/https 图片 URL").max(2048))
+    .min(1)
+    .max(3)
+    .describe("要拉取比对的候选图片直接 URL 列表（最多 3 张）"),
+  purpose: z
+    .string()
+    .trim()
+    .max(200)
+    .optional()
+    .describe("本次视觉比对的目的简述（例如：核对候选角色立绘与用户原图）"),
+});
+
+export const imageInspectSchema = (() => {
+  const { $schema: _, ...rest } = z.toJSONSchema(imageInspectInput, { io: "input" });
   return rest;
 })();
 
@@ -234,6 +282,8 @@ export function extractHtmlContent(
   text: string;
   links: { text: string; url: string }[];
 } {
+  // Attributes can embed quoted JSON containing ">", which does not end the tag.
+  const htmlTag = /<\/?[a-z][\w:-]*(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const title = titleMatch?.[1]
     ? decodeHtmlEntities(titleMatch[1].replace(/\s+/g, " ").trim())
@@ -261,12 +311,7 @@ export function extractHtmlContent(
         continue;
       }
       if (!/^https?:\/\//i.test(resolved) || seen.has(resolved)) continue;
-      const label = decodeHtmlEntities(
-        match[2]!
-          .replace(/<[^>]+>/g, " ")
-          .replace(/\s+/g, " ")
-          .trim(),
-      );
+      const label = decodeHtmlEntities(match[2]!.replace(htmlTag, " ").replace(/\s+/g, " ").trim());
       if (!label || label.length > 100) continue;
       seen.add(resolved);
       links.push({ text: label, url: resolved });
@@ -289,17 +334,14 @@ export function extractHtmlContent(
     .replace(/<(script|style|svg|noscript|iframe|template)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
     .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level, inner) => {
       const heading = decodeHtmlEntities(
-        String(inner)
-          .replace(/<[^>]+>/g, " ")
-          .replace(/\s+/g, " ")
-          .trim(),
+        String(inner).replace(htmlTag, " ").replace(/\s+/g, " ").trim(),
       );
       return heading ? `\n\n${"#".repeat(Number(level))} ${heading}\n\n` : "";
     })
     .replace(/<li\b[^>]*>/gi, "\n- ")
     .replace(/<(br|hr)\b[^>]*\/?>/gi, "\n")
     .replace(/<\/(p|div|section|article|blockquote|pre|tr|table|ul|ol|header|footer)>/gi, "\n")
-    .replace(/<[^>]+>/g, " ");
+    .replace(htmlTag, " ");
 
   const text = decodeHtmlEntities(cleaned)
     .replace(/[ \t]+\n/g, "\n")
@@ -367,29 +409,17 @@ export class WebFetchClient {
     this.renderWithBrowser = deps.renderWithBrowser ?? defaultRenderWithBrowser;
   }
 
-  async fetchPage(
-    rawInput: z.infer<typeof webFetchInput>,
-    options: WebFetchOptions = {},
-    signal?: AbortSignal,
-  ) {
+  async fetchPage(rawInput: WebFetchInput, options: WebFetchOptions = {}, signal?: AbortSignal) {
     const input = webFetchInput.parse(rawInput);
     const mode = input.mode ?? "auto";
-    const maxChars = input.maxChars ?? 6_500;
-    const includeLinks = input.includeLinks !== false;
+    const includeLinks = input.includeLinks ?? !input.focus;
     const timeoutMs = Math.min(Math.max(options.timeoutMs ?? 20_000, 5_000), 60_000);
     const allowBrowser = options.enableBrowserFallback !== false;
 
     const safeInitial = await assertSafePublicUrl(input.url, this.resolveDns);
 
     if (mode === "browser") {
-      return this.fetchViaBrowser(
-        safeInitial.href,
-        maxChars,
-        includeLinks,
-        options,
-        timeoutMs,
-        signal,
-      );
+      return this.fetchViaBrowser(safeInitial.href, input, options, timeoutMs, signal);
     }
 
     // Step 1: Fast HTTP fetch with per-hop SSRF validation
@@ -427,14 +457,7 @@ export class WebFetchClient {
       if (mode === "auto" && allowBrowser && (response.status === 403 || response.status === 429)) {
         const browser = detectHeadlessBrowser(options.browserPath);
         if (browser) {
-          return this.fetchViaBrowser(
-            currentUrl.href,
-            maxChars,
-            includeLinks,
-            options,
-            timeoutMs,
-            signal,
-          );
+          return this.fetchViaBrowser(currentUrl.href, input, options, timeoutMs, signal);
         }
       }
       throw new Error(`目标网页返回 HTTP ${response.status}`);
@@ -445,15 +468,13 @@ export class WebFetchClient {
     const rawText = rawBuffer.toString("utf8");
 
     if (!contentType.includes("html") && !contentType.includes("xhtml")) {
-      const truncated = rawText.length > maxChars;
       return {
         url: currentUrl.href,
         modeUsed: "http" as const,
         contentType,
         title: null,
         description: null,
-        truncated,
-        content: truncated ? `${rawText.slice(0, maxChars)}\n...(truncated)` : rawText,
+        ...excerpt(rawText, input),
         links: [] as { text: string; url: string }[],
       };
     }
@@ -462,34 +483,24 @@ export class WebFetchClient {
     if (mode === "auto" && allowBrowser && looksLikeSpaShell(rawText, extracted.text)) {
       const browser = detectHeadlessBrowser(options.browserPath);
       if (browser) {
-        return this.fetchViaBrowser(
-          currentUrl.href,
-          maxChars,
-          includeLinks,
-          options,
-          timeoutMs,
-          signal,
-        );
+        return this.fetchViaBrowser(currentUrl.href, input, options, timeoutMs, signal);
       }
     }
 
-    const truncated = extracted.text.length > maxChars;
     return {
       url: currentUrl.href,
       modeUsed: "http" as const,
       contentType,
       title: extracted.title,
       description: extracted.description,
-      truncated,
-      content: truncated ? `${extracted.text.slice(0, maxChars)}\n...(truncated)` : extracted.text,
+      ...excerpt(extracted.text, input),
       links: extracted.links,
     };
   }
 
   private async fetchViaBrowser(
     url: string,
-    maxChars: number,
-    includeLinks: boolean,
+    input: WebFetchInput,
     options: WebFetchOptions,
     timeoutMs: number,
     signal?: AbortSignal,
@@ -505,17 +516,108 @@ export class WebFetchClient {
       timeoutMs,
       ...(signal ? { signal } : {}),
     });
-    const extracted = extractHtmlContent(dom, url, includeLinks);
-    const truncated = extracted.text.length > maxChars;
+    const extracted = extractHtmlContent(dom, url, input.includeLinks ?? !input.focus);
     return {
       url,
       modeUsed: "browser" as const,
       contentType: "text/html",
       title: extracted.title,
       description: extracted.description,
-      truncated,
-      content: truncated ? `${extracted.text.slice(0, maxChars)}\n...(truncated)` : extracted.text,
+      ...excerpt(extracted.text, input),
       links: extracted.links,
+    };
+  }
+
+  async inspectImages(
+    rawInput: z.input<typeof imageInspectInput>,
+    options: WebFetchOptions = {},
+    signal?: AbortSignal,
+  ) {
+    const input = imageInspectInput.parse(rawInput);
+    const timeoutMs = Math.min(30_000, Math.max(5_000, options.timeoutMs ?? 15_000));
+    const maxBytes = 4 * 1024 * 1024;
+    const allowedMimes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+    const fetcher = this.request;
+
+    const results = await Promise.all(
+      input.urls.map(async (url, idx) => {
+        try {
+          await assertSafePublicUrl(url, this.resolveDns);
+          const timeout = AbortSignal.timeout(timeoutMs);
+          const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+          const response = await fetcher(url, {
+            method: "GET",
+            redirect: "follow",
+            signal: combined,
+            headers: {
+              "User-Agent": "Mozilla/5.0 (compatible; AgentPlatform/1.0)",
+              Accept: "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5",
+            },
+          });
+          if (!response.ok) {
+            return { url, status: "failed" as const, error: `HTTP ${response.status}` };
+          }
+          const finalUrl = response.url || url;
+          if (finalUrl !== url) {
+            await assertSafePublicUrl(finalUrl, this.resolveDns);
+          }
+          const rawMime =
+            (response.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+          const mimeType = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+          if (!allowedMimes.has(mimeType)) {
+            return {
+              url,
+              status: "failed" as const,
+              error: `不支持的图片类型：${rawMime || "unknown"}`,
+            };
+          }
+          const bytes = await readLimitedBytes(response, maxBytes + 1);
+          if (bytes.byteLength === 0) {
+            return { url, status: "failed" as const, error: "图片内容为空" };
+          }
+          if (bytes.byteLength > maxBytes) {
+            return { url, status: "failed" as const, error: "图片超过 4MB 上限" };
+          }
+          const ext = mimeType.split("/")[1] || "img";
+          return {
+            url,
+            status: "ok" as const,
+            mimeType,
+            bytes: bytes.byteLength,
+            attachment: {
+              kind: "image" as const,
+              mimeType,
+              dataBase64: bytes.toString("base64"),
+              fileName: `candidate-${idx + 1}.${ext}`,
+            },
+          };
+        } catch (error) {
+          return {
+            url,
+            status: "failed" as const,
+            error: error instanceof Error ? error.message : "图片抓取失败",
+          };
+        }
+      }),
+    );
+
+    const attachments = results.flatMap((r) => (r.status === "ok" ? [r.attachment] : []));
+    return {
+      untrusted: true,
+      ...(input.purpose ? { purpose: input.purpose } : {}),
+      loadedCount: attachments.length,
+      inspected: results.map((r) =>
+        r.status === "ok"
+          ? {
+              url: r.url,
+              status: r.status,
+              mimeType: r.mimeType,
+              bytes: r.bytes,
+              fileName: r.attachment.fileName,
+            }
+          : { url: r.url, status: r.status, error: r.error },
+      ),
+      ...(attachments.length ? { __modelAttachments: attachments } : {}),
     };
   }
 }
@@ -539,6 +641,15 @@ async function readLimitedBytes(response: Response, limit: number): Promise<Buff
     total += slice.byteLength;
   }
   return Buffer.concat(chunks, total);
+}
+
+export async function callImageInspectMcp(
+  client: WebFetchClient,
+  options: WebFetchOptions,
+  rawArgs: unknown,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  return client.inspectImages(rawArgs as z.input<typeof imageInspectInput>, options, signal);
 }
 
 export async function callWebFetchMcp(

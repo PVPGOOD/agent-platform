@@ -169,7 +169,14 @@ export function PendingRunBubble({
   );
   const workspaceItems = useMemo(() => {
     type WorkspaceEntry =
-      | { kind: "thinking"; id: string; startedAt: string; label: string; text: string; active: boolean }
+      | {
+          kind: "thinking";
+          id: string;
+          startedAt: string;
+          label: string;
+          text: string;
+          active: boolean;
+        }
       | { kind: "subagent"; id: string; startedAt: string; node: ExecutionNodeView }
       | { kind: "tool"; id: string; startedAt: string; node: ExecutionNodeView };
     const entries: WorkspaceEntry[] = [];
@@ -311,11 +318,7 @@ export function PendingRunBubble({
                     Math.max(0, nowMs - new Date(entry.node.startedAt).getTime());
                   return (
                     <ul key={entry.id} className="live-trace-list live-workspace-tool-item">
-                      <ToolCallTraceItem
-                        node={entry.node}
-                        elapsedMs={toolElapsed}
-                        showStateLabel
-                      />
+                      <ToolCallTraceItem node={entry.node} elapsedMs={toolElapsed} showStateLabel />
                     </ul>
                   );
                 })}

@@ -1,4 +1,4 @@
-import type { ConversationView } from "@agent-platform/api-contracts";
+import type { ConnectorView, ConversationView } from "@agent-platform/api-contracts";
 import { MessageSquare, Pencil, Plus, Trash2 } from "lucide-react";
 import type { Ref } from "react";
 import { Button } from "../../components/ui/Button.js";
@@ -9,6 +9,7 @@ export type LocalConversation = { connectorId: string; externalId: string };
 export function ConversationDirectory({
   panelRef,
   conversations,
+  connectors,
   drafts,
   selected,
   canCreate,
@@ -25,6 +26,7 @@ export function ConversationDirectory({
 }: {
   panelRef: Ref<HTMLElement>;
   conversations: ConversationView[];
+  connectors: ConnectorView[];
   drafts: LocalConversation[];
   selected: string | undefined;
   canCreate: boolean;
@@ -40,6 +42,7 @@ export function ConversationDirectory({
   retry(): void;
 }) {
   const groups = new Map<string, ConversationView[]>();
+  const connectorNames = new Map(connectors.map(({ connectorId, name }) => [connectorId, name]));
   for (const conversation of conversations) {
     const group = groups.get(conversation.connectorId);
     if (group) group.push(conversation);
@@ -113,7 +116,7 @@ export function ConversationDirectory({
                   variant="ghost"
                   aria-pressed={selected === draftKey(draft)}
                   disabled={busy}
-                  title={draft.externalId}
+                  title={`${draft.externalId} · ${connectorNames.get(draft.connectorId) ?? draft.connectorId}`}
                   onClick={() => onDraft(draft)}
                 >
                   <MessageSquare size={15} aria-hidden="true" />
@@ -131,7 +134,7 @@ export function ConversationDirectory({
           <div className="model-group-nav" role="group" aria-label={connector} key={connector}>
             {groups.size > 1 && (
               <p className="caption workbench-directory-group" title={connector}>
-                {entries[0]?.platform}
+                {connectorNames.get(connector) ?? connector}
               </p>
             )}
             {entries.map((conversation) => (

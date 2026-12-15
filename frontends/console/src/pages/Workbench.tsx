@@ -14,11 +14,17 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import type { ApiClient, ConversationView, MessageView } from "@agent-platform/api-contracts";
+import type {
+  ApiClient,
+  ConnectorView,
+  ConversationView,
+  MessageView,
+} from "@agent-platform/api-contracts";
 import { ActionFeedback } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
 import { Checkbox, Input } from "../components/ui/Fields.js";
 import { Dialog } from "../components/ui/Dialog.js";
+import { Select } from "../components/ui/Select.js";
 import { Alert, Badge, EmptyState, LoadError, Skeleton } from "../components/ui/Feedback.js";
 import { useResource } from "../hooks/useResource.js";
 import { useAction } from "../hooks/useAction.js";
@@ -40,15 +46,7 @@ const newConversationId = () =>
     byte.toString(16).padStart(2, "0"),
   ).join("")}`;
 
-export function Workbench({
-  api,
-  connected,
-  connectorId,
-}: {
-  api: ApiClient;
-  connected: boolean;
-  connectorId: string | null;
-}) {
+export function Workbench({ api, connectors }: { api: ApiClient; connectors: ConnectorView[] }) {
   const [selected, setSelected] = useState("");
   const [activeDraft, setActiveDraft] = useState<LocalConversation | null>(null);
   const [emptyDraftId, setEmptyDraftId] = useState(newConversationId);
@@ -62,6 +60,7 @@ export function Workbench({
   const [inspectedRun, setInspectedRun] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [newGroup, setNewGroup] = useState("");
+  const [newConnectorId, setNewConnectorId] = useState("");
   const [renameTarget, setRenameTarget] = useState<ConversationView | LocalConversation | null>(
     null,
   );
@@ -121,21 +120,21 @@ export function Workbench({
       ? formatPercent(cachedInput / measuredInput)
       : null;
   const missingCacheCalls = counts?.missingCacheCalls ?? 0;
-  const canCreate = connected && Boolean(connectorId?.startsWith("mock-"));
+  const mockOptions = connectors.flatMap(({ connected, connectorId, name }) =>
+    connected && connectorId?.startsWith("mock-") ? [{ value: connectorId, label: name }] : [],
+  );
+  const canCreate = mockOptions.length > 0;
+  const onlyMockId = mockOptions.length === 1 ? mockOptions[0]?.value : undefined;
+  const selectedMockOnline = mockOptions.some((option) => option.value === newConnectorId);
   const emptyDraft =
-    !activeDraft &&
-    directory.data &&
-    !directory.error &&
-    !conversations.length &&
-    canCreate &&
-    connectorId
-      ? { connectorId, externalId: emptyDraftId }
+    !activeDraft && directory.data && !directory.error && !conversations.length && onlyMockId
+      ? { connectorId: onlyMockId, externalId: emptyDraftId }
       : null;
   const targetGroup = current?.externalId ?? activeDraft?.externalId ?? emptyDraft?.externalId;
   const sourceId = current?.connectorId ?? activeDraft?.connectorId ?? emptyDraft?.connectorId;
+  const sourceConnector = connectors.find((connector) => connector.connectorId === sourceId);
   const writable =
-    canCreate &&
-    Boolean(targetGroup && sourceId === connectorId) &&
+    Boolean(targetGroup && mockOptions.some((option) => option.value === sourceId)) &&
     (!current || current.platform === "mock");
   const [olderState, setOlderState] = useState<{
     conversationId: string;
@@ -290,7 +289,8 @@ export function Workbench({
   }, [data?.messages.length, pending.length, selectionKey, scrollIfNearBottom]);
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!writable || !targetGroup || action.pending || !text.trim() || !user.trim()) return;
+    if (!writable || !sourceId || !targetGroup || action.pending || !text.trim() || !user.trim())
+      return;
     if (emptyDraft) {
       setSelected("");
       setActiveDraft(emptyDraft);
@@ -300,6 +300,7 @@ export function Workbench({
     const result = await action.execute(
       () =>
         api.simulate({
+          connectorId: sourceId,
           userId: user.trim(),
           nickname: nickname.trim() || user.trim(),
           conversationId: targetGroup,
@@ -324,6 +325,7 @@ export function Workbench({
         <ConversationDirectory
           panelRef={directoryPanel}
           conversations={conversations}
+          connectors={connectors}
           drafts={drafts.filter((draft) => !archivedDraft(draft))}
           selected={selectionKey}
           canCreate={canCreate}
@@ -339,6 +341,7 @@ export function Workbench({
           }}
           onCreate={() => {
             setNewGroup(newConversationId());
+            setNewConnectorId(onlyMockId ?? "");
             setCreating(true);
           }}
           onRename={(target) => {
@@ -416,8 +419,12 @@ export function Workbench({
                 </div>
               </dl>
             )}
-            {sourceId && (sourceId !== connectorId || !connected) && (
-              <Badge tone="neutral">只读会话</Badge>
+            {sourceId && (
+              <Badge tone="neutral">
+                {sourceConnector?.connected
+                  ? `${sourceConnector.name}${writable ? "" : " · 只读"}`
+                  : "连接器离线"}
+              </Badge>
             )}
           </div>
           {resource.error && (
@@ -452,106 +459,135 @@ export function Workbench({
                 {allMessages.map((message, index) => {
                   const prev = allMessages[index - 1];
                   const next = allMessages[index + 1];
-                const sameRunAsPrev = Boolean(
-                  message.self && message.runId && prev?.self && prev.runId === message.runId,
-                );
-                const sameRunAsNext = Boolean(
-                  message.self && message.runId && next?.self && next.runId === message.runId,
-                );
-                const runIsPending = Boolean(
-                  message.runId && pending.some((item) => item.id === message.runId),
-                );
-                const run = runById(message.runId);
-                const toolCalls = run?.trace.filter((entry) => entry.stage === "tool.start") ?? [];
-                const showTools = message.self && !sameRunAsPrev && toolCalls.length > 0;
-                const showInspect =
-                  message.self && Boolean(message.runId) && !sameRunAsNext && !runIsPending;
-                return (
-                  <article
-                    key={message.id}
-                    className={`workbench-message ${message.self ? "workbench-message--assistant" : ""} ${sameRunAsPrev ? "workbench-message--continuation" : ""} ${message.runId === inspectedRun && message.self ? "is-inspected" : ""}`}
-                  >
-                    <div className="workbench-bubble">
-                      <div
-                        className={`message-meta ${sameRunAsPrev ? "message-meta--compact" : ""}`}
-                      >
-                        {!sameRunAsPrev &&
-                          (message.self ? (
-                            <Bot size={16} strokeWidth={1.75} aria-hidden="true" />
-                          ) : (
-                            <MessageSquare size={16} strokeWidth={1.75} aria-hidden="true" />
-                          ))}
-                        {!sameRunAsPrev && <strong>{message.sender}</strong>}
-                        <time dateTime={message.sentAt}>{time(message.sentAt)}</time>
-                        <Button
-                          variant="ghost"
-                          iconOnly
-                          aria-label={`引用 ${message.sender} 的消息`}
-                          disabled={!writable}
-                          onClick={() => {
-                            setQuote(message);
-                            composer.current?.focus();
-                          }}
+                  const sameRunAsPrev = Boolean(
+                    message.self && message.runId && prev?.self && prev.runId === message.runId,
+                  );
+                  const sameRunAsNext = Boolean(
+                    message.self && message.runId && next?.self && next.runId === message.runId,
+                  );
+                  const runIsPending = Boolean(
+                    message.runId && pending.some((item) => item.id === message.runId),
+                  );
+                  const run = runById(message.runId);
+                  const toolCalls =
+                    run?.trace.filter((entry) => entry.stage === "tool.start") ?? [];
+                  const showTools = message.self && !sameRunAsPrev && toolCalls.length > 0;
+                  const showInspect =
+                    message.self && Boolean(message.runId) && !sameRunAsNext && !runIsPending;
+                  return (
+                    <article
+                      key={message.id}
+                      className={`workbench-message ${message.self ? "workbench-message--assistant" : ""} ${sameRunAsPrev ? "workbench-message--continuation" : ""} ${message.runId === inspectedRun && message.self ? "is-inspected" : ""}`}
+                    >
+                      <div className="workbench-bubble">
+                        <div
+                          className={`message-meta ${sameRunAsPrev ? "message-meta--compact" : ""}`}
                         >
-                          <CornerUpLeft size={16} strokeWidth={1.75} aria-hidden="true" />
-                        </Button>
-                      </div>
-                      {message.self ? (
-                        <>
-                          {showTools && (
-                            <MessageToolsSummary
-                              api={api}
-                              runId={message.runId}
-                              fallback={toolCalls}
-                            />
-                          )}
-                          <AnswerMarkdown text={message.text} />
-                          {showInspect && (
-                            <div className="answer-footer">
-                              <button
-                                type="button"
-                                className="answer-inspect"
-                                aria-label={`查看此回答的请求详情 ${message.externalId.slice(0, 8)}`}
-                                onClick={(event) => inspect(message.runId!, event.currentTarget)}
-                              >
-                                <Activity size={12} strokeWidth={1.75} aria-hidden="true" />
-                                请求详情
-                                <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
-                              </button>
-                              <MessageRunStats api={api} runId={message.runId!} />
-                            </div>
-                          )}
-                        </>
-                      ) : (
-                        <p className="message-content">{message.text}</p>
-                      )}
-                      {message.attachments && message.attachments.length > 0 && (
-                        <div className="message-attachments">
-                          {message.attachments.map((att, idx) => {
-                            const label = att.fileName ?? att.summary ?? att.kind;
-                            const sizeLabel =
-                              att.size != null
-                                ? att.size < 1024
-                                  ? `${att.size} B`
-                                  : att.size < 1024 * 1024
-                                    ? `${(att.size / 1024).toFixed(1)} KB`
-                                    : `${(att.size / (1024 * 1024)).toFixed(1)} MB`
-                                : null;
-                            if (att.kind === "image" && att.downloadUrl) {
-                              return (
-                                <a
-                                  key={`${message.id}-att-${idx}`}
-                                  className="message-attachment-image"
-                                  href={att.downloadUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  title={`查看原图：${label}`}
+                          {!sameRunAsPrev &&
+                            (message.self ? (
+                              <Bot size={16} strokeWidth={1.75} aria-hidden="true" />
+                            ) : (
+                              <MessageSquare size={16} strokeWidth={1.75} aria-hidden="true" />
+                            ))}
+                          {!sameRunAsPrev && <strong>{message.sender}</strong>}
+                          <time dateTime={message.sentAt}>{time(message.sentAt)}</time>
+                          <Button
+                            variant="ghost"
+                            iconOnly
+                            aria-label={`引用 ${message.sender} 的消息`}
+                            disabled={!writable}
+                            onClick={() => {
+                              setQuote(message);
+                              composer.current?.focus();
+                            }}
+                          >
+                            <CornerUpLeft size={16} strokeWidth={1.75} aria-hidden="true" />
+                          </Button>
+                        </div>
+                        {message.self ? (
+                          <>
+                            {showTools && (
+                              <MessageToolsSummary
+                                api={api}
+                                runId={message.runId}
+                                fallback={toolCalls}
+                              />
+                            )}
+                            <AnswerMarkdown text={message.text} />
+                            {showInspect && (
+                              <div className="answer-footer">
+                                <button
+                                  type="button"
+                                  className="answer-inspect"
+                                  aria-label={`查看此回答的请求详情 ${message.externalId.slice(0, 8)}`}
+                                  onClick={(event) => inspect(message.runId!, event.currentTarget)}
                                 >
-                                  <img src={att.downloadUrl} alt={label} loading="lazy" />
-                                </a>
-                              );
-                            }
-                            if (att.kind === "audio" && att.downloadUrl) {
+                                  <Activity size={12} strokeWidth={1.75} aria-hidden="true" />
+                                  请求详情
+                                  <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
+                                </button>
+                                <MessageRunStats api={api} runId={message.runId!} />
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <p className="message-content">{message.text}</p>
+                        )}
+                        {message.attachments && message.attachments.length > 0 && (
+                          <div className="message-attachments">
+                            {message.attachments.map((att, idx) => {
+                              const label = att.fileName ?? att.summary ?? att.kind;
+                              const sizeLabel =
+                                att.size != null
+                                  ? att.size < 1024
+                                    ? `${att.size} B`
+                                    : att.size < 1024 * 1024
+                                      ? `${(att.size / 1024).toFixed(1)} KB`
+                                      : `${(att.size / (1024 * 1024)).toFixed(1)} MB`
+                                  : null;
+                              if (att.kind === "image" && att.downloadUrl) {
+                                return (
+                                  <a
+                                    key={`${message.id}-att-${idx}`}
+                                    className="message-attachment-image"
+                                    href={att.downloadUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    title={`查看原图：${label}`}
+                                  >
+                                    <img src={att.downloadUrl} alt={label} loading="lazy" />
+                                  </a>
+                                );
+                              }
+                              if (att.kind === "audio" && att.downloadUrl) {
+                                return (
+                                  <div
+                                    key={`${message.id}-att-${idx}`}
+                                    className="message-attachment-card"
+                                  >
+                                    <div className="row wrap spread">
+                                      <span className="row">
+                                        <Music size={14} strokeWidth={1.75} aria-hidden="true" />
+                                        <span>{label}</span>
+                                        {sizeLabel && <span className="caption">{sizeLabel}</span>}
+                                      </span>
+                                      <a
+                                        className="message-attachment-download"
+                                        href={att.downloadUrl}
+                                        download={att.fileName ?? true}
+                                      >
+                                        <Download size={13} strokeWidth={1.75} aria-hidden="true" />
+                                        下载
+                                      </a>
+                                    </div>
+                                    <audio controls preload="none" src={att.downloadUrl} />
+                                    {att.transcript && (
+                                      <span className="caption">转写：{att.transcript}</span>
+                                    )}
+                                  </div>
+                                );
+                              }
+                              const Icon = att.kind === "video" ? Film : FileText;
                               return (
                                 <div
                                   key={`${message.id}-att-${idx}`}
@@ -559,75 +595,47 @@ export function Workbench({
                                 >
                                   <div className="row wrap spread">
                                     <span className="row">
-                                      <Music size={14} strokeWidth={1.75} aria-hidden="true" />
-                                      <span>{label}</span>
+                                      <Icon size={14} strokeWidth={1.75} aria-hidden="true" />
+                                      <span className="word-wrap">{label}</span>
                                       {sizeLabel && <span className="caption">{sizeLabel}</span>}
                                     </span>
-                                    <a
-                                      className="message-attachment-download"
-                                      href={att.downloadUrl}
-                                      download={att.fileName ?? true}
-                                    >
-                                      <Download size={13} strokeWidth={1.75} aria-hidden="true" />
-                                      下载
-                                    </a>
+                                    {att.downloadUrl && (
+                                      <a
+                                        className="message-attachment-download"
+                                        href={att.downloadUrl}
+                                        download={att.fileName ?? true}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                      >
+                                        <Download size={13} strokeWidth={1.75} aria-hidden="true" />
+                                        下载
+                                      </a>
+                                    )}
                                   </div>
-                                  <audio controls preload="none" src={att.downloadUrl} />
-                                  {att.transcript && (
-                                    <span className="caption">转写：{att.transcript}</span>
-                                  )}
                                 </div>
                               );
-                            }
-                            const Icon = att.kind === "video" ? Film : FileText;
-                            return (
-                              <div
-                                key={`${message.id}-att-${idx}`}
-                                className="message-attachment-card"
+                            })}
+                          </div>
+                        )}
+                        {!message.self && run?.state === "failed" && (
+                          <Alert
+                            tone="danger"
+                            title="这次执行未完成"
+                            action={
+                              <Button
+                                variant="ghost"
+                                onClick={(event) => inspect(run.id, event.currentTarget)}
                               >
-                                <div className="row wrap spread">
-                                  <span className="row">
-                                    <Icon size={14} strokeWidth={1.75} aria-hidden="true" />
-                                    <span className="word-wrap">{label}</span>
-                                    {sizeLabel && <span className="caption">{sizeLabel}</span>}
-                                  </span>
-                                  {att.downloadUrl && (
-                                    <a
-                                      className="message-attachment-download"
-                                      href={att.downloadUrl}
-                                      download={att.fileName ?? true}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                    >
-                                      <Download size={13} strokeWidth={1.75} aria-hidden="true" />
-                                      下载
-                                    </a>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                      {!message.self && run?.state === "failed" && (
-                        <Alert
-                          tone="danger"
-                          title="这次执行未完成"
-                          action={
-                            <Button
-                              variant="ghost"
-                              onClick={(event) => inspect(run.id, event.currentTarget)}
-                            >
-                              查看
-                            </Button>
-                          }
-                        >
-                          {run.error}
-                        </Alert>
-                      )}
-                    </div>
-                  </article>
-                );
+                                查看
+                              </Button>
+                            }
+                          >
+                            {run.error}
+                          </Alert>
+                        )}
+                      </div>
+                    </article>
+                  );
                 })}
               </>
             ) : (
@@ -797,8 +805,8 @@ export function Workbench({
             className="compact-stack"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!newGroup.trim() || !connectorId || !canCreate) return;
-              const draft = { connectorId, externalId: newGroup.trim() };
+              if (!newGroup.trim() || !selectedMockOnline) return;
+              const draft = { connectorId: newConnectorId, externalId: newGroup.trim() };
               const existing = archivedDraft(draft);
               if (existing) switchConversation(existing.id, null);
               else {
@@ -823,9 +831,22 @@ export function Workbench({
               required
               placeholder="例如：工具循环验证"
             />
+            <Select
+              label="Mock 连接器"
+              options={mockOptions}
+              value={selectedMockOnline ? newConnectorId : ""}
+              onValueChange={setNewConnectorId}
+              disabled={!canCreate}
+              placeholder={canCreate ? "请选择在线连接器" : "没有在线的 Mock 连接器"}
+              {...(newConnectorId && !selectedMockOnline ? { error: "所选连接器已离线" } : {})}
+            />
             <div className="form-actions">
               <Button onClick={() => setCreating(false)}>取消</Button>
-              <Button variant="primary" type="submit" disabled={!canCreate}>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={!selectedMockOnline || !newGroup.trim()}
+              >
                 进入会话
               </Button>
             </div>

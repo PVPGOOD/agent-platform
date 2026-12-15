@@ -3,6 +3,13 @@
 包名：`@agent-platform/api-contracts`。由调试台、平台服务和 mock 模拟入口共同引用，保持单一契约来源。
 
 - Zod Schema 同时提供运行时校验和 TypeScript 类型。
+
+`GET /health` 的 `connectors` 列出各连接器的名称、ID 和在线状态；原 `connector` 字段仍表示默认连接器。
+
+`POST /simulator/messages` 可传 `connectorId` 指定在线的 Mock 连接器；省略时沿用默认连接器。真实连接器不接受模拟消息。
+
+消息附件的下载链接使用 `/api/v1/media/{connectorId}/{mediaId}`，由该连接器提供文件。旧版未指定连接器的链接仍走默认连接器。
+
 - `ApiClient` 提供浏览器侧请求封装与响应校验。
 - 平台服务从相同 Schema 生成 OpenAPI。
 - 只能依赖跨端可运行的库，不导入后端实现、Node.js 内置模块、数据库或供应商 SDK。
@@ -28,3 +35,4 @@
 `GET /identities` 列出已上报的身份；`PUT /identities/{id}/role` 用 `revision` 和 `role` 更新平台角色。`system.guard` 使用同一 Agent 模型配置接口，支持 `guardEnabled`。
 
 在仓库根目录安装依赖后，可在本目录运行 `corepack pnpm build` 或 `corepack pnpm typecheck`。新增前端通过 `workspace:*` 依赖本包，不复制一份类型。
+生产发行包：`GET /api/v1/updates` 返回当前版本、目标版本、上次检查时间和更新状态。`POST /api/v1/updates/check` 接受一次异步检查请求，不接收版本、下载地址或安装参数；开发模式返回 `409 UPDATE_UNAVAILABLE`。两个接口使用现有 API 鉴权。

@@ -136,40 +136,71 @@ export class MemoryRepository {
     evidence: string[],
   ): boolean {
     if (message.self) return false;
+    return this.db.transaction(() => this.captureVersion(message, kind, slot, content, evidence));
+  }
+
+  compactedThrough(conversation: string): string | undefined {
+    return this.settings.get<string>(`memory.compactedThrough:${conversation}`);
+  }
+
+  commitCompact(
+    first: ArchivedMessage,
+    last: ArchivedMessage,
+    previous: string | undefined,
+    summaries: { slot: string; content: string }[],
+  ): boolean {
     return this.db.transaction(() => {
-      if (
-        !this.db.sql
-          .prepare("SELECT 1 FROM messages WHERE id=? AND conversation_key=?")
-          .get(message.id, message.conversationKey)
-      )
-        return false;
-      const group = kind !== "profile" && kind !== "preference";
-      const key = { subject: group ? "group" : identityKey(message.message.sender), kind, slot };
-      const id = this.findOrCreate(message.conversationKey, key);
-      const current = this.history(message.conversationKey, id)[0];
-      if (current?.status === "disputed" || (group && current?.source === "operator")) return false;
-      if (current?.content === content) return false;
-      if (
-        this.db.sql
-          .prepare(
-            `SELECT 1 FROM memory_versions v JOIN messages e ON e.id=v.evidence_id
-                    WHERE v.item_id=? AND e.rowid >= (SELECT rowid FROM messages WHERE id=?)`,
-          )
-          .get(id, message.id)
-      )
-        return false;
-      this.write(
-        id,
-        current?.revision ?? 0,
-        content,
-        "active",
-        group ? "derived" : "self",
-        message.id,
-      );
-      const insert = this.db.sql.prepare("INSERT INTO memory_evidence VALUES (?,?,?)");
-      for (const messageId of evidence) insert.run(id, (current?.revision ?? 0) + 1, messageId);
-      return true;
+      if (this.compactedThrough(last.conversationKey) !== previous) return false;
+      const evidence = [...new Set([first.id, last.id])];
+      let wrote = false;
+      for (const { slot, content } of summaries) {
+        if (this.captureVersion(last, "summary", slot, content, evidence, true)) wrote = true;
+      }
+      if (wrote) this.settings.set(`memory.compactedThrough:${last.conversationKey}`, last.id);
+      return wrote;
     });
+  }
+
+  private captureVersion(
+    message: ArchivedMessage,
+    kind: MemoryKind,
+    slot: string,
+    content: string,
+    evidence: string[],
+    recordEvidenceUpdate = false,
+  ): boolean {
+    if (
+      !this.db.sql
+        .prepare("SELECT 1 FROM messages WHERE id=? AND conversation_key=?")
+        .get(message.id, message.conversationKey)
+    )
+      return false;
+    const group = kind !== "profile" && kind !== "preference";
+    const key = { subject: group ? "group" : identityKey(message.message.sender), kind, slot };
+    const id = this.findOrCreate(message.conversationKey, key);
+    const current = this.history(message.conversationKey, id)[0];
+    if (current?.status === "disputed" || (group && current?.source === "operator")) return false;
+    if (current?.content === content && !recordEvidenceUpdate) return false;
+    if (
+      this.db.sql
+        .prepare(
+          `SELECT 1 FROM memory_versions v JOIN messages e ON e.id=v.evidence_id
+                    WHERE v.item_id=? AND e.rowid >= (SELECT rowid FROM messages WHERE id=?)`,
+        )
+        .get(id, message.id)
+    )
+      return false;
+    this.write(
+      id,
+      current?.revision ?? 0,
+      content,
+      "active",
+      group ? "derived" : "self",
+      message.id,
+    );
+    const insert = this.db.sql.prepare("INSERT INTO memory_evidence VALUES (?,?,?)");
+    for (const messageId of evidence) insert.run(id, (current?.revision ?? 0) + 1, messageId);
+    return true;
   }
 
   create(conversation: string, key: Key, content: string): Entry | "missing" | "conflict" {

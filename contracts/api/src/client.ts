@@ -43,9 +43,12 @@ import {
   deliveryViewSchema,
   errorSchema,
   healthSchema,
+  updateStatusSchema,
+  updateCheckSchema,
   messageViewSchema,
   pageSchema,
   runViewSchema,
+  simulatorResultSchema,
   type SimulatorMessage,
 } from "./runtime.js";
 
@@ -90,6 +93,12 @@ export class ApiClient {
   }
   health() {
     return this.request("/health", healthSchema);
+  }
+  updateStatus() {
+    return this.request("/updates", updateStatusSchema);
+  }
+  checkForUpdate() {
+    return this.request("/updates/check", updateCheckSchema, "POST");
   }
   providers() {
     return this.request("/providers", z.array(providerViewSchema));
@@ -284,7 +293,8 @@ export class ApiClient {
     );
   }
   infoFeedsPreview(params?: {
-    category?: "all" | "daily_digests" | "ai" | "engineering" | "papers" | "official_blogs" | "security";
+    category?:
+      "all" | "daily_digests" | "ai" | "engineering" | "papers" | "official_blogs" | "security";
     timeRange?: "24h" | "7d" | "30d";
     refresh?: boolean;
   }) {
@@ -311,6 +321,6 @@ export class ApiClient {
     return this.request("/deliveries", z.array(deliveryViewSchema));
   }
   simulate(input: SimulatorMessage) {
-    return this.request("/simulator/messages", z.object({ messageId: z.string() }), "POST", input);
+    return this.request("/simulator/messages", simulatorResultSchema, "POST", input);
   }
 }

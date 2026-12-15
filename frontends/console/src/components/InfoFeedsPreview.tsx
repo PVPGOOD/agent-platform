@@ -8,13 +8,7 @@ import { useResource } from "../hooks/useResource.js";
 import { dateTime } from "../lib/format.js";
 
 type FeedCategory =
-  | "all"
-  | "daily_digests"
-  | "ai"
-  | "official_blogs"
-  | "papers"
-  | "engineering"
-  | "security";
+  "all" | "daily_digests" | "ai" | "official_blogs" | "papers" | "engineering" | "security";
 
 const categoryTabs: Array<{ id: FeedCategory; label: string }> = [
   { id: "all", label: "全部精选" },

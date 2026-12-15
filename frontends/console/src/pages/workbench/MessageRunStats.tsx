@@ -104,7 +104,9 @@ export function MessageRunStats({ api, runId }: { api: ApiClient; runId: string 
     items.push(`路由 ${data.samplingTier}`);
   }
   if (stats.inputTokens > 0 || stats.outputTokens > 0) {
-    items.push(`Token 入 ${formatTokens(stats.inputTokens)} · 出 ${formatTokens(stats.outputTokens)}`);
+    items.push(
+      `Token 入 ${formatTokens(stats.inputTokens)} · 出 ${formatTokens(stats.outputTokens)}`,
+    );
   }
   if (stats.toolCount > 0 || stats.subagentCount > 0) {
     const parts: string[] = [];

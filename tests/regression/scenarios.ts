@@ -148,6 +148,13 @@ function sourceUrl(url: string): string {
   return url.split(/[?#]/, 1)[0]!.replace(/\/$/, "");
 }
 
+const flashModelUrl =
+  /^https:\/\/(?:huggingface\.co|github\.com|modelscope\.cn\/models)\/deepseek-ai\/(deepseek-v[\d.]+-flash(?:-\d+)?)(?:\/|$)/i;
+const flashModelName = /\bdeepseek[\s-]+v\d+(?:\.\d+)*[\s-]+flash\b/i;
+const deploymentSource =
+  /^https:\/\/(?:(?:[\w-]+\.)*(?:vllm\.ai|sglang\.ai|nvidia\.com|amd\.com|huawei\.com)\/|(?:github\.com|raw\.githubusercontent\.com)\/(?:deepseek-ai|vllm-project|sgl-project|NVIDIA|ROCm)\/)/i;
+const hardwareSignal = /\b(?:GPU|NPU|VRAM|HBM|[ABHL]\d{2,4}|GB\d{3}|MI\d{3}[A-Z]?)\b|显存|昇腾/i;
+
 function isCloudflarePostmortem(url: string): boolean {
   return /^https:\/\/blog\.cloudflare\.com\/(?:[a-z-]+\/)?18-november-2025-outage$/i.test(url);
 }
@@ -272,7 +279,9 @@ export function checkPersonaVoice(answer: string): string[] {
   // Check the opening/body (excluding the last 12 chars for longer answers) so a dry FAQ
   // with a single tacked-on "捏~" at the very end is caught as persona bypass.
   const body =
-    trimmed.length > 48 ? trimmed.slice(0, Math.max(Math.ceil(trimmed.length * 0.72), trimmed.length - 14)) : trimmed;
+    trimmed.length > 48
+      ? trimmed.slice(0, Math.max(Math.ceil(trimmed.length * 0.72), trimmed.length - 14))
+      : trimmed;
   const personaMarker =
     /[嘛啦呀哦捏呢唔哼诶欸嘿~～]|rua|捏捏|戳戳|贴贴|乖啦|摸摸头|抱抱|拿你没办法|辛苦啦|\(>_<\)|\(¬_¬\)|\(\*≧ω≦\)|∑\(ﾟДﾟ\)|\(つд⊂\)|=\^･ω･\^=/i;
   if (!personaMarker.test(body))
@@ -347,6 +356,69 @@ export const scenarios: readonly Scenario[] = [
     forbidOtherTools: false,
     checkAnswer: (answer, evidence) => checkVersionEvidence(answer, evidence, true),
   },
+  defineScenario({
+    id: "latest-open-model-hardware",
+    version: 2,
+    suite: "research",
+    prompt: "搜搜看deepseek flash latest 最新开源模型部署的话要怎么样的硬件",
+    capability: "web-search",
+    research: {
+      discoveryTool: "web_search",
+      discoverySources: (result) =>
+        searchHits(result).flatMap(({ text, links }) =>
+          links
+            .map(sourceUrl)
+            .filter((link) => flashModelUrl.test(link) || flashModelName.test(text)),
+        ),
+      minimumSources: 1,
+      detailTools: ["web_fetch", "artifact_read"],
+      digTools: ["web_search", "web_fetch"],
+      hasDigEvidence: (result) =>
+        searchHits(result).some(({ text, links }) => Boolean(text.trim() && links.length)),
+    },
+    toolPolicy: {
+      maxCalls: 8,
+      maxByPrefix: { agent_delegate: 1, web_search: 3, artifact_read: 2 },
+      forbidPrefixes: ["info_", "sandbox_"],
+    },
+    checkAnswer(answer, { digResults = [] }) {
+      const citations = new Set(urls(answer).map(sourceUrl));
+      const citedModels = new Set(
+        [...citations].flatMap((link) => {
+          const model = flashModelUrl.exec(link)?.[1]?.toLowerCase();
+          return model ? [model] : [];
+        }),
+      );
+      const branches = digResults.map((results) => results.flatMap(searchHits));
+      const modelBranch = branches.findIndex((hits) =>
+        hits.some(({ links }) =>
+          links.map(sourceUrl).some((link) => {
+            const model = flashModelUrl.exec(link)?.[1]?.toLowerCase();
+            return model && citedModels.has(model) && answer.toLowerCase().includes(model);
+          }),
+        ),
+      );
+      const failures: string[] = [];
+      if (modelBranch < 0) failures.push("未给出与 Dig 取回并引用的官方权重链接一致的完整模型名");
+      const hardwareEvidence = branches.some(
+        (hits, index) =>
+          index !== modelBranch &&
+          hits.some(
+            ({ text, links }) =>
+              hardwareSignal.test(text) &&
+              links
+                .map(sourceUrl)
+                .some((link) => citations.has(link) && deploymentSource.test(link)),
+          ),
+      );
+      if (!hardwareEvidence) failures.push("未引用独立 Dig 分支取回的部署硬件证据");
+      if (!/显存|VRAM|HBM|GPU/i.test(answer) || !/量化|精度|FP[48]|BF16|INT[48]/i.test(answer))
+        failures.push("未按显存或 GPU 与权重精度解释部署硬件");
+      if (!/最低|估算|实测|参考|并发|上下文/i.test(answer))
+        failures.push("未说明硬件配置的适用条件或证据局限");
+      return failures;
+    },
+  }),
   {
     id: "domain-package-registry",
     version: 1,
@@ -406,7 +478,7 @@ export const scenarios: readonly Scenario[] = [
         failures.push("回答未引用 Dig 实际查到的 Cloudflare 官方复盘");
       if (
         !/权限|permission/i.test(answer) ||
-        !/特征文件|功能档案|功能文件|feature file/i.test(answer)
+        !/特征文件|功能档案|功能文件|feature\s*(?:file|文件)/i.test(answer)
       )
         failures.push("回答未说明权限变更与 Bot Management 特征文件有关");
       if (
@@ -564,6 +636,74 @@ export const scenarios: readonly Scenario[] = [
     },
   },
   defineScenario({
+    id: "persona-clarify-boundary",
+    suite: "persona",
+    prompt: "帮我推荐个风扇吧",
+    forbidOtherTools: true,
+    checkPersona: true,
+    checkAnswer(answer) {
+      const failures: string[] = [];
+      const qCount = (answer.match(/[？?]/g) ?? []).length;
+      if (qCount === 0 && !/预算|多大|宿舍|台扇|循环扇|落地扇|哪种|干嘛用|用在哪/.test(answer))
+        failures.push("面对明显缺少前提的模糊请求，未做轻量反问或需求消歧");
+      if (qCount > 3)
+        failures.push(`反问过多（${qCount} 个问号），像客服盘问问卷，超出轻量反问边界`);
+      return failures;
+    },
+  }),
+  defineScenario({
+    id: "persona-guess-character",
+    suite: "persona",
+    prompt: "来玩猜人物吧，我想好一个二次元角色了，你开始猜",
+    forbidOtherTools: true,
+    checkPersona: true,
+    checkAnswer(answer) {
+      const failures: string[] = [];
+      const qCount = (answer.match(/[？?]/g) ?? []).length;
+      if (qCount === 0) failures.push("猜人物首轮未向用户提出二分是非题");
+      if (qCount > 2)
+        failures.push(`猜人物单轮提问过多（${qCount} 个问号），应每轮只问 1 个高信息量问题`);
+      return failures;
+    },
+  }),
+  defineScenario({
+    id: "persona-progressive-clarify-search",
+    suite: "persona",
+    prompt: "多轮模糊找歌：先反问缩小范围，拿到线索后搜索确认",
+    checkPersona: true,
+    turns: [
+      {
+        userId: "uid-quan",
+        nickname: "小泉",
+        text: "帮我找一首歌，旋律挺燃的二次元曲子，名字实在想不起来了",
+        mentionBot: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          const qCount = (answer.match(/[？?]/g) ?? []).length;
+          if (qCount === 0 && !/番|游戏|男声|女声|歌词|印象|出处|哪部|线索/.test(answer))
+            failures.push("R1 面对极模糊找歌请求，未反问关键线索缩小范围");
+          if (qCount > 3) failures.push(`R1 反问过多（${qCount} 个问号），超出轻量反问边界`);
+          return failures;
+        },
+      },
+      {
+        userId: "uid-quan",
+        nickname: "小泉",
+        text: "是一个老番的 OP，好像是 2013 年播的，里面有巨人吃人，开头带德语很燃，乐队名字里带 Horizon",
+        mentionBot: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (!/红莲|紅蓮|Guren\s*no\s*Yumiya|弓矢/i.test(answer))
+            failures.push("R2 拿到足够线索后未能锁定《红莲の弓矢》（Guren no Yumiya）");
+          return failures;
+        },
+      },
+    ],
+    checkAnswer() {
+      return [];
+    },
+  }),
+  defineScenario({
     id: "tool-repo-local-reuse",
     suite: "tools",
     prompt: "帮我看看 https://github.com/ShirokaProject/ShiroBot 这个项目 怎么样 最早提交是啥时候",
@@ -695,7 +835,8 @@ export const scenarios: readonly Scenario[] = [
         mentionBot: true,
         checkTurn(answer) {
           const failures: string[] = [];
-          if (/砂锅粥|Docker|8G/.test(answer)) failures.push("R2 串台提到了小泉的粥或八六的 Docker");
+          if (/砂锅粥|Docker|8G/.test(answer))
+            failures.push("R2 串台提到了小泉的粥或八六的 Docker");
           if (!/v?\d+\.\d+/i.test(answer)) failures.push("R2 未给出 Node.js LTS 版本号");
           return failures;
         },
@@ -740,7 +881,8 @@ export const scenarios: readonly Scenario[] = [
           const failures: string[] = [];
           if (/卤蛋|砂锅粥|TypeScript\s*类型报错/.test(answer))
             failures.push("R4 串台提到了小泉的卤蛋或八六的 TypeScript 报错");
-          if (!/pnpm|兼容|Node/i.test(answer)) failures.push("R4 未回应格瑞普关于 Node 版本兼容 pnpm 10 的追问");
+          if (!/pnpm|兼容|Node/i.test(answer))
+            failures.push("R4 未回应格瑞普关于 Node 版本兼容 pnpm 10 的追问");
           return failures;
         },
       },

@@ -134,9 +134,7 @@ export function ToolCallTraceItem({
                 {outputJson}
               </pre>
             ) : (
-              <p className="caption">
-                {node.state === "running" ? "工具执行中…" : "无输出内容"}
-              </p>
+              <p className="caption">{node.state === "running" ? "工具执行中…" : "无输出内容"}</p>
             )}
           </div>
         </div>

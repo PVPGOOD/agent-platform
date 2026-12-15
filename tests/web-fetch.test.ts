@@ -47,6 +47,7 @@ test("WebFetchClient extracts clean text/links from static HTML and falls back t
       </head>
       <body>
         <main>
+          <div data-state='{"marker":"<|end|>","hydration":"ignore embedded state"}'></div>
           <h1>ShiroBot</h1>
           <p>A lightweight modular bot framework built on .NET 11 with plugins and adapters. Read more in the guide below to get started quickly with your own plugin project.</p>
           <ul>
@@ -113,8 +114,24 @@ test("WebFetchClient extracts clean text/links from static HTML and falls back t
   assert.equal(staticRes.title, "ShiroBot Docs");
   assert.ok(staticRes.content.includes("# ShiroBot"));
   assert.ok(!staticRes.content.includes("ignore me"));
+  assert.ok(!staticRes.content.includes("ignore embedded state"));
   assert.equal(staticRes.links[0]?.url, "https://static.example.com/plugin/index");
   assert.equal(browserCalls, 0);
+
+  const focusedClient = new WebFetchClient({
+    request: async () =>
+      new Response(`${"Introduction ".repeat(200)}\nMeasured 8 GPU (H200) in this setup.\n`),
+    resolveDns: async () => ["93.184.216.34"],
+  });
+  const focused = await focusedClient.fetchPage({
+    url: "https://static.example.com/guide",
+    focus: "GPU (H200)",
+    maxChars: 500,
+    includeLinks: false,
+  });
+  assert.equal(focused.focusMatched, true);
+  assert.equal(focused.truncated, true);
+  assert.match(focused.content, /Measured 8 GPU \(H200\)/);
 
   // SPA shell automatically falls back to headless browser
   const spaRes = (await callWebFetchMcp(
@@ -149,7 +166,7 @@ test("WebFetchMcpConfiguration auto-registers in BuiltinMcpRegistry and persists
       values: { enableBrowserFallback: true, timeoutSeconds: 30 },
     });
     assert.equal(updated.enabled, true);
-    assert.equal(registry.tools().length, 1);
+    assert.equal(registry.tools().length, 2);
     assert.equal(registry.agentToolViews()[0]?.available, true);
 
     const checked = await registry.check("web-fetch");
@@ -158,4 +175,36 @@ test("WebFetchMcpConfiguration auto-registers in BuiltinMcpRegistry and persists
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("WebFetchClient.inspectImages downloads safe candidate images and blocks SSRF/non-images", async () => {
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const client = new WebFetchClient({
+    resolveDns: async () => ["93.184.216.34"],
+    request: async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("ok.png")) {
+        return new Response(pngBytes, { status: 200, headers: { "content-type": "image/png" } });
+      }
+      return new Response("<html>not an image</html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    },
+  });
+  const res = await client.inspectImages({
+    urls: [
+      "https://cdn.example.com/ok.png",
+      "http://127.0.0.1/secret.png",
+      "https://cdn.example.com/page",
+    ],
+    purpose: "比对二次元角色候选立绘",
+  });
+  assert.equal(res.loadedCount, 1);
+  assert.equal(res.inspected[0]?.status, "ok");
+  assert.equal(res.inspected[1]?.status, "failed");
+  assert.equal(res.inspected[2]?.status, "failed");
+  assert.equal(res.__modelAttachments?.length, 1);
+  assert.equal(res.__modelAttachments?.[0]?.mimeType, "image/png");
+  assert.equal(res.__modelAttachments?.[0]?.dataBase64, pngBytes.toString("base64"));
 });

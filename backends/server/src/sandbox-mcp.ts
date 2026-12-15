@@ -143,7 +143,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
   constructor(
     private readonly store: PlatformStore,
     private readonly client = new DockerSandboxClient(),
-    private readonly media?: SandboxMediaBridge,
+    private readonly resolveMedia?: (conversationKey: string) => SandboxMediaBridge | undefined,
   ) {}
 
   private read(): State {
@@ -172,7 +172,6 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
       memoryMb: Math.min(4096, Math.max(256, state.memoryMb || 1024)),
       ...(state.proxyUrl.trim() ? { proxyUrl: state.proxyUrl.trim() } : {}),
       timeoutSeconds: Math.min(120, Math.max(5, state.timeoutSeconds || 30)),
-      ...(this.media ? { media: this.media } : {}),
     };
   }
 
@@ -323,9 +322,14 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
         handler: async (input, context) => {
           const state = this.read();
           if (!state.enabled) throw new ToolPolicyError("容器沙箱已禁用");
+          const options = this.options(state);
+          if (spec.name === sandboxImportFileName || spec.name === sandboxExportFileName) {
+            const media = this.resolveMedia?.(context.conversationId);
+            if (media) options.media = media;
+          }
           return callSandboxMcp(
             this.client,
-            this.options(state),
+            options,
             spec.name,
             input,
             context.signal,

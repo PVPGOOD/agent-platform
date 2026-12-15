@@ -81,7 +81,11 @@ export class AnthropicProvider implements ModelProvider {
                 input_schema: tool.inputSchema as Anthropic.Tool.InputSchema,
               })),
               ...(request.toolChoice
-                ? { tool_choice: { type: request.toolChoice } }
+                ? {
+                    tool_choice: {
+                      type: request.toolChoice === "required" ? "any" : request.toolChoice,
+                    },
+                  }
                 : {}),
             }
           : {}),

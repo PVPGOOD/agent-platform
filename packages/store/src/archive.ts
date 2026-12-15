@@ -8,7 +8,7 @@ export class ArchiveRepository {
     const row = this.db.sql.prepare("SELECT ack FROM connectors WHERE id=?").get(connectorId);
     return row ? Number(row.ack) : 0;
   }
-  ingest(connectorId: string, event: MessageEvent): ArchivedMessage | undefined {
+  ingest(connectorId: string, event: MessageEvent, replay = false): ArchivedMessage | undefined {
     return this.db.transaction(() => {
       const previous = this.ack(connectorId);
       if (event.seq <= previous) return undefined;
@@ -24,6 +24,7 @@ export class ArchiveRepository {
         message: event.payload.message,
         self: event.payload.self,
         receivedAt: now(),
+        ...(replay && !event.payload.self ? { replay: "pending" } : {}),
       };
       const inserted = this.db.sql
         .prepare("INSERT OR IGNORE INTO messages VALUES (?,?,?,?,?)")
@@ -70,12 +71,30 @@ export class ArchiveRepository {
           .all();
     return rows.map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
   }
-  historyThrough(id: string, key: string): ArchivedMessage[] {
+  historyThrough(id: string, key: string, after?: string): ArchivedMessage[] {
     return this.db.sql
       .prepare(
-        "SELECT data FROM (SELECT rowid,data FROM messages WHERE conversation_key=? AND rowid<=(SELECT rowid FROM messages WHERE id=?) ORDER BY rowid DESC LIMIT 30) ORDER BY rowid",
+        `SELECT data FROM (SELECT rowid,data FROM messages WHERE conversation_key=?
+          AND rowid<=(SELECT rowid FROM messages WHERE id=?)
+          AND rowid>COALESCE((SELECT rowid FROM messages WHERE id=? AND conversation_key=?),0)
+          ORDER BY rowid DESC LIMIT 30) ORDER BY rowid`,
       )
-      .all(key, id)
+      .all(key, id, after ?? null, key)
+      .map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
+  }
+  compactWindow(
+    current: ArchivedMessage,
+    after: string | undefined,
+    limit: number,
+  ): ArchivedMessage[] {
+    return this.db.sql
+      .prepare(
+        `SELECT data FROM messages WHERE conversation_key=?
+         AND rowid<=(SELECT rowid FROM messages WHERE id=?)
+         AND rowid>COALESCE((SELECT rowid FROM messages WHERE id=? AND conversation_key=?),0)
+         ORDER BY rowid LIMIT ?`,
+      )
+      .all(current.conversationKey, current.id, after ?? null, current.conversationKey, limit)
       .map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
   }
   quotedBefore(current: ArchivedMessage, externalIds: string[]): ArchivedMessage[] {
@@ -101,14 +120,40 @@ export class ArchiveRepository {
       .get(key, id);
     return row ? (JSON.parse(String(row.data)) as ArchivedMessage) : undefined;
   }
-  unprocessed(): ArchivedMessage[] {
-    return this.db.sql
+  deferUnprocessed(): void {
+    this.db.sql
       .prepare(
-        "SELECT m.data FROM messages m LEFT JOIN runs r ON r.message_id=m.id WHERE r.id IS NULL",
+        `UPDATE messages SET data=json_set(data,'$.replay','pending')
+         WHERE json_extract(data,'$.self')=0
+           AND json_extract(data,'$.replay') IS NOT 'archived'
+           AND NOT EXISTS (SELECT 1 FROM runs WHERE message_id=messages.id)`,
       )
-      .all()
-      .map((row) => JSON.parse(String(row.data)) as ArchivedMessage)
-      .filter((item) => !item.self);
+      .run();
+  }
+  completeReplay(
+    connectorId: string,
+    shouldReply: (message: ArchivedMessage) => boolean,
+  ): { replies: ArchivedMessage[]; latest: ArchivedMessage[] } {
+    return this.db.transaction(() => {
+      const pending = this.db.sql
+        .prepare(
+          `SELECT data FROM messages WHERE connector_id=?
+           AND json_extract(data,'$.replay')='pending' ORDER BY rowid DESC`,
+        )
+        .all(connectorId);
+      const update = this.db.sql.prepare("UPDATE messages SET data=? WHERE id=?");
+      const replies = new Map<string, ArchivedMessage>();
+      const latest = new Map<string, ArchivedMessage>();
+      for (const row of pending) {
+        const message = JSON.parse(String(row.data)) as ArchivedMessage;
+        const reply = !replies.has(message.conversationKey) && shouldReply(message);
+        message.replay = reply ? "reply" : "archived";
+        update.run(JSON.stringify(message), message.id);
+        if (!latest.has(message.conversationKey)) latest.set(message.conversationKey, message);
+        if (reply) replies.set(message.conversationKey, message);
+      }
+      return { replies: [...replies.values()].reverse(), latest: [...latest.values()] };
+    });
   }
   private customNames(): Record<string, string> {
     const row = this.db.sql
@@ -203,7 +248,8 @@ export class ArchiveRepository {
         .prepare(
           `SELECT 1 FROM messages m LEFT JOIN runs r ON r.message_id=m.id
            WHERE m.conversation_key=? AND (
-             (r.id IS NULL AND json_extract(m.data,'$.self')=0)
+             (r.id IS NULL AND json_extract(m.data,'$.self')=0
+               AND json_extract(m.data,'$.replay') IS NOT 'archived')
              OR json_extract(r.data,'$.state') IN ('pending','running')
              OR EXISTS (
                SELECT 1 FROM deliveries d WHERE json_extract(d.data,'$.runId')=r.id
@@ -280,7 +326,8 @@ export class ArchiveRepository {
     for (const row of rows) {
       const archived = JSON.parse(String(row.data)) as ArchivedMessage;
       if (sender) {
-        const hay = `${archived.message.sender.nickname ?? ""} ${archived.message.sender.userId}`.toLowerCase();
+        const hay =
+          `${archived.message.sender.nickname ?? ""} ${archived.message.sender.userId}`.toLowerCase();
         if (!hay.includes(sender)) continue;
       }
       if (q) {

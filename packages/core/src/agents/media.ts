@@ -80,7 +80,7 @@ function guessImageMime(seg: MediaSegment): string {
 
 async function readMediaBytes(
   seg: MediaSegment,
-  connectorToken: string | undefined,
+  connectorToken: ((url: string) => string | undefined) | undefined,
   signal: AbortSignal,
 ): Promise<Buffer | null> {
   if (seg.localPath) {
@@ -99,9 +99,8 @@ async function readMediaBytes(
     const deadline = AbortSignal.timeout(15_000);
     const merged = AbortSignal.any([signal, deadline]);
     const headers: Record<string, string> = {};
-    if (connectorToken && seg.url && url === seg.url) {
-      headers.authorization = `Bearer ${connectorToken}`;
-    }
+    const token = seg.url ? connectorToken?.(url) : undefined;
+    if (token) headers.authorization = `Bearer ${token}`;
     const res = await fetch(url, { headers, signal: merged });
     if (!res.ok) return null;
     const len = Number(res.headers.get("content-length") ?? "0");
@@ -124,8 +123,10 @@ const RECENT_MEDIA_WINDOW_MS = 2 * 60 * 1000;
 const MEDIA_REFERENCE_RE =
   /(?:图|截图|照片|相片|画面|壁纸|表情|视频|封面|文件|文档|附件|日志|报错|代码图|pdf|txt|上面|这张|那张|这图|那图|看看这个|看下这个|啥情况|什么情况|什么歌|这是啥|这是什么|发了啥|发了什么|帮我看|帮我认|ocr|识图)/i;
 
-const MEDIA_CREATE_RE = /(?:画|绘制|生成|创作|做一张|画一张|画一下|来一张|写一个).{0,12}(?:图|画|照片|svg|壁纸|头像|海报)/i;
-const MEDIA_DEICTIC_RE = /(?:这张|那张|这图|那图|上图|上面|刚才|刚刚|发的那|帮我看|帮我认|ocr|识图|看看这个|看下这个)/i;
+const MEDIA_CREATE_RE =
+  /(?:画|绘制|生成|创作|做一张|画一张|画一下|来一张|写一个).{0,12}(?:图|画|照片|svg|壁纸|头像|海报)/i;
+const MEDIA_DEICTIC_RE =
+  /(?:这张|那张|这图|那图|上图|上面|刚才|刚刚|发的那|帮我看|帮我认|ocr|识图|看看这个|看下这个)/i;
 
 function shouldFallbackRecentMedia(current: ArchivedMessage): boolean {
   const text = current.message.segments
@@ -142,7 +143,7 @@ export async function loadConversationMedia(
   quoted: ArchivedMessage[],
   recent: ArchivedMessage[],
   signal: AbortSignal,
-  connectorToken?: string,
+  mediaToken?: (connectorId: string, url: string) => string | undefined,
 ): Promise<LoadedConversationMedia> {
   // Always load media from current message and explicitly quoted messages.
   // Only fall back to recent group media when the current turn has no direct/quoted
@@ -198,6 +199,7 @@ export async function loadConversationMedia(
   const imageNotes: string[] = [];
 
   for (const { msg, sourceLabel } of orderedMessages) {
+    const token = (url: string) => mediaToken?.(msg.connectorId, url);
     for (const seg of msg.message.segments) {
       if (seg.type !== "media") continue;
       const dedupeKey = seg.mediaId ?? seg.localPath ?? seg.url ?? seg.sourceUrl;
@@ -206,7 +208,7 @@ export async function loadConversationMedia(
 
       if (seg.kind === "image" || seg.mimeType?.startsWith("image/")) {
         if (imageCount >= MAX_IMAGES) continue;
-        const buf = await readMediaBytes(seg, connectorToken, signal);
+        const buf = await readMediaBytes(seg, token, signal);
         if (!buf) continue;
         attachments.push({
           kind: "image",
@@ -218,7 +220,7 @@ export async function loadConversationMedia(
         imageNotes.push(`图${imageCount}（来自${sourceLabel}）`);
       } else if (isPdfFile(seg)) {
         if (pdfCount + textCount >= MAX_DOCS) continue;
-        const buf = await readMediaBytes(seg, connectorToken, signal);
+        const buf = await readMediaBytes(seg, token, signal);
         if (!buf) continue;
         attachments.push({
           kind: "file",
@@ -229,7 +231,7 @@ export async function loadConversationMedia(
         pdfCount++;
       } else if (isTextFile(seg)) {
         if (pdfCount + textCount >= MAX_DOCS) continue;
-        const buf = await readMediaBytes(seg, connectorToken, signal);
+        const buf = await readMediaBytes(seg, token, signal);
         if (!buf || buf.subarray(0, 4096).includes(0)) continue;
         const decoded = buf.toString("utf8");
         const content =

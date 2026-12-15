@@ -12,6 +12,8 @@ import {
   deliveryViewSchema,
   errorSchema,
   healthSchema,
+  updateCheckSchema,
+  updateStatusSchema,
   messageViewSchema,
   memoryCreateSchema,
   memoryDeleteResultSchema,
@@ -36,6 +38,7 @@ import {
   providerViewSchema,
   runViewSchema,
   simulatorMessageSchema,
+  simulatorResultSchema,
   executionViewSchema,
   toolViewSchema,
   mcpCatalogSchema,
@@ -54,41 +57,41 @@ import { messageText } from "@agent-platform/protocol";
 import type { agentToolCatalog } from "@agent-platform/core";
 import type { PlatformStore } from "@agent-platform/store";
 import type { ConfigurationService } from "../configuration.js";
-import type { ConnectorConnection } from "../connectors/connection.js";
-import type { ServerConfig } from "../config.js";
+import { connectorHttpUrl, type ConnectorManager } from "../connectors/manager.js";
 import { HttpError } from "../errors.js";
 import type { McpExtensions } from "../mcp.js";
 import type { SearchMcpConfiguration } from "../search-mcp.js";
 import type { BuiltinMcpRegistry } from "../builtin-mcp.js";
 import type { InfoFeedsMcpConfiguration } from "../info-feeds-mcp.js";
 import type { AgentMcp } from "../agent-mcp.js";
+import type { UpdateControl } from "../updates.js";
 
 export function registerRoutes(
   app: FastifyInstance,
   dependencies: {
     store: PlatformStore;
     configuration: ConfigurationService;
-    connector: ConnectorConnection;
-    config: ServerConfig;
+    connector: ConnectorManager;
     tools: typeof agentToolCatalog;
     mcp: McpExtensions;
     searchMcp: SearchMcpConfiguration;
     builtinMcps: BuiltinMcpRegistry;
     infoFeedsMcp: InfoFeedsMcpConfiguration;
     agentMcp: AgentMcp;
+    updates: UpdateControl | undefined;
   },
 ): void {
   const {
     store,
     configuration,
     connector,
-    config,
     tools,
     mcp,
     searchMcp,
     builtinMcps,
     infoFeedsMcp,
     agentMcp,
+    updates,
   } = dependencies;
   const paths: Record<string, Record<string, unknown>> = {};
   const schemaJson = (schema: z.ZodType) =>
@@ -152,7 +155,28 @@ export function registerRoutes(
   const cursor = (request: FastifyRequest): number | undefined =>
     z.object({ cursor: z.coerce.number().int().positive().safe().optional() }).parse(request.query)
       .cursor;
-  route("GET", "/health", healthSchema, () => ({ ok: true, connector: connector.status() }));
+  route(
+    "GET",
+    "/updates",
+    updateStatusSchema,
+    async () =>
+      updates?.status() ?? {
+        version: null,
+        targetVersion: null,
+        checkedAt: null,
+        state: "unmanaged",
+      },
+  );
+  route("POST", "/updates/check", updateCheckSchema, () => {
+    if (!updates?.requestCheck())
+      throw new HttpError(409, "UPDATE_UNAVAILABLE", "当前服务未连接到更新器");
+    return { queued: true };
+  });
+  route("GET", "/health", healthSchema, () => ({
+    ok: true,
+    connector: connector.status(),
+    connectors: connector.statuses(),
+  }));
   route("GET", "/identities", z.array(identityViewSchema), () => store.settings.identities());
   route(
     "PUT",
@@ -384,7 +408,9 @@ export function registerRoutes(
               ...(seg.summary ? { summary: seg.summary } : {}),
               ...(seg.transcript ? { transcript: seg.transcript } : {}),
               ...(seg.mediaId
-                ? { downloadUrl: `/api/v1/media/${encodeURIComponent(seg.mediaId)}` }
+                ? {
+                    downloadUrl: `/api/v1/media/${encodeURIComponent(item.connectorId)}/${encodeURIComponent(seg.mediaId)}`,
+                  }
                 : seg.sourceUrl || seg.url
                   ? { downloadUrl: seg.sourceUrl ?? seg.url }
                   : {}),
@@ -406,33 +432,37 @@ export function registerRoutes(
     };
   });
   route("GET", "/runs", pageSchema(runViewSchema), (request) => store.runs.page(cursor(request)));
-  app.get("/api/v1/media/:mediaId", async (request, reply) => {
-    const mediaId = z
-      .object({ mediaId: z.string().regex(/^[a-f0-9]{16,40}$/) })
-      .parse(request.params).mediaId;
-    const base = config.connectorUrl
-      .replace(/^ws:/i, "http:")
-      .replace(/^wss:/i, "https:")
-      .replace(/\/+$/, "");
-    const targetUrl = `${base}/media/${encodeURIComponent(mediaId)}`;
-    const upstream = await fetch(targetUrl, {
-      headers: { authorization: `Bearer ${config.connectorToken}` },
-      signal: AbortSignal.timeout(20_000),
+  for (const path of ["/api/v1/media/:mediaId", "/api/v1/media/:connectorId/:mediaId"]) {
+    app.get(path, async (request, reply) => {
+      const { connectorId, mediaId } = z
+        .object({
+          connectorId: z.string().optional(),
+          mediaId: z.string().regex(/^[a-f0-9]{16,40}$/),
+        })
+        .parse(request.params);
+      const endpoint = connector.endpoint(connectorId);
+      if (!endpoint) throw new HttpError(404, "CONNECTOR_NOT_FOUND", "连接器不存在");
+      const targetUrl = `${connectorHttpUrl(endpoint).href.replace(/\/+$/, "")}/media/${mediaId}`;
+      const upstream = await fetch(targetUrl, {
+        headers: { authorization: `Bearer ${endpoint.token}` },
+        signal: AbortSignal.timeout(20_000),
+        redirect: "error",
+      });
+      if (!upstream.ok) {
+        throw new HttpError(
+          upstream.status === 404 ? 404 : 502,
+          upstream.status === 404 ? "MEDIA_NOT_FOUND" : "MEDIA_FETCH_FAILED",
+          upstream.status === 404 ? "媒体文件不存在或已过期" : "无法从连接器拉取媒体文件",
+        );
+      }
+      const contentType = upstream.headers.get("content-type") ?? "application/octet-stream";
+      const disposition = upstream.headers.get("content-disposition");
+      reply.header("Content-Type", contentType);
+      if (disposition) reply.header("Content-Disposition", disposition);
+      reply.header("Cache-Control", "private, max-age=3600");
+      return Buffer.from(await upstream.arrayBuffer());
     });
-    if (!upstream.ok) {
-      throw new HttpError(
-        upstream.status === 404 ? 404 : 502,
-        upstream.status === 404 ? "MEDIA_NOT_FOUND" : "MEDIA_FETCH_FAILED",
-        upstream.status === 404 ? "媒体文件不存在或已过期" : "无法从连接器拉取媒体文件",
-      );
-    }
-    const contentType = upstream.headers.get("content-type") ?? "application/octet-stream";
-    const disposition = upstream.headers.get("content-disposition");
-    reply.header("Content-Type", contentType);
-    if (disposition) reply.header("Content-Disposition", disposition);
-    reply.header("Cache-Control", "private, max-age=3600");
-    return Buffer.from(await upstream.arrayBuffer());
-  });
+  }
   route("GET", "/runs/:id", runViewSchema, (request) => {
     const run = store.runs.get(id(request));
     if (!run) throw new HttpError(404, "NOT_FOUND", "Run 不存在");
@@ -531,23 +561,23 @@ export function registerRoutes(
   route(
     "POST",
     "/simulator/messages",
-    z.object({ messageId: z.string() }),
+    simulatorResultSchema,
     async (request) => {
-      const body = simulatorMessageSchema.parse(request.body);
-      const url = new URL(config.connectorUrl);
-      if (!connector.status().connected)
+      const { connectorId, ...body } = simulatorMessageSchema.parse(request.body);
+      const targetId = connectorId ?? connector.status().connectorId;
+      const endpoint = connector.endpoint(connectorId);
+      if (!targetId || !endpoint || !connector.ready(targetId))
         throw new HttpError(503, "CONNECTOR_OFFLINE", "连接器尚未连接，请先启动 mock 连接器");
       // This endpoint is explicitly mock-only; never sends HTTP requests to a real connector.
-      if (!connector.status().connectorId?.startsWith("mock-"))
+      if (!targetId.startsWith("mock-"))
         throw new HttpError(400, "NOT_MOCK_CONNECTOR", "当前连接器不支持模拟消息");
-      url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+      const url = connectorHttpUrl(endpoint);
       url.pathname = "/messages";
-      url.search = "";
       const response = await fetch(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${config.connectorToken}`,
+          Authorization: `Bearer ${endpoint.token}`,
         },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(5000),

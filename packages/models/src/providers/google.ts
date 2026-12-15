@@ -81,7 +81,9 @@ export class GoogleProvider implements ModelProvider {
                         mode:
                           request.toolChoice === "none"
                             ? FunctionCallingConfigMode.NONE
-                            : FunctionCallingConfigMode.AUTO,
+                            : request.toolChoice === "required"
+                              ? FunctionCallingConfigMode.ANY
+                              : FunctionCallingConfigMode.AUTO,
                       },
                     },
                   }

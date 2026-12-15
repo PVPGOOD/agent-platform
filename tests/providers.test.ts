@@ -110,7 +110,11 @@ test("OpenAI-compatible streamed tool arguments are assembled and continuations 
         { id: "test", apiKey: "fixture-not-a-real-key", baseUrl: url },
         true,
       );
-      const events = await collect(provider);
+      const events = await collect(provider, { ...request, toolChoice: "required" });
+      assert.deepEqual((bodies[0] as { tool_choice: unknown }).tool_choice, {
+        type: "function",
+        function: { name: "math_calculate" },
+      });
       const call = events.find((event) => event.type === "tool_call");
       assert.ok(call && call.type === "tool_call");
       assert.deepEqual(call.call.args, { a: 2 });
@@ -353,7 +357,11 @@ test("OpenAI Responses preserves response identity for reasoning/tool continuati
         apiKey: "fixture-not-a-real-key",
         baseUrl: url,
       });
-      const events = await collect(provider);
+      const events = await collect(provider, { ...request, toolChoice: "required" });
+      assert.deepEqual((bodies[0] as { tool_choice: unknown }).tool_choice, {
+        type: "function",
+        name: "math_calculate",
+      });
       const call = events.find((event) => event.type === "tool_call");
       assert.ok(call && call.type === "tool_call");
       assert.equal(call.call.providerMetadata?.openaiResponseId, "resp-fixture");
@@ -413,10 +421,12 @@ test("Anthropic tool-use blocks produce a complete tool call and usage", async (
       { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } },
       { type: "message_stop" },
     ],
-    async (url) => {
+    async (url, bodies) => {
       const events = await collect(
         new AnthropicProvider({ id: "test", apiKey: "fixture-not-a-real-key", baseUrl: url }),
+        { ...request, toolChoice: "required" },
       );
+      assert.deepEqual((bodies[0] as { tool_choice: unknown }).tool_choice, { type: "any" });
       assert.ok(events.some((event) => event.type === "tool_call" && event.call.id === "t1"));
       assert.deepEqual(
         events.find((event) => event.type === "usage"),
@@ -458,7 +468,9 @@ test("Google tool calls retain thought signatures without exposing credentials",
         apiKey: "fixture-not-a-real-key",
         baseUrl: url,
       });
-      const events = await collect(provider);
+      const events = await collect(provider, { ...request, toolChoice: "required" });
+      const initial = bodies[0] as { toolConfig: { functionCallingConfig: { mode: string } } };
+      assert.equal(initial.toolConfig.functionCallingConfig.mode, "ANY");
       const call = events.find((event) => event.type === "tool_call");
       assert.ok(call && call.type === "tool_call");
       assert.equal(call.call.providerMetadata?.googleThoughtSignature, "fixture-signature");

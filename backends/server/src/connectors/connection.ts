@@ -9,9 +9,11 @@ import {
 import { TransportError, type Transport } from "@agent-platform/core";
 import type { PlatformStore } from "@agent-platform/store";
 
-interface Callbacks {
-  event: (connectorId: string, event: Extract<Frame, { kind: "event" }>) => number;
+export interface ConnectorCallbacks {
+  event: (connectorId: string, event: Extract<Frame, { kind: "event" }>, replay: boolean) => number;
+  replayComplete: (connectorId: string) => void;
   ready: (connectorId: string) => Promise<void>;
+  claim: (connectorId: string) => boolean;
 }
 interface Pending {
   resolve(value: { messageId: string }): void;
@@ -19,11 +21,11 @@ interface Pending {
   timer: NodeJS.Timeout;
 }
 
-// One connection per configured endpoint. Manager can own multiple instances later.
 export class ConnectorConnection implements Transport {
   private socket: WebSocket | undefined;
   private connectorId: string | undefined;
   private authenticated = false;
+  private replaying = false;
   private stopped = true;
   private retry: NodeJS.Timeout | undefined;
   private heartbeat: NodeJS.Timeout | undefined;
@@ -37,11 +39,11 @@ export class ConnectorConnection implements Transport {
     private readonly url: string,
     private readonly token: string,
     private readonly store: PlatformStore,
-    private readonly callbacks: Callbacks,
+    private readonly callbacks: ConnectorCallbacks,
   ) {}
   status() {
     return {
-      connected: this.authenticated,
+      connected: Boolean(this.connectorId && this.ready(this.connectorId)),
       connectorId: this.connectorId ?? null,
       error: this.lastError,
     };
@@ -49,6 +51,7 @@ export class ConnectorConnection implements Transport {
   ready(connectorId: string): boolean {
     return (
       this.authenticated &&
+      !this.replaying &&
       this.connectorId === connectorId &&
       this.socket?.readyState === WebSocket.OPEN
     );
@@ -75,6 +78,7 @@ export class ConnectorConnection implements Transport {
     });
     socket.on("close", () => {
       this.authenticated = false;
+      this.replaying = false;
       clearTimeout(this.handshake);
       clearInterval(this.heartbeat);
       for (const call of this.pending.values()) {
@@ -104,19 +108,35 @@ export class ConnectorConnection implements Transport {
       this.sendFrame({ v: 1, kind: "auth", ts: now(), payload: { token: this.token } });
       return;
     }
-    if (frame.kind === "ready" && this.connectorId) {
+    if (frame.kind === "ready" && this.connectorId && !this.authenticated) {
+      if (!this.callbacks.claim(this.connectorId)) {
+        this.lastError = "连接器 ID 重复";
+        this.socket?.close(1008, "Duplicate connector ID");
+        return;
+      }
       this.authenticated = true;
-      this.lastError = null;
-      this.backoffMs = 500;
+      this.replaying = true;
       clearTimeout(this.handshake);
+      this.handshake = setTimeout(() => this.socket?.terminate(), 60_000);
       this.sendFrame({
         v: 1,
         kind: "resume",
         ts: now(),
         payload: { fromSeq: this.store.archive.ack(this.connectorId) },
       });
+      // Connectors handle application frames in order: this pong follows the resume batch.
+      this.sendFrame({ v: 1, kind: "ping", ts: now(), payload: {} });
+      return;
+    }
+    if (!this.authenticated || !this.connectorId) throw new Error("Frame before authentication");
+    if (frame.kind === "pong") {
       this.lastPong = Date.now();
-      clearInterval(this.heartbeat);
+      if (!this.replaying) return;
+      this.callbacks.replayComplete(this.connectorId);
+      this.replaying = false;
+      this.lastError = null;
+      this.backoffMs = 500;
+      clearTimeout(this.handshake);
       this.heartbeat = setInterval(() => {
         if (Date.now() - this.lastPong > 45_000) this.socket?.terminate();
         else this.sendFrame({ v: 1, kind: "ping", ts: now(), payload: {} });
@@ -126,9 +146,8 @@ export class ConnectorConnection implements Transport {
       });
       return;
     }
-    if (!this.authenticated || !this.connectorId) throw new Error("Frame before authentication");
     if (frame.kind === "event") {
-      const seq = this.callbacks.event(this.connectorId, frame);
+      const seq = this.callbacks.event(this.connectorId, frame, this.replaying);
       this.sendFrame({ v: 1, kind: "ack", ts: now(), payload: { seq } });
     } else if (frame.kind === "result") {
       const call = this.pending.get(frame.id);
@@ -143,10 +162,10 @@ export class ConnectorConnection implements Transport {
             `Connector rejected action: ${frame.payload.error?.code ?? "unknown"}`,
           ),
         );
-    } else if (frame.kind === "pong") this.lastPong = Date.now();
-    else if (frame.kind === "ping") this.sendFrame({ v: 1, kind: "pong", ts: now(), payload: {} });
-    else if (frame.kind === "error") {
-      this.lastError = frame.payload.message;
+    } else if (frame.kind === "ping") {
+      this.sendFrame({ v: 1, kind: "pong", ts: now(), payload: {} });
+    } else if (frame.kind === "error") {
+      this.lastError = "连接器报告协议错误";
       this.socket?.close(1008, "Connector reported error");
     }
   }

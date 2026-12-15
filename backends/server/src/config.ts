@@ -8,10 +8,19 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3100),
   CONNECTOR_URL: z.url().default("ws://127.0.0.1:3101/ws"),
   CONNECTOR_TOKEN: z.string().default("local-development-only"),
+  CONNECTOR_ENDPOINTS: z.string().default("{}"),
   DATABASE_PATH: z.string().default(".data/platform.sqlite"),
   API_TOKEN: z.string().default(""),
   MCP_ENDPOINTS: z.string().default("{}"),
 });
+const connectorEndpointsSchema = z.record(
+  z.string().trim().min(1).max(80),
+  z.strictObject({
+    url: z.url({ protocol: /^wss?$/ }),
+    token: z.string().min(1),
+  }),
+);
+export type ConnectorEndpoint = z.infer<typeof connectorEndpointsSchema>[string];
 export const mcpEndpointsSchema = z
   .record(
     z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
@@ -36,6 +45,7 @@ export interface ServerConfig {
   port: number;
   connectorUrl: string;
   connectorToken: string;
+  connectorEndpoints?: Record<string, ConnectorEndpoint>;
   databasePath: string;
   apiToken: string;
   keyPath: string;
@@ -55,9 +65,13 @@ export function readConfig(): ServerConfig {
     port: env.PORT,
     connectorUrl: env.CONNECTOR_URL,
     connectorToken: env.CONNECTOR_TOKEN,
+    connectorEndpoints: connectorEndpointsSchema.parse(JSON.parse(env.CONNECTOR_ENDPOINTS)),
     databasePath,
     apiToken: env.API_TOKEN,
-    keyPath: resolve(projectRoot, ".data/master.key"),
+    keyPath: resolve(
+      process.env.AGENT_PLATFORM_DATA_DIR ?? resolve(projectRoot, ".data"),
+      "master.key",
+    ),
     mcpEndpoints: mcpEndpointsSchema.parse(JSON.parse(env.MCP_ENDPOINTS)),
   };
 }

@@ -83,7 +83,7 @@ function checkResearchPlan(
         mainTurn(node) < mainTurn(firstDispatch),
     )
   )
-    failures.push("主 Agent 在派发前已深入查仓库详情");
+    failures.push("主 Agent 在派发前已执行本应由 Dig 分支负责的深查");
   const firstBatch = children.filter(({ dispatchId }) => dispatchId === firstDispatch?.id);
   if (new Set(firstBatch.map(({ task }) => task?.trim()).filter(Boolean)).size < 2)
     failures.push("首批 Dig 派单没有并行分配至少两个独立任务");
@@ -173,7 +173,8 @@ export function evaluate(
       pattern.endsWith("_") ? name.startsWith(pattern) : name === pattern;
     if (policy.mustMatchAny?.length) {
       const matched = tools.some(
-        ({ name, state }) => state === "done" && policy.mustMatchAny!.some((p) => matchTool(name, p)),
+        ({ name, state }) =>
+          state === "done" && policy.mustMatchAny!.some((p) => matchTool(name, p)),
       );
       if (!matched) failures.push(`未调用预期工具类别：${policy.mustMatchAny.join(" / ")}`);
     }
@@ -192,9 +193,7 @@ export function evaluate(
     samplingTier !== null &&
     samplingTier !== scenario.expectedSamplingTier
   )
-    failures.push(
-      `语义采样路由不符：预期 ${scenario.expectedSamplingTier}，实际 ${samplingTier}`,
-    );
+    failures.push(`语义采样路由不符：预期 ${scenario.expectedSamplingTier}，实际 ${samplingTier}`);
   const research = scenario.research
     ? checkResearchPlan(scenario.research, nodes, mainCalls)
     : null;
@@ -244,7 +243,9 @@ export function evaluate(
       ? Number((cachedInputTokens / cacheMeasuredInputTokens).toFixed(4))
       : null;
   const outputTokensPerSec =
-    outputTokens > 0 && outputGenMs > 0 ? Number((outputTokens / (outputGenMs / 1000)).toFixed(1)) : null;
+    outputTokens > 0 && outputGenMs > 0
+      ? Number((outputTokens / (outputGenMs / 1000)).toFixed(1))
+      : null;
   return {
     id: scenario.id,
     version: scenario.version,
