@@ -9,7 +9,7 @@ import { archiveName, repositoryPattern } from "./runtime/release.mjs";
 
 const [version, repository, outputDirectory = "release-assets"] = process.argv.slice(2);
 if (process.platform !== "darwin" || process.arch !== "x64")
-  throw new Error("The darwin-x64 release must be built on Intel macOS");
+  throw new Error("The macos-x64 release must be built on Intel macOS");
 if (!repository || !repositoryPattern.test(repository))
   throw new Error("Usage: node deploy/package.mjs vX.Y.Z owner/repository [output]");
 const name = archiveName(version);
@@ -55,7 +55,7 @@ try {
   });
   const digest = createHash("sha256");
   for await (const chunk of createReadStream(archive)) digest.update(chunk);
-  await writeFile(join(output, `${name}.sha256`), `${digest.digest("hex")}  ${name}\n`);
+  await writeFile(join(output, "SHA256SUMS"), `${digest.digest("hex")}  ${name}\n`);
 } finally {
   await rm(staging, { recursive: true, force: true });
 }

@@ -1,6 +1,6 @@
 # 生产安装
 
-生产发行包支持 Intel Mac。安装 x64 版 Node.js 24+，从同一 GitHub Release 下载 `darwin-x64.tar.gz` 包及 `SHA256SUMS`，用 `shasum -a 256 -c SHA256SUMS` 校验后解压。宿主机无需 Git、pnpm 或源码。
+生产发行包支持 Intel Mac。安装 x64 版 Node.js 24+，从同一 GitHub Release 下载 `agent-platform-vX.Y.Z-macos-x64.tar.gz` 及 `SHA256SUMS`，用 `shasum -a 256 -c SHA256SUMS` 校验后解压。宿主机无需 Git、pnpm 或源码。
 
 在解压目录执行 `node deploy/install.mjs /opt/agent-platform`。安装目录须由服务账号独占写入，安装命令不覆盖已有部署。`runtime/` 是独立于应用版本的服务启动器；其变更需要管理员更新该目录并重启服务。
 
