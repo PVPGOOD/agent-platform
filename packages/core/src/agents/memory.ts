@@ -43,7 +43,11 @@ export async function organizeMemory(
   signal: AbortSignal,
   assistantReply?: string,
 ): Promise<number> {
-  if (!messageText(current.message).trim()) return 0;
+  const rawText = messageText(current.message).trim();
+  if (!rawText) return 0;
+  // Skip trivial ultra-short acknowledgements / pure emoji without factual signal.
+  const substantive = rawText.replace(/[\s\p{P}\p{S}]+/gu, "");
+  if (substantive.length < 4 && !/https?:\/\//i.test(rawText)) return 0;
   const recentAll = store.archive
     .historyThrough(current.id, current.conversationKey)
     .filter((message) => messageText(message.message).trim())
@@ -79,14 +83,12 @@ export async function organizeMemory(
   let accepted = 0;
   const seen = new Set<string>();
   for (const item of items) {
+    // Summaries belong exclusively to compactConversationIfNeeded, never per-message organizer.
+    if (item.kind === "summary") continue;
     const ids = new Set(item.evidence);
     if (!ids.has(current.id) || [...ids].some((id) => !evidence.has(id))) continue;
     const multiParty = item.kind === "consensus" || item.kind === "decision";
-    if (
-      multiParty
-        ? new Set([...ids].map((id) => evidence.get(id))).size < 2
-        : item.kind !== "summary" && ids.size !== 1
-    )
+    if (multiParty ? new Set([...ids].map((id) => evidence.get(id))).size < 2 : ids.size !== 1)
       continue;
     const key = JSON.stringify([item.kind, item.slot]);
     if (seen.has(key)) continue;

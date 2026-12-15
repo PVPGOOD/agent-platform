@@ -105,3 +105,66 @@ test("connectors stay online independently and keep same-named conversations sep
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("builtin mock connector coexists with external connectors and persists conversations", async () => {
+  const directory = await temporaryDirectory("builtin-mock");
+  const external = createMockConnector({
+    databasePath: join(directory, "external.sqlite"),
+    token: "ext-token",
+  });
+  let instance: Awaited<ReturnType<typeof createApplication>> | undefined;
+  try {
+    const extUrl = await external.listen({ host: "127.0.0.1", port: 0 });
+    const active = (instance = await createApplication({
+      host: "127.0.0.1",
+      port: 3100,
+      apiToken: "",
+      connectorUrl: `${extUrl.replace("http:", "ws:")}/ws`,
+      connectorToken: "ext-token",
+      builtinMock: true,
+      databasePath: join(directory, "platform.sqlite"),
+      keyPath: join(directory, "master.key"),
+    }));
+    await active.app.ready();
+    await waitFor(() => active.connector.statuses().every(({ connected }) => connected));
+    const health = healthSchema.parse((await active.app.inject("/api/v1/health")).json());
+    assert.equal(health.connectors.length, 2);
+    const builtin = health.connectors.find((c) => c.connectorId === "mock-builtin");
+    assert.ok(builtin && builtin.connected && builtin.name === "本地 Mock");
+
+    const res = await active.app.inject({
+      method: "POST",
+      url: "/api/v1/simulator/messages",
+      payload: {
+        connectorId: "mock-builtin",
+        conversationId: "local-debug-room",
+        userId: "alice",
+        nickname: "Alice",
+        text: "hello builtin mock",
+      },
+    });
+    assert.equal(res.statusCode, 201);
+    await waitFor(
+      () =>
+        active.store.archive.messages().filter((m) => m.connectorId === "mock-builtin" && m.self)
+          .length === 1,
+    );
+    const extRes = await active.app.inject({
+      method: "POST",
+      url: "/api/v1/simulator/messages",
+      payload: {
+        connectorId: health.connector.connectorId!,
+        conversationId: "external-room",
+        userId: "bob",
+        nickname: "Bob",
+        text: "hello external",
+      },
+    });
+    assert.equal(extRes.statusCode, 201);
+    await waitFor(() => active.store.archive.conversations().length === 2);
+  } finally {
+    await instance?.app.close();
+    await external.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

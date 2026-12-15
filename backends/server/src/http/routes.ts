@@ -57,7 +57,11 @@ import { messageText } from "@agent-platform/protocol";
 import type { agentToolCatalog } from "@agent-platform/core";
 import type { PlatformStore } from "@agent-platform/store";
 import type { ConfigurationService } from "../configuration.js";
-import { connectorHttpUrl, type ConnectorManager } from "../connectors/manager.js";
+import {
+  BUILTIN_MOCK_CONNECTOR_ID,
+  connectorHttpUrl,
+  type ConnectorManager,
+} from "../connectors/manager.js";
 import { HttpError } from "../errors.js";
 import type { McpExtensions } from "../mcp.js";
 import type { SearchMcpConfiguration } from "../search-mcp.js";
@@ -539,7 +543,8 @@ export function registerRoutes(
       q.category === "engineering" ||
       q.category === "papers" ||
       q.category === "official_blogs" ||
-      q.category === "security"
+      q.category === "security" ||
+      q.category === "world"
         ? q.category
         : "all";
     const timeRange = q.timeRange === "24h" || q.timeRange === "30d" ? q.timeRange : "7d";
@@ -564,6 +569,13 @@ export function registerRoutes(
     simulatorResultSchema,
     async (request) => {
       const { connectorId, ...body } = simulatorMessageSchema.parse(request.body);
+      if (
+        connector.hasBuiltinMock() &&
+        (connectorId === BUILTIN_MOCK_CONNECTOR_ID ||
+          (!connectorId && !connector.status().connectorId?.startsWith("mock-")))
+      ) {
+        return connector.simulateBuiltinMock(body);
+      }
       const targetId = connectorId ?? connector.status().connectorId;
       const endpoint = connector.endpoint(connectorId);
       if (!targetId || !endpoint || !connector.ready(targetId))

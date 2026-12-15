@@ -5,6 +5,7 @@ import {
   AgentRunner,
   decideScene,
   parseSamplingTier,
+  parseTurnPlan,
   TransportError,
   type Transport,
 } from "@agent-platform/core";
@@ -497,4 +498,26 @@ test("parseSamplingTier extracts casual/lookup/deep labels cleanly", () => {
   assert.equal(parseSamplingTier("  LOOKUP\n"), "lookup");
   assert.equal(parseSamplingTier("标签：deep"), "deep");
   assert.equal(parseSamplingTier("unknown"), null);
+});
+test("parseTurnPlan normalizes multi-group selection and falls back to direct when no groups match", () => {
+  const exec = parseTurnPlan(
+    '```json\n{"mode":"execute","groups":["github","web","sandbox"],"reasoning":"high","parallelDig":true}\n```',
+    ["web", "github"],
+  );
+  assert.deepEqual(exec, {
+    mode: "execute",
+    toolGroups: ["web", "github"],
+    reasoning: "high",
+    parallelDig: true,
+  });
+  const direct = parseTurnPlan(
+    '{"mode":"execute","groups":["sandbox"],"reasoning":"low","parallelDig":true}',
+    ["web"],
+  );
+  assert.deepEqual(direct, {
+    mode: "direct",
+    toolGroups: [],
+    reasoning: "low",
+    parallelDig: false,
+  });
 });

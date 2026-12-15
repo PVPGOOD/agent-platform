@@ -18,6 +18,9 @@ export interface ConversationReadInput {
   order?: "latest" | "earliest" | undefined;
   query?: string | undefined;
   sender?: string | undefined;
+  date?: string | undefined;
+  startDate?: string | undefined;
+  endDate?: string | undefined;
 }
 export interface BuiltinToolHandlers {
   read(input: ConversationReadInput): unknown;
@@ -36,7 +39,7 @@ export interface ToolCatalogEntry extends Pick<ToolDefinition, "contract" | "inp
 export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEntry[] {
   const readSchema = z
     .object({
-      limit: z.number().int().min(1).max(30).default(20),
+      limit: z.number().int().min(1).max(50).default(20),
       order: z
         .enum(["latest", "earliest"])
         .optional()
@@ -49,6 +52,21 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         .optional()
         .describe("可选：按关键词检索本会话全量历史消息"),
       sender: z.string().trim().min(1).max(80).optional().describe("可选：按发言人昵称或 ID 过滤"),
+      date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional()
+        .describe("可选：按 Asia/Shanghai 本地日期精确筛选某一天（YYYY-MM-DD）"),
+      startDate: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional()
+        .describe("可选：按日期区间筛选起始日（YYYY-MM-DD，含当天）"),
+      endDate: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional()
+        .describe("可选：按日期区间筛选结束日（YYYY-MM-DD，含当天）"),
     })
     .strict();
   const mathSchema = z
@@ -187,7 +205,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
   return [
     define(
       "conversation_read",
-      "读取或检索当前会话的持久化原始消息（支持 latest 最近 / earliest 最早、按关键词 query 或发言人 sender 过滤全量历史）。不能查询其他会话。",
+      "读取或检索当前会话永久落盘的原始消息（支持 latest 最近 / earliest 最早、按某一天 date 或日期区间 startDate~endDate、发言人 sender、正文关键词 query 自由组合筛选）。不能查询其他会话。",
       readSchema,
       async (input, _context, handlers) => handlers.read(input),
     ),

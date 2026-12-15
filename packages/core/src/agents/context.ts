@@ -5,6 +5,8 @@ const quoteLimit = 4;
 const quoteTextLimit = 1000;
 const defaultTimeZone = "Asia/Shanghai";
 
+export type RecalledMemory = ReturnType<PlatformStore["memory"]["recall"]>;
+
 export function mentionLabel(user: UserRef, botUserId: string): string {
   return `@${user.userId === botUserId ? "你" : user.nickname?.trim() || user.userId}`;
 }
@@ -27,14 +29,104 @@ export function formatLocalTime(iso: string, timeZone = defaultTimeZone): string
   }).format(date);
 }
 
+/**
+ * L1 lightweight memory card (~150-250 tokens) for the turn router and persona-free execution
+ * layer so search / repo / research workers know the speaker's stack, active projects, and
+ * identity without loading the full L2 memory store.
+ */
+export function extractLightMemoryCard(memory: RecalledMemory): string {
+  if (!memory.length) return "";
+  const sorted = [...memory].sort((a, b) => {
+    const aSpeaker = a.subject !== "group" ? 0 : 1;
+    const bSpeaker = b.subject !== "group" ? 0 : 1;
+    return aSpeaker - bSpeaker;
+  });
+  return sorted
+    .slice(0, 6)
+    .map((item) => {
+      const scope = item.subject === "group" ? "群背景" : "用户";
+      const label = item.slot || item.kind;
+      const text = item.content.replace(/\s+/g, " ").trim().slice(0, 120);
+      return `- [${scope}/${label}] ${text}`;
+    })
+    .join("\n");
+}
+
+export interface PartitionedHistory {
+  /** Direct turns between the current speaker and the assistant (plus explicit quotes). */
+  direct: ArchivedMessage[];
+  /** Low-weight ambient chatter from other group members, excluded from the primary messages stream. */
+  ambient: string[];
+}
+
+/**
+ * Structurally isolates a group chat's message stream so bystander chatter from other members
+ * never sits directly inside the user/assistant dialogue stream as a competing user turn.
+ */
+export function partitionGroupHistory(
+  recent: readonly ArchivedMessage[],
+  current: ArchivedMessage,
+  quoted: readonly ArchivedMessage[],
+  botUserId = "bot",
+): PartitionedHistory {
+  const previous = recent.filter((item) => item.id !== current.id).slice(-30);
+  if (current.message.conversation.kind === "private") {
+    return { direct: [...previous], ambient: [] };
+  }
+  const speakerId = current.message.sender.userId;
+  const quotedIds = new Set(quoted.map((item) => item.id));
+  const messageByExternalId = new Map(previous.map((item) => [item.message.messageId, item]));
+  const direct: ArchivedMessage[] = [];
+  const ambient: string[] = [];
+  let lastHumanUserId: string | null = null;
+
+  for (const item of previous) {
+    if (!item.self) {
+      lastHumanUserId = item.message.sender.userId;
+      if (item.message.sender.userId === speakerId || quotedIds.has(item.id)) {
+        direct.push(item);
+      } else {
+        const who = item.message.sender.nickname?.trim() || item.message.sender.userId;
+        const snippet = contextualMessageText(item.message, botUserId)
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 100);
+        if (snippet) ambient.push(`[${formatLocalTime(item.message.sentAt)} ${who}] ${snippet}`);
+      }
+      continue;
+    }
+
+    const quoteSeg = item.message.segments.find((seg) => seg.type === "quote");
+    const quotedTarget = quoteSeg ? messageByExternalId.get(quoteSeg.messageId) : undefined;
+    const addressedToSpeaker =
+      quotedIds.has(item.id) ||
+      (quotedTarget
+        ? quotedTarget.message.sender.userId === speakerId
+        : lastHumanUserId === speakerId || lastHumanUserId === null);
+
+    if (addressedToSpeaker) {
+      direct.push(item);
+    } else {
+      const snippet = contextualMessageText(item.message, botUserId)
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 100);
+      if (snippet) ambient.push(`[${formatLocalTime(item.message.sentAt)} Agent] ${snippet}`);
+    }
+  }
+
+  return { direct, ambient: ambient.slice(-6) };
+}
+
 export function assembleContext(
   current: ArchivedMessage,
   history: ArchivedMessage[],
   role: Role,
   quoted: ArchivedMessage[],
-  memory: ReturnType<PlatformStore["memory"]["recall"]>,
+  memory: RecalledMemory,
   replyDelimiters?: { start: string; end: string },
   botUserId = "bot",
+  ambientChatter?: readonly string[],
 ): string {
   const currentIso = now();
   const localTime = formatLocalTime(currentIso);
@@ -48,6 +140,7 @@ export function assembleContext(
     localTime,
     timezone: defaultTimeZone,
     ...(replyDelimiters ? { replyDelimiters } : {}),
+    ...(ambientChatter?.length ? { ambientGroupContext: ambientChatter } : {}),
     ...(memory.length
       ? {
           memory: memory.map(({ id, subject, kind, slot, content, validFrom, evidenceId }) => ({

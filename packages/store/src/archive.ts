@@ -313,6 +313,9 @@ export class ArchiveRepository {
       order?: "latest" | "earliest" | undefined;
       query?: string | undefined;
       sender?: string | undefined;
+      date?: string | undefined;
+      startDate?: string | undefined;
+      endDate?: string | undefined;
     },
   ): ArchivedMessage[] {
     const limit = Math.max(1, Math.min(50, options.limit));
@@ -322,9 +325,26 @@ export class ArchiveRepository {
       .all(key);
     const q = options.query?.trim().toLowerCase();
     const sender = options.sender?.trim().toLowerCase();
+    const toLocalDate = (iso: string) => {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return "";
+      return new Intl.DateTimeFormat("sv-SE", {
+        timeZone: "Asia/Shanghai",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(d);
+    };
     const matched: ArchivedMessage[] = [];
     for (const row of rows) {
       const archived = JSON.parse(String(row.data)) as ArchivedMessage;
+      if (options.date || options.startDate || options.endDate) {
+        const localDate = toLocalDate(archived.message.sentAt);
+        if (!localDate) continue;
+        if (options.date && localDate !== options.date) continue;
+        if (options.startDate && localDate < options.startDate) continue;
+        if (options.endDate && localDate > options.endDate) continue;
+      }
       if (sender) {
         const hay =
           `${archived.message.sender.nickname ?? ""} ${archived.message.sender.userId}`.toLowerCase();

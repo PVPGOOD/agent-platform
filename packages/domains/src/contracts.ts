@@ -1,4 +1,5 @@
 import type { Purpose, ReasoningEffort } from "@agent-platform/models";
+import type { AgentPersona } from "./chat/persona.js";
 import type { ResponseSegmentConfig } from "./chat/segments.js";
 
 export type Domain = "research" | "coding" | "chat";
@@ -11,6 +12,7 @@ export interface AgentDefinition {
   reasoningEffort?: ReasoningEffort;
   configRevision?: number;
   personaName?: string | undefined;
+  persona?: AgentPersona | undefined;
   responseSegment?: ResponseSegmentConfig | undefined;
   allowedTools: readonly string[];
   maxToolRounds?: number;

@@ -47,6 +47,8 @@ const toolsetLabels: Record<InfoFeedToolsetId, string> = {
   engineering_blogs: "工程技术博客（Simon Willison / Cloudflare / GitHub / .NET / Rust / Vercel）",
   security:
     "CVE 与安全情报（CISA KEV / GitHub Security Advisories / CISA 公告 / BleepingComputer / THN）",
+  world_news:
+    "国际与全球要闻（BBC World / CNA 亚洲新闻台 / Al Jazeera / Guardian / NHK / 德国之声中文）",
 };
 
 const toolSpecs: readonly {
@@ -103,6 +105,7 @@ export class InfoFeedsMcpConfiguration implements BuiltinMcpPlugin {
           papers: true,
           engineering_blogs: true,
           security: true,
+          world_news: true,
         },
         customRssUrls: "",
         cacheTtlSeconds: 600,
@@ -212,7 +215,14 @@ export class InfoFeedsMcpConfiguration implements BuiltinMcpPlugin {
 
   async preview(params?: {
     category?:
-      "all" | "daily_digests" | "ai" | "engineering" | "papers" | "official_blogs" | "security";
+      | "all"
+      | "daily_digests"
+      | "ai"
+      | "engineering"
+      | "papers"
+      | "official_blogs"
+      | "security"
+      | "world";
     timeRange?: "24h" | "7d" | "30d";
     refresh?: boolean;
   }) {

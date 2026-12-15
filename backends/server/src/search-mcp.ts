@@ -38,7 +38,7 @@ const contract = {
   sideEffects: false,
   idempotent: false,
   scope: "conversation",
-  timeoutMs: 9_000,
+  timeoutMs: 14_000,
 } as const;
 const { $schema: _, ...inputSchema } = searchInputSchema;
 

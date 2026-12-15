@@ -1,10 +1,15 @@
 import { messageText, now, type MessageEvent } from "@agent-platform/protocol";
 import {
   chatAgent,
+  classifyMcpToolGroup,
+  composeExecutionInstruction,
+  composeVoiceInstruction,
   finalizeSegments,
   memoryAgent,
+  normalizeToolGroups,
   wrapHistoryAssistantSegments,
   type AgentDefinition,
+  type ToolGroup,
 } from "@agent-platform/domains";
 import type { ModelRouter } from "@agent-platform/models";
 import type {
@@ -14,15 +19,17 @@ import type {
   RunRecord,
 } from "@agent-platform/store";
 import { AgentRunner } from "../agents/runner.js";
-import { createExecution, isWebEvidenceTool } from "../agents/execution.js";
+import { createExecution } from "../agents/execution.js";
 import {
   assembleContext,
   contextualMessageText,
+  extractLightMemoryCard,
   formatLocalTime,
   mentionLabel,
+  partitionGroupHistory,
 } from "../agents/context.js";
 import { loadConversationMedia } from "../agents/media.js";
-import { routeAdaptiveSampling } from "../agents/sampling.js";
+import { routeTurnPlan } from "../agents/sampling.js";
 import { compactConversationIfNeeded, organizeMemory } from "../agents/memory.js";
 import { agentToolCatalog } from "../agents/tool-catalog.js";
 import { decideScene } from "../scene/decide.js";
@@ -333,126 +340,226 @@ export class AgentPlatform {
       const quoteHint = quoted[0]
         ? `\n（引用 ${quoted[0].self ? "你" : formatSpeaker(quoted[0].message.sender)}：「${contextualMessageText(quoted[0].message, this.botUserId).replace(/\s+/g, " ").trim().slice(0, 120)}」）`
         : "";
-      const historyMessages = recent
-        .filter((item) => item.id !== archived.id)
-        .slice(-30)
-        .map((item) => ({
-          role: item.self ? ("assistant" as const) : ("user" as const),
-          content: item.self
-            ? wrapHistoryAssistantSegments(
-                contextualMessageText(item.message, this.botUserId),
-                segmentConfig,
-              )
-            : `[${formatLocalTime(item.message.sentAt)} ${formatSpeaker(item.message.sender)}${formatHistoryTag(item.message)}] ${messageText(item.message)}`,
-        }));
-      const routed = recoveryReply
-        ? undefined
-        : await routeAdaptiveSampling(
+      const recalledMemory = recoveryReply ? [] : this.store.memory.recall(archived);
+      const lightMemoryCard = extractLightMemoryCard(recalledMemory);
+      const partitioned = partitionGroupHistory(recent, archived, quoted, this.botUserId);
+      const historyMessages = partitioned.direct.map((item) => ({
+        role: item.self ? ("assistant" as const) : ("user" as const),
+        content: item.self
+          ? wrapHistoryAssistantSegments(
+              contextualMessageText(item.message, this.botUserId),
+              segmentConfig,
+            )
+          : `[${formatLocalTime(item.message.sentAt)} ${formatSpeaker(item.message.sender)}${formatHistoryTag(item.message)}] ${messageText(item.message)}`,
+      }));
+      const availableGroups = normalizeToolGroups(
+        assigned
+          .map((name) => classifyMcpToolGroup(name))
+          .filter((group): group is ToolGroup => group !== "other"),
+      );
+      const plan = recoveryReply
+        ? null
+        : await routeTurnPlan(
             this.router(),
             agent,
             historyMessages,
             contextualInput,
+            lightMemoryCard,
+            availableGroups,
             media.attachments.length > 0,
             this.abort.signal,
           );
-      const parallelWeb =
-        routed?.parallelWeb &&
-        catalog.some((tool) => tool.assigned && tool.contract.capability === "web.search") &&
-        this.tools("research.dig").some((tool) => tool.assigned && isWebEvidenceTool(tool));
-      const discoveryTools = parallelWeb
-        ? catalog
-            .filter((tool) => tool.assigned && isWebEvidenceTool(tool))
-            .map((tool) => tool.contract.name)
-        : [];
-      const effectiveAgent: AgentDefinition = routed
-        ? {
-            ...agent,
-            temperature: routed.temperature,
-            reasoningEffort: routed.reasoningEffort,
-            ...(parallelWeb
-              ? {
-                  maxToolCalls: 3,
-                  maxToolCallsPerRound: 1,
-                  temperature: agent.temperature ?? 0.3,
-                  reasoningEffort: agent.reasoningEffort ?? "none",
-                  instruction: `${agent.instruction}\n综合时逐项回答用户的问题，保留 Dig 核实的版本、数字、时间和适用条件，并区分不同来源的口径。每项主要结论附本次取回的完整来源 URL（例如开放权重引用发布者的权重仓库，部署配置引用框架或厂商实测），不要只写网站名称。`,
-                  allowedTools: [...discoveryTools, "agent_delegate"],
-                }
-              : {}),
-          }
-        : agent;
-      if (routed)
+      if (plan)
         this.trace(
           run,
           "sampling.route",
-          `tier=${routed.tier}; temp=${routed.temperature}; effort=${routed.reasoningEffort}; model=${routed.modelId}; ms=${routed.durationMs}`,
+          `tier=${plan.tier}; mode=${plan.mode}; groups=${plan.toolGroups.join(",") || "none"}; temp=${plan.temperature}; effort=${plan.reasoningEffort}; model=${plan.modelId}; ms=${plan.durationMs}`,
         );
-      const casualHint = routed?.tier === "casual" ? "，当前为纯闲聊互动，无需调用外部工具" : "";
-      const researchHint = parallelWeb
-        ? "\n\n[取证] 首轮只定位一次：已知准确官网原文就读，否则定向搜索官网、官方公告或可信的官方托管入口；已知域名时可以用 domains，时间窗要与问题相符。随后一次 agent_delegate（dig）按证据缺口派两个互不重叠的任务。若在核实最新发布，一支须从官方记录核对完整发布标识（包括复刻、补丁、日期后缀等），另一支查用户问的独立事实。回收后直接综合；只有关键证据缺失才定向补读一篇已定位的原文，不重新搜索。保留两支的完整来源 URL、适用条件与未核实事项。"
-        : "";
-      const currentUserMessage = isGroup
-        ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n（仅专注回应「${currentName}」本条消息${personaAnchor ? `，${personaAnchor}` : ""}${casualHint}；群内其他成员的 [群内闲聊] 或发给别人的提问仅作背景，绝不串台替别人回答）\n${contextualInput}`
-        : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}${personaAnchor || casualHint ? `\n（${[personaAnchor, casualHint.replace(/^，/, "")].filter(Boolean).join("，")}）\n` : " "}${contextualInput}`;
-      const result = await this.runner.run(
-        effectiveAgent,
-        {
-          input: userInput,
-          userMessage: recoveryReply
-            ? `[离线期间的最后一次呼叫 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n${contextualInput}\n\n[平台恢复在线] 现在只发一条简短的上线回应。若接话，只呼应当时在聊什么；不要提出问题、给建议或承诺接手。`
-            : `${currentUserMessage}${researchHint}`,
-          ...(media.attachments.length ? { attachments: media.attachments } : {}),
-          context: assembleContext(
-            archived,
-            recent,
-            role,
-            quoted,
-            this.store.memory.recall(archived),
-            segmentConfig
-              ? { start: segmentConfig.startDelimiter, end: segmentConfig.endDelimiter }
-              : undefined,
-            this.botUserId,
-          ),
-          signal: this.abort.signal,
-          ...(onSegment ? { onSegment } : {}),
-          messages: historyMessages,
-          ...(parallelWeb
-            ? {
-                maxWorkflowToolCalls: 8,
-                toolPhases: [
-                  { tools: discoveryTools, required: true },
-                  { tools: ["agent_delegate"], required: true },
-                  {
-                    tools: catalog
-                      .filter((tool) => tool.assigned && tool.contract.capability === "web.fetch")
-                      .map((tool) => tool.contract.name),
-                    required: false,
-                  },
-                ],
-              }
-            : {}),
-          execution: createExecution(
-            this.store,
-            this.runner,
-            archived,
-            run.id,
-            run.actorId,
-            role,
-            this.abort.signal,
-            (stage, detail) => this.trace(run, stage, detail),
-            effectiveAgent,
-            catalog,
-            {
-              catalogFor: this.tools,
-              configure: this.configure,
-              guardEnabled,
-              parallelWeb: Boolean(parallelWeb),
-              background: (work) => this.background(run, work),
-            },
-          ),
-        },
-        (stage, detail) => this.trace(run, stage, detail),
+      const fullContext = assembleContext(
+        archived,
+        recent,
+        role,
+        quoted,
+        recalledMemory,
+        segmentConfig
+          ? { start: segmentConfig.startDelimiter, end: segmentConfig.endDelimiter }
+          : undefined,
+        this.botUserId,
+        partitioned.ambient,
       );
+      const currentUserMessage = isGroup
+        ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n（仅专注回应「${currentName}」本条消息${personaAnchor ? `，${personaAnchor}` : ""}）\n${contextualInput}`
+        : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}${personaAnchor ? `\n（${personaAnchor}）\n` : " "}${contextualInput}`;
+
+      let result;
+      if (!recoveryReply && plan?.mode === "execute" && plan.toolGroups.length > 0) {
+        // Stage 1: Persona-free execution layer with progressively loaded MCP tool groups & skills + L1 light memory.
+        const selectedGroupSet = new Set<ToolGroup>(plan.toolGroups);
+        const selectedMcp = assigned.filter((name) => {
+          const group = classifyMcpToolGroup(name);
+          return group === "other" || selectedGroupSet.has(group);
+        });
+        const execAgent: AgentDefinition = {
+          ...configured,
+          instruction: composeExecutionInstruction(plan.toolGroups, plan.parallelDig),
+          temperature: plan.temperature,
+          reasoningEffort: plan.reasoningEffort,
+          responseSegment: undefined,
+          personaName: undefined,
+          persona: undefined,
+          allowedTools: [...configured.allowedTools, ...selectedMcp],
+        };
+        const execHistory = historyMessages.slice(-12);
+        const execUserMessage = [
+          lightMemoryCard ? `[用户轻记忆卡片]\n${lightMemoryCard}` : "",
+          `[当前任务 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n${contextualInput}`,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+        const execContext = assembleContext(
+          archived,
+          recent,
+          role,
+          quoted,
+          [],
+          undefined,
+          this.botUserId,
+          partitioned.ambient,
+        );
+        const execResult = await this.runner.run(
+          execAgent,
+          {
+            input: userInput,
+            userMessage: execUserMessage,
+            ...(media.attachments.length ? { attachments: media.attachments } : {}),
+            context: execContext,
+            signal: this.abort.signal,
+            messages: execHistory,
+            execution: createExecution(
+              this.store,
+              this.runner,
+              archived,
+              run.id,
+              run.actorId,
+              role,
+              this.abort.signal,
+              (stage, detail) => this.trace(run, stage, detail),
+              execAgent,
+              catalog,
+              {
+                catalogFor: this.tools,
+                configure: this.configure,
+                guardEnabled,
+                parallelWeb: false,
+                background: (work) => this.background(run, work),
+              },
+            ),
+          },
+          (stage, detail) => this.trace(run, stage, detail),
+        );
+
+        // Stage 2: Dedicated ATRI voice/expression layer (0 tools, full L2 memory, streaming segments).
+        if (configured.persona?.enabled && execResult.output.trim().length > 0) {
+          const voiceStarted = performance.now();
+          const voiceAgent: AgentDefinition = {
+            ...configured,
+            instruction: composeVoiceInstruction(configured.persona, segmentConfig),
+            temperature: configured.temperature ?? 0.75,
+            reasoningEffort: "low",
+            allowedTools: [],
+            maxToolRounds: 1,
+          };
+          const voiceUserMessage = [
+            `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}`,
+            `[用户原始提问]\n${contextualInput}`,
+            `[上游执行器已核实的纯事实报告（严禁篡改其中的版本、日期、数字、代码与原始 URL）]\n${execResult.output}`,
+          ].join("\n\n");
+          result = await this.runner.run(
+            voiceAgent,
+            {
+              input: userInput,
+              userMessage: voiceUserMessage,
+              context: fullContext,
+              signal: this.abort.signal,
+              ...(onSegment ? { onSegment } : {}),
+              messages: historyMessages.slice(-6),
+              execution: createExecution(
+                this.store,
+                this.runner,
+                archived,
+                run.id,
+                run.actorId,
+                role,
+                this.abort.signal,
+                (stage, detail) => this.trace(run, stage, detail),
+                voiceAgent,
+                [],
+                {
+                  catalogFor: this.tools,
+                  configure: this.configure,
+                  guardEnabled,
+                  background: (work) => this.background(run, work),
+                },
+              ),
+            },
+            (stage, detail) => this.trace(run, stage, detail),
+          );
+          this.trace(run, "voice.polish", `ms=${Math.round(performance.now() - voiceStarted)}`);
+        } else {
+          result = execResult;
+        }
+      } else {
+        // Direct path: ATRI responds in one streaming turn with lightweight built-in tools only (0 heavy MCP schemas).
+        const directAllowed =
+          plan?.mode === "direct"
+            ? configured.allowedTools.filter((name) =>
+                ["conversation_read", "memory_save", "memory_recall", "math_calculate"].includes(
+                  name,
+                ),
+              )
+            : agent.allowedTools;
+        const effectiveAgent: AgentDefinition = plan
+          ? {
+              ...agent,
+              temperature: plan.temperature,
+              reasoningEffort: plan.reasoningEffort,
+              allowedTools: directAllowed,
+            }
+          : agent;
+        result = await this.runner.run(
+          effectiveAgent,
+          {
+            input: userInput,
+            userMessage: recoveryReply
+              ? `[离线期间的最后一次呼叫 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n${contextualInput}\n\n[平台恢复在线] 现在只发一条简短的上线回应。若接话，只呼应当时在聊什么；不要提出问题、给建议或承诺接手。`
+              : currentUserMessage,
+            ...(media.attachments.length ? { attachments: media.attachments } : {}),
+            context: fullContext,
+            signal: this.abort.signal,
+            ...(onSegment ? { onSegment } : {}),
+            messages: historyMessages,
+            execution: createExecution(
+              this.store,
+              this.runner,
+              archived,
+              run.id,
+              run.actorId,
+              role,
+              this.abort.signal,
+              (stage, detail) => this.trace(run, stage, detail),
+              effectiveAgent,
+              catalog,
+              {
+                catalogFor: this.tools,
+                configure: this.configure,
+                guardEnabled,
+                background: (work) => this.background(run, work),
+              },
+            ),
+          },
+          (stage, detail) => this.trace(run, stage, detail),
+        );
+      }
       await deliveryChain;
       const finalized = finalizeSegments(result.output, segmentConfig);
       if (segmentConfig) {

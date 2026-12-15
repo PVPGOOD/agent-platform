@@ -151,7 +151,7 @@ test("InfoFeedsMcpConfiguration auto-registers in BuiltinMcpRegistry", async () 
     const initial = registry.list().find((item) => item.id === "info-feeds")!;
     assert.equal(initial.enabled, false);
     assert.equal(initial.tools.length, 3);
-    assert.equal(initial.toolsets.length, 6);
+    assert.equal(initial.toolsets.length, 7);
 
     const enabled = registry.patch("info-feeds", {
       revision: initial.revision,

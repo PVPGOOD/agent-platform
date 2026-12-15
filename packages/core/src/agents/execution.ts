@@ -178,6 +178,9 @@ export function createExecution(
           (entry) =>
             entry.contract.risk === "read" &&
             !entry.contract.sideEffects &&
+            entry.contract.name !== "memory_recall" &&
+            entry.contract.name !== "memory_save" &&
+            entry.contract.name !== "conversation_read" &&
             (definition.allowedTools.includes(entry.contract.name) ||
               (entry.assigned && (!focusedDig || isWebEvidenceTool(entry)))),
         );

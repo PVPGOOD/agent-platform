@@ -1,33 +1,38 @@
-import type { AgentDefinition } from "@agent-platform/domains";
+import {
+  TOOL_GROUPS,
+  normalizeToolGroups,
+  type AgentDefinition,
+  type ToolGroup,
+} from "@agent-platform/domains";
 import type { ModelRouter, ReasoningEffort } from "@agent-platform/models";
 
 export type SamplingTier = "casual" | "lookup" | "deep";
+export type TurnMode = "direct" | "execute";
 
-export interface SamplingRouteResult {
+export interface TurnPlan {
+  mode: TurnMode;
+  toolGroups: ToolGroup[];
+  reasoning: "low" | "high";
+  parallelDig: boolean;
   tier: SamplingTier;
   temperature: number;
   reasoningEffort: ReasoningEffort;
   modelId: string;
   durationMs: number;
-  parallelWeb: boolean;
 }
 
-const TIER_PRESETS: Record<
-  SamplingTier,
-  { temperature: number; reasoningEffort: ReasoningEffort }
-> = {
-  // Non-thinking mode lets temperature take effect on DeepSeek for lively, warm casual chat.
-  casual: { temperature: 1.05, reasoningEffort: "none" },
-  lookup: { temperature: 0.75, reasoningEffort: "low" },
-  deep: { temperature: 0.3, reasoningEffort: "high" },
-};
-
 const ROUTER_SYSTEM = [
-  "你是一个极速对话语义分类器。结合最近几条上下文和当前用户消息，只输出以下标签之一（不要输出任何解释或标点）：",
-  "- parallel_web：当前问题需要查公开网页原文，且可拆成至少两项应由不同原文、主体或口径独立核实的事实。不以主题或特定措辞作判断；版本与部署、政策内容与执行口径、事件原因与影响都只是例子。单点查证、资讯速览、候选项目发现或本地代码分析不选此项。",
-  "- casual：仅限明确的纯情绪宣泄、撒娇求安慰、喊妈妈、打招呼、玩梗吐槽或纯表情（不含任何事实/身份/是非疑问）。",
-  "- lookup：涉及核对人物身份（如「我是 A 还是 B」）、回忆过往记忆/画像、判断是非、日常实用建议、百科/资讯/版本/价格查询、跨轮追问。拿不准时优先归 lookup。",
-  "- deep：代码排错、仓库源码或提交历史分析、架构设计、复杂数学计算、多源深度对比、图片/文件附件分析。",
+  "你是一个极速能力意图路由器。结合用户轻记忆卡片、最近对话和当前消息，只输出一行紧凑 JSON（不要输出解释、Markdown 代码块或多余文字）：",
+  '{"mode":"direct"|"execute","groups":[],"reasoning":"low"|"high","parallelDig":false}',
+  "规则：",
+  '- mode="direct"：无需调用外部 MCP 工具即可直接作答（闲聊、情绪安慰、常识/语言/实用建议、猜谜反问、数学计算、记住某事、列出可用工具等）。此时 groups 必须为 []。',
+  '- mode="execute"：需要外部实时资料、百科、资讯速览、图片核对、开源项目检索或仓库/代码分析。从可用工具组中按需多选最小集合放入 groups：',
+  "  · web：联网搜索、近期事件/新闻/游戏/产品动态、官网版本与定价核实、抓网页原文、识图比对。",
+  "  · info_feeds：近期科技/AI/安全/国际要闻速览（info_digest）、科技社区/论文检索（info_search）、维基百科词条/作品剧情查询（wiki_lookup）。",
+  "  · github：按功能搜索 GitHub 开源项目、查仓库详情/README/提交/Release/Issue。",
+  "  · sandbox：本地 /workspace 仓库缓存分析、git 历史/最早提交、源码排错、代码结构/拓扑、脚本计算或文件读写。",
+  '- reasoning：常规查询与速览选 "low"；代码排错、源码分析、复杂架构/多源深度对比或附件分析选 "high"。',
+  "- parallelDig：仅当问题需拆成至少两路独立核实的多维深度调研（例如查多个开源项目对比、查某故障的起因+影响+恢复、或同时核实版本+部署硬件）时设为 true；常规单点查证、近期动态速览或本地仓库分析设为 false。",
 ].join("\n");
 
 export function parseSamplingTier(raw: string): SamplingTier | null {
@@ -35,26 +40,65 @@ export function parseSamplingTier(raw: string): SamplingTier | null {
   return match ? (match[1]!.toLowerCase() as SamplingTier) : null;
 }
 
+export function parseTurnPlan(
+  raw: string,
+  availableGroups: readonly ToolGroup[],
+): {
+  mode: TurnMode;
+  toolGroups: ToolGroup[];
+  reasoning: "low" | "high";
+  parallelDig: boolean;
+} | null {
+  const cleaned = raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "");
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(cleaned.slice(start, end + 1)) as {
+      mode?: unknown;
+      groups?: unknown;
+      reasoning?: unknown;
+      parallelDig?: unknown;
+    };
+    const mode: TurnMode =
+      parsed.mode === "execute" ? "execute" : parsed.mode === "direct" ? "direct" : "direct";
+    const allowed = new Set(availableGroups);
+    const rawGroups = Array.isArray(parsed.groups)
+      ? parsed.groups.filter(
+          (g): g is ToolGroup =>
+            typeof g === "string" &&
+            (TOOL_GROUPS as readonly string[]).includes(g) &&
+            allowed.has(g as ToolGroup),
+        )
+      : [];
+    const toolGroups = mode === "execute" ? normalizeToolGroups(rawGroups) : [];
+    const effectiveMode: TurnMode =
+      mode === "execute" && toolGroups.length > 0 ? "execute" : "direct";
+    const reasoning: "low" | "high" = parsed.reasoning === "high" ? "high" : "low";
+    const parallelDig = effectiveMode === "execute" && parsed.parallelDig === true;
+    return { mode: effectiveMode, toolGroups, reasoning, parallelDig };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Uses a fast non-thinking LLM turn (no hardcoded keyword regexes) to classify
- * the current conversation context into casual / lookup / deep, then maps it to
- * adaptive temperature and reasoningEffort.
- *
- * Skips the call when the Agent is not chat-domain or already has both explicit overrides.
- * Fails open (returns null) on timeout or provider error so main execution is never blocked.
+ * Lightweight LLM capability router (zero hardcoded regexes).
+ * Decides whether a turn can be answered directly by the ATRI expression layer or needs
+ * the persona-free execution layer with a minimal, progressively disclosed subset of MCP tool groups.
  */
-export async function routeAdaptiveSampling(
+export async function routeTurnPlan(
   router: ModelRouter,
   agent: Pick<AgentDefinition, "id" | "domain" | "purpose" | "temperature" | "reasoningEffort">,
   recentContext: readonly { role: "user" | "assistant"; content: string }[],
   currentMessage: string,
+  lightMemoryCard: string,
+  availableGroups: readonly ToolGroup[],
   hasAttachments: boolean,
   signal: AbortSignal,
-): Promise<SamplingRouteResult | null> {
+): Promise<TurnPlan | null> {
   if (agent.domain !== "chat") return null;
-  if (agent.temperature !== undefined && agent.reasoningEffort !== undefined) return null;
 
-  // Prefer a lightweight scene/guard model for low classification latency; fall back to the main model.
   const first =
     router.options("scene", agent.id).find((c) => !c.provider.simulated) ??
     router.options("guard", agent.id).find((c) => !c.provider.simulated) ??
@@ -62,19 +106,21 @@ export async function routeAdaptiveSampling(
   if (!first) return null;
 
   const started = performance.now();
-  const timeout = AbortSignal.timeout(3_000);
+  const timeout = AbortSignal.timeout(4_500);
   const combined = AbortSignal.any([signal, timeout]);
   const snippet = recentContext
     .slice(-4)
     .map(
       (m) =>
-        `${m.role === "assistant" ? "ATRI" : "群友"}: ${m.content.replace(/\s+/g, " ").slice(0, 140)}`,
+        `${m.role === "assistant" ? "ATRI" : "用户"}: ${m.content.replace(/\s+/g, " ").slice(0, 140)}`,
     )
     .join("\n");
   const prompt = [
-    snippet ? `[最近上下文]\n${snippet}` : "",
-    `[当前消息${hasAttachments ? "（含图片/文件附件）" : ""}]\n${currentMessage.slice(0, 400)}`,
-    "请仅输出标签（casual / lookup / deep / parallel_web）：",
+    `[当前可用工具组] ${availableGroups.length ? availableGroups.join(", ") : "无"}`,
+    lightMemoryCard ? `[用户轻记忆卡片]\n${lightMemoryCard}` : "",
+    snippet ? `[最近主对话]\n${snippet}` : "",
+    `[当前消息${hasAttachments ? "（含图片/文件附件）" : ""}]\n${currentMessage.slice(0, 500)}`,
+    "请仅输出一行 JSON：",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -89,7 +135,7 @@ export async function routeAdaptiveSampling(
         input: prompt,
         context: "",
         messages: [{ role: "user", content: prompt }],
-        maxOutputTokens: 16,
+        maxOutputTokens: 96,
         temperature: 0,
         reasoningEffort: "none",
       },
@@ -97,17 +143,21 @@ export async function routeAdaptiveSampling(
     )) {
       if (event.type === "text_delta") text += event.text;
     }
-    const parallelWeb = /\bparallel_web\b/i.test(text);
-    const tier = parallelWeb ? "lookup" : parseSamplingTier(text);
-    if (!tier) return null;
-    const preset = TIER_PRESETS[tier];
+    const plan = parseTurnPlan(text, availableGroups);
+    if (!plan) return null;
+    const tier: SamplingTier =
+      plan.mode === "direct" ? "casual" : plan.reasoning === "high" ? "deep" : "lookup";
+    const reasoningEffort: ReasoningEffort =
+      agent.reasoningEffort ?? (plan.reasoning === "high" ? "high" : "low");
+    const temperature =
+      agent.temperature ?? (plan.mode === "direct" ? 0.75 : plan.reasoning === "high" ? 0.25 : 0.3);
     return {
+      ...plan,
       tier,
-      temperature: agent.temperature ?? preset.temperature,
-      reasoningEffort: agent.reasoningEffort ?? preset.reasoningEffort,
+      temperature,
+      reasoningEffort,
       modelId: first.model.modelId,
       durationMs: Math.round(performance.now() - started),
-      parallelWeb,
     };
   } catch {
     return null;

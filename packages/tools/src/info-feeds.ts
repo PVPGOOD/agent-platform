@@ -8,11 +8,11 @@ import { isBlockedIp } from "./web-fetch.js";
 
 export const infoDigestName = "info_digest";
 export const infoDigestDescription =
-  "从内置高质量资讯资料库（每日科技/AI 日报、Hacker News、Lobsters、HF Daily Papers、OpenAI/Anthropic/Google/HF/工程官方博客、CISA KEV/GHSA 安全与 CVE 情报及自定义 RSS）一次聚合拉取近期热点速览（自带标题、摘要、发布时间与可核对链接）。问近期/过去一周科技动态、社区热点、新论文或 CVE 情报时优先只调用 1 次本工具（如 category='all', timeRange='7d'），拿到条目后直接筛选作答，无需重复按分类多次调用，也不必逐篇 web_fetch 原文（仅当用户追问某篇具体细节时再抓取）。";
+  "从内置高质量资讯资料库（每日科技/AI 日报、Hacker News、Lobsters、HF Daily Papers、OpenAI/Anthropic/Google/HF/工程官方博客、CISA KEV/GHSA 安全与 CVE 情报、BBC/CNA/Al Jazeera/Guardian/NHK/DW 国际要闻及自定义 RSS）一次聚合拉取近期热点速览（自带标题、摘要、发布时间与可核对链接）。问近期/过去一周科技动态、社区热点、新论文或 CVE 情报时优先只调用 1 次本工具（如 category='all', timeRange='7d'）；问近期国际/全球要闻时用 category='world'，拿到条目后直接筛选作答，无需重复按分类多次调用，也不必逐篇 web_fetch 原文（仅当用户追问某篇具体细节时再抓取）。";
 
 export const infoSearchName = "info_search";
 export const infoSearchDescription =
-  "在内置高质量资讯资料库（Hacker News 实时检索 + Lobsters + HF Daily Papers + OpenAI/Anthropic/Google/HF/工程官方博客 + CISA KEV / GitHub Security Advisories (GHSA) / 安全与 CVE 情报及自定义 RSS）中按关键词与时间窗检索社区讨论、论文、官方技术文章与 CVE 安全公告。适合查技术口碑、生态动态、AI 新特性、一手博客与漏洞情报，不消耗付费搜索额度；若资料库未覆盖再用 web_search 补搜。";
+  "在内置高质量资讯资料库（Hacker News 实时检索 + Lobsters + HF Daily Papers + OpenAI/Anthropic/Google/HF/工程官方博客 + CISA KEV / GHSA 安全与 CVE 情报 + BBC/CNA/Al Jazeera/Guardian/NHK/DW 国际要闻及自定义 RSS）中按关键词与时间窗检索社区讨论、论文、官方技术文章、漏洞情报与国际新闻，不消耗付费搜索额度；若查特定国家/地区/游戏/娱乐等细分近期事件，优先直接用 web_search(scope='news')。";
 
 export const wikiLookupName = "wiki_lookup";
 export const wikiLookupDescription =
@@ -28,15 +28,25 @@ export const infoFeedToolsetIds = [
   "papers",
   "engineering_blogs",
   "security",
+  "world_news",
 ] as const;
 export type InfoFeedToolsetId = (typeof infoFeedToolsetIds)[number];
 
 export const infoDigestInput = z.strictObject({
   category: z
-    .enum(["all", "daily_digests", "ai", "engineering", "papers", "official_blogs", "security"])
+    .enum([
+      "all",
+      "daily_digests",
+      "ai",
+      "engineering",
+      "papers",
+      "official_blogs",
+      "security",
+      "world",
+    ])
     .default("all")
     .describe(
-      "资讯分类：all（全部）、daily_digests（每日科技/AI 日报）、ai（AI 综合）、engineering（工程与系统）、papers（论文）、official_blogs（OpenAI/Anthropic/Google 等官方博客）、security（CVE 与安全漏洞情报）",
+      "资讯分类：all（科技/AI/工程/安全综合，不含国际时政）、daily_digests（每日科技/AI 日报）、ai（AI 综合）、engineering（工程与系统）、papers（论文）、official_blogs（OpenAI/Anthropic/Google 等官方博客）、security（CVE 与安全漏洞情报）、world（国际与全球时政要闻）",
     ),
   timeRange: z
     .enum(["24h", "7d", "30d"])
@@ -76,7 +86,7 @@ export const infoSearchInput = z.strictObject({
     .default("30d")
     .describe("时间窗口：7d / 30d / 90d / 1y，默认 30d"),
   category: z
-    .enum(["all", "ai", "engineering", "papers", "official_blogs", "security"])
+    .enum(["all", "ai", "engineering", "papers", "official_blogs", "security", "world"])
     .default("all")
     .describe("可选分类过滤，默认 all"),
   minPoints: z
@@ -119,7 +129,8 @@ export interface InfoItem {
   source: string;
   sourceName: string;
   adapter: "hn" | "hf_papers" | "lobsters" | "anthropic_blog" | "cisa_kev" | "ghsa" | "rss";
-  category: "daily_digests" | "ai" | "engineering" | "papers" | "official_blogs" | "security";
+  category:
+    "daily_digests" | "ai" | "engineering" | "papers" | "official_blogs" | "security" | "world";
   title: string;
   url: string;
   discussionUrl?: string;
@@ -403,6 +414,60 @@ export const BUILTIN_INFO_FEEDS: readonly InfoFeedPreset[] = [
     category: "security",
     url: "https://feeds.feedburner.com/TheHackersNews",
     tags: ["security", "cve", "infosec", "news"],
+  },
+  {
+    id: "bbc_world",
+    name: "BBC News World",
+    toolset: "world_news",
+    adapter: "rss",
+    category: "world",
+    url: "https://feeds.bbci.co.uk/news/world/rss.xml",
+    tags: ["world", "news", "politics", "global"],
+  },
+  {
+    id: "cna_asia",
+    name: "CNA Asia 亚洲新闻台",
+    toolset: "world_news",
+    adapter: "rss",
+    category: "world",
+    url: "https://www.channelnewsasia.com/api/v1/rss-outbound-feed?_format=xml&category=6511",
+    tags: ["world", "asia", "sea", "news"],
+  },
+  {
+    id: "aljazeera",
+    name: "Al Jazeera",
+    toolset: "world_news",
+    adapter: "rss",
+    category: "world",
+    url: "https://www.aljazeera.com/xml/rss/all.xml",
+    tags: ["world", "news", "global", "geopolitics"],
+  },
+  {
+    id: "guardian_world",
+    name: "The Guardian World",
+    toolset: "world_news",
+    adapter: "rss",
+    category: "world",
+    url: "https://www.theguardian.com/world/rss",
+    tags: ["world", "news", "global"],
+  },
+  {
+    id: "nhk_world",
+    name: "NHK 国际新闻",
+    toolset: "world_news",
+    adapter: "rss",
+    category: "world",
+    url: "https://www3.nhk.or.jp/rss/news/cat6.xml",
+    tags: ["world", "japan", "asia", "news"],
+  },
+  {
+    id: "dw_zh",
+    name: "德国之声中文网",
+    toolset: "world_news",
+    adapter: "rss",
+    category: "world",
+    url: "https://rss.dw.com/xml/rss-chi-all",
+    tags: ["world", "chinese", "news", "global"],
   },
 ];
 
@@ -993,7 +1058,7 @@ export class InfoFeedsClient {
     const allPresets = this.resolveActivePresets(options);
     const selectedPresets = allPresets.filter((p) => {
       if (input.sources?.length && !input.sources.includes(p.id)) return false;
-      if (input.category === "all") return true;
+      if (input.category === "all") return p.category !== "world";
       if (input.category === "ai") {
         return (
           p.category === "ai" ||
