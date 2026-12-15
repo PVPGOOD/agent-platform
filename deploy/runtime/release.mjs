@@ -23,7 +23,7 @@ export function newerVersion(candidate, current) {
 
 export function archiveName(version) {
   if (!versionPattern.test(version)) throw new Error("Invalid release version");
-  return `agent-platform-${version}-darwin-x64.tar.gz`;
+  return `agent-platform-${version}-macos-x64.tar.gz`;
 }
 
 export class ReleaseClient {

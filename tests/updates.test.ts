@@ -18,7 +18,7 @@ for (const outcome of ["updated", "rolled_back"] as const) {
     const original = join(root, "versions", version, "backends", "server", "dist");
     const candidateRoot = join(fixture, "candidate");
     const candidate = join(candidateRoot, "backends", "server", "dist");
-    const archive = `agent-platform-${update}-darwin-x64.tar.gz`;
+    const archive = `agent-platform-${update}-macos-x64.tar.gz`;
     const preload = join(fixture, "github.mjs");
     const service = fileURLToPath(new URL("../deploy/runtime/service.mjs", import.meta.url));
     const initialDatabase = "original database contents";
