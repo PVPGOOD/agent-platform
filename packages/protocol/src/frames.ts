@@ -134,10 +134,11 @@ function formatBytes(size: number): string {
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
-export const messageText = (message: Message): string =>
+export const messageText = (message: Message, renderMention?: (user: UserRef) => string): string =>
   message.segments
     .flatMap((s) => {
       if (s.type === "text") return [s.text];
+      if (s.type === "mention" && renderMention) return [renderMention(s.user)];
       if (s.type === "media") {
         const label = mediaKindLabel[s.kind];
         const meta = [

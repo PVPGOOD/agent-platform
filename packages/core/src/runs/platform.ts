@@ -14,8 +14,13 @@ import type {
   RunRecord,
 } from "@agent-platform/store";
 import { AgentRunner } from "../agents/runner.js";
-import { createExecution } from "../agents/execution.js";
-import { assembleContext, formatLocalTime } from "../agents/context.js";
+import { createExecution, isWebEvidenceTool } from "../agents/execution.js";
+import {
+  assembleContext,
+  contextualMessageText,
+  formatLocalTime,
+  mentionLabel,
+} from "../agents/context.js";
 import { loadConversationMedia } from "../agents/media.js";
 import { routeAdaptiveSampling } from "../agents/sampling.js";
 import { compactConversationIfNeeded, organizeMemory } from "../agents/memory.js";
@@ -261,18 +266,20 @@ export class AgentPlatform {
       const formatHistoryTag = (msg: ArchivedMessage["message"]) => {
         if (!isGroup) return "";
         const mentions = msg.segments.flatMap((seg) => (seg.type === "mention" ? [seg.user] : []));
-        if (mentions.some((u) => u.userId === this.botUserId)) return "";
-        if (mentions.length > 0) {
-          const targets = mentions
-            .map((u) => `@${u.nickname?.trim() || u.userId.slice(0, 8)}`)
-            .join(" ");
-          return ` -> ${targets}`;
-        }
-        return " [群内闲聊]";
+        if (!mentions.length) return " [群内闲聊]";
+        if (mentions.every((user) => user.userId === this.botUserId)) return "";
+        return ` -> ${mentions.map((user) => mentionLabel(user, this.botUserId)).join(" ")}`;
       };
       const userInput = [messageText(archived.message), ...media.textBlocks]
         .filter(Boolean)
         .join("\n\n");
+      const contextualInput = [
+        contextualMessageText(archived.message, this.botUserId),
+        ...media.textBlocks,
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+        .trim();
       const currentSpeaker = formatSpeaker(archived.message.sender);
       const currentName =
         archived.message.sender.nickname?.trim() || archived.message.sender.userId;
@@ -280,7 +287,7 @@ export class AgentPlatform {
         ? `以 ${agent.personaName} 自己的清爽口吻自然作答`
         : "";
       const quoteHint = quoted[0]
-        ? `\n（引用 ${quoted[0].self ? "你" : formatSpeaker(quoted[0].message.sender)}：「${messageText(quoted[0].message).replace(/\s+/g, " ").trim().slice(0, 120)}」）`
+        ? `\n（引用 ${quoted[0].self ? "你" : formatSpeaker(quoted[0].message.sender)}：「${contextualMessageText(quoted[0].message, this.botUserId).replace(/\s+/g, " ").trim().slice(0, 120)}」）`
         : "";
       const historyMessages = recent
         .filter((item) => item.id !== archived.id)
@@ -288,22 +295,44 @@ export class AgentPlatform {
         .map((item) => ({
           role: item.self ? ("assistant" as const) : ("user" as const),
           content: item.self
-            ? wrapHistoryAssistantSegments(messageText(item.message), segmentConfig)
+            ? wrapHistoryAssistantSegments(
+                contextualMessageText(item.message, this.botUserId),
+                segmentConfig,
+              )
             : `[${formatLocalTime(item.message.sentAt)} ${formatSpeaker(item.message.sender)}${formatHistoryTag(item.message)}] ${messageText(item.message)}`,
         }));
       const routed = await routeAdaptiveSampling(
         this.router(),
         agent,
         historyMessages,
-        userInput,
+        contextualInput,
         media.attachments.length > 0,
         this.abort.signal,
       );
+      const parallelWeb =
+        routed?.parallelWeb &&
+        catalog.some((tool) => tool.assigned && tool.contract.capability === "web.search") &&
+        this.tools("research.dig").some((tool) => tool.assigned && isWebEvidenceTool(tool));
+      const discoveryTools = parallelWeb
+        ? catalog
+            .filter((tool) => tool.assigned && isWebEvidenceTool(tool))
+            .map((tool) => tool.contract.name)
+        : [];
       const effectiveAgent: AgentDefinition = routed
         ? {
             ...agent,
             temperature: routed.temperature,
             reasoningEffort: routed.reasoningEffort,
+            ...(parallelWeb
+              ? {
+                  maxToolCalls: 3,
+                  maxToolCallsPerRound: 1,
+                  temperature: agent.temperature ?? 0.3,
+                  reasoningEffort: agent.reasoningEffort ?? "none",
+                  instruction: `${agent.instruction}\n综合时逐项回答用户的问题，保留 Dig 核实的版本、数字、时间和适用条件，并区分不同来源的口径。每项主要结论附本次取回的完整来源 URL（例如开放权重引用发布者的权重仓库，部署配置引用框架或厂商实测），不要只写网站名称。`,
+                  allowedTools: [...discoveryTools, "agent_delegate"],
+                }
+              : {}),
           }
         : agent;
       if (routed)
@@ -313,14 +342,17 @@ export class AgentPlatform {
           `tier=${routed.tier}; temp=${routed.temperature}; effort=${routed.reasoningEffort}; model=${routed.modelId}; ms=${routed.durationMs}`,
         );
       const casualHint = routed?.tier === "casual" ? "，当前为纯闲聊互动，无需调用外部工具" : "";
+      const researchHint = parallelWeb
+        ? "\n\n[取证] 首轮只定位一次：已知准确官网原文就读，否则定向搜索官网、官方公告或可信的官方托管入口；已知域名时可以用 domains，时间窗要与问题相符。随后一次 agent_delegate（dig）按证据缺口派两个互不重叠的任务。若在核实最新发布，一支须从官方记录核对完整发布标识（包括复刻、补丁、日期后缀等），另一支查用户问的独立事实。回收后直接综合；只有关键证据缺失才定向补读一篇已定位的原文，不重新搜索。保留两支的完整来源 URL、适用条件与未核实事项。"
+        : "";
       const currentUserMessage = isGroup
-        ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n（仅专注回应「${currentName}」本条消息${personaAnchor ? `，${personaAnchor}` : ""}${casualHint}；群内其他成员的 [群内闲聊] 或发给别人的提问仅作背景，绝不串台替别人回答）\n${userInput.trim()}`
-        : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}${personaAnchor || casualHint ? `\n（${[personaAnchor, casualHint.replace(/^，/, "")].filter(Boolean).join("，")}）\n` : " "}${userInput.trim()}`;
+        ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n（仅专注回应「${currentName}」本条消息${personaAnchor ? `，${personaAnchor}` : ""}${casualHint}；群内其他成员的 [群内闲聊] 或发给别人的提问仅作背景，绝不串台替别人回答）\n${contextualInput}`
+        : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}${personaAnchor || casualHint ? `\n（${[personaAnchor, casualHint.replace(/^，/, "")].filter(Boolean).join("，")}）\n` : " "}${contextualInput}`;
       const result = await this.runner.run(
         effectiveAgent,
         {
           input: userInput,
-          userMessage: currentUserMessage,
+          userMessage: `${currentUserMessage}${researchHint}`,
           ...(media.attachments.length ? { attachments: media.attachments } : {}),
           context: assembleContext(
             archived,
@@ -331,10 +363,26 @@ export class AgentPlatform {
             segmentConfig
               ? { start: segmentConfig.startDelimiter, end: segmentConfig.endDelimiter }
               : undefined,
+            this.botUserId,
           ),
           signal: this.abort.signal,
           ...(onSegment ? { onSegment } : {}),
           messages: historyMessages,
+          ...(parallelWeb
+            ? {
+                maxWorkflowToolCalls: 8,
+                toolPhases: [
+                  { tools: discoveryTools, required: true },
+                  { tools: ["agent_delegate"], required: true },
+                  {
+                    tools: catalog
+                      .filter((tool) => tool.assigned && tool.contract.capability === "web.fetch")
+                      .map((tool) => tool.contract.name),
+                    required: false,
+                  },
+                ],
+              }
+            : {}),
           execution: createExecution(
             this.store,
             this.runner,
@@ -344,12 +392,13 @@ export class AgentPlatform {
             role,
             this.abort.signal,
             (stage, detail) => this.trace(run, stage, detail),
-            agent,
+            effectiveAgent,
             catalog,
             {
               catalogFor: this.tools,
               configure: this.configure,
               guardEnabled,
+              parallelWeb: Boolean(parallelWeb),
               background: (work) => this.background(run, work),
             },
           ),

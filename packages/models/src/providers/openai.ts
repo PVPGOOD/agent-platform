@@ -126,7 +126,14 @@ export class OpenAIProvider implements ModelProvider {
                     parameters: tool.inputSchema,
                   },
                 })),
-                ...(request.toolChoice ? { tool_choice: request.toolChoice } : {}),
+                ...(request.toolChoice
+                  ? {
+                      tool_choice:
+                        request.toolChoice === "required" && request.tools.length === 1
+                          ? { type: "function", function: { name: request.tools[0]!.name } }
+                          : request.toolChoice,
+                    }
+                  : {}),
               }
             : {}),
           ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
@@ -299,7 +306,14 @@ export class OpenAIProvider implements ModelProvider {
                   parameters: tool.inputSchema,
                   strict: false,
                 })),
-                ...(request.toolChoice ? { tool_choice: request.toolChoice } : {}),
+                ...(request.toolChoice
+                  ? {
+                      tool_choice:
+                        request.toolChoice === "required" && request.tools.length === 1
+                          ? { type: "function", name: request.tools[0]!.name }
+                          : request.toolChoice,
+                    }
+                  : {}),
               }
             : {}),
           ...(request.temperature === undefined ? {} : { temperature: request.temperature }),

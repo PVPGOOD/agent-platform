@@ -83,7 +83,7 @@ function checkResearchPlan(
         mainTurn(node) < mainTurn(firstDispatch),
     )
   )
-    failures.push("主 Agent 在派发前已深入查仓库详情");
+    failures.push("主 Agent 在派发前已执行本应由 Dig 分支负责的深查");
   const firstBatch = children.filter(({ dispatchId }) => dispatchId === firstDispatch?.id);
   if (new Set(firstBatch.map(({ task }) => task?.trim()).filter(Boolean)).size < 2)
     failures.push("首批 Dig 派单没有并行分配至少两个独立任务");

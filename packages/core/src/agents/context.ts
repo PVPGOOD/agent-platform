@@ -1,9 +1,17 @@
-import { messageText, now, type Role } from "@agent-platform/protocol";
+import { messageText, now, type Message, type Role, type UserRef } from "@agent-platform/protocol";
 import type { ArchivedMessage, PlatformStore } from "@agent-platform/store";
 
 const quoteLimit = 4;
 const quoteTextLimit = 1000;
 const defaultTimeZone = "Asia/Shanghai";
+
+export function mentionLabel(user: UserRef, botUserId: string): string {
+  return `@${user.userId === botUserId ? "你" : user.nickname?.trim() || user.userId}`;
+}
+
+export function contextualMessageText(message: Message, botUserId: string): string {
+  return messageText(message, (user) => mentionLabel(user, botUserId));
+}
 
 export function formatLocalTime(iso: string, timeZone = defaultTimeZone): string {
   const date = new Date(iso);
@@ -26,6 +34,7 @@ export function assembleContext(
   quoted: ArchivedMessage[],
   memory: ReturnType<PlatformStore["memory"]["recall"]>,
   replyDelimiters?: { start: string; end: string },
+  botUserId = "bot",
 ): string {
   const currentIso = now();
   const localTime = formatLocalTime(currentIso);
@@ -57,7 +66,7 @@ export function assembleContext(
     ...(quoted.length
       ? {
           quotedMessages: quoted.slice(0, quoteLimit).map(({ id, message, self }) => {
-            const text = Array.from(messageText(message));
+            const text = Array.from(contextualMessageText(message, botUserId));
             return {
               archiveId: id,
               sender: message.sender.nickname ?? message.sender.userId,

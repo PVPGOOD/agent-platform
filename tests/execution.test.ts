@@ -130,6 +130,51 @@ test("continuous messages contain previous user and bot messages without future 
     store.close();
   }
 });
+test("group mentions retain their recipients in current messages, history and quotes", async () => {
+  const requests: ModelRequest[] = [];
+  const { platform, store } = setup(
+    new MockProvider(0, (request) => {
+      requests.push(request);
+      return "已收到";
+    }),
+  );
+  const other = {
+    type: "mention" as const,
+    user: { platform: "mock", userId: "bob", nickname: "小博" },
+  };
+  try {
+    const own = event(1, "先前的 bot 回复", false);
+    own.payload.self = true;
+    own.payload.message.sender.userId = "bot";
+    platform.receive("mock", own);
+
+    const onlyOther = event(2, "你先看看这个错误", false);
+    onlyOther.payload.message.segments.unshift({ type: "quote", messageId: "message-1" }, other);
+    platform.receive("mock", onlyOther);
+    await platform.idle();
+    assert.equal(requests.length, 0);
+
+    const both = event(3, "这个问题一起看", true);
+    both.payload.message.segments.splice(1, 0, other);
+    both.payload.message.segments.unshift({ type: "quote", messageId: "message-2" });
+    platform.receive("mock", both);
+    await platform.idle();
+    assert.equal(requests.length, 1);
+    const request = requests[0]!;
+    assert.match(request.messages!.at(-1)!.content, /@你\s+@小博\s+这个问题一起看$/);
+    assert.match(JSON.parse(request.context!).quotedMessages[0].excerpt, /^@小博\s/);
+
+    platform.receive("mock", event(4, "先说结论"));
+    await platform.idle();
+    assert.ok(
+      requests[1]!.messages!.some(({ content }) => /-> @你 @小博\] 这个问题一起看/.test(content)),
+    );
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+
 test("explicit replies recover older quotes without widening or crossing conversation history", async () => {
   const requests: ModelRequest[] = [];
   const { platform, store } = setup(

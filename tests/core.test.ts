@@ -313,7 +313,7 @@ test("the tool round limit leaves a final answer turn using existing evidence", 
         yield { type: "end", reason: "tool_use" };
         return;
       }
-      assert.equal(request.tools?.[0]?.name, "read");
+      assert.equal(request.toolChoice, "none");
       assert.equal(request.system, chatAgent.instruction);
       assert.deepEqual(request.messages?.at(-2), {
         role: "tool",
@@ -354,6 +354,87 @@ test("the tool round limit leaves a final answer turn using existing evidence", 
   assert.equal(calls, 2);
   assert.equal(result.output, "verified");
 });
+test("tool phases and call limits bound batches while preserving tool reply pairing", async () => {
+  const invoked: string[] = [];
+  let phaseAttempts = 0;
+  let finalAttempts = 0;
+  const provider: ModelProvider = {
+    id: "mock",
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      if (request.tools?.length && request.toolChoice !== "none") {
+        assert.deepEqual(
+          request.tools.map(({ name }) => name),
+          ["read"],
+        );
+        assert.equal(request.toolChoice, "required");
+        if (++phaseAttempts === 1) {
+          yield { type: "text_delta", text: "Premature draft" };
+          yield { type: "end", reason: "stop" };
+          return;
+        }
+        yield { type: "tool_call", call: { id: "wrong-phase", name: "later", args: {} } };
+        for (const id of ["accepted", "skipped"])
+          yield { type: "tool_call", call: { id, name: "read", args: { id } } };
+        yield { type: "end", reason: "tool_use" };
+        return;
+      }
+      const results = request.messages?.filter((message) => message.role === "tool");
+      assert.deepEqual(
+        results?.map(({ toolCallId }) => toolCallId),
+        ["wrong-phase", "accepted", "skipped"],
+      );
+      assert.equal(JSON.parse(results![0]!.content).status, "skipped");
+      assert.equal(JSON.parse(results![2]!.content).status, "skipped");
+      if (++finalAttempts === 1) {
+        yield { type: "text_delta", text: "<｜｜DSML｜｜ calls>invalid</｜｜DSML｜｜ calls>" };
+        yield { type: "end", reason: "stop" };
+        return;
+      }
+      assert.equal(request.tools, undefined);
+      yield { type: "text_delta", text: "verified" };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const result = await new AgentRunner(() => router(provider)).run(
+    { ...chatAgent, allowedTools: ["read", "later"], maxToolCalls: 2, reasoningEffort: "none" },
+    {
+      input: "Read",
+      context: "",
+      signal: new AbortController().signal,
+      toolPhases: [{ tools: ["read"], required: true }],
+      toolUseLimits: new Map([["read", 1]]),
+      execution: {
+        runId: "test",
+        parentId: null,
+        depth: 0,
+        save() {},
+        tools: [
+          { name: "read", description: "Read", inputSchema: { type: "object" } },
+          { name: "later", description: "Later", inputSchema: { type: "object" } },
+        ],
+        invoke: async ({ id }) => {
+          invoked.push(id);
+          return { fact: "verified" };
+        },
+        ledger: {
+          modelCalls: 0,
+          maxModelCalls: 4,
+          toolCalls: 0,
+          maxToolCalls: 1,
+          outputTokens: 0,
+          maxOutputTokens: 100,
+        },
+      },
+    },
+    () => {},
+  );
+  assert.deepEqual(invoked, ["accepted"]);
+  assert.equal(phaseAttempts, 2);
+  assert.equal(finalAttempts, 2);
+  assert.equal(result.output, "verified");
+});
+
 test("tools fail closed for external actions and missing guard", async () => {
   const audit: unknown[] = [];
   const registry = new ToolRegistry((entry) => audit.push(entry));
