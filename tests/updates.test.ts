@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -20,14 +20,19 @@ for (const outcome of ["updated", "rolled_back"] as const) {
     const candidate = join(candidateRoot, "backends", "server", "dist");
     const archive = `agent-platform-${update}-macos-x64.tar.gz`;
     const preload = join(fixture, "github.mjs");
-    const service = fileURLToPath(new URL("../deploy/runtime/service.mjs", import.meta.url));
+    const service = fileURLToPath(new URL("../deploy/runtime/launcher.mjs", import.meta.url));
     const initialDatabase = "original database contents";
     let worker: ReturnType<typeof spawn> | undefined;
     let log = "";
     try {
       for (const directory of [data, original, candidate])
         await mkdir(directory, { recursive: true });
-      await writeFile(join(root, "state.json"), JSON.stringify({ current: version }));
+      const history = { current: version, previous: "v0.9.0", older: "v0.8.0" };
+      for (const tag of [history.previous, history.older]) {
+        await mkdir(join(root, "versions", tag), { recursive: true });
+        await writeFile(join(root, "versions", tag, "VERSION"), tag);
+      }
+      await writeFile(join(root, "state.json"), JSON.stringify(history));
       await writeFile(join(root, "REPOSITORY"), "example/platform");
       await writeFile(join(data, "platform.sqlite"), initialDatabase);
       await writeFile(join(root, "busy"), "");
@@ -85,8 +90,16 @@ for (const outcome of ["updated", "rolled_back"] as const) {
       const archive = await readFile(new URL(${JSON.stringify(archive)}, import.meta.url));
       const manifest = ${JSON.stringify(manifest)};
          globalThis.fetch = async (input, options) => {
-           const url = String(input);
-           const headers = new Headers(options.headers);
+            const url = String(input);
+            const headers = new Headers(options.headers);
+            if (url.endsWith("/latest/download/latest.json")) {
+              if (headers.has("Authorization")) throw new Error("Unexpected public credentials");
+              const version = await readFile(new URL("latest", import.meta.url), "utf8");
+              return Response.json({
+                version, repository:"example/platform", commit:"f".repeat(40), buildTime:new Date().toISOString(),
+                platforms:{"macos-x64":{file:"agent-platform-"+version+"-macos-x64.tar.gz",size:archive.length,sha256:"${digest}"}}
+              });
+            }
            if (url.startsWith("https://mirror.invalid/")) {
              if (headers.has("Authorization")) throw new Error("Release mirror received a credential");
              if (!url.endsWith("/asset")) return Response.redirect("https://mirror.invalid/asset");
@@ -117,7 +130,8 @@ for (const outcome of ["updated", "rolled_back"] as const) {
       worker = spawn(process.execPath, ["--import", pathToFileURL(preload).href, service, root], {
         env: {
           ...process.env,
-          AGENT_UPDATE_GITHUB_TOKEN: "test-only",
+          AGENT_UPDATE_GITHUB_TOKEN: outcome === "updated" ? "" : "test-only",
+          AGENT_UPDATE_PUBLIC_KEY: "",
           AGENT_UPDATE_DOWNLOAD_PROXY: "https://mirror.invalid/",
           DATABASE_PATH: "platform.sqlite",
         },
@@ -138,7 +152,8 @@ for (const outcome of ["updated", "rolled_back"] as const) {
       await writeFile(join(fixture, "latest"), update);
       await writeFile(join(root, "check"), "");
       await waitFor(async () => (await status())?.state === "waiting", 10_000);
-      assert.equal(await readFile(join(fixture, "conditional"), "utf8"), '"release-fixture"');
+      if (outcome === "rolled_back")
+        assert.equal(await readFile(join(fixture, "conditional"), "utf8"), '"release-fixture"');
       assert.equal(await readFile(join(fixture, "mirrored"), "utf8"), "true");
       assert.equal(await readFile(join(data, "platform.sqlite"), "utf8"), initialDatabase);
       await rm(join(root, "busy"));
@@ -153,11 +168,23 @@ for (const outcome of ["updated", "rolled_back"] as const) {
             () => false,
           ),
         );
-        assert.deepEqual(saved, { current: update, previous: version });
+        assert.deepEqual(saved, { current: update, previous: version, older: history.previous });
+        await waitFor(async () => {
+          try {
+            await readFile(join(root, "versions", history.older, "VERSION"));
+            return false;
+          } catch (error) {
+            return (error as NodeJS.ErrnoException).code === "ENOENT";
+          }
+        });
         assert.equal(database, "trial migrated database");
       } else {
         assert.equal(await readFile(join(fixture, "used-official"), "utf8"), "true");
-        assert.deepEqual(saved, { current: version, failed: update });
+        assert.deepEqual(saved, { ...history, failed: update });
+        assert.equal(
+          await readFile(join(root, "versions", history.older, "VERSION"), "utf8"),
+          history.older,
+        );
         assert.equal(database, initialDatabase);
       }
     } finally {
@@ -170,3 +197,83 @@ for (const outcome of ["updated", "rolled_back"] as const) {
     }
   });
 }
+
+const runtime = (file: string) =>
+  import(new URL(`../deploy/runtime/${file}.mjs`, import.meta.url).href);
+const repository = "example/platform";
+const releaseName = "agent-platform-v1.0.0-macos-x64.tar.gz";
+const data = Buffer.from("test release bytes");
+const sha256 = createHash("sha256").update(data).digest("hex");
+
+test("public lookup accepts old checksums only on 404, and pinned signatures cannot be downgraded", async (t) => {
+  const { ReleaseClient } = await runtime("release");
+  const { signManifest } = await runtime("manifest");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const signed = signManifest(
+    {
+      repository,
+      version: "v1.0.0",
+      commit: "a".repeat(40),
+      buildTime: new Date().toISOString(),
+      platforms: { "macos-x64": { file: releaseName, sha256, size: data.length } },
+    },
+    privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
+  );
+  let response = () => Response.json(signed);
+  let legacyRequests = 0;
+  t.mock.method(globalThis, "fetch", async (input: URL, options: RequestInit) => {
+    assert.equal(input.origin, "https://github.com");
+    assert.equal(new Headers(options.headers).has("Authorization"), false);
+    if (input.pathname.endsWith("/latest.json")) return response();
+    assert.ok(input.pathname.endsWith("/SHA256SUMS"));
+    legacyRequests++;
+    return new Response(`${sha256}  ${releaseName}\n`);
+  });
+  const client = new ReleaseClient(repository, "", t.signal);
+  const pinned = new ReleaseClient(
+    repository,
+    "",
+    t.signal,
+    undefined,
+    publicKey.export({ format: "der", type: "spki" }).toString("base64"),
+  );
+  assert.equal((await pinned.latest()).sha256, sha256);
+  response = () => Response.json({ ...signed, commit: "b".repeat(40) });
+  await assert.rejects(pinned.latest(), /signature/);
+  response = () => Response.json({ ...signed, repository: "other/project" });
+  await assert.rejects(client.latest(), /manifest/);
+  response = () => new Response("overloaded", { status: 503 });
+  await assert.rejects(client.latest(), /503/);
+  assert.equal(legacyRequests, 0);
+  response = () => new Response("", { status: 404 });
+  assert.deepEqual(await client.latest(), { version: "v1.0.0", sha256 });
+  await assert.rejects(pinned.latest(), /Signed release manifest required/);
+});
+
+test("a partial mirror download resumes on GitHub and verifies the entire archive", async (t) => {
+  const { ReleaseClient } = await runtime("release");
+  const client = new ReleaseClient(repository, "", t.signal, "https://gh.qwq.lu/");
+  const root = await temporaryDirectory("resume");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "partial");
+  const artifact = await client.artifact({ version: "v1.0.0", sha256, size: data.length });
+  let resumed = false;
+  t.mock.method(globalThis, "fetch", async (input: URL, options: RequestInit) => {
+    const headers = new Headers(options.headers);
+    assert.equal(headers.has("Authorization"), false);
+    if (input.origin === "https://gh.qwq.lu") {
+      assert.equal(input.href, `https://gh.qwq.lu/${artifact.official}`);
+      return new Response(data.subarray(0, 4));
+    }
+    assert.equal(input.href, artifact.official);
+    assert.equal(headers.get("Range"), "bytes=4-");
+    resumed = true;
+    return new Response(data.subarray(4), {
+      status: 206,
+      headers: { "content-range": `bytes 4-${data.length - 1}/${data.length}` },
+    });
+  });
+  await client.archive(artifact, file);
+  assert.ok(resumed);
+  assert.deepEqual(await readFile(file), data);
+});

@@ -1,11 +1,16 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { archiveName, repositoryPattern } from "./runtime/release.mjs";
+import {
+  archiveName,
+  parseManifest,
+  repositoryPattern,
+  signManifest,
+} from "./runtime/manifest.mjs";
 
 const [version, repository, outputDirectory = "release-assets"] = process.argv.slice(2);
 if (process.platform !== "darwin" || process.arch !== "x64")
@@ -13,6 +18,8 @@ if (process.platform !== "darwin" || process.arch !== "x64")
 if (!repository || !repositoryPattern.test(repository))
   throw new Error("Usage: node deploy/package.mjs vX.Y.Z owner/repository [output]");
 const name = archiveName(version);
+const signingKey = process.env.AGENT_RELEASE_SIGNING_KEY;
+delete process.env.AGENT_RELEASE_SIGNING_KEY;
 const output = resolve(outputDirectory);
 const root = fileURLToPath(new URL("../", import.meta.url));
 const staging = await mkdtemp(join(tmpdir(), "agent-platform-release-"));
@@ -55,7 +62,23 @@ try {
   });
   const digest = createHash("sha256");
   for await (const chunk of createReadStream(archive)) digest.update(chunk);
-  await writeFile(join(output, "SHA256SUMS"), `${digest.digest("hex")}  ${name}\n`);
+  const sha256 = digest.digest("hex");
+  const build = JSON.parse(
+    await readFile(join(check, "backends/server/dist/build-info.json"), "utf8"),
+  );
+  if (build.version !== version || build.development)
+    throw new Error("Unexpected server build version");
+  const manifest = {
+    repository,
+    version,
+    commit: build.commit,
+    buildTime: build.timestamp,
+    platforms: { "macos-x64": { file: name, sha256, size: (await stat(archive)).size } },
+  };
+  const json = JSON.stringify(signingKey ? signManifest(manifest, signingKey) : manifest);
+  parseManifest(json, repository);
+  await writeFile(join(output, "latest.json"), `${json}\n`);
+  await writeFile(join(output, "SHA256SUMS"), `${sha256}  ${name}\n`);
 } finally {
   await rm(staging, { recursive: true, force: true });
 }

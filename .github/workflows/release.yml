@@ -38,6 +38,8 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -46,11 +48,14 @@ jobs:
       - run: corepack pnpm build:server
       - run: corepack pnpm build:console
       - run: node deploy/package.mjs "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+        env:
+          AGENT_RELEASE_SIGNING_KEY: ${{ secrets.AGENT_RELEASE_SIGNING_KEY }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.RELEASE_ARTIFACT }}
           path: |
             release-assets/${{ env.RELEASE_ARTIFACT }}.tar.gz
+            release-assets/latest.json
             release-assets/SHA256SUMS
           if-no-files-found: error
 
@@ -70,5 +75,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --strict -c SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" "$RELEASE_ARTIFACT.tar.gz" SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" "$RELEASE_ARTIFACT.tar.gz" SHA256SUMS latest.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

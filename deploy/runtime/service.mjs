@@ -5,7 +5,8 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
-import { newerVersion, ReleaseClient, versionPattern } from "./release.mjs";
+import { newerVersion, ReleaseClient } from "./release.mjs";
+import { versionPattern } from "./manifest.mjs";
 
 async function readJson(path) {
   return JSON.parse(await readFile(path, "utf8"));
@@ -71,7 +72,7 @@ async function stopChild(child) {
 }
 
 class Service {
-  constructor(root, environment, repository, token, mirror) {
+  constructor(root, environment, repository, token, mirror, publicKey) {
     this.root = root;
     this.versions = join(root, "versions");
     this.statePath = join(root, "state.json");
@@ -79,7 +80,7 @@ class Service {
     this.database = environment.DATABASE_PATH;
     this.environment = environment;
     this.abort = new AbortController();
-    this.releases = new ReleaseClient(repository, token, this.abort.signal, mirror);
+    this.releases = new ReleaseClient(repository, token, this.abort.signal, mirror, publicKey);
     this.nextCheck = 0;
     this.retryUntil = 0;
     this.lastManualCheck = 0;
@@ -151,8 +152,8 @@ class Service {
     } finally {
       childLock.close();
     }
-    const { current, previous } = this.state;
-    this.state = { current, previous, failed: attempt.version };
+    const { current, previous, older } = this.state;
+    this.state = { current, previous, older, failed: attempt.version };
     await writeJson(this.statePath, this.state);
     await this.status("rolled_back", attempt.version);
   }
@@ -182,31 +183,43 @@ class Service {
       return;
     }
     const previous = this.state.current;
-    const committed = { current: version, previous };
+    const expired = this.state.older;
+    const committed = { current: version, previous, older: this.state.previous };
     await writeJson(this.statePath, committed);
     this.state = committed;
     this.child.send({ type: "activate" }, () => {});
     this.staged = undefined;
     await this.status("updated");
     await rm(join(this.root, "database-backup"), { recursive: true, force: true });
+    // Only remove a version recorded by this supervisor, never arbitrary user directories.
+    if (versionPattern.test(expired) && !Object.values(committed).includes(expired)) {
+      const path = join(this.versions, expired);
+      try {
+        if ((await readFile(join(path, "VERSION"), "utf8")).trim() === expired)
+          await rm(path, { recursive: true, force: true });
+      } catch (error) {
+        if (error.code !== "ENOENT") console.warn("Old version cleanup:", error.message);
+      }
+    }
   }
 
   async check() {
-    this.nextCheck = Date.now() + 30_000;
+    this.nextCheck = Date.now() + 120_000;
     this.checkedAt = new Date().toISOString();
     await this.status("checking");
     let target;
     try {
       const release = await this.releases.latest();
-      target = release.tag_name;
-      if (this.staged !== target) this.staged = undefined;
+      target = release.version;
+      if (this.staged?.version !== target || this.staged?.sha256 !== release.sha256)
+        this.staged = undefined;
       if (target === this.state.failed) {
         await this.status("rolled_back", target);
       } else if (newerVersion(target, this.state.current)) {
         if (!this.staged) {
           await this.status("downloading", target);
           await this.releases.stage(release, this.versions);
-          this.staged = target;
+          this.staged = release;
         }
         await this.status("waiting", target);
       } else await this.status("current");
@@ -236,7 +249,8 @@ class Service {
     while (!this.stopping) {
       if (!this.child.connected) throw new Error("Platform process exited");
       if (Date.now() >= Math.max(this.nextCheck, this.retryUntil)) await this.check();
-      if (this.staged && !this.stopping && !this.retryUntil) await this.install(this.staged);
+      if (this.staged && !this.stopping && !this.retryUntil)
+        await this.install(this.staged.version);
       if (!this.stopping) await delay(1000);
     }
   }
@@ -257,9 +271,9 @@ setDefaultCACertificates([
 const {
   AGENT_UPDATE_GITHUB_TOKEN: token,
   AGENT_UPDATE_DOWNLOAD_PROXY: mirror,
+  AGENT_UPDATE_PUBLIC_KEY: publicKey,
   ...environment
 } = process.env;
-if (!token) throw new Error("Set AGENT_UPDATE_GITHUB_TOKEN in data/.env");
 const repository = (await readFile(join(root, "REPOSITORY"), "utf8")).trim();
 const lock = new DatabaseSync(join(root, "supervisor.sqlite"));
 lock.exec("BEGIN IMMEDIATE");
@@ -274,6 +288,7 @@ const service = new Service(
   repository,
   token,
   mirror,
+  publicKey,
 );
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.once(signal, () => {

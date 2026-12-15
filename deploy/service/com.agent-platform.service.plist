@@ -7,7 +7,7 @@
   <key>ProgramArguments</key>
   <array>
     <string>/usr/local/bin/node</string>
-    <string>/opt/agent-platform/runtime/service.mjs</string>
+    <string>/opt/agent-platform/runtime/launcher.mjs</string>
     <string>/opt/agent-platform</string>
   </array>
   <key>RunAtLoad</key><true/>
