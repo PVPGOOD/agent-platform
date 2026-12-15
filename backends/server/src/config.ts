@@ -12,6 +12,7 @@ const envSchema = z.object({
   DATABASE_PATH: z.string().default(".data/platform.sqlite"),
   API_TOKEN: z.string().default(""),
   MCP_ENDPOINTS: z.string().default("{}"),
+  BUILTIN_MOCK_CONNECTOR: z.string().default("1"),
 });
 const connectorEndpointsSchema = z.record(
   z.string().trim().min(1).max(80),
@@ -50,6 +51,7 @@ export interface ServerConfig {
   apiToken: string;
   keyPath: string;
   mcpEndpoints?: Record<string, string>;
+  builtinMock?: boolean;
 }
 export function assertApiAccessConfig(host: string, apiToken: string): void {
   if (!["127.0.0.1", "localhost", "::1"].includes(host) && apiToken.trim().length < 24)
@@ -73,5 +75,8 @@ export function readConfig(): ServerConfig {
       "master.key",
     ),
     mcpEndpoints: mcpEndpointsSchema.parse(JSON.parse(env.MCP_ENDPOINTS)),
+    builtinMock: !["0", "false", "off", "no"].includes(
+      env.BUILTIN_MOCK_CONNECTOR.trim().toLowerCase(),
+    ),
   };
 }

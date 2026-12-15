@@ -1,8 +1,19 @@
 import { TransportError, type Transport } from "@agent-platform/core";
-import type { SendAction } from "@agent-platform/protocol";
+import { now, type MessageEvent, type Segment, type SendAction } from "@agent-platform/protocol";
 import type { PlatformStore } from "@agent-platform/store";
 import type { ConnectorEndpoint, ServerConfig } from "../config.js";
 import { ConnectorConnection, type ConnectorCallbacks } from "./connection.js";
+
+export const BUILTIN_MOCK_CONNECTOR_ID = "mock-builtin";
+
+export interface BuiltinMockMessageInput {
+  conversationId: string;
+  userId: string;
+  nickname: string;
+  text: string;
+  mentionBot: boolean;
+  quoteMessageId?: string | undefined;
+}
 
 export function connectorHttpUrl(endpoint: ConnectorEndpoint): URL {
   const url = new URL(endpoint.url);
@@ -19,12 +30,22 @@ export class ConnectorManager implements Transport {
   >();
   private readonly primary;
   private readonly entries;
+  private readonly builtinMockEnabled: boolean;
+  private readonly callbacks: Omit<ConnectorCallbacks, "claim">;
+  private builtinMockSeq = 0;
 
   constructor(
     config: ServerConfig,
     store: PlatformStore,
     callbacks: Omit<ConnectorCallbacks, "claim">,
   ) {
+    this.callbacks = callbacks;
+    this.builtinMockEnabled = Boolean(config.builtinMock);
+    if (this.builtinMockEnabled) {
+      this.builtinMockSeq = store.archive
+        .messages()
+        .filter((item) => item.connectorId === BUILTIN_MOCK_CONNECTOR_ID).length;
+    }
     const connect = (name: string, endpoint: ConnectorEndpoint) => {
       const connection = new ConnectorConnection(endpoint.url, endpoint.token, store, {
         ...callbacks,
@@ -55,7 +76,76 @@ export class ConnectorManager implements Transport {
   }
 
   statuses() {
-    return this.entries.map(({ name, connection }) => ({ name, ...this.statusOf(connection) }));
+    const external = this.entries.map(({ name, connection }) => ({
+      name,
+      ...this.statusOf(connection),
+    }));
+    if (!this.builtinMockEnabled) return external;
+    return [
+      ...external,
+      {
+        name: "本地 Mock",
+        connected: true,
+        connectorId: BUILTIN_MOCK_CONNECTOR_ID,
+        error: null,
+      },
+    ];
+  }
+
+  hasBuiltinMock(): boolean {
+    return this.builtinMockEnabled;
+  }
+
+  async simulateBuiltinMock(
+    input: BuiltinMockMessageInput,
+  ): Promise<{ seq: number; messageId: string }> {
+    if (!this.builtinMockEnabled)
+      throw new TransportError("not_sent", "Builtin mock connector disabled");
+    const seq = ++this.builtinMockSeq;
+    const messageId = crypto.randomUUID();
+    const sentAt = now();
+    const segments: Segment[] = [
+      ...(input.quoteMessageId
+        ? [{ type: "quote" as const, messageId: input.quoteMessageId }]
+        : []),
+      ...(input.mentionBot
+        ? [
+            {
+              type: "mention" as const,
+              user: { platform: "mock", userId: "bot", nickname: "Agent" },
+            },
+          ]
+        : []),
+      { type: "text", text: input.text },
+    ];
+    const event: MessageEvent = {
+      v: 1,
+      kind: "event",
+      seq,
+      ts: sentAt,
+      payload: {
+        type: "message.created",
+        self: false,
+        message: {
+          messageId,
+          conversation: {
+            platform: "mock",
+            conversationId: input.conversationId,
+            kind: "group",
+            name: input.conversationId,
+          },
+          sender: {
+            platform: "mock",
+            userId: input.userId,
+            nickname: input.nickname,
+          },
+          segments,
+          sentAt,
+        },
+      },
+    };
+    await this.callbacks.event(BUILTIN_MOCK_CONNECTOR_ID, event, false);
+    return { seq, messageId };
   }
 
   private statusOf(connection: ConnectorConnection) {
@@ -70,10 +160,35 @@ export class ConnectorManager implements Transport {
   }
 
   ready(id: string): boolean {
+    if (this.builtinMockEnabled && id === BUILTIN_MOCK_CONNECTOR_ID) return true;
     return this.byId.get(id)?.connection.ready(id) ?? false;
   }
 
   async send(id: string, action: SendAction): Promise<{ messageId: string }> {
+    if (this.builtinMockEnabled && id === BUILTIN_MOCK_CONNECTOR_ID) {
+      const seq = ++this.builtinMockSeq;
+      const messageId = crypto.randomUUID();
+      const sentAt = now();
+      const event: MessageEvent = {
+        v: 1,
+        kind: "event",
+        seq,
+        ts: sentAt,
+        payload: {
+          type: "message.created",
+          self: true,
+          message: {
+            messageId,
+            conversation: action.payload.conversation,
+            sender: { platform: "mock", userId: "bot", nickname: "Agent" },
+            segments: action.payload.segments,
+            sentAt,
+          },
+        },
+      };
+      await this.callbacks.event(BUILTIN_MOCK_CONNECTOR_ID, event, false);
+      return { messageId };
+    }
     const endpoint = this.byId.get(id);
     if (!endpoint) throw new TransportError("not_sent", "Connector unavailable");
     return endpoint.connection.send(id, action);
