@@ -14,7 +14,19 @@ const envSchema = z.object({
   API_TOKEN: z.string().default(""),
   MCP_ENDPOINTS: z.string().default("{}"),
   BUILTIN_MOCK_CONNECTOR: z.string().default("1"),
+  AGENT_UPDATE_NOTICE_GROUPS: z.string().default("[]"),
 });
+const groupId = z.string().trim().min(1).max(128);
+export const noticeGroupsSchema = z
+  .array(
+    z.strictObject({
+      connectorId: groupId,
+      platform: groupId,
+      conversationId: groupId,
+    }),
+  )
+  .max(32);
+export type NoticeGroup = z.infer<typeof noticeGroupsSchema>[number];
 const connectorEndpointsSchema = z.record(
   z.string().trim().min(1).max(80),
   z.strictObject({
@@ -54,6 +66,7 @@ export interface ServerConfig {
   keyPath: string;
   mcpEndpoints?: Record<string, string>;
   builtinMock?: boolean;
+  updateNoticeGroups?: NoticeGroup[];
 }
 export function assertApiAccessConfig(host: string, apiToken: string): void {
   if (!["127.0.0.1", "localhost", "::1"].includes(host) && apiToken.trim().length < 24)
@@ -77,6 +90,7 @@ export function readConfig(): ServerConfig {
       "master.key",
     ),
     mcpEndpoints: mcpEndpointsSchema.parse(JSON.parse(env.MCP_ENDPOINTS)),
+    updateNoticeGroups: noticeGroupsSchema.parse(JSON.parse(env.AGENT_UPDATE_NOTICE_GROUPS)),
     builtinMock: !["0", "false", "off", "no"].includes(
       env.BUILTIN_MOCK_CONNECTOR.trim().toLowerCase(),
     ),

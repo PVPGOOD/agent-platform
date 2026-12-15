@@ -21,6 +21,8 @@ import { BuiltinMcpRegistry } from "./builtin-mcp.js";
 import { AgentMcp } from "./agent-mcp.js";
 import { assertApiAccessConfig, projectRoot, type ServerConfig } from "./config.js";
 import type { UpdateControl } from "./updates.js";
+import { PlatformControls } from "./platform-controls.js";
+import { UpdateNotices } from "./update-notices.js";
 
 export async function createApplication(
   config: ServerConfig,
@@ -39,7 +41,10 @@ export async function createApplication(
   const connector = new ConnectorManager(config, store, {
     event: (id, event, replay) => platform.receive(id, event, replay),
     replayComplete: (id) => platform.completeReplay(id),
-    ready: (id) => platform.flush(id),
+    ready: async (id) => {
+      await platform.flush(id);
+      notices?.online(id);
+    },
   });
   const builtinMcps = new BuiltinMcpRegistry()
     .register(new GitHubMcpConfiguration(store, vault))
@@ -84,7 +89,28 @@ export async function createApplication(
     .register(infoFeedsMcp);
   const mcp = new McpExtensions(store, config.mcpEndpoints ?? {});
   const agentMcp = new AgentMcp(store, mcp, searchMcp, builtinMcps);
-  const tools: typeof agentToolCatalog = (id) => [...agentToolCatalog(id), ...agentMcp.tools(id)];
+  const controls = new PlatformControls(
+    store,
+    configuration,
+    () => connector.statuses(),
+    config.build,
+    deployment?.updates,
+  );
+  const notices =
+    deployment && config.updateNoticeGroups?.length
+      ? new UpdateNotices(
+          config.updateNoticeGroups,
+          store,
+          configuration,
+          connector,
+          deployment.updates,
+        )
+      : undefined;
+  const tools: typeof agentToolCatalog = (id) => [
+    ...agentToolCatalog(id),
+    ...controls.tools(id),
+    ...agentMcp.tools(id),
+  ];
   platform = new AgentPlatform(
     store,
     () => configuration.router(),
@@ -99,6 +125,7 @@ export async function createApplication(
       if (endpoint && new URL(url).origin === connectorHttpUrl(endpoint).origin)
         return endpoint.token;
     },
+    (archived, run) => controls.command(archived, run),
   );
   const localHosts = new Set(["127.0.0.1", "localhost", "[::1]", config.host]);
   let serving = !deployment?.trial;
@@ -185,6 +212,7 @@ export async function createApplication(
   });
   app.addHook("onClose", async () => {
     connector.stop();
+    await notices?.stop();
     await platform.stop();
     store.close();
   });
@@ -194,9 +222,15 @@ export async function createApplication(
     store,
     connector,
     configuration,
-    activate() {
+    async readyForUpdate() {
+      if (!platform.isIdle()) return false;
+      if (serving && notices && !(await notices.ready())) return false;
+      return platform.isIdle();
+    },
+    activate(version: string) {
       if (serving) return;
       serving = true;
+      notices?.activate(version);
       connector.start();
     },
   };

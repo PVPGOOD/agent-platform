@@ -127,3 +127,12 @@ export class ToolRegistry {
   }
 }
 export class ToolPolicyError extends Error {}
+
+// Only in-process tools can end a turn directly. Confirmation text must never be rewritten.
+export class ToolReply {
+  constructor(
+    readonly mode: "confirmation" | "brief",
+    readonly text: string,
+    readonly preserve?: string,
+  ) {}
+}

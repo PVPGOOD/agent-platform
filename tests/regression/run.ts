@@ -7,6 +7,7 @@ import { ApiClient } from "@agent-platform/api-contracts";
 import { configurableAgents } from "@agent-platform/domains";
 import { conversationKey } from "@agent-platform/protocol";
 import { PlatformStore } from "@agent-platform/store";
+import { buildInfo } from "../../deploy/build-info.js";
 import { createMockConnector } from "../../backends/mock-connector/src/app.js";
 import { createApplication } from "../../backends/server/src/app.js";
 import { projectRoot, readConfig } from "../../backends/server/src/config.js";
@@ -121,6 +122,8 @@ async function main() {
     if (!address || typeof address === "string") throw new Error("Mock 连接器没有监听地址");
     application = await createApplication({
       ...config,
+      build: buildInfo(projectRoot, true),
+      connectorEndpoints: {},
       host: "127.0.0.1",
       port: 0,
       databasePath,
@@ -246,6 +249,7 @@ async function main() {
                       platform: "mock",
                       userId: turn.userId ?? conversationId,
                       nickname: turn.nickname ?? "Regression",
+                      ...(turn.platformRole ? { platformRole: turn.platformRole } : {}),
                     },
                 segments: [{ type: "text" as const, text: turn.text }],
                 sentAt,

@@ -186,9 +186,10 @@ test("WebFetchClient.inspectImages downloads safe candidate images and blocks SS
       if (url.includes("ok.png")) {
         return new Response(pngBytes, { status: 200, headers: { "content-type": "image/png" } });
       }
+      if (url.includes("unavailable.png")) throw new Error("private transport diagnostics");
       return new Response("<html>not an image</html>", {
         status: 200,
-        headers: { "content-type": "text/html" },
+        headers: { "content-type": "text/x-private-header" },
       });
     },
   });
@@ -204,6 +205,10 @@ test("WebFetchClient.inspectImages downloads safe candidate images and blocks SS
   assert.equal(res.inspected[0]?.status, "ok");
   assert.equal(res.inspected[1]?.status, "failed");
   assert.equal(res.inspected[2]?.status, "failed");
+  assert.doesNotMatch(JSON.stringify(res.inspected), /private|secret\.png/);
+  const failed = await client.inspectImages({ urls: ["https://cdn.example.com/unavailable.png"] });
+  assert.equal(failed.inspected[0]?.status, "failed");
+  assert.doesNotMatch(JSON.stringify(failed), /private transport diagnostics/);
   assert.equal(res.__modelAttachments?.length, 1);
   assert.equal(res.__modelAttachments?.[0]?.mimeType, "image/png");
   assert.equal(res.__modelAttachments?.[0]?.dataBase64, pngBytes.toString("base64"));

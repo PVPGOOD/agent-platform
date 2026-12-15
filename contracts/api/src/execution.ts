@@ -38,6 +38,7 @@ export const executionViewSchema = z.object({
 export const toolViewSchema = z.object({
   name: z.string(),
   description: z.string(),
+  requiredRole: z.enum(["member", "admin", "owner"]).optional(),
   risk: z.enum(["read", "write", "external"]),
   inputSchema: z.record(z.string(), z.unknown()),
 });

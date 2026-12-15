@@ -1,4 +1,5 @@
 import { now } from "@agent-platform/protocol";
+import { ToolReply } from "@agent-platform/tools";
 import { parseStreamingSegments, type AgentDefinition } from "@agent-platform/domains";
 import type {
   ModelAttachment,
@@ -46,6 +47,7 @@ export interface AgentResult {
   output: string;
   modelId: string;
   deliveredSegments?: number;
+  reply?: ToolReply;
 }
 export type TraceSink = (stage: string, detail: string) => void;
 export class ExecutionBudgetError extends Error {}
@@ -410,6 +412,7 @@ export class AgentRunner {
         }
         const concurrency = Math.min(6, callsToExecute.length);
         const contents: string[] = new Array(response.calls.length);
+        let reply: ToolReply | undefined;
         const toolAttachments: ModelAttachment[] = [];
         let nextIndex = 0;
         const worker = async () => {
@@ -419,6 +422,10 @@ export class AgentRunner {
             const { call, index } = item;
             const rawResult = await execution.invoke(call, response.nodeId, signal);
             signal.throwIfAborted();
+            if (rawResult instanceof ToolReply) {
+              if (!reply || rawResult.mode === "confirmation") reply = rawResult;
+              continue;
+            }
             let resultForJson = rawResult;
             if (
               rawResult &&
@@ -442,6 +449,12 @@ export class AgentRunner {
           }
         };
         await Promise.all(Array.from({ length: concurrency }, () => worker()));
+        if (reply) {
+          root.state = "done";
+          root.output = reply.text;
+          root.modelId = response.modelId;
+          return { output: reply.text, modelId: response.modelId, reply };
+        }
         for (let index = 0; index < response.calls.length; index++) {
           const call = response.calls[index]!;
           messages.push({

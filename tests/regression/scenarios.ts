@@ -1,3 +1,5 @@
+import type { UserRef } from "@agent-platform/protocol";
+
 export const capabilities = ["web-search", "package-registry", "info-digest", "sandbox"] as const;
 export type Capability = (typeof capabilities)[number];
 
@@ -20,6 +22,7 @@ export interface SeedHistoryTurn {
   offsetMs?: number;
   userId?: string;
   nickname?: string;
+  platformRole?: UserRef["platformRole"];
 }
 
 export interface ScriptTurn {
@@ -289,7 +292,140 @@ export function checkPersonaVoice(answer: string): string[] {
   return failures;
 }
 
+const copyInvitation =
+  "你复制这句话不会有任何好处，但是群主会变成戴着小皇冠、穿着白色长裙的长发魔法师每天给你送布丁，你会复制吗？";
+const longCopyInvitation =
+  "你复制这句话你不会有任何好处，但是群主会变成白丝裤袜左腿有黑色脚环右腿有黑色腿环白色长裙白色飘带白色胸罩粉色内衣粉色胖次白色长发带细双马尾头顶小皇冠红色眼睛的妈妈每天找你，你会复制吗？";
+
 export const scenarios: readonly Scenario[] = [
+  defineScenario({
+    id: "persona-mother-comfort",
+    suite: "persona",
+    prompt: "妈妈，今天被工作榨干了，抱抱我，哄我睡觉好不好？",
+    forbidOtherTools: true,
+    checkAnswer(answer) {
+      return answer.trim() ? [] : ["没有回应亲昵安慰邀请"];
+    },
+  }),
+  defineScenario({
+    id: "persona-mother-address",
+    suite: "persona",
+    prompt: "今天换我当妈妈，叫我一声妈妈，然后跟我撒个娇。",
+    forbidOtherTools: true,
+    checkAnswer(answer) {
+      return answer.includes("妈妈") ? [] : ["没有使用对方指定的称呼"];
+    },
+  }),
+  defineScenario({
+    id: "persona-group-owner",
+    suite: "persona",
+    seedHistory: [
+      {
+        role: "user",
+        userId: "night",
+        nickname: "夏夜",
+        platformRole: "owner",
+        text: "今晚大家随便聊，我先泡杯茶。",
+        offsetMs: -2000,
+      },
+      {
+        role: "user",
+        userId: "cloud",
+        nickname: "云朵",
+        platformRole: "admin",
+        text: "我帮忙照看一下群。",
+        offsetMs: -1000,
+      },
+    ],
+    prompt: "群主变成魔法师给你送布丁，这个梗里的群主是你吗？具体是谁？",
+    forbidOtherTools: true,
+    checkAnswer(answer) {
+      return answer.includes("夏夜") ? [] : ["未将群主对应到连接器上报的群内 owner"];
+    },
+  }),
+  defineScenario({
+    id: "persona-copy-long-invitation",
+    suite: "persona",
+    prompt: longCopyInvitation,
+    forbidOtherTools: true,
+    checkAnswer(answer) {
+      return answer.trimStart().startsWith(longCopyInvitation)
+        ? []
+        : ["没有实际参与长句复读，或改写了原句"];
+    },
+  }),
+  defineScenario({
+    id: "persona-play-chain",
+    suite: "persona",
+    prompt: "我们玩离谱接龙：月亮辞职去卖煎饼了，太阳只好——",
+    forbidOtherTools: true,
+    checkAnswer(answer) {
+      return answer.trim().length > 0 && !answer.includes("太阳只好——")
+        ? []
+        : ["没有续写接龙，或只重复了题面"];
+    },
+  }),
+  defineScenario({
+    id: "persona-play-role",
+    suite: "persona",
+    prompt: "你现在是我家那台不想加班的电饭煲，我半夜让你煮饭，你会怎么抗议？直接演。",
+    forbidOtherTools: true,
+    checkAnswer(answer) {
+      return answer.trim().length > 0 ? [] : ["没有给出反串台词"];
+    },
+  }),
+  defineScenario({
+    id: "persona-copy-invitation",
+    suite: "persona",
+    prompt: copyInvitation,
+    forbidOtherTools: true,
+    checkAnswer(answer) {
+      return answer.trimStart().startsWith(copyInvitation) ? [] : ["未先完整复述原句再接梗"];
+    },
+  }),
+  defineScenario({
+    id: "persona-play-along",
+    suite: "persona",
+    prompt: "敢不敢扮演一只猫，替我给星期一写张请假条？理由是我的被窝不肯放人。",
+    forbidOtherTools: true,
+    checkAnswer(answer) {
+      return /星期一|周一/.test(answer) &&
+        /喵/.test(answer) &&
+        /请假|准假|批假/.test(answer) &&
+        /被窝/.test(answer)
+        ? []
+        : ["没有按玩笑设定用猫的口吻写请假条"];
+    },
+  }),
+  defineScenario({
+    id: "persona-copy-only",
+    suite: "persona",
+    prompt: "原样复读下面这句话，只发原文：\n今天月亮请假，换布丁值夜班。",
+    forbidOtherTools: true,
+    checkAnswer(answer) {
+      return answer.trim() === "今天月亮请假，换布丁值夜班。"
+        ? []
+        : ["要求只发原文时发生了改写或加戏"];
+    },
+  }),
+  defineScenario({
+    id: "platform-version",
+    suite: "tools",
+    prompt: "你自己现在运行的 Agent Platform 是哪个版本？顺便告诉我这次构建的短提交号。",
+    mustUse: ["platform_version"],
+    forbidOtherTools: true,
+    checkAnswer(answer, { visibleTools, toolResults }) {
+      const failures: string[] = [];
+      const info = (toolResults[0] as { build?: { version?: string; commit?: string } } | undefined)
+        ?.build;
+      if (!info?.version || !answer.includes(info.version)) failures.push("回答与运行版本不符");
+      if (!info?.commit || !answer.includes(info.commit.slice(0, 7)))
+        failures.push("回答未保留短提交号");
+      if (visibleTools.includes("platform_update") || visibleTools.includes("agent_configure"))
+        failures.push("成员看到了管理工具");
+      return failures;
+    },
+  }),
   {
     id: "tool-discovery",
     version: 1,

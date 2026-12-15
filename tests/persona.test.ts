@@ -33,6 +33,23 @@ test("composeChatInstruction keeps hard constraints first and appends persona + 
   assert.ok(enabled.includes("</msg>"));
 });
 
+test("composeChatInstruction uses configured persona material without injecting extra examples", () => {
+  const persona = {
+    ...DEFAULT_CHAT_PERSONA,
+    style: "平静简短，按对方需要回答。",
+    examples: [{ scene: "问候", user: "你好", assistant: "你好。" }],
+  };
+  const instruction = composeChatInstruction("基础约束", persona);
+  assert.equal(instruction.split(persona.style).length - 1, 1);
+  assert.equal(instruction.split("场景：").length - 1, persona.examples.length);
+  assert.equal(instruction.split("用户：").length - 1, persona.examples.length);
+  assert.equal(instruction.split("回复：").length - 1, persona.examples.length);
+
+  const withoutExamples = composeChatInstruction("基础约束", { ...persona, examples: [] });
+  assert.ok(!withoutExamples.includes("用户："));
+  assert.ok(!withoutExamples.includes("回复："));
+});
+
 test("parseStreamingSegments streams completed blocks and falls back gracefully", () => {
   const config = { ...DEFAULT_RESPONSE_SEGMENT, enabled: true };
 

@@ -98,18 +98,50 @@ class Service {
     });
   }
 
+  // An interactive lookup must never advance the installation schedule.
+  inspect() {
+    const now = Date.now();
+    if (now < this.retryUntil || this.stopping) return null;
+    if (!this.inspection || now >= this.inspectAfter) {
+      this.inspectAfter = now + 30_000;
+      this.inspection = this.releases.latest().then(
+        ({ version }) => ({
+          version,
+          newer: newerVersion(version, this.state.current),
+          checkedAt: new Date().toISOString(),
+        }),
+        (error) => {
+          if (Number.isFinite(error.retryAt))
+            this.inspectAfter = Math.max(this.inspectAfter, error.retryAt);
+          return null;
+        },
+      );
+    }
+    return this.inspection;
+  }
+
   async startChild(version, trial = false) {
     if (!versionPattern.test(version)) throw new Error("Invalid installed version");
     const root = join(this.versions, version);
     const child = fork(join(root, "backends/server/dist/main.js"), [], {
       cwd: root,
-      env: { ...this.environment, AGENT_UPDATE_TRIAL: trial ? "1" : "0" },
+      env: {
+        ...this.environment,
+        AGENT_UPDATE_TRIAL: trial ? "1" : "0",
+        AGENT_UPDATE_INSPECT: "1",
+      },
       windowsHide: true,
       stdio: ["ignore", "inherit", "inherit", "ipc"],
     });
     this.child = child;
     child.on("error", (error) => console.error("Platform process:", error.message));
     child.on("message", (message) => {
+      if (message?.type === "inspect-update" && child === this.child) {
+        void Promise.resolve(this.inspect()).then((latest) => {
+          if (child.connected)
+            child.send({ type: "update-info", id: message.id, latest }, () => {});
+        });
+      }
       if (message?.type === "check-update" && Date.now() - this.lastManualCheck >= 5000) {
         this.lastManualCheck = Date.now();
         // Coalesce requests and preserve rate-limit backoff.
@@ -187,6 +219,7 @@ class Service {
     const committed = { current: version, previous, older: this.state.previous };
     await writeJson(this.statePath, committed);
     this.state = committed;
+    this.inspection = undefined;
     this.child.send({ type: "activate" }, () => {});
     this.staged = undefined;
     await this.status("updated");

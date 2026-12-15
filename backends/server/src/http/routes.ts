@@ -492,6 +492,7 @@ export function registerRoutes(
     tools(configuration.agent().id).map((tool) => ({
       name: tool.contract.name,
       description: tool.contract.description,
+      requiredRole: tool.contract.requiredRole,
       risk: tool.contract.risk,
       inputSchema: tool.inputSchema,
     })),

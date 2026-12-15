@@ -45,7 +45,7 @@ const application = await createApplication(
       }
     : undefined,
 );
-const { app, connector, platform } = application;
+const { app, connector } = application;
 let closing = false;
 const shutdown = async () => {
   if (closing) return;
@@ -61,11 +61,13 @@ await app.listen({ host: config.host, port: config.port });
 console.log(`Agent Platform: http://${config.host}:${config.port}`);
 if (updateDirectory && version) {
   process.on("message", (message: { type?: string }) => {
-    if (message.type === "activate" && !closing) application.activate();
+    if (message.type === "activate" && !closing) application.activate(version);
     if (message.type === "stop") void shutdown();
-    if (message.type === "stop-if-idle") {
-      if (platform.isIdle()) void shutdown();
-      else process.send?.({ type: "busy" });
+    if (message.type === "stop-if-idle" && !closing) {
+      void application.readyForUpdate().then((ready) => {
+        if (ready) void shutdown();
+        else if (!closing) process.send?.({ type: "busy" });
+      });
     }
   });
   const health = await app.inject({
