@@ -1,10 +1,13 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
+import { buildInfo } from "../../deploy/build-info.js";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-export default defineConfig(({ mode }) => ({
+
+export default defineConfig(({ mode, command }) => ({
   plugins: [react()],
+  define: { __CONSOLE_BUILD__: JSON.stringify(buildInfo(root, command === "serve")) },
   envDir: root,
   server: {
     port: 5173,

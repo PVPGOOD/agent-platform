@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "node --conditions=development --import tsx --watch src/main.ts",
     "start": "node dist/main.js",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node ../../deploy/build-info.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

@@ -1,7 +1,7 @@
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { archiveName, repositoryPattern } from "./runtime/release.mjs";
+import { archiveName, repositoryPattern } from "./runtime/manifest.mjs";
 
 if (process.argv.length !== 3)
   throw new Error("Usage: node deploy/install.mjs NEW_INSTALL_DIRECTORY");

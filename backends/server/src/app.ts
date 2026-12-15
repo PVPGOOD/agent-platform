@@ -159,6 +159,7 @@ export async function createApplication(
   });
   registerRoutes(app, {
     store,
+    build: config.build,
     configuration,
     connector,
     tools,

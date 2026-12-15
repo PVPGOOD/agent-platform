@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ApiClient } from "@agent-platform/api-contracts";
+import { ApiClient, type BuildInfo as Build } from "@agent-platform/api-contracts";
 import {
   Activity,
   ArrowUpRight,
@@ -20,6 +20,7 @@ import { Workbench } from "./pages/Workbench.js";
 import { Runs } from "./pages/Runs.js";
 import { Memory } from "./pages/Memory.js";
 import { Tools } from "./pages/Tools.js";
+import { BuildInfo } from "./components/BuildInfo.js";
 import { Button } from "./components/ui/Button.js";
 import { Dialog } from "./components/ui/Dialog.js";
 import { PasswordField, RadioGroup } from "./components/ui/Fields.js";
@@ -104,6 +105,7 @@ export function App() {
     document.title = `${pages.find((item) => item.id === page)?.label ?? "调试台"} · Agent platform`;
   }, [page]);
   const connectors = health.error ? [] : (health.data?.connectors ?? []);
+  const serverBuild = health.error ? undefined : health.data?.build;
   const onlineCount = connectors.filter((connector) => connector.connected).length;
   return (
     <div className={`app-shell ${sidebarCollapsed ? "app-shell--collapsed" : ""}`}>
@@ -184,6 +186,7 @@ export function App() {
             )}
           </Button>
         </div>
+        {!sidebarCollapsed && <BuildInfo server={serverBuild} />}
       </aside>
       <div className="app-body">
         <header className="topbar">
@@ -277,6 +280,7 @@ export function App() {
       {settingsOpen && (
         <ConsoleSettings
           api={api}
+          serverBuild={serverBuild}
           theme={theme}
           accent={accent}
           setTheme={setTheme}
@@ -294,6 +298,7 @@ export function App() {
 
 function ConsoleSettings({
   api,
+  serverBuild,
   theme,
   accent,
   setTheme,
@@ -302,6 +307,7 @@ function ConsoleSettings({
   onClose,
 }: {
   api: ApiClient;
+  serverBuild: Build | undefined;
   theme: string;
   accent: string;
   setTheme(value: string): void;
@@ -341,7 +347,7 @@ function ConsoleSettings({
           ]}
           onChange={setAccent}
         />
-        <PlatformUpdates api={api} />
+        <PlatformUpdates api={api} serverBuild={serverBuild} />
         <form
           className="settings-auth compact-stack"
           onSubmit={(event) => {
@@ -391,7 +397,7 @@ const updateLabels = {
   rolled_back: "更新失败，已回滚",
 };
 
-function PlatformUpdates({ api }: { api: ApiClient }) {
+function PlatformUpdates({ api, serverBuild }: { api: ApiClient; serverBuild: Build | undefined }) {
   const status = useResource(
     useCallback(() => api.updateStatus(), [api]),
     3000,
@@ -402,11 +408,14 @@ function PlatformUpdates({ api }: { api: ApiClient }) {
   return (
     <section className="settings-auth compact-stack" aria-label="平台更新">
       <h2>平台更新</h2>
+      <BuildInfo server={serverBuild} detailed />
       <div role="status">
         {info ? (
           <>
             <p>{updateLabels[info.state]}</p>
-            {info.version && <p>当前版本：{info.version}</p>}
+            {info.version && info.version !== serverBuild?.version && (
+              <p>服务端版本：{info.version}</p>
+            )}
             {info.targetVersion && <p>目标版本：{info.targetVersion}</p>}
             {info.checkedAt && <p>上次检查：{new Date(info.checkedAt).toLocaleString()}</p>}
           </>

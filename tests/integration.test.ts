@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createApplication } from "../backends/server/src/app.js";
 import { createMockConnector } from "../backends/mock-connector/src/app.js";
 import { CredentialVault } from "../backends/server/src/credentials.js";
+import { buildInfo } from "../deploy/build-info.js";
 import { waitFor, temporaryDirectory } from "./helpers.js";
 
 test("reconnect archives offline messages and sends one contextual reply per addressed conversation", async () => {
@@ -117,6 +118,7 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     port: 3100,
     connectorUrl: `ws://127.0.0.1:${address.port}/ws`,
     connectorToken: token,
+    build: buildInfo(process.cwd(), true),
     databasePath: join(directory, "platform.sqlite"),
     keyPath: join(directory, "master.key"),
     apiToken: "",
@@ -137,6 +139,9 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
           ? {}
           : { payload: JSON.stringify(payload), headers: { "content-type": "application/json" } }),
       });
+    const health = await call("GET", "/health");
+    assert.equal(health.statusCode, 200);
+    assert.deepEqual(health.json().build, config.build);
     const invalid = await call("POST", "/providers", { name: "oops", adapter: "openai" });
     assert.equal(invalid.statusCode, 400);
     assert.equal(invalid.json().error.code, "VALIDATION_ERROR");
