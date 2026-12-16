@@ -77,22 +77,31 @@ export class ToolRegistry {
       context.signal.throwIfAborted();
       const tool = this.tools.get(name);
       if (!tool || !this.visible(context).some((t) => t.name === name))
-        throw new ToolPolicyError("Tool not authorized");
+        throw new ToolPolicyError("Tool not authorized", undefined, "not_authorized");
       const parsed = tool.parseInput(input);
       // Until concrete scope/confirmation implementations exist, fail closed.
       if (tool.contract.scope !== "conversation" && context.role === "member")
-        throw new ToolPolicyError("Cross-conversation scope denied");
+        throw new ToolPolicyError("Cross-conversation scope denied", undefined, "scope");
       if (tool.contract.risk === "external")
-        throw new ToolPolicyError("Human confirmation required; not implemented in MVP");
+        throw new ToolPolicyError(
+          "Human confirmation required; not implemented in MVP",
+          undefined,
+          "confirmation",
+        );
       if (
         context.role === "member" &&
         !this.guardEnabled &&
         (tool.contract.risk !== "read" || tool.contract.sideEffects)
       ) {
-        throw new ToolPolicyError("Guard unavailable: 模型审核关闭，成员不能调用有副作用的工具");
+        throw new ToolPolicyError(
+          "Guard unavailable: 模型审核关闭，成员不能调用有副作用的工具",
+          undefined,
+          "guard",
+        );
       }
       if (context.role === "member" && this.guardEnabled) {
-        if (!this.guard) throw new ToolPolicyError("Guard unavailable: 守卫未配置");
+        if (!this.guard)
+          throw new ToolPolicyError("Guard unavailable: 守卫未配置", undefined, "guard");
         let allowed: boolean;
         try {
           allowed = await this.guard(
@@ -106,10 +115,11 @@ export class ToolRegistry {
         } catch (error) {
           context.signal.throwIfAborted();
           if (error instanceof ToolPolicyError) throw error;
-          throw new ToolPolicyError("Guard unavailable: 守卫调用未完成", { cause: error });
+          throw new ToolPolicyError("Guard unavailable: 守卫调用未完成", { cause: error }, "guard");
         }
         context.signal.throwIfAborted();
-        if (allowed !== true) throw new ToolPolicyError(`Guard rejected: 守卫拒绝了工具 ${name}`);
+        if (allowed !== true)
+          throw new ToolPolicyError(`Guard rejected: 守卫拒绝了工具 ${name}`, undefined, "guard");
       }
       const signal = AbortSignal.any([
         context.signal,
@@ -130,7 +140,15 @@ export class ToolRegistry {
     }
   }
 }
-export class ToolPolicyError extends Error {}
+export type ToolPolicyCode = "not_authorized" | "scope" | "confirmation" | "guard" | "policy";
+
+export class ToolPolicyError extends Error {
+  readonly code: ToolPolicyCode;
+  constructor(message: string, options?: ErrorOptions, code: ToolPolicyCode = "policy") {
+    super(message, options);
+    this.code = code;
+  }
+}
 
 // Only in-process tools can end a turn directly. Confirmation text must never be rewritten.
 export class ToolReply {

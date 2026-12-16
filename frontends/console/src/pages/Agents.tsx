@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { ArrowDown, ArrowUp, Bot, Plus, RefreshCw, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Bot,
+  ChevronDown,
+  ChevronRight,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  X,
+} from "lucide-react";
 import {
   agentBindingSchema,
   type AgentBinding,
@@ -10,6 +20,7 @@ import {
 } from "@agent-platform/api-contracts";
 import { PageHeader, Section, ActionFeedback } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
+import { Dialog } from "../components/ui/Dialog.js";
 import { Checkbox, Input } from "../components/ui/Fields.js";
 import { Select } from "../components/ui/Select.js";
 import { ModelSelect } from "../components/ModelSelect.js";
@@ -43,6 +54,8 @@ export function Agents({
   const [editorVersion, setEditorVersion] = useState(0);
   const [bindingDirty, setBindingDirty] = useState(false);
   const [mcpDirty, setMcpDirty] = useState(false);
+  const [resetOpen, setResetOpen] = useState(false);
+  const resetAction = useAction();
   useEffect(() => {
     onDirtyChange(bindingDirty || mcpDirty);
   }, [bindingDirty, mcpDirty, onDirtyChange]);
@@ -54,9 +67,22 @@ export function Agents({
   const refresh = () =>
     confirmDiscard(() => {
       clearDirty();
+      resetAction.reset();
       setEditorVersion((value) => value + 1);
       resource.refresh();
     });
+  const confirmResetAll = async () => {
+    const result = await resetAction.execute(
+      () => api.resetDefaultConfiguration("all"),
+      "已恢复所有默认配置（保留供应商、模型、主 Agent 绑定与加密凭据）。",
+    );
+    if (result.ok) {
+      setResetOpen(false);
+      clearDirty();
+      setEditorVersion((value) => value + 1);
+      resource.refresh();
+    }
+  };
   const data = resource.data;
   const agents = data?.agents ?? [];
   const current = agents.find((agent) => agent.id === activeId) ?? agents[0];
@@ -70,13 +96,29 @@ export function Agents({
       <PageHeader
         title="Agent 配置"
         action={
-          <Button variant="ghost" onClick={refresh}>
-            <RefreshCw size={16} strokeWidth={1.75} aria-hidden="true" />
-            刷新配置
-          </Button>
+          <div className="row wrap">
+            <Button
+              variant="ghost"
+              disabled={resetAction.pending}
+              onClick={() => {
+                resetAction.reset();
+                setResetOpen(true);
+              }}
+            >
+              <RotateCcw size={16} strokeWidth={1.75} aria-hidden="true" />
+              恢复默认配置
+            </Button>
+            <Button variant="ghost" onClick={refresh}>
+              <RefreshCw size={16} strokeWidth={1.75} aria-hidden="true" />
+              刷新配置
+            </Button>
+          </div>
         }
       />
       <div className="stack" aria-busy={resource.loading}>
+        {(resetAction.error || resetAction.success) && (
+          <ActionFeedback error={resetAction.error} success={resetAction.success} />
+        )}
         {resource.error && <LoadError message={resource.error} retry={refresh} />}
         {!resource.data && resource.loading && (
           <Section title="加载 Agent 配置">
@@ -137,6 +179,42 @@ export function Agents({
           </Section>
         )}
       </div>
+      <Dialog
+        open={resetOpen}
+        onClose={() => setResetOpen(false)}
+        busy={resetAction.pending}
+        title="恢复所有默认配置"
+        description="将主 Agent、Subagent 与 MCP 参数重置为当前版本内置默认值，后续升级也会自动同步新默认配置。"
+      >
+        <div className="compact-stack">
+          <p className="caption">
+            会重置：主 Agent 人设/分段/预算与采样参数、Subagent 与工具守卫/记忆整理员绑定覆盖、全部
+            Agent 的 MCP 工具分配，以及内置 MCP 的工具集与非密钥参数。
+          </p>
+          <p className="caption">
+            会保留：供应商连接与模型列表、主 Agent 当前模型顺序、API Key / GitHub Token 凭据、内置
+            MCP 启用开关，以及所有会话记录与记忆。
+          </p>
+          <ActionFeedback error={resetAction.error} success={null} />
+          <div className="row wrap" style={{ justifyContent: "flex-end" }}>
+            <Button
+              disabled={resetAction.pending}
+              onClick={() => setResetOpen(false)}
+              data-dialog-initial-focus
+            >
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              disabled={resetAction.pending}
+              loading={resetAction.pending}
+              onClick={() => void confirmResetAll()}
+            >
+              确认恢复默认
+            </Button>
+          </div>
+        </div>
+      </Dialog>
     </>
   );
 
@@ -174,6 +252,7 @@ function AgentMcpEditor({
 }) {
   const resource = useResource(useCallback(() => api.agentMcp(id), [api, id]));
   const [draft, setDraft] = useState<string[] | null>(null);
+  const [expandedServers, setExpandedServers] = useState<Record<string, boolean>>({});
   const action = useAction();
   const data = resource.data;
   const selected = draft ?? data?.toolIds ?? [];
@@ -191,48 +270,163 @@ function AgentMcpEditor({
           .map((toolId) => ({ id: toolId, name: toolId, server: "已移除", available: false })),
       ]
     : [];
+  const grouped: { server: string; tools: typeof choices }[] = [];
+  for (const tool of choices) {
+    const server = tool.server.split(" · ")[0] ?? tool.server;
+    const existing = grouped.find((item) => item.server === server);
+    if (existing) existing.tools.push(tool);
+    else grouped.push({ server, tools: [tool] });
+  }
+  const allExpanded =
+    grouped.length > 0 && grouped.every((group) => Boolean(expandedServers[group.server]));
+  const toggleGroup = (tools: typeof choices, checked: boolean) => {
+    const selectableIds = tools
+      .filter((tool) => tool.available || selected.includes(tool.id))
+      .map((tool) => tool.id);
+    if (!selectableIds.length) return;
+    if (checked) {
+      const addable = tools.filter((tool) => tool.available).map((tool) => tool.id);
+      setDraft([...new Set([...selected, ...addable])]);
+    } else {
+      const removeSet = new Set(selectableIds);
+      setDraft(selected.filter((value) => !removeSet.has(value)));
+    }
+  };
   return (
     <Section
       title="MCP 工具"
-      description="所有 Agent 共用工具目录，只使用此处勾选且可用的工具。"
+      description="未自定义时自动跟随当前版本内置默认工具分配；勾选修改并保存后转为独立配置。"
       action={
         data && (
-          <Button
-            disabled={!dirty || action.pending}
-            onClick={async () => {
-              const result = await action.execute(
-                () => api.saveAgentMcp(id, { revision: data.revision, toolIds: selected }),
-                "MCP 工具选择已保存",
-              );
-              if (result.ok) {
-                setDraft(null);
-                resource.refresh();
-              }
-            }}
-          >
-            保存 MCP 工具选择
-          </Button>
+          <div className="row wrap">
+            <Badge tone={data.usesDefault ? "success" : "neutral"}>
+              {data.usesDefault ? "跟随默认" : "已自定义"}
+            </Badge>
+            <Button
+              disabled={!dirty || action.pending}
+              onClick={async () => {
+                const result = await action.execute(
+                  () => api.saveAgentMcp(id, { revision: data.revision, toolIds: selected }),
+                  "MCP 工具选择已保存",
+                );
+                if (result.ok) {
+                  setDraft(null);
+                  resource.refresh();
+                }
+              }}
+            >
+              保存 MCP 工具选择
+            </Button>
+          </div>
         )
       }
     >
       <div className="surface-body compact-stack">
         {resource.error && <LoadError message={resource.error} retry={resource.refresh} />}
         {!data && resource.loading && <Skeleton rows={3} />}
-        {choices.map((tool) => (
-          <Checkbox
-            key={tool.id}
-            label={`${tool.name} · ${tool.server}${tool.available ? "" : "（不可用）"}`}
-            checked={selected.includes(tool.id)}
-            disabled={action.pending || (!tool.available && !selected.includes(tool.id))}
-            onChange={(event) =>
-              setDraft(
-                event.target.checked
-                  ? [...selected, tool.id]
-                  : selected.filter((value) => value !== tool.id),
-              )
-            }
-          />
-        ))}
+        {data && grouped.length > 0 && (
+          <div className="toolset-section">
+            <div className="toolset-section-head">
+              <span className="caption numeric">
+                已选 {selected.length}/{choices.length} 个工具 · {grouped.length} 组服务
+              </span>
+              <div className="toolset-section-actions">
+                <Button
+                  variant="ghost"
+                  onClick={() =>
+                    setExpandedServers(
+                      Object.fromEntries(grouped.map((group) => [group.server, !allExpanded])),
+                    )
+                  }
+                >
+                  {allExpanded ? "收起全部" : "展开全部"}
+                </Button>
+              </div>
+            </div>
+            <div className="toolset-list">
+              {grouped.map((group) => {
+                const selectedInGroup = group.tools.filter((tool) =>
+                  selected.includes(tool.id),
+                ).length;
+                const availableInGroup = group.tools.filter((tool) => tool.available).length;
+                const open = Boolean(expandedServers[group.server]);
+                const groupChecked =
+                  availableInGroup > 0
+                    ? group.tools
+                        .filter((tool) => tool.available)
+                        .every((tool) => selected.includes(tool.id))
+                    : selectedInGroup > 0;
+                return (
+                  <div
+                    className={`toolset-card${open ? " is-open" : ""}${availableInGroup === 0 && selectedInGroup === 0 ? " is-disabled" : ""}`}
+                    key={group.server}
+                  >
+                    <div className="toolset-card-bar">
+                      <div className="toolset-card-check">
+                        <Checkbox
+                          label={`${group.server}${availableInGroup === 0 ? "（服务未启用）" : ""}`}
+                          checked={groupChecked}
+                          disabled={
+                            action.pending || (availableInGroup === 0 && selectedInGroup === 0)
+                          }
+                          onChange={(event) => toggleGroup(group.tools, event.target.checked)}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        className="toolset-card-toggle"
+                        aria-expanded={open}
+                        onClick={() =>
+                          setExpandedServers((current) => ({
+                            ...current,
+                            [group.server]: !current[group.server],
+                          }))
+                        }
+                      >
+                        <span className="numeric">
+                          {selectedInGroup}/{group.tools.length}
+                        </span>
+                        {open ? (
+                          <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
+                        ) : (
+                          <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                    {open && (
+                      <div className="toolset-card-body">
+                        <div className="agent-mcp-check-grid">
+                          {group.tools.map((tool) => (
+                            <div
+                              className="agent-mcp-check-item"
+                              data-unavailable={!tool.available || undefined}
+                              key={tool.id}
+                            >
+                              <Checkbox
+                                label={`${tool.name}${tool.available ? "" : "（不可用）"}`}
+                                checked={selected.includes(tool.id)}
+                                disabled={
+                                  action.pending || (!tool.available && !selected.includes(tool.id))
+                                }
+                                onChange={(event) =>
+                                  setDraft(
+                                    event.target.checked
+                                      ? [...selected, tool.id]
+                                      : selected.filter((value) => value !== tool.id),
+                                  )
+                                }
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <ActionFeedback error={action.error} success={action.success} />
       </div>
     </Section>
@@ -378,6 +572,23 @@ function AgentEditor({
               responseSegment={binding.responseSegment}
               onChangePersona={(persona) => update({ ...binding, persona })}
               onChangeSegment={(responseSegment) => update({ ...binding, responseSegment })}
+              resetting={action.pending}
+              onResetPersona={() => {
+                void (async () => {
+                  const result = await action.execute(
+                    () => api.resetDefaultConfiguration("persona"),
+                    "已恢复默认 ATRI 人设与流式分段配置。",
+                  );
+                  if (result.ok) {
+                    const updatedMain = result.value.agents.find((item) => item.id === agent.id);
+                    if (updatedMain) {
+                      setBinding(updatedMain.binding);
+                      setSaved(updatedMain.binding);
+                    }
+                    refresh();
+                  }
+                })();
+              }}
             />
           ) : (
             <>

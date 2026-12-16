@@ -24,10 +24,11 @@ import {
 import {
   DEFAULT_CHAT_PERSONA,
   DEFAULT_RESPONSE_SEGMENT,
-  agentLegacyIds,
   chatAgentRegistration,
   composeChatInstruction,
   configurableAgents,
+  isBuiltInDefaultPersona,
+  isDefaultResponseSegment,
   resolvePersonaTier,
   type AgentDefinition,
 } from "@agent-platform/domains";
@@ -40,11 +41,32 @@ interface StoredProvider {
   view: ProviderView;
   encryptedKey?: string;
 }
+type StoredBinding = Omit<AgentBinding, "budget"> & {
+  budget?: AgentBinding["budget"];
+};
 interface Configuration {
   providers: StoredProvider[];
   models: ModelView[];
-  binding: AgentBinding;
-  specialistBindings?: Record<string, AgentBinding>;
+  binding: StoredBinding;
+  specialistBindings?: Record<string, StoredBinding>;
+  personaCustom?: boolean;
+  responseSegmentCustom?: boolean;
+  budgetCustom?: boolean;
+  specialistBudgetCustom?: Record<string, boolean>;
+}
+
+function isSameBudget(a: AgentBinding["budget"] | undefined, b: AgentBinding["budget"]): boolean {
+  if (!a) return true;
+  return (
+    a.wallMs === b.wallMs &&
+    a.maxOutputTokens === b.maxOutputTokens &&
+    a.maxOutputCharacters === b.maxOutputCharacters &&
+    (a.maxContextTokens ?? undefined) === (b.maxContextTokens ?? undefined)
+  );
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index]);
 }
 
 export class ConfigurationService {
@@ -85,9 +107,93 @@ export class ConfigurationService {
           revision: 1,
           models: ["mock-chat"],
           temperature: null,
-          budget: { ...chatAgentRegistration.agent.budget },
         },
       });
+    else this.migrateBuiltInDefaults();
+  }
+  /**
+   * Decouples built-in defaults (persona / responseSegment / budgets / inherited
+   * subagent bindings) from persisted SQLite config unless explicitly customized,
+   * so upgrades automatically apply live defaults from code & `skills/system/`.
+   */
+  private migrateBuiltInDefaults(): void {
+    const config = this.read();
+    let changed = false;
+    if (
+      config.binding.persona &&
+      (!config.personaCustom || isBuiltInDefaultPersona(config.binding.persona))
+    ) {
+      delete config.binding.persona;
+      delete config.personaCustom;
+      changed = true;
+    }
+    if (
+      config.binding.responseSegment &&
+      (!config.responseSegmentCustom || isDefaultResponseSegment(config.binding.responseSegment))
+    ) {
+      delete config.binding.responseSegment;
+      delete config.responseSegmentCustom;
+      changed = true;
+    }
+    if (
+      config.binding.budget &&
+      (!config.budgetCustom ||
+        isSameBudget(config.binding.budget, chatAgentRegistration.agent.budget))
+    ) {
+      delete config.binding.budget;
+      delete config.budgetCustom;
+      changed = true;
+    }
+    if (config.specialistBindings) {
+      const validSpecs = new Map(
+        configurableAgents
+          .filter(({ kind }) => kind !== "main")
+          .map((entry) => [entry.agent.id, entry]),
+      );
+      for (const [specId, entry] of Object.entries(config.specialistBindings)) {
+        const spec = validSpecs.get(specId);
+        if (!spec) {
+          delete config.specialistBindings[specId];
+          if (config.specialistBudgetCustom) delete config.specialistBudgetCustom[specId];
+          changed = true;
+          continue;
+        }
+        if (
+          entry.budget &&
+          (!config.specialistBudgetCustom?.[specId] ||
+            isSameBudget(entry.budget, spec.agent.budget))
+        ) {
+          delete entry.budget;
+          if (config.specialistBudgetCustom) delete config.specialistBudgetCustom[specId];
+          changed = true;
+        }
+        if (
+          spec.kind !== "background" &&
+          sameStringArray(entry.models, config.binding.models) &&
+          entry.temperature === null &&
+          (entry.reasoningEffort ?? null) === null &&
+          !entry.budget &&
+          (spec.kind !== "internal" || entry.guardEnabled !== true)
+        ) {
+          delete config.specialistBindings[specId];
+          changed = true;
+        }
+      }
+      if (!Object.keys(config.specialistBindings).length) {
+        delete config.specialistBindings;
+        changed = true;
+      }
+    }
+    if (config.specialistBudgetCustom && !Object.keys(config.specialistBudgetCustom).length) {
+      delete config.specialistBudgetCustom;
+      changed = true;
+    }
+    if (changed) {
+      this.save(config);
+      this.store.settings.audit("configuration.defaults_synced", {
+        agentId: chatAgentRegistration.agent.id,
+      });
+    }
   }
   private read(): Configuration {
     return this.store.settings.get<Configuration>("configuration")!;
@@ -101,18 +207,16 @@ export class ConfigurationService {
   models(): ModelView[] {
     return this.read().models;
   }
-  private specialistBinding(config: Configuration, id: string): AgentBinding | undefined {
-    const direct = config.specialistBindings?.[id];
-    if (direct) return direct;
-    for (const legacyId of agentLegacyIds(id)) {
-      const found = config.specialistBindings?.[legacyId];
-      if (found) return found;
-    }
-    return undefined;
+  private specialistBinding(config: Configuration, id: string): StoredBinding | undefined {
+    return config.specialistBindings?.[id];
   }
   private views(config: Configuration): AgentView[] {
     return configurableAgents.map(({ agent, configuration, kind }) => {
       const binding = kind === "main" ? config.binding : this.specialistBinding(config, agent.id);
+      const budget =
+        binding?.budget && !isSameBudget(binding.budget, agent.budget)
+          ? binding.budget
+          : agent.budget;
       return {
         id: agent.id,
         ...configuration,
@@ -124,13 +228,19 @@ export class ConfigurationService {
             models: kind === "background" ? [] : config.binding.models,
             temperature: null,
             reasoningEffort: null,
-            budget: agent.budget,
           }),
+          budget,
           reasoningEffort: binding?.reasoningEffort ?? null,
           ...(kind === "main"
             ? {
-                persona: binding?.persona ?? DEFAULT_CHAT_PERSONA,
-                responseSegment: binding?.responseSegment ?? DEFAULT_RESPONSE_SEGMENT,
+                persona:
+                  binding?.persona && !isBuiltInDefaultPersona(binding.persona)
+                    ? binding.persona
+                    : DEFAULT_CHAT_PERSONA,
+                responseSegment:
+                  binding?.responseSegment && !isDefaultResponseSegment(binding.responseSegment)
+                    ? binding.responseSegment
+                    : DEFAULT_RESPONSE_SEGMENT,
               }
             : {}),
           ...(kind === "internal" ? { guardEnabled: binding?.guardEnabled ?? false } : {}),
@@ -261,25 +371,123 @@ export class ConfigurationService {
       )
         throw new HttpError(400, "MODEL_UNAVAILABLE", "模型不存在或供应商已禁用");
     }
-    const binding = {
-      ...input,
+    const {
+      persona: rawPersona,
+      responseSegment: rawSegment,
+      budget: rawBudget,
+      ...restInput
+    } = input;
+    const entry = configurableAgents.find(({ agent }) => agent.id === id)!;
+    const isMainAgent = entry.kind === "main";
+    const resolvedPersona = isMainAgent
+      ? rawPersona !== undefined
+        ? rawPersona
+        : config.binding.persona
+      : undefined;
+    const resolvedSegment = isMainAgent
+      ? rawSegment !== undefined
+        ? rawSegment
+        : config.binding.responseSegment
+      : undefined;
+    const customPersona =
+      isMainAgent && resolvedPersona && !isBuiltInDefaultPersona(resolvedPersona)
+        ? resolvedPersona
+        : undefined;
+    const customSegment =
+      isMainAgent && resolvedSegment && !isDefaultResponseSegment(resolvedSegment)
+        ? resolvedSegment
+        : undefined;
+    const customBudget = !isSameBudget(rawBudget, entry.agent.budget) ? rawBudget : undefined;
+    const guardEnabled =
+      id === "system.guard"
+        ? (input.guardEnabled ?? current.binding.guardEnabled ?? false)
+        : undefined;
+    const binding: StoredBinding = {
+      ...restInput,
       revision: input.revision + 1,
-      ...(id === chatAgentRegistration.agent.id
-        ? {
-            persona: input.persona ?? current.binding.persona ?? DEFAULT_CHAT_PERSONA,
-            responseSegment:
-              input.responseSegment ?? current.binding.responseSegment ?? DEFAULT_RESPONSE_SEGMENT,
-          }
-        : {}),
-      ...(id === "system.guard"
-        ? { guardEnabled: input.guardEnabled ?? current.binding.guardEnabled ?? false }
-        : {}),
+      ...(customBudget ? { budget: customBudget } : {}),
+      ...(customPersona ? { persona: customPersona } : {}),
+      ...(customSegment ? { responseSegment: customSegment } : {}),
+      ...(guardEnabled !== undefined ? { guardEnabled } : {}),
     };
-    if (id === chatAgentRegistration.agent.id) config.binding = binding;
-    else (config.specialistBindings ??= {})[id] = binding;
+    let inheritsModels = false;
+    if (isMainAgent) {
+      config.binding = binding;
+      if (customPersona) config.personaCustom = true;
+      else delete config.personaCustom;
+      if (customSegment) config.responseSegmentCustom = true;
+      else delete config.responseSegmentCustom;
+      if (customBudget) config.budgetCustom = true;
+      else delete config.budgetCustom;
+    } else {
+      const matchesInheritedDefault =
+        entry.kind !== "background" &&
+        sameStringArray(binding.models, config.binding.models) &&
+        binding.temperature === null &&
+        (binding.reasoningEffort ?? null) === null &&
+        !customBudget &&
+        (entry.kind !== "internal" || guardEnabled !== true);
+      if (matchesInheritedDefault) {
+        if (config.specialistBindings) {
+          delete config.specialistBindings[id];
+          if (!Object.keys(config.specialistBindings).length) delete config.specialistBindings;
+        }
+        if (config.specialistBudgetCustom) {
+          delete config.specialistBudgetCustom[id];
+          if (!Object.keys(config.specialistBudgetCustom).length)
+            delete config.specialistBudgetCustom;
+        }
+        inheritsModels = true;
+      } else {
+        (config.specialistBindings ??= {})[id] = binding;
+        if (customBudget) (config.specialistBudgetCustom ??= {})[id] = true;
+        else if (config.specialistBudgetCustom) {
+          delete config.specialistBudgetCustom[id];
+          if (!Object.keys(config.specialistBudgetCustom).length)
+            delete config.specialistBudgetCustom;
+        }
+      }
+    }
     this.save(config);
     this.store.settings.audit("agent.binding.updated", { id, revision: binding.revision });
-    return { ...current, binding, inheritsModels: false };
+    const viewBinding: AgentBinding = {
+      ...binding,
+      revision: inheritsModels ? 1 : binding.revision,
+      budget: customBudget ?? entry.agent.budget,
+      reasoningEffort: binding.reasoningEffort ?? null,
+      ...(isMainAgent
+        ? {
+            persona: customPersona ?? DEFAULT_CHAT_PERSONA,
+            responseSegment: customSegment ?? DEFAULT_RESPONSE_SEGMENT,
+          }
+        : {}),
+    };
+    return { ...current, binding: viewBinding, inheritsModels };
+  }
+  resetDefaults(scope: "all" | "persona" | "agents" = "all"): AgentView[] {
+    const config = this.read();
+    if (scope === "persona") {
+      delete config.binding.persona;
+      delete config.binding.responseSegment;
+      delete config.personaCustom;
+      delete config.responseSegmentCustom;
+      config.binding.revision++;
+    } else {
+      config.binding = {
+        revision: config.binding.revision + 1,
+        models: config.binding.models,
+        temperature: null,
+        reasoningEffort: null,
+      };
+      delete config.personaCustom;
+      delete config.responseSegmentCustom;
+      delete config.budgetCustom;
+      delete config.specialistBindings;
+      delete config.specialistBudgetCustom;
+    }
+    this.save(config);
+    this.store.settings.audit("configuration.defaults_reset", { scope });
+    return this.views(config);
   }
   patchModel(id: string, raw: unknown): ModelView {
     const input = modelPatchSchema.parse(raw);
@@ -307,9 +515,15 @@ export class ConfigurationService {
     const isMain = definition.id === chatAgentRegistration.agent.id;
     const binding = isMain ? config.binding : this.specialistBinding(config, definition.id);
     if (!binding) return definition;
-    const persona = isMain ? (binding.persona ?? DEFAULT_CHAT_PERSONA) : undefined;
+    const persona = isMain
+      ? binding.persona && !isBuiltInDefaultPersona(binding.persona)
+        ? binding.persona
+        : DEFAULT_CHAT_PERSONA
+      : undefined;
     const responseSegment = isMain
-      ? (binding.responseSegment ?? DEFAULT_RESPONSE_SEGMENT)
+      ? binding.responseSegment && !isDefaultResponseSegment(binding.responseSegment)
+        ? binding.responseSegment
+        : DEFAULT_RESPONSE_SEGMENT
       : undefined;
     const primaryModel = isMain
       ? config.models.find((model) => model.id === binding.models[0])
@@ -330,7 +544,10 @@ export class ConfigurationService {
           }
         : {}),
       configRevision: binding.revision,
-      budget: binding.budget,
+      budget:
+        binding.budget && !isSameBudget(binding.budget, definition.budget)
+          ? binding.budget
+          : definition.budget,
       ...(binding.temperature === null ? {} : { temperature: binding.temperature }),
       ...(binding.reasoningEffort ? { reasoningEffort: binding.reasoningEffort } : {}),
     };

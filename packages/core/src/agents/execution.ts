@@ -603,6 +603,12 @@ export function createExecution(
       } catch (error) {
         node.state = "failed";
         node.error = sanitizeToolError(error);
+        if (error instanceof ToolPolicyError && error.code === "not_authorized") {
+          return {
+            status: "unavailable",
+            error: `工具 ${call.name} 当前不可用或未对当前 Agent / 角色授权，已跳过。请改用已开放的工具、派发对应子 Agent，或如实说明无法执行。`,
+          };
+        }
         if (
           error instanceof ToolPolicyError ||
           error instanceof ExecutionBudgetError ||

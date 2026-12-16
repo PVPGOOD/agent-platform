@@ -84,6 +84,27 @@ export const DEFAULT_CHAT_PERSONA: AgentPersona = {
   examples: [...ATRI_MAMA_EXAMPLES, ...ATRI_CORE_EXAMPLES],
 };
 
+export function isBuiltInDefaultPersona(persona?: AgentPersona): boolean {
+  if (!persona) return true;
+  return (
+    persona.enabled === DEFAULT_CHAT_PERSONA.enabled &&
+    persona.name.trim() === DEFAULT_CHAT_PERSONA.name &&
+    persona.pronoun.trim() === DEFAULT_CHAT_PERSONA.pronoun &&
+    persona.style.trim() === DEFAULT_CHAT_PERSONA.style.trim() &&
+    JSON.stringify(persona.examples) === JSON.stringify(DEFAULT_CHAT_PERSONA.examples)
+  );
+}
+
+export function isDefaultResponseSegment(segment?: ResponseSegmentConfig): boolean {
+  if (!segment) return true;
+  return (
+    segment.enabled === true &&
+    segment.startDelimiter === "<msg>" &&
+    segment.endDelimiter === "</msg>" &&
+    segment.splitDeliveries === true
+  );
+}
+
 function wrapExampleReply(text: string, segment?: ResponseSegmentConfig): string {
   if (!segment?.enabled) return text;
   const parts = text

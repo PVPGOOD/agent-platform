@@ -68,6 +68,18 @@ export const agentViewSchema = z.object({
   inheritsModels: z.boolean().optional(),
   binding,
 });
+export const resetDefaultsScopeSchema = z.enum(["all", "persona", "agents", "mcp"]);
+export const resetDefaultsRequestSchema = z
+  .object({
+    scope: resetDefaultsScopeSchema.default("all"),
+  })
+  .strict();
+export const resetDefaultsResultSchema = z.object({
+  scope: resetDefaultsScopeSchema,
+  agents: z.array(agentViewSchema),
+});
+export type ResetDefaultsScope = z.infer<typeof resetDefaultsScopeSchema>;
+export type ResetDefaultsResult = z.infer<typeof resetDefaultsResultSchema>;
 export type ReasoningEffort = z.infer<typeof reasoningEffortSchema>;
 export type PersonaExample = z.infer<typeof personaExampleSchema>;
 export type AgentPersona = z.infer<typeof agentPersonaSchema>;

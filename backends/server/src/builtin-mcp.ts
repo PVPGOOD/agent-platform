@@ -13,6 +13,7 @@ export interface BuiltinMcpPlugin {
   readonly id: string;
   builtinView(): BuiltinMcpView;
   patchBuiltin(input: BuiltinMcpPatch): BuiltinMcpView;
+  resetDefaults?(): BuiltinMcpView;
   checkBuiltin?(): Promise<BuiltinMcpView>;
   tools(): ToolCatalogEntry[];
 }
@@ -40,6 +41,12 @@ export class BuiltinMcpRegistry {
 
   patch(id: string, input: BuiltinMcpPatch): BuiltinMcpView {
     return this.get(id).patchBuiltin(input);
+  }
+
+  resetDefaults(): BuiltinMcpView[] {
+    return [...this.plugins.values()].map((plugin) =>
+      plugin.resetDefaults ? plugin.resetDefaults() : plugin.builtinView(),
+    );
   }
 
   async check(id: string): Promise<BuiltinMcpView> {

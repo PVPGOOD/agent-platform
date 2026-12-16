@@ -11,7 +11,12 @@ import {
   type ProviderProbe,
 } from "./providers.js";
 import { modelViewSchema, modelPatchSchema, type ModelView } from "./models.js";
-import { agentViewSchema, type AgentBinding } from "./agents.js";
+import {
+  agentViewSchema,
+  resetDefaultsResultSchema,
+  type AgentBinding,
+  type ResetDefaultsScope,
+} from "./agents.js";
 import { executionViewSchema, toolViewSchema } from "./execution.js";
 import {
   memoryBatchDeleteResultSchema,
@@ -41,6 +46,10 @@ import {
   conversationDeleteResultSchema,
   conversationBatchDeleteResultSchema,
   usageSummarySchema,
+  legacyScanResultSchema,
+  legacyCleanupResultSchema,
+  recentDiagnosticsSchema,
+  type LegacyCleanupRequest,
   type UsageRange,
   identityRolePatchSchema,
   identityUpsertSchema,
@@ -181,6 +190,11 @@ export class ApiClient {
       input,
     );
   }
+  resetDefaultConfiguration(scope: ResetDefaultsScope = "all") {
+    return this.request("/configuration/reset-defaults", resetDefaultsResultSchema, "POST", {
+      scope,
+    });
+  }
   conversations() {
     return this.request("/conversations", z.array(conversationViewSchema));
   }
@@ -254,6 +268,26 @@ export class ApiClient {
   usageSummary(range?: UsageRange) {
     const query = range && range !== "all" ? `?range=${encodeURIComponent(range)}` : "";
     return this.request(`/usage/summary${query}`, usageSummarySchema);
+  }
+  legacyScan() {
+    return this.request("/maintenance/legacy", legacyScanResultSchema);
+  }
+  cleanupLegacy(input: LegacyCleanupRequest = {}) {
+    return this.request("/maintenance/legacy/cleanup", legacyCleanupResultSchema, "POST", input);
+  }
+  recentDiagnostics(params?: {
+    limit?: number;
+    connectorId?: string;
+    conversationId?: string;
+    includeRaw?: boolean;
+  }) {
+    const query = new URLSearchParams();
+    if (params?.limit !== undefined) query.set("limit", String(params.limit));
+    if (params?.connectorId) query.set("connectorId", params.connectorId);
+    if (params?.conversationId) query.set("conversationId", params.conversationId);
+    if (params?.includeRaw === false) query.set("includeRaw", "0");
+    const suffix = query.size ? `?${query}` : "";
+    return this.request(`/diagnostics/recent${suffix}`, recentDiagnosticsSchema);
   }
   identities() {
     return this.request("/identities", z.array(identityViewSchema));

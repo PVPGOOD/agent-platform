@@ -7,13 +7,40 @@ export interface LlmCallRecord {
   connectorId: string;
   platform: string;
   agentId: string;
+  providerId: string | null;
+  modelId: string | null;
+  remoteModelId: string | null;
   state: string;
   simulated: boolean;
   startedAt: string;
+  ttftMs: number | null;
+  durationMs: number | null;
   input: number | null;
   output: number | null;
   cachedInput: number | null;
   estimated: boolean;
+}
+
+export interface RunExecutionSummary {
+  runId: string;
+  llmCalls: number;
+  toolCalls: number;
+  ttftMs: number | null;
+  durationMs: number | null;
+  tokensPerSec: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cachedInputTokens: number | null;
+  providerId: string | null;
+  modelId: string | null;
+  remoteModelId: string | null;
+}
+
+function decodeDurationMs(durationMs: number, ttftMs: number | null): number {
+  if (ttftMs !== null && ttftMs >= 0 && durationMs > ttftMs + 50) {
+    return durationMs - ttftMs;
+  }
+  return durationMs;
 }
 
 export class ExecutionRepository {
@@ -40,9 +67,14 @@ export class ExecutionRepository {
                 m.connector_id AS connectorId,
                 coalesce(json_extract(m.data, '$.message.conversation.platform'), 'unknown') AS platform,
                 coalesce(json_extract(n.data, '$.agentId'), 'unknown') AS agentId,
+                json_extract(n.data, '$.providerId') AS providerId,
+                json_extract(n.data, '$.modelId') AS modelId,
+                json_extract(n.data, '$.remoteModelId') AS remoteModelId,
                 coalesce(json_extract(n.data, '$.state'), 'done') AS state,
                 coalesce(json_extract(n.data, '$.simulated'), 0) AS simulated,
                 coalesce(json_extract(n.data, '$.startedAt'), '') AS startedAt,
+                json_extract(n.data, '$.ttftMs') AS ttftMs,
+                json_extract(n.data, '$.durationMs') AS durationMs,
                 json_extract(n.data, '$.usage.input') AS input,
                 json_extract(n.data, '$.usage.output') AS output,
                 json_extract(n.data, '$.usage.cachedInput') AS cachedInput,
@@ -59,14 +91,181 @@ export class ExecutionRepository {
       connectorId: String(row.connectorId),
       platform: String(row.platform),
       agentId: String(row.agentId),
+      providerId: typeof row.providerId === "string" ? row.providerId : null,
+      modelId: typeof row.modelId === "string" ? row.modelId : null,
+      remoteModelId: typeof row.remoteModelId === "string" ? row.remoteModelId : null,
       state: String(row.state),
       simulated: Boolean(row.simulated),
       startedAt: String(row.startedAt),
+      ttftMs: typeof row.ttftMs === "number" && Number.isFinite(row.ttftMs) ? row.ttftMs : null,
+      durationMs:
+        typeof row.durationMs === "number" && Number.isFinite(row.durationMs)
+          ? row.durationMs
+          : null,
       input: typeof row.input === "number" ? row.input : null,
       output: typeof row.output === "number" ? row.output : null,
       cachedInput: typeof row.cachedInput === "number" ? row.cachedInput : null,
       estimated: Boolean(row.estimated),
     }));
+  }
+  runSummaries(runIds: readonly string[], mainAgentId: string): Map<string, RunExecutionSummary> {
+    const result = new Map<string, RunExecutionSummary>();
+    if (!runIds.length) return result;
+    const placeholders = runIds.map(() => "?").join(",");
+    const rows = this.db.sql
+      .prepare(
+        `SELECT run_id AS runId,
+                json_extract(data, '$.kind') AS kind,
+                json_extract(data, '$.agentId') AS agentId,
+                json_extract(data, '$.providerId') AS providerId,
+                json_extract(data, '$.modelId') AS modelId,
+                json_extract(data, '$.remoteModelId') AS remoteModelId,
+                json_extract(data, '$.ttftMs') AS ttftMs,
+                json_extract(data, '$.durationMs') AS durationMs,
+                json_extract(data, '$.usage.input') AS input,
+                json_extract(data, '$.usage.output') AS output,
+                json_extract(data, '$.usage.cachedInput') AS cachedInput
+         FROM execution_nodes
+         WHERE run_id IN (${placeholders})
+         ORDER BY rowid ASC`,
+      )
+      .all(...runIds);
+    const accMap = new Map<
+      string,
+      {
+        llmCalls: number;
+        toolCalls: number;
+        mainTtftMs: number | null;
+        anyTtftMs: number | null;
+        rootDurationMs: number | null;
+        inputSum: number;
+        hasInput: boolean;
+        outputSum: number;
+        hasOutput: boolean;
+        cachedSum: number;
+        hasCached: boolean;
+        speedOutputSum: number;
+        speedDecodeMsSum: number;
+        providerId: string | null;
+        modelId: string | null;
+        remoteModelId: string | null;
+      }
+    >();
+    for (const row of rows) {
+      const runId = String(row.runId);
+      let acc = accMap.get(runId);
+      if (!acc) {
+        acc = {
+          llmCalls: 0,
+          toolCalls: 0,
+          mainTtftMs: null,
+          anyTtftMs: null,
+          rootDurationMs: null,
+          inputSum: 0,
+          hasInput: false,
+          outputSum: 0,
+          hasOutput: false,
+          cachedSum: 0,
+          hasCached: false,
+          speedOutputSum: 0,
+          speedDecodeMsSum: 0,
+          providerId: null,
+          modelId: null,
+          remoteModelId: null,
+        };
+        accMap.set(runId, acc);
+      }
+      const kind = String(row.kind);
+      const agentId = typeof row.agentId === "string" ? row.agentId : "";
+      if (kind === "agent" && agentId === mainAgentId && typeof row.durationMs === "number") {
+        acc.rootDurationMs = row.durationMs;
+      } else if (kind === "tool") {
+        acc.toolCalls += 1;
+      } else if (kind === "llm") {
+        acc.llmCalls += 1;
+        const ttft =
+          typeof row.ttftMs === "number" && Number.isFinite(row.ttftMs) ? row.ttftMs : null;
+        const dur =
+          typeof row.durationMs === "number" && Number.isFinite(row.durationMs)
+            ? row.durationMs
+            : null;
+        if (ttft !== null) {
+          if (acc.anyTtftMs === null) acc.anyTtftMs = ttft;
+          if (agentId === mainAgentId && acc.mainTtftMs === null) acc.mainTtftMs = ttft;
+        }
+        if (agentId === mainAgentId || !acc.remoteModelId) {
+          if (typeof row.providerId === "string") acc.providerId = row.providerId;
+          if (typeof row.modelId === "string") acc.modelId = row.modelId;
+          if (typeof row.remoteModelId === "string") acc.remoteModelId = row.remoteModelId;
+        }
+        if (typeof row.input === "number" && Number.isFinite(row.input)) {
+          acc.inputSum += Math.max(0, Math.round(row.input));
+          acc.hasInput = true;
+        }
+        if (typeof row.output === "number" && Number.isFinite(row.output)) {
+          const out = Math.max(0, Math.round(row.output));
+          acc.outputSum += out;
+          acc.hasOutput = true;
+          if (out > 0 && dur !== null && dur > 0) {
+            acc.speedOutputSum += out;
+            acc.speedDecodeMsSum += decodeDurationMs(dur, ttft);
+          }
+        }
+        if (typeof row.cachedInput === "number" && Number.isFinite(row.cachedInput)) {
+          acc.cachedSum += Math.max(0, Math.round(row.cachedInput));
+          acc.hasCached = true;
+        }
+      }
+    }
+    for (const [runId, acc] of accMap) {
+      result.set(runId, {
+        runId,
+        llmCalls: acc.llmCalls,
+        toolCalls: acc.toolCalls,
+        ttftMs: acc.mainTtftMs ?? acc.anyTtftMs,
+        durationMs: acc.rootDurationMs,
+        tokensPerSec:
+          acc.speedOutputSum > 0 && acc.speedDecodeMsSum > 0
+            ? Number((acc.speedOutputSum / (acc.speedDecodeMsSum / 1000)).toFixed(1))
+            : null,
+        inputTokens: acc.hasInput ? acc.inputSum : null,
+        outputTokens: acc.hasOutput ? acc.outputSum : null,
+        cachedInputTokens: acc.hasCached ? acc.cachedSum : null,
+        providerId: acc.providerId,
+        modelId: acc.modelId,
+        remoteModelId: acc.remoteModelId,
+      });
+    }
+    return result;
+  }
+  legacyAgentCounts(validAgentIds: readonly string[]): { agentId: string; nodeCount: number }[] {
+    const placeholders = validAgentIds.map(() => "?").join(",");
+    const rows = this.db.sql
+      .prepare(
+        `SELECT coalesce(json_extract(data, '$.agentId'), 'unknown') AS agentId,
+                count(*) AS nodeCount
+         FROM execution_nodes
+         WHERE coalesce(json_extract(data, '$.agentId'), 'unknown') NOT IN (${placeholders})
+         GROUP BY agentId
+         ORDER BY nodeCount DESC`,
+      )
+      .all(...validAgentIds);
+    return rows.map((row) => ({
+      agentId: String(row.agentId),
+      nodeCount: Number(row.nodeCount),
+    }));
+  }
+  deleteByAgentIds(agentIds: readonly string[]): number {
+    if (!agentIds.length) return 0;
+    const placeholders = agentIds.map(() => "?").join(",");
+    return Number(
+      this.db.sql
+        .prepare(
+          `DELETE FROM execution_nodes
+           WHERE coalesce(json_extract(data, '$.agentId'), 'unknown') IN (${placeholders})`,
+        )
+        .run(...agentIds).changes,
+    );
   }
   conversationUsage(conversationKey: string, agentId: string) {
     const sql = this.db.sql;

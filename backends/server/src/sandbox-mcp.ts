@@ -367,6 +367,28 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
     return this.builtinView();
   }
 
+  resetDefaults(): BuiltinMcpView {
+    const existing = this.store.settings.get<State>(setting);
+    if (!existing) return this.builtinView();
+    const next: State = {
+      revision: existing.revision + 1,
+      enabled: existing.enabled,
+      mode: "host",
+      workspaceDir: "",
+      image: "agent-platform-sandbox:alpine",
+      cpus: "1",
+      memoryMb: 1024,
+      proxyUrl: "",
+      timeoutSeconds: 30,
+      status: "unchecked",
+      statusSummary: null,
+      checkedAt: null,
+    };
+    this.store.settings.set(setting, next);
+    this.store.settings.audit("sandbox.mcp.defaults_reset", { enabled: next.enabled });
+    return this.builtinView();
+  }
+
   async checkBuiltin(): Promise<BuiltinMcpView> {
     const state = this.read();
     const health = await this.client.checkHealth(this.options(state));

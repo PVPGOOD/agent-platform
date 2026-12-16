@@ -155,6 +155,7 @@ export const agentMcpSelectionSchema = z
   })
   .strict();
 export const agentMcpViewSchema = agentMcpSelectionSchema.extend({
+  usesDefault: z.boolean().optional(),
   tools: z.array(
     z.object({
       id: z.string(),

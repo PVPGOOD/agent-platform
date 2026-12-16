@@ -252,11 +252,24 @@ test("search credentials are durable and enabling the MCP does not grant any Age
     search = new SearchMcpConfiguration(store, new CredentialVault(keyPath), provider);
     assert.equal((await search.check()).providers.exa.credentials[0]?.status, "ok");
     const agentMcp = new AgentMcp(store, new McpExtensions(store, {}), search);
-    for (const id of ["chat.main", "research.agent"]) {
-      assert.deepEqual(agentMcp.tools(id), []);
-      assert.ok(agentMcp.view(id).tools.some((tool) => tool.id === "web_search" && tool.available));
-    }
-    agentMcp.save("research.agent", { revision: 1, toolIds: ["web_search"] });
+    assert.deepEqual(agentMcp.tools("chat.main"), []);
+    assert.ok(
+      agentMcp.view("chat.main").tools.some((tool) => tool.id === "web_search" && tool.available),
+    );
+    assert.equal(agentMcp.view("research.agent").usesDefault, true);
+    assert.deepEqual(
+      agentMcp.tools("research.agent").map((tool) => tool.contract.name),
+      ["web_search"],
+    );
+    // Explicitly removing web_search persists as custom override; saving default restores dynamic sync.
+    const removed = agentMcp.save("research.agent", { revision: 1, toolIds: [] });
+    assert.equal(removed.usesDefault, false);
+    assert.deepEqual(agentMcp.tools("research.agent"), []);
+    const restored = agentMcp.save("research.agent", {
+      revision: removed.revision,
+      toolIds: ["web_search"],
+    });
+    assert.equal(restored.usesDefault, true);
     assert.deepEqual(agentMcp.tools("chat.main"), []);
     const selected = agentMcp.tools("research.agent")[0]!;
     const bound = selected.bind({ read: () => [], delegate: async () => [] });

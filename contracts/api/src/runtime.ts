@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { executionNodeSchema } from "./execution.js";
 
 export const identityRoleSchema = z.enum(["member", "admin", "owner"]);
 export const identityRolePatchSchema = z.strictObject({
@@ -104,16 +105,31 @@ export const usageMetricsSchema = z.object({
   missingCalls: tokenCount,
   missingCacheCalls: tokenCount,
   estimated: z.boolean(),
+  avgTtftMs: z.number().nonnegative().nullable().optional(),
+  tokensPerSec: z.number().nonnegative().nullable().optional(),
 });
 export type UsageMetrics = z.infer<typeof usageMetricsSchema>;
 export const usageAgentItemSchema = usageMetricsSchema.extend({
   agentId: z.string(),
   isSubagent: z.boolean(),
+  isLegacy: z.boolean().optional(),
   simulatedCalls: tokenCount,
   productionTokens: tokenCount.nullable(),
   testTokens: tokenCount.nullable(),
 });
 export type UsageAgentItem = z.infer<typeof usageAgentItemSchema>;
+export const usageModelItemSchema = usageMetricsSchema.extend({
+  key: z.string(),
+  providerId: z.string(),
+  providerName: z.string(),
+  modelId: z.string().nullable(),
+  remoteModelId: z.string(),
+  modelName: z.string(),
+  simulated: z.boolean(),
+  productionTokens: tokenCount.nullable(),
+  testTokens: tokenCount.nullable(),
+});
+export type UsageModelItem = z.infer<typeof usageModelItemSchema>;
 export const usageConversationItemSchema = usageMetricsSchema.extend({
   id: z.string(),
   name: z.string(),
@@ -147,6 +163,7 @@ export const usageSummarySchema = z.object({
     reports: z.array(usageRegressionReportSchema),
   }),
   byAgent: z.array(usageAgentItemSchema),
+  byModel: z.array(usageModelItemSchema),
   byConversation: z.array(usageConversationItemSchema),
 });
 export type UsageSummaryView = z.infer<typeof usageSummarySchema>;
@@ -187,7 +204,92 @@ export const runViewSchema = z.object({
   error: z.string().optional(),
   trace: z.array(traceSchema),
   queueWaitMs: z.number().optional(),
+  connectorId: z.string().optional(),
+  platform: z.string().optional(),
+  conversationName: z.string().optional(),
+  senderName: z.string().optional(),
+  messageExcerpt: z.string().optional(),
+  providerName: z.string().optional(),
+  modelName: z.string().optional(),
+  ttftMs: z.number().nonnegative().nullable().optional(),
+  durationMs: z.number().nonnegative().nullable().optional(),
+  tokensPerSec: z.number().nonnegative().nullable().optional(),
+  inputTokens: tokenCount.nullable().optional(),
+  outputTokens: tokenCount.nullable().optional(),
+  cachedInputTokens: tokenCount.nullable().optional(),
+  llmCalls: tokenCount.optional(),
+  toolCalls: tokenCount.optional(),
 });
+export const legacyCategorySchema = z.enum([
+  "agent_executions",
+  "regression_agents",
+  "agent_mcp",
+  "specialist_bindings",
+  "default_snapshots",
+  "search_keys",
+  "provider_refs",
+  "contract_versions",
+]);
+export const legacyItemSchema = z.object({
+  id: z.string(),
+  category: legacyCategorySchema,
+  label: z.string(),
+  detail: z.string(),
+  count: tokenCount,
+  action: z.enum(["delete", "migrate"]),
+  agentId: z.string().optional(),
+});
+export const legacyScanResultSchema = z.object({
+  scannedAt: z.string(),
+  totalCount: tokenCount,
+  items: z.array(legacyItemSchema),
+});
+export const legacyCleanupRequestSchema = z
+  .object({
+    categories: z.array(legacyCategorySchema).optional(),
+    agentIds: z.array(z.string().min(1)).optional(),
+  })
+  .strict();
+export const legacyCleanupResultSchema = z.object({
+  cleanedCount: tokenCount,
+  actions: z.array(z.string()),
+  remaining: legacyScanResultSchema,
+});
+export type LegacyCategory = z.infer<typeof legacyCategorySchema>;
+export type LegacyItem = z.infer<typeof legacyItemSchema>;
+export type LegacyScanResult = z.infer<typeof legacyScanResultSchema>;
+export type LegacyCleanupRequest = z.infer<typeof legacyCleanupRequestSchema>;
+export type LegacyCleanupResult = z.infer<typeof legacyCleanupResultSchema>;
+export const diagnosticRunSchema = z.object({
+  run: runViewSchema,
+  failedNodes: z.array(executionNodeSchema),
+  nodes: z.array(executionNodeSchema),
+});
+export const diagnosticConversationSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  platform: z.string(),
+  connectorId: z.string(),
+  messages: z.array(
+    z.object({
+      id: z.string(),
+      sender: z.string(),
+      self: z.boolean(),
+      sentAt: z.string(),
+      text: z.string(),
+      runId: z.string().optional(),
+    }),
+  ),
+  runs: z.array(diagnosticRunSchema),
+});
+export const recentDiagnosticsSchema = z.object({
+  generatedAt: z.string(),
+  failedRuns: z.array(diagnosticRunSchema),
+  recentConversations: z.array(diagnosticConversationSchema),
+});
+export type DiagnosticRun = z.infer<typeof diagnosticRunSchema>;
+export type DiagnosticConversation = z.infer<typeof diagnosticConversationSchema>;
+export type RecentDiagnostics = z.infer<typeof recentDiagnosticsSchema>;
 export const deliveryViewSchema = z.object({
   id: z.string(),
   runId: z.string(),

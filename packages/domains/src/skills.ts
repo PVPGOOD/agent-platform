@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -208,6 +209,26 @@ export function formatSystemSkillsForAgent(agentId: string): string {
     .map((skill) => skill.content.trim())
     .filter(Boolean)
     .join("\n\n");
+}
+
+const SKILLS_CONTENT_DIGEST = createHash("sha256")
+  .update(ALL_SKILLS.map((skill) => `${skill.kind}:${skill.name}:${skill.content}`).join("\n---\n"))
+  .digest("hex")
+  .slice(0, 12);
+
+/**
+ * Computes a deterministic short fingerprint covering the active system
+ * instruction (including persona, boundaries, narration rules) and all loaded
+ * skills on disk. Changing any skill or persona changes this version so active
+ * conversations automatically compact stale history before loading the new contract.
+ */
+export function computePromptContractVersion(instruction: string): string {
+  return createHash("sha256")
+    .update(SKILLS_CONTENT_DIGEST)
+    .update("\n===\n")
+    .update(instruction)
+    .digest("hex")
+    .slice(0, 12);
 }
 
 function resolveReference(

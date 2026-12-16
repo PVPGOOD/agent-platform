@@ -1,9 +1,12 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type {
+  ModelView,
+  ProviderView,
   UsageAgentItem,
   UsageConversationItem,
   UsageMetrics,
+  UsageModelItem,
   UsageRange,
   UsageRegressionReport,
   UsageSummaryView,
@@ -25,6 +28,10 @@ interface Accumulator {
   cacheMeasuredCalls: number;
   missingCacheCalls: number;
   estimated: boolean;
+  ttftSumMs: number;
+  ttftCalls: number;
+  speedOutputSum: number;
+  speedDecodeMsSum: number;
 }
 
 function createAccumulator(): Accumulator {
@@ -42,7 +49,18 @@ function createAccumulator(): Accumulator {
     cacheMeasuredCalls: 0,
     missingCacheCalls: 0,
     estimated: false,
+    ttftSumMs: 0,
+    ttftCalls: 0,
+    speedOutputSum: 0,
+    speedDecodeMsSum: 0,
   };
+}
+
+function decodeDurationMs(durationMs: number, ttftMs: number | null): number {
+  if (ttftMs !== null && ttftMs >= 0 && durationMs > ttftMs + 50) {
+    return durationMs - ttftMs;
+  }
+  return durationMs;
 }
 
 function addCall(
@@ -53,6 +71,8 @@ function addCall(
     output: number | null;
     cachedInput: number | null;
     estimated: boolean;
+    ttftMs?: number | null;
+    durationMs?: number | null;
   },
 ): void {
   const hasInput = typeof call.input === "number" && Number.isFinite(call.input);
@@ -83,6 +103,22 @@ function addCall(
   } else if (hasInput) {
     acc.missingCacheCalls += 1;
   }
+  const ttft =
+    typeof call.ttftMs === "number" && Number.isFinite(call.ttftMs) && call.ttftMs >= 0
+      ? call.ttftMs
+      : null;
+  const dur =
+    typeof call.durationMs === "number" && Number.isFinite(call.durationMs) && call.durationMs > 0
+      ? call.durationMs
+      : null;
+  if (ttft !== null) {
+    acc.ttftSumMs += ttft;
+    acc.ttftCalls += 1;
+  }
+  if (hasOutput && call.output! > 0 && dur !== null) {
+    acc.speedOutputSum += Math.max(0, Math.round(call.output!));
+    acc.speedDecodeMsSum += decodeDurationMs(dur, ttft);
+  }
 }
 
 function finalizeMetrics(acc: Accumulator): UsageMetrics {
@@ -96,6 +132,11 @@ function finalizeMetrics(acc: Accumulator): UsageMetrics {
     missingCalls: acc.missingCalls,
     missingCacheCalls: acc.missingCacheCalls,
     estimated: acc.estimated,
+    avgTtftMs: acc.ttftCalls > 0 ? Math.round(acc.ttftSumMs / acc.ttftCalls) : null,
+    tokensPerSec:
+      acc.speedOutputSum > 0 && acc.speedDecodeMsSum > 0
+        ? Number((acc.speedOutputSum / (acc.speedDecodeMsSum / 1000)).toFixed(1))
+        : null,
   };
 }
 
@@ -109,12 +150,9 @@ function rangeSinceIso(range: UsageRange, nowMs: number): string | undefined {
   return new Date(nowMs - hours[range] * 3_600_000).toISOString();
 }
 
+const knownAgentIdSet = new Set<string>(agentCatalog.map((entry) => entry.agent.id));
 const subagentIdSet = new Set<string>(
-  agentCatalog.flatMap((entry) =>
-    entry.kind === "subagent"
-      ? [entry.agent.id, ...("legacyIds" in entry ? entry.legacyIds : [])]
-      : [],
-  ),
+  agentCatalog.filter((entry) => entry.kind === "subagent").map((entry) => entry.agent.id),
 );
 
 function isSubagentId(agentId: string): boolean {
@@ -123,9 +161,13 @@ function isSubagentId(agentId: string): boolean {
 
 interface RawRegressionModelCall {
   agentId?: unknown;
+  providerId?: unknown;
+  modelId?: unknown;
   remoteModelId?: unknown;
   state?: unknown;
   simulated?: unknown;
+  ttftMs?: unknown;
+  durationMs?: unknown;
   usage?: {
     input?: unknown;
     output?: unknown;
@@ -143,7 +185,7 @@ interface RawRegressionScenario {
 
 interface RawRegressionFile {
   createdAt?: unknown;
-  binding?: { remoteModelId?: unknown; modelId?: unknown };
+  binding?: { remoteModelId?: unknown; modelId?: unknown; providerId?: unknown };
   results?: unknown;
 }
 
@@ -152,15 +194,98 @@ export function buildUsageSummary(
   mainAgentId: string,
   regressionDir: string | undefined,
   range: UsageRange = "all",
+  catalog?: { providers: readonly ProviderView[]; models: readonly ModelView[] },
 ): UsageSummaryView {
   const nowDate = new Date();
   const sinceIso = rangeSinceIso(range, nowDate.getTime());
+
+  const providerById = new Map((catalog?.providers ?? []).map((p) => [p.id, p] as const));
+  const modelById = new Map((catalog?.models ?? []).map((m) => [m.id, m] as const));
+  const modelByRemote = new Map<string, ModelView>();
+  for (const model of catalog?.models ?? []) {
+    if (!modelByRemote.has(model.remoteModelId)) modelByRemote.set(model.remoteModelId, model);
+  }
+
+  const resolveModelMeta = (input: {
+    providerId?: string | null;
+    modelId?: string | null;
+    remoteModelId?: string | null;
+    simulated?: boolean;
+  }) => {
+    const model =
+      (input.modelId ? modelById.get(input.modelId) : undefined) ??
+      (input.remoteModelId ? modelByRemote.get(input.remoteModelId) : undefined);
+    const providerId =
+      input.providerId || model?.connectionId || (input.simulated ? "mock" : "unknown");
+    const provider = providerById.get(providerId);
+    const remoteModelId = input.remoteModelId || model?.remoteModelId || input.modelId || "unknown";
+    const providerName =
+      provider?.name ??
+      (providerId === "mock"
+        ? "本地 Mock"
+        : providerId === "unknown"
+          ? "未关联供应商"
+          : providerId);
+    const modelName = model?.name ?? remoteModelId;
+    return {
+      key: `${providerId}::${remoteModelId}`,
+      providerId,
+      providerName,
+      modelId: model?.id ?? input.modelId ?? null,
+      remoteModelId,
+      modelName,
+      simulated: Boolean(input.simulated) || provider?.adapter === "mock",
+    };
+  };
 
   const overall = createAccumulator();
   const runtime = createAccumulator();
   const production = createAccumulator();
   const mockConversations = createAccumulator();
   const regressionTotal = createAccumulator();
+
+  const modelBuckets = new Map<
+    string,
+    {
+      meta: ReturnType<typeof resolveModelMeta>;
+      acc: Accumulator;
+      productionTokens: number;
+      hasProduction: boolean;
+      testTokens: number;
+      hasTest: boolean;
+    }
+  >();
+
+  const recordModelCall = (
+    rawMeta: Parameters<typeof resolveModelMeta>[0],
+    call: Parameters<typeof addCall>[1],
+    isTestCall: boolean,
+    totalForCall: number | null,
+  ) => {
+    const meta = resolveModelMeta(rawMeta);
+    let bucket = modelBuckets.get(meta.key);
+    if (!bucket) {
+      bucket = {
+        meta,
+        acc: createAccumulator(),
+        productionTokens: 0,
+        hasProduction: false,
+        testTokens: 0,
+        hasTest: false,
+      };
+      modelBuckets.set(meta.key, bucket);
+    }
+    addCall(bucket.acc, call);
+    if (totalForCall !== null) {
+      if (isTestCall) {
+        bucket.testTokens += totalForCall;
+        bucket.hasTest = true;
+      } else {
+        bucket.productionTokens += totalForCall;
+        bucket.hasProduction = true;
+      }
+    }
+  };
 
   const agentBuckets = new Map<
     string,
@@ -227,6 +352,17 @@ export function buildUsageSummary(
 
     const agentBucket = ensureAgent(call.agentId);
     addCall(agentBucket.acc, call);
+    recordModelCall(
+      {
+        providerId: call.providerId,
+        modelId: call.modelId,
+        remoteModelId: call.remoteModelId,
+        simulated: call.simulated,
+      },
+      call,
+      isTestCall,
+      totalForCall,
+    );
     if (call.simulated) agentBucket.simulatedCalls += 1;
     if (totalForCall !== null) {
       if (isTestCall) {
@@ -323,10 +459,43 @@ export function buildUsageSummary(
             output: typeof usage.output === "number" ? usage.output : null,
             cachedInput: typeof usage.cachedInput === "number" ? usage.cachedInput : null,
             estimated: Boolean(usage.estimated),
+            ttftMs: typeof rawCall.ttftMs === "number" ? rawCall.ttftMs : null,
+            durationMs: typeof rawCall.durationMs === "number" ? rawCall.durationMs : null,
           };
           addCall(reportAcc, call);
           addCall(regressionTotal, call);
           addCall(overall, call);
+
+          const totalForCall =
+            call.input !== null && call.output !== null
+              ? Math.max(0, Math.round(call.input)) + Math.max(0, Math.round(call.output))
+              : null;
+          recordModelCall(
+            {
+              providerId:
+                typeof rawCall.providerId === "string"
+                  ? rawCall.providerId
+                  : typeof parsed.binding?.providerId === "string"
+                    ? parsed.binding.providerId
+                    : null,
+              modelId:
+                typeof rawCall.modelId === "string"
+                  ? rawCall.modelId
+                  : typeof parsed.binding?.modelId === "string"
+                    ? parsed.binding.modelId
+                    : null,
+              remoteModelId:
+                typeof rawCall.remoteModelId === "string"
+                  ? rawCall.remoteModelId
+                  : typeof parsed.binding?.remoteModelId === "string"
+                    ? parsed.binding.remoteModelId
+                    : null,
+              simulated: rawCall.simulated === true,
+            },
+            call,
+            true,
+            totalForCall,
+          );
 
           if (typeof rawCall.remoteModelId === "string" && rawCall.remoteModelId) {
             modelsSeen.add(rawCall.remoteModelId);
@@ -367,7 +536,17 @@ export function buildUsageSummary(
     .map(([agentId, bucket]) => ({
       agentId,
       isSubagent: isSubagentId(agentId),
+      isLegacy: !knownAgentIdSet.has(agentId),
       simulatedCalls: bucket.simulatedCalls,
+      productionTokens: bucket.hasProduction ? bucket.productionTokens : null,
+      testTokens: bucket.hasTest ? bucket.testTokens : null,
+      ...finalizeMetrics(bucket.acc),
+    }))
+    .sort((a, b) => (b.totalTokens ?? -1) - (a.totalTokens ?? -1) || b.callCount - a.callCount);
+
+  const byModel: UsageModelItem[] = [...modelBuckets.values()]
+    .map((bucket) => ({
+      ...bucket.meta,
       productionTokens: bucket.hasProduction ? bucket.productionTokens : null,
       testTokens: bucket.hasTest ? bucket.testTokens : null,
       ...finalizeMetrics(bucket.acc),
@@ -403,6 +582,7 @@ export function buildUsageSummary(
       ...finalizeMetrics(regressionTotal),
     },
     byAgent,
+    byModel,
     byConversation,
   };
 }

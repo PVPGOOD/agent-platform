@@ -1,15 +1,27 @@
 import { useCallback, useState } from "react";
-import { BarChart3, Bot, FlaskConical, LayoutGrid, MessageSquare, RefreshCw } from "lucide-react";
+import {
+  BarChart3,
+  Bot,
+  Cpu,
+  FlaskConical,
+  LayoutGrid,
+  MessageSquare,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import type { ApiClient, UsageMetrics, UsageRange } from "@agent-platform/api-contracts";
-import { PageHeader, Section } from "../components/Layout.js";
+import { ActionFeedback, PageHeader, Section } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
+import { Dialog } from "../components/ui/Dialog.js";
 import { RadioGroup } from "../components/ui/Fields.js";
 import { Badge, EmptyState, LoadError, Skeleton } from "../components/ui/Feedback.js";
+import { useAction } from "../hooks/useAction.js";
 import { useResource } from "../hooks/useResource.js";
-import { dateTime, formatPercent, formatTokens, number } from "../lib/format.js";
+import { dateTime, formatDuration, formatPercent, formatTokens, number } from "../lib/format.js";
 import { agentDisplayName } from "./workbench/execution-tree.js";
 
-type UsageCategory = "overview" | "agents" | "conversations" | "regression";
+type UsageCategory = "overview" | "models" | "agents" | "conversations" | "regression";
 
 function computeCacheRate(metrics: UsageMetrics): number | null {
   if (
@@ -47,6 +59,14 @@ function formatTokenValue(value: number | null, estimated = false): string {
   return `${estimated ? "约 " : ""}${formatTokens(value)}`;
 }
 
+function formatSpeed(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isFinite(value) ? `${value} tok/s` : "未记录";
+}
+
+function formatTtft(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isFinite(value) ? formatDuration(value) : "未记录";
+}
+
 function combineTestMetrics(a: UsageMetrics, b: UsageMetrics): UsageMetrics {
   const callCount = a.callCount + b.callCount;
   const hasTotal = a.totalTokens !== null || b.totalTokens !== null;
@@ -65,6 +85,8 @@ function combineTestMetrics(a: UsageMetrics, b: UsageMetrics): UsageMetrics {
     missingCalls: a.missingCalls + b.missingCalls,
     missingCacheCalls: a.missingCacheCalls + b.missingCacheCalls,
     estimated: a.estimated || b.estimated,
+    avgTtftMs: a.avgTtftMs ?? b.avgTtftMs ?? null,
+    tokensPerSec: a.tokensPerSec ?? b.tokensPerSec ?? null,
   };
 }
 
@@ -77,12 +99,46 @@ export function Usage({ api }: { api: ApiClient }) {
   const [range, setRange] = useState<UsageRange>("all");
   const [category, setCategory] = useState<UsageCategory>("overview");
   const [convScope, setConvScope] = useState<"all" | "production" | "test">("all");
+  const [legacyOpen, setLegacyOpen] = useState(false);
+  const cleanupAction = useAction();
+
   const resource = useResource(
     useCallback(() => api.usageSummary(range), [api, range]),
     undefined,
     { scope: api, key: `usage:${range}` },
   );
+  const legacyResource = useResource(
+    useCallback(() => api.legacyScan(), [api]),
+    undefined,
+    { scope: api, key: "maintenance:legacy" },
+  );
+
   const data = resource.data;
+  const legacy = legacyResource.data;
+
+  const refreshAll = () => {
+    resource.refresh();
+    legacyResource.refresh();
+  };
+
+  const deleteLegacyAgent = async (agentId: string) => {
+    const result = await cleanupAction.execute(
+      () => api.cleanupLegacy({ agentIds: [agentId] }),
+      `已删除遗留 Agent「${agentId}」的历史统计数据。`,
+    );
+    if (result.ok) refreshAll();
+  };
+
+  const cleanupAllLegacy = async () => {
+    const result = await cleanupAction.execute(
+      () => api.cleanupLegacy({}),
+      "已完成遗留数据迁移与清理。",
+    );
+    if (result.ok) {
+      setLegacyOpen(false);
+      refreshAll();
+    }
+  };
 
   const combinedTest = data ? combineTestMetrics(data.mockConversations, data.regression) : null;
   const overallTotal = data?.overall.totalTokens ?? null;
@@ -103,6 +159,10 @@ export function Usage({ api }: { api: ApiClient }) {
     1,
     ...(data?.byAgent.map((item) => item.totalTokens ?? 0) ?? [1]),
   );
+  const maxModelTokens = Math.max(
+    1,
+    ...(data?.byModel.map((item) => item.totalTokens ?? 0) ?? [1]),
+  );
 
   const navItems: {
     id: UsageCategory;
@@ -115,6 +175,12 @@ export function Usage({ api }: { api: ApiClient }) {
       label: "总览与来源",
       icon: LayoutGrid,
       meta: data ? formatTokenValue(data.overall.totalTokens, data.overall.estimated) : "—",
+    },
+    {
+      id: "models",
+      label: "按供应商 / 模型",
+      icon: Cpu,
+      meta: data ? `${number(data.byModel.length)} 个` : "—",
     },
     {
       id: "agents",
@@ -140,14 +206,38 @@ export function Usage({ api }: { api: ApiClient }) {
     <>
       <PageHeader
         title="Token 统计"
-        description="基于模型 API 实际返回的用量与缓存读取字段，汇总全部会话、各 Agent 与测试消耗。"
+        description="按供应商、模型、Agent 与会话汇总真实 Token 用量、首字延迟、tok/s 速率与缓存命中。"
         action={
-          <Button onClick={resource.refresh} disabled={resource.loading}>
-            <RefreshCw size={16} strokeWidth={1.75} aria-hidden="true" />
-            同步统计
-          </Button>
+          <div className="row wrap">
+            <Button
+              variant="ghost"
+              disabled={cleanupAction.pending}
+              onClick={() => {
+                cleanupAction.reset();
+                legacyResource.refresh();
+                setLegacyOpen(true);
+              }}
+            >
+              <Sparkles size={16} strokeWidth={1.75} aria-hidden="true" />
+              遗留扫描清理
+              {legacy && legacy.items.length > 0 && (
+                <Badge tone="warning">{legacy.items.length}</Badge>
+              )}
+            </Button>
+            <Button onClick={refreshAll} disabled={resource.loading}>
+              <RefreshCw size={16} strokeWidth={1.75} aria-hidden="true" />
+              同步统计
+            </Button>
+          </div>
         }
       />
+
+      {(cleanupAction.error || cleanupAction.success) && (
+        <div className="usage-feedback">
+          <ActionFeedback error={cleanupAction.error} success={cleanupAction.success} />
+        </div>
+      )}
+
       <div className="usage-toolbar">
         <RadioGroup
           label="统计范围"
@@ -183,7 +273,7 @@ export function Usage({ api }: { api: ApiClient }) {
           <EmptyState
             icon={BarChart3}
             title="该时间范围内没有模型调用"
-            description="发起一次对话或运行回归测试后，模型返回的真实 token 与缓存命中数据会统计在这里。"
+            description="发起一次对话或运行回归测试后，模型返回的真实 token 与速度数据会统计在这里。"
           />
         </Section>
       ) : data ? (
@@ -211,6 +301,14 @@ export function Usage({ api }: { api: ApiClient }) {
             </div>
             <dl className="usage-nav-summary">
               <div>
+                <dt>平均输出速率</dt>
+                <dd className="numeric">{formatSpeed(data.overall.tokensPerSec)}</dd>
+              </div>
+              <div>
+                <dt>平均首 Token</dt>
+                <dd className="numeric">{formatTtft(data.overall.avgTtftMs)}</dd>
+              </div>
+              <div>
                 <dt>综合缓存命中</dt>
                 <dd className="numeric" title={overallCache?.title}>
                   {overallCache?.text}
@@ -220,12 +318,6 @@ export function Usage({ api }: { api: ApiClient }) {
                 <dt>正式会话占比</dt>
                 <dd className="numeric">{shareRatio(data.production.totalTokens, overallTotal)}</dd>
               </div>
-              <div>
-                <dt>测试消耗占比</dt>
-                <dd className="numeric">
-                  {shareRatio(combinedTest?.totalTokens ?? null, overallTotal)}
-                </dd>
-              </div>
             </dl>
           </nav>
 
@@ -233,10 +325,7 @@ export function Usage({ api }: { api: ApiClient }) {
             {category === "overview" && (
               <>
                 <section className="usage-kpi-grid" aria-label="核心用量指标">
-                  <div
-                    className="surface usage-kpi"
-                    title={`全部模型实际消耗（正式会话 + Mock 调试 + 回归测试）：总计 ${data.overall.totalTokens != null ? number(data.overall.totalTokens) : "未记录"} = 输入 ${data.overall.inputTokens != null ? number(data.overall.inputTokens) : "未记录"} + 输出 ${data.overall.outputTokens != null ? number(data.overall.outputTokens) : "未记录"}`}
-                  >
+                  <div className="surface usage-kpi">
                     <span className="usage-kpi-label">全部 Token 总量</span>
                     <strong className="usage-kpi-value numeric">
                       {formatTokenValue(data.overall.totalTokens, data.overall.estimated)}
@@ -244,6 +333,16 @@ export function Usage({ api }: { api: ApiClient }) {
                     <span className="usage-kpi-sub numeric">
                       入 {formatTokenValue(data.overall.inputTokens)} · 出{" "}
                       {formatTokenValue(data.overall.outputTokens)}
+                    </span>
+                  </div>
+
+                  <div className="surface usage-kpi">
+                    <span className="usage-kpi-label">平均输出速率</span>
+                    <strong className="usage-kpi-value numeric">
+                      {formatSpeed(data.overall.tokensPerSec)}
+                    </strong>
+                    <span className="usage-kpi-sub numeric">
+                      平均首字 {formatTtft(data.overall.avgTtftMs)}
                     </span>
                   </div>
 
@@ -258,35 +357,75 @@ export function Usage({ api }: { api: ApiClient }) {
                     </span>
                   </div>
 
-                  <div
-                    className="surface usage-kpi"
-                    title={`正式会话消耗（非 Mock 平台且非模拟模型）：共 ${number(data.production.callCount)} 次调用`}
-                  >
-                    <span className="usage-kpi-label">正式会话用量</span>
+                  <div className="surface usage-kpi">
+                    <span className="usage-kpi-label">正式 / 测试分布</span>
                     <strong className="usage-kpi-value numeric">
                       {formatTokenValue(data.production.totalTokens, data.production.estimated)}
                     </strong>
                     <span className="usage-kpi-sub numeric">
-                      占比 {shareRatio(data.production.totalTokens, overallTotal)} · 缓存{" "}
-                      {prodCache?.text}
-                    </span>
-                  </div>
-
-                  <div
-                    className="surface usage-kpi"
-                    title={`测试总消耗（Mock 调试会话 ${number(data.mockConversations.callCount)} 次 + 回归测试 ${number(data.regression.callCount)} 次）`}
-                  >
-                    <span className="usage-kpi-label">测试与调试总量</span>
-                    <strong className="usage-kpi-value numeric">
-                      {formatTokenValue(combinedTest?.totalTokens ?? null, combinedTest?.estimated)}
-                    </strong>
-                    <span className="usage-kpi-sub numeric">
-                      占比 {shareRatio(combinedTest?.totalTokens ?? null, overallTotal)} · 调试{" "}
-                      {formatTokenValue(data.mockConversations.totalTokens)} / 回归{" "}
-                      {formatTokenValue(data.regression.totalTokens)}
+                      正式 {shareRatio(data.production.totalTokens, overallTotal)} · 测试{" "}
+                      {formatTokenValue(combinedTest?.totalTokens ?? null)}
                     </span>
                   </div>
                 </section>
+
+                {data.byModel.length > 0 && (
+                  <Section
+                    title="供应商与模型消耗速览"
+                    description="按供应商与模型汇总消耗量、平均首字与输出速率。"
+                    action={
+                      <Button variant="ghost" onClick={() => setCategory("models")}>
+                        查看全部模型
+                      </Button>
+                    }
+                  >
+                    <div className="usage-table-wrap">
+                      <table className="usage-table">
+                        <thead>
+                          <tr>
+                            <th>供应商 / 模型</th>
+                            <th className="num-col">调用</th>
+                            <th className="num-col">总计</th>
+                            <th className="num-col">首 Token</th>
+                            <th className="num-col">速率</th>
+                            <th className="num-col">缓存命中</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {data.byModel.slice(0, 6).map((item) => {
+                            const cache = formatCacheCell(item);
+                            return (
+                              <tr key={item.key}>
+                                <td>
+                                  <div className="usage-cell-main">
+                                    <span className="usage-cell-title">{item.modelName}</span>
+                                    <Badge tone={item.simulated ? "neutral" : "accent"}>
+                                      {item.providerName}
+                                    </Badge>
+                                  </div>
+                                  {item.remoteModelId !== item.modelName && (
+                                    <code className="usage-code">{item.remoteModelId}</code>
+                                  )}
+                                </td>
+                                <td className="num-col numeric">{number(item.callCount)}</td>
+                                <td className="num-col numeric">
+                                  {formatTokenValue(item.totalTokens, item.estimated)}
+                                </td>
+                                <td className="num-col numeric">{formatTtft(item.avgTtftMs)}</td>
+                                <td className="num-col numeric">
+                                  {formatSpeed(item.tokensPerSec)}
+                                </td>
+                                <td className="num-col numeric" title={cache.title}>
+                                  {cache.text}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </Section>
+                )}
 
                 <Section
                   title="来源分布（正式 vs 测试）"
@@ -297,13 +436,12 @@ export function Usage({ api }: { api: ApiClient }) {
                       <thead>
                         <tr>
                           <th>来源</th>
-                          <th className="num-col">调用次数</th>
-                          <th className="num-col">输入 Token</th>
-                          <th className="num-col">输出 Token</th>
+                          <th className="num-col">调用</th>
+                          <th className="num-col">输入</th>
+                          <th className="num-col">输出</th>
                           <th className="num-col">总计</th>
-                          <th className="num-col">占比</th>
-                          <th className="num-col">缓存命中率</th>
-                          <th className="num-col">API 缓存读取</th>
+                          <th className="num-col">速率</th>
+                          <th className="num-col">缓存命中</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -333,7 +471,7 @@ export function Usage({ api }: { api: ApiClient }) {
                             tone: "neutral" as const,
                             metrics: data.regression,
                             cache: regCache!,
-                            extra: `${number(data.regression.reportCount)} 份报告 · ${number(data.regression.passedCount)}/${number(data.regression.scenarioCount)} 场景通过`,
+                            extra: `${number(data.regression.reportCount)} 份报告 · ${number(data.regression.passedCount)}/${number(data.regression.scenarioCount)} 通过`,
                           },
                         ].map((row) => (
                           <tr key={row.key}>
@@ -355,23 +493,16 @@ export function Usage({ api }: { api: ApiClient }) {
                               {formatTokenValue(row.metrics.totalTokens, row.metrics.estimated)}
                             </td>
                             <td className="num-col numeric">
-                              {shareRatio(row.metrics.totalTokens, overallTotal)}
+                              {formatSpeed(row.metrics.tokensPerSec)}
                             </td>
                             <td className="num-col numeric" title={row.cache.title}>
                               {row.cache.text}
-                            </td>
-                            <td className="num-col numeric" title={row.cache.title}>
-                              {row.metrics.cachedInputTokens != null
-                                ? formatTokens(row.metrics.cachedInputTokens)
-                                : "未记录"}
                             </td>
                           </tr>
                         ))}
                         <tr className="usage-table-summary">
                           <td>
-                            <div className="usage-cell-main">
-                              <span className="usage-cell-title">测试合计（调试 + 回归）</span>
-                            </div>
+                            <span className="usage-cell-title">测试合计（调试 + 回归）</span>
                           </td>
                           <td className="num-col numeric">
                             {number(combinedTest?.callCount ?? 0)}
@@ -386,15 +517,10 @@ export function Usage({ api }: { api: ApiClient }) {
                             {formatTokenValue(combinedTest?.totalTokens ?? null)}
                           </td>
                           <td className="num-col numeric">
-                            {shareRatio(combinedTest?.totalTokens ?? null, overallTotal)}
+                            {formatSpeed(combinedTest?.tokensPerSec)}
                           </td>
                           <td className="num-col numeric" title={testCache?.title}>
                             {testCache?.text}
-                          </td>
-                          <td className="num-col numeric">
-                            {combinedTest?.cachedInputTokens != null
-                              ? formatTokens(combinedTest.cachedInputTokens)
-                              : "未记录"}
                           </td>
                         </tr>
                       </tbody>
@@ -404,10 +530,92 @@ export function Usage({ api }: { api: ApiClient }) {
               </>
             )}
 
+            {category === "models" && (
+              <Section
+                title="按供应商与模型分布"
+                description="精确区分每个供应商下的模型消耗量、首字延迟、输出速率（tok/s）与缓存命中率。"
+              >
+                {data.byModel.length > 0 ? (
+                  <div className="usage-table-wrap">
+                    <table className="usage-table">
+                      <thead>
+                        <tr>
+                          <th>供应商 / 模型</th>
+                          <th className="num-col">调用</th>
+                          <th className="num-col">输入</th>
+                          <th className="num-col">输出</th>
+                          <th className="num-col">总计与占比</th>
+                          <th className="num-col">首 Token</th>
+                          <th className="num-col">速率</th>
+                          <th className="num-col">缓存命中</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.byModel.map((item) => {
+                          const cache = formatCacheCell(item);
+                          const barWidth =
+                            item.totalTokens != null
+                              ? Math.max(2, Math.round((item.totalTokens / maxModelTokens) * 100))
+                              : 0;
+                          return (
+                            <tr key={item.key}>
+                              <td>
+                                <div className="usage-cell-main">
+                                  <span className="usage-cell-title">{item.modelName}</span>
+                                  <Badge tone={item.simulated ? "neutral" : "accent"}>
+                                    {item.providerName}
+                                  </Badge>
+                                </div>
+                                <code className="usage-code">{item.remoteModelId}</code>
+                              </td>
+                              <td className="num-col numeric">{number(item.callCount)}</td>
+                              <td className="num-col numeric">
+                                {formatTokenValue(item.inputTokens)}
+                              </td>
+                              <td className="num-col numeric">
+                                {formatTokenValue(item.outputTokens)}
+                              </td>
+                              <td className="num-col numeric">
+                                <div className="usage-bar-cell">
+                                  <span>
+                                    {formatTokenValue(item.totalTokens, item.estimated)}{" "}
+                                    <span className="caption">
+                                      ({shareRatio(item.totalTokens, overallTotal)})
+                                    </span>
+                                  </span>
+                                  <span className="usage-bar-track" aria-hidden="true">
+                                    <span
+                                      className="usage-bar-fill"
+                                      style={{ width: `${barWidth}%` }}
+                                    />
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="num-col numeric">{formatTtft(item.avgTtftMs)}</td>
+                              <td className="num-col numeric">{formatSpeed(item.tokensPerSec)}</td>
+                              <td className="num-col numeric" title={cache.title}>
+                                {cache.text}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <EmptyState
+                    icon={Cpu}
+                    title="暂无模型维度数据"
+                    description="产生模型调用后，这里会按供应商与模型展示统计与速率。"
+                  />
+                )}
+              </Section>
+            )}
+
             {category === "agents" && (
               <Section
                 title="按 Agent 分布"
-                description="展示主 Agent、各子 Agent（含历史版本 ID）与系统组件的消耗、占比与缓存命中率。"
+                description="展示当前主 Agent、子 Agent 与系统组件的用量和速率；已移除的遗留 Agent 可直接删除。"
               >
                 <div className="usage-table-wrap">
                   <table className="usage-table">
@@ -415,12 +623,11 @@ export function Usage({ api }: { api: ApiClient }) {
                       <tr>
                         <th>Agent</th>
                         <th className="num-col">调用</th>
-                        <th className="num-col">输入</th>
-                        <th className="num-col">输出</th>
                         <th className="num-col">总计与占比</th>
-                        <th className="num-col">正式</th>
-                        <th className="num-col">测试</th>
-                        <th className="num-col">缓存命中率</th>
+                        <th className="num-col">首 Token</th>
+                        <th className="num-col">速率</th>
+                        <th className="num-col">缓存命中</th>
+                        <th className="num-col">操作</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -430,8 +637,9 @@ export function Usage({ api }: { api: ApiClient }) {
                           item.totalTokens != null
                             ? Math.max(2, Math.round((item.totalTokens / maxAgentTokens) * 100))
                             : 0;
-                        const roleLabel =
-                          item.agentId === "chat.main"
+                        const roleLabel = item.isLegacy
+                          ? "遗留"
+                          : item.agentId === "chat.main"
                             ? "主 Agent"
                             : item.isSubagent
                               ? "子 Agent"
@@ -443,19 +651,21 @@ export function Usage({ api }: { api: ApiClient }) {
                                 <span className="usage-cell-title">
                                   {agentDisplayName(item.agentId)}
                                 </span>
-                                <Badge tone={item.isSubagent ? "accent" : "neutral"}>
+                                <Badge
+                                  tone={
+                                    item.isLegacy
+                                      ? "warning"
+                                      : item.isSubagent
+                                        ? "accent"
+                                        : "neutral"
+                                  }
+                                >
                                   {roleLabel}
                                 </Badge>
                               </div>
                               <code className="usage-code">{item.agentId}</code>
                             </td>
                             <td className="num-col numeric">{number(item.callCount)}</td>
-                            <td className="num-col numeric">
-                              {formatTokenValue(item.inputTokens)}
-                            </td>
-                            <td className="num-col numeric">
-                              {formatTokenValue(item.outputTokens)}
-                            </td>
                             <td className="num-col numeric">
                               <div className="usage-bar-cell">
                                 <span>
@@ -472,12 +682,24 @@ export function Usage({ api }: { api: ApiClient }) {
                                 </span>
                               </div>
                             </td>
-                            <td className="num-col numeric">
-                              {formatTokenValue(item.productionTokens)}
-                            </td>
-                            <td className="num-col numeric">{formatTokenValue(item.testTokens)}</td>
+                            <td className="num-col numeric">{formatTtft(item.avgTtftMs)}</td>
+                            <td className="num-col numeric">{formatSpeed(item.tokensPerSec)}</td>
                             <td className="num-col numeric" title={cache.title}>
                               {cache.text}
+                            </td>
+                            <td className="num-col">
+                              {item.isLegacy ? (
+                                <Button
+                                  variant="ghost"
+                                  disabled={cleanupAction.pending}
+                                  onClick={() => void deleteLegacyAgent(item.agentId)}
+                                >
+                                  <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                                  删除
+                                </Button>
+                              ) : (
+                                <span className="caption">—</span>
+                              )}
                             </td>
                           </tr>
                         );
@@ -491,7 +713,7 @@ export function Usage({ api }: { api: ApiClient }) {
             {category === "conversations" && (
               <Section
                 title="按会话明细"
-                description={`共 ${number(filteredConversations.length)} 个有模型调用的会话，拆分主 Agent 与子 Agent 用量。`}
+                description={`共 ${number(filteredConversations.length)} 个有模型调用的会话。`}
                 action={
                   <RadioGroup
                     label="会话筛选"
@@ -513,12 +735,10 @@ export function Usage({ api }: { api: ApiClient }) {
                         <tr>
                           <th>会话</th>
                           <th className="num-col">调用</th>
-                          <th className="num-col">输入</th>
-                          <th className="num-col">输出</th>
                           <th className="num-col">总计</th>
-                          <th className="num-col">主 Agent</th>
-                          <th className="num-col">子 Agent</th>
-                          <th className="num-col">缓存命中率</th>
+                          <th className="num-col">主 / 子</th>
+                          <th className="num-col">速率</th>
+                          <th className="num-col">缓存命中</th>
                           <th className="num-col">最近活跃</th>
                         </tr>
                       </thead>
@@ -531,7 +751,7 @@ export function Usage({ api }: { api: ApiClient }) {
                                 <div className="usage-cell-main">
                                   <span className="usage-cell-title">{conv.name}</span>
                                   <Badge tone={conv.isTest ? "neutral" : "success"}>
-                                    {conv.isTest ? "Mock 调试" : "正式"}
+                                    {conv.isTest ? "Mock" : "正式"}
                                   </Badge>
                                 </div>
                                 <span className="caption">
@@ -540,22 +760,15 @@ export function Usage({ api }: { api: ApiClient }) {
                               </td>
                               <td className="num-col numeric">{number(conv.callCount)}</td>
                               <td className="num-col numeric">
-                                {formatTokenValue(conv.inputTokens)}
-                              </td>
-                              <td className="num-col numeric">
-                                {formatTokenValue(conv.outputTokens)}
-                              </td>
-                              <td className="num-col numeric">
                                 {formatTokenValue(conv.totalTokens, conv.estimated)}
                               </td>
                               <td className="num-col numeric">
-                                {formatTokenValue(conv.mainTokens)}
-                              </td>
-                              <td className="num-col numeric">
+                                {formatTokenValue(conv.mainTokens)} /{" "}
                                 {conv.subagentTokens !== null
                                   ? formatTokens(conv.subagentTokens)
                                   : "—"}
                               </td>
+                              <td className="num-col numeric">{formatSpeed(conv.tokensPerSec)}</td>
                               <td className="num-col numeric" title={cache.title}>
                                 {cache.text}
                               </td>
@@ -581,7 +794,7 @@ export function Usage({ api }: { api: ApiClient }) {
             {category === "regression" && (
               <Section
                 title="回归测试报告明细"
-                description={`最近 ${number(data.regression.reports.length)} 份（共 ${number(data.regression.reportCount)} 份，${number(data.regression.passedCount)}/${number(data.regression.scenarioCount)} 场景通过），数据来自本地 .data/regression/*.json。`}
+                description={`最近 ${number(data.regression.reports.length)} 份（共 ${number(data.regression.reportCount)} 份，${number(data.regression.passedCount)}/${number(data.regression.scenarioCount)} 场景通过）。`}
               >
                 {data.regression.reports.length > 0 ? (
                   <div className="usage-table-wrap">
@@ -591,11 +804,9 @@ export function Usage({ api }: { api: ApiClient }) {
                           <th>报告文件</th>
                           <th>模型</th>
                           <th className="num-col">场景通过</th>
-                          <th className="num-col">调用</th>
-                          <th className="num-col">输入</th>
-                          <th className="num-col">输出</th>
                           <th className="num-col">总计</th>
-                          <th className="num-col">缓存命中率</th>
+                          <th className="num-col">速率</th>
+                          <th className="num-col">缓存命中</th>
                           <th className="num-col">时间</th>
                         </tr>
                       </thead>
@@ -613,15 +824,11 @@ export function Usage({ api }: { api: ApiClient }) {
                               <td className="num-col numeric">
                                 {number(report.passedCount)}/{number(report.scenarioCount)}
                               </td>
-                              <td className="num-col numeric">{number(report.callCount)}</td>
-                              <td className="num-col numeric">
-                                {formatTokenValue(report.inputTokens)}
-                              </td>
-                              <td className="num-col numeric">
-                                {formatTokenValue(report.outputTokens)}
-                              </td>
                               <td className="num-col numeric">
                                 {formatTokenValue(report.totalTokens, report.estimated)}
+                              </td>
+                              <td className="num-col numeric">
+                                {formatSpeed(report.tokensPerSec)}
                               </td>
                               <td className="num-col numeric" title={cache.title}>
                                 {cache.text}
@@ -647,6 +854,61 @@ export function Usage({ api }: { api: ApiClient }) {
           </div>
         </div>
       ) : null}
+
+      <Dialog
+        open={legacyOpen}
+        onClose={() => setLegacyOpen(false)}
+        busy={cleanupAction.pending}
+        title="遗留数据扫描与一键迁移清理"
+        description="扫描数据库与本地回归报告中已移除的旧 Agent、旧 MCP/Skills 键、旧默认快照及失效模型引用，升级后只维护一套当前配置。"
+      >
+        <div className="compact-stack">
+          {legacyResource.error && (
+            <LoadError message={legacyResource.error} retry={legacyResource.refresh} />
+          )}
+          {!legacy && legacyResource.loading && <Skeleton rows={3} />}
+          {legacy && !legacy.items.length && (
+            <p className="caption">当前未扫描到任何遗留数据或旧版配置，一切已是最新结构。</p>
+          )}
+          {legacy && legacy.items.length > 0 && (
+            <div className="toolset-list">
+              {legacy.items.map((item) => (
+                <div className="toolset-card" key={item.id}>
+                  <div className="toolset-card-bar">
+                    <div className="compact-stack" style={{ gap: "2px", minWidth: 0 }}>
+                      <div className="row wrap">
+                        <strong>{item.label}</strong>
+                        <Badge tone={item.action === "migrate" ? "accent" : "warning"}>
+                          {item.action === "migrate" ? "迁移" : "清理"} · {number(item.count)}
+                        </Badge>
+                      </div>
+                      <span className="caption word-wrap">{item.detail}</span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <ActionFeedback error={cleanupAction.error} success={null} />
+          <div className="row wrap" style={{ justifyContent: "flex-end" }}>
+            <Button
+              disabled={cleanupAction.pending}
+              onClick={() => setLegacyOpen(false)}
+              data-dialog-initial-focus
+            >
+              关闭
+            </Button>
+            <Button
+              variant="primary"
+              disabled={cleanupAction.pending || !legacy?.items.length}
+              loading={cleanupAction.pending}
+              onClick={() => void cleanupAllLegacy()}
+            >
+              一键迁移并清理全部
+            </Button>
+          </div>
+        </div>
+      </Dialog>
     </>
   );
 }
