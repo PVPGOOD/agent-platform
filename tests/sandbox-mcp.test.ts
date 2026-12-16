@@ -7,6 +7,7 @@ import {
   callSandboxMcp,
   DockerSandboxClient,
   sandboxExecInput,
+  type BuiltinToolHandlers,
   type DockerRunner,
   type SandboxOptions,
 } from "@agent-platform/tools";
@@ -73,6 +74,8 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
   const fakeRunner: DockerRunner = async (args) => {
     if (args[0] === "version") return { exitCode: 0, stdout: "29.2.1", stderr: "" };
     if (args[0] === "image") return { exitCode: 0, stdout: "[]", stderr: "" };
+    if (args[0] === "inspect") return { exitCode: 0, stdout: "true", stderr: "" };
+    if (args[0] === "exec") return { exitCode: 0, stdout: "", stderr: "" };
     return { exitCode: 1, stdout: "", stderr: "" };
   };
   const registry = new BuiltinMcpRegistry().register(
@@ -96,10 +99,71 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
     const checked = await registry.check("sandbox");
     assert.equal(checked.status, "ok");
     assert.ok(checked.statusSummary?.includes("agent-platform-sandbox:alpine"));
+
+    const tools = registry.tools();
+    assert.deepEqual(
+      tools.filter((tool) => tool.defaultWorkspaceCommand).map((tool) => tool.contract.name),
+      ["sandbox_exec"],
+    );
+    const entry = tools.find(({ contract }) => contract.name === "sandbox_status")!;
+    const statusTool = entry.bind({} as BuiltinToolHandlers);
+    const context = {
+      actorId: "mock-owner",
+      role: "owner" as const,
+      conversationId: "simulator",
+      runId: "test",
+      allowedTools: ["sandbox_status", "sandbox_exec"],
+      signal: new AbortController().signal,
+    };
+    const command = { tool: "sandbox_exec", requiredRole: "owner" };
+    assert.deepEqual(
+      ((await statusTool.handler({}, context)) as { commandExecution: unknown }).commandExecution,
+      { ...command, role: "owner", authorized: true },
+    );
+    assert.deepEqual(
+      (
+        (await statusTool.handler({}, { ...context, role: "member" })) as {
+          commandExecution: unknown;
+        }
+      ).commandExecution,
+      { ...command, role: "member", authorized: false },
+    );
   } finally {
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Docker workspace status distinguishes a file-only workspace from a failed listing", async () => {
+  let listingFails = false;
+  const client = new DockerSandboxClient(async (args) => {
+    if (args[0] === "exec") {
+      return listingFails
+        ? { exitCode: 1, stdout: "", stderr: "listing failed" }
+        : { exitCode: 0, stdout: "ENTRY\tprobe.txt\nENTRY\t.gitkeep\n", stderr: "" };
+    }
+    return { exitCode: 0, stdout: "true\n", stderr: "" };
+  });
+  const options: SandboxOptions = {
+    mode: "docker",
+    image: "agent-platform-sandbox:alpine",
+    containerName: "agent-platform-sandbox",
+    volumeName: "agent-platform-sandbox-workspace",
+    cpus: "1",
+    memoryMb: 1024,
+    timeoutSeconds: 30,
+  };
+
+  const ready = await client.status(options);
+  assert.equal(ready.ready, true);
+  assert.deepEqual(ready.cachedRepos, []);
+  assert.deepEqual(ready.workspaceEntries, ["probe.txt", ".gitkeep"]);
+
+  listingFails = true;
+  const failed = await client.status(options);
+  assert.equal(failed.containerRunning, true);
+  assert.equal(failed.ready, false);
+  assert.match(failed.summary, /无法读取 .* 清单/);
 });
 
 test("SANDBOX_TOPOLOGY_SCRIPT generates tree, dotnet dependency edges and Mermaid graph", async () => {

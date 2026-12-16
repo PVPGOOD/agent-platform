@@ -23,6 +23,7 @@ import type {
 import { AgentRunner } from "../agents/runner.js";
 import { createExecution } from "../agents/execution.js";
 import {
+  actorContext,
   assembleContext,
   contextualMessageText,
   formatLocalTime,
@@ -972,6 +973,16 @@ export class AgentPlatform {
         contextWindowSummary,
         partitioned.activeThread,
       );
+      const currentContext = () => {
+        const currentRole = this.store.settings.roleFor(run.actorId);
+        return currentRole === role
+          ? fullContext
+          : JSON.stringify({
+              ...JSON.parse(fullContext),
+              actor: actorContext(archived.message.sender, currentRole),
+              actorRoleChanged: { previous: role, current: currentRole },
+            });
+      };
       const activeThreadHint = partitioned.activeThread.length
         ? "；若对方明显是在加入或接续 activeGroupThread 中你刚和群友聊着的话题，自然无缝接上，但绝不回应或插嘴 ambientGroupContext 里的旁路闲聊"
         : "";
@@ -1002,7 +1013,9 @@ export class AgentPlatform {
             ? `[离线期间的最后一次呼叫 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n${contextualInput}\n\n[平台恢复在线] 现在只发一条简短的上线回应。若接话，只呼应当时在聊什么；不要提出问题、给建议或承诺接手。`
             : currentUserMessage,
           ...(media.attachments.length ? { attachments: media.attachments } : {}),
-          context: fullContext,
+          get context() {
+            return currentContext();
+          },
           signal: this.abort.signal,
           toolUseLimits: new Map([["agent_delegate", 2]]),
           ...(onSegment ? { onSegment } : {}),
@@ -1015,7 +1028,6 @@ export class AgentPlatform {
             archived,
             run.id,
             run.actorId,
-            role,
             this.abort.signal,
             (stage, detail) => this.trace(run, stage, detail),
             agent,

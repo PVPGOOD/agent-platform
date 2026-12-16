@@ -15,10 +15,10 @@ import {
   subagentPolicy,
   type AgentDefinition,
 } from "@agent-platform/domains";
-import { messageText, now, type Role } from "@agent-platform/protocol";
+import { hasRole, messageText, now } from "@agent-platform/protocol";
 import type { ArchivedMessage, ExecutionNode, PlatformStore } from "@agent-platform/store";
 import { z } from "zod";
-import { formatLocalTime } from "./context.js";
+import { formatLocalTime, messageSource } from "./context.js";
 import {
   AgentRunner,
   ExecutionBudgetError,
@@ -108,7 +108,6 @@ export function createExecution(
   archived: ArchivedMessage,
   runId: string,
   actorId: string,
-  role: Role,
   signal: AbortSignal,
   trace: TraceSink,
   agent: AgentDefinition,
@@ -133,7 +132,9 @@ export function createExecution(
   let execution: ExecutionEnvironment;
   const context: ToolContext = {
     actorId,
-    role,
+    get role() {
+      return store.settings.roleFor(actorId);
+    },
     conversationId: archived.conversationKey,
     runId,
     allowedTools: agent.allowedTools,
@@ -146,7 +147,7 @@ export function createExecution(
       const result = await runner.run(
         options.configure(guardAgent),
         {
-          input: JSON.stringify({ contract, params, actorId, role }),
+          input: JSON.stringify({ contract, params, actorId, role: toolContext.role }),
           context: "",
           signal: toolContext.signal,
           execution: {
@@ -344,6 +345,25 @@ export function createExecution(
         };
       }
       const currentLocalTime = formatLocalTime(now());
+      const defaultCommand = childCatalog.find((entry) => entry.defaultWorkspaceCommand)?.contract;
+      const childContext = () => {
+        if (policy.requiredToolCategory !== "sandbox") return "";
+        const role = context.role;
+        return JSON.stringify({
+          messageSource: messageSource(archived),
+          actor: { role },
+          commandExecution: defaultCommand
+            ? {
+                tool: defaultCommand.name,
+                requiredRole: defaultCommand.requiredRole,
+                authorized: hasRole(role, defaultCommand.requiredRole),
+              }
+            : null,
+          ...(role !== toolContext.role
+            ? { actorRoleChanged: { previous: toolContext.role, current: role } }
+            : {}),
+        });
+      };
       const subagentSystemSkills = formatSystemSkillsForAgent(definition.id);
       const subagentSkillsIndex = formatSkillsIndexForAgent(definition.id);
       const maxCallsCeiling = definition.maxToolCalls ?? 30;
@@ -406,7 +426,9 @@ export function createExecution(
             child,
             {
               input: task,
-              context: "",
+              get context() {
+                return childContext();
+              },
               signal: toolContext.signal,
               execution: createExecution(
                 store,
@@ -414,7 +436,6 @@ export function createExecution(
                 archived,
                 runId,
                 actorId,
-                role,
                 toolContext.signal,
                 trace,
                 child,
@@ -456,7 +477,9 @@ export function createExecution(
             retryChild,
             {
               input: task,
-              context: "",
+              get context() {
+                return childContext();
+              },
               signal: toolContext.signal,
               execution: createExecution(
                 store,
@@ -464,7 +487,6 @@ export function createExecution(
                 archived,
                 runId,
                 actorId,
-                role,
                 toolContext.signal,
                 trace,
                 retryChild,
@@ -519,8 +541,11 @@ export function createExecution(
     depth: parent ? 1 : 0,
     ledger,
     save,
-    tools: registry.definitions(context),
+    get tools() {
+      return registry.definitions(context);
+    },
     invoke: async (call, parentId, callSignal) => {
+      const role = context.role;
       const node: ExecutionNode = {
         id: crypto.randomUUID(),
         runId,
@@ -538,6 +563,7 @@ export function createExecution(
       try {
         const result = await registry.call(call.name, call.args, {
           ...context,
+          role,
           signal: callSignal,
           traceParentId: node.id,
         });
@@ -604,6 +630,15 @@ export function createExecution(
         node.state = "failed";
         node.error = sanitizeToolError(error);
         if (error instanceof ToolPolicyError && error.code === "not_authorized") {
+          const contract = catalog.find((entry) => entry.contract.name === call.name)?.contract;
+          if (
+            contract?.category === "sandbox" &&
+            context.allowedTools.includes(call.name) &&
+            !hasRole(role, contract.requiredRole)
+          ) {
+            node.error = `权限不足：工具 ${call.name} 需要平台角色 ${contract.requiredRole}，本次发起人的平台角色为 ${role}。`;
+            return { status: "permission_denied", error: node.error };
+          }
           return {
             status: "unavailable",
             error: `工具 ${call.name} 当前不可用或未对当前 Agent / 角色授权，已跳过。请改用已开放的工具、派发对应子 Agent，或如实说明无法执行。`,

@@ -768,8 +768,8 @@ export class DockerSandboxClient {
       await this.ensureRunning(options, signal);
     }
     const inspectCmd = [
-      "for d in /workspace/*; do",
-      '  [ -d "$d" ] || continue;',
+      "for d in /workspace/* /workspace/.[!.]* /workspace/..?*; do",
+      '  [ -e "$d" ] || [ -L "$d" ] || continue;',
       '  name=$(basename "$d");',
       '  if [ -d "$d/.git" ]; then',
       '    url=$(git -C "$d" config --get remote.origin.url 2>/dev/null || echo "");',
@@ -777,7 +777,7 @@ export class DockerSandboxClient {
       '    head=$(git -C "$d" log -1 --format="%h %cs %s" 2>/dev/null || echo "");',
       '    printf "REPO\t%s\t%s\t%s\t%s\n" "$name" "$url" "$br" "$head";',
       "  else",
-      '    printf "DIR\t%s\n" "$name";',
+      '    printf "ENTRY\t%s\n" "$name";',
       "  fi;",
       "done",
     ].join(" ");
@@ -786,6 +786,15 @@ export class DockerSandboxClient {
       10_000,
       signal,
     );
+    if (ls.exitCode !== 0) {
+      return {
+        ...health,
+        ready: false,
+        containerRunning: true,
+        summary: "容器已启动，但无法读取 /workspace 清单",
+        workspaceEntries: [] as string[],
+      };
+    }
     const cachedRepos: Array<{
       dir: string;
       remoteUrl?: string;
@@ -807,7 +816,7 @@ export class DockerSandboxClient {
         workspaceEntries.push(
           `${parts[1]} (${parts[2] || "git"} · ${parts[3] || "HEAD"} · ${parts[4] || ""})`.trim(),
         );
-      } else if (parts[0] === "DIR" && parts[1]) {
+      } else if (parts[0] === "ENTRY" && parts[1]) {
         workspaceEntries.push(parts[1]);
       } else {
         workspaceEntries.push(line);

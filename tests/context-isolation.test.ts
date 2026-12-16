@@ -583,6 +583,11 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
   let delegateResultSeen = "";
   let duplicateErrorSeen = "";
   let failErrorSeen = "";
+  let permissionErrorSeen = "";
+  let memberSawHostExec = false;
+  let ownerSawHostExec = false;
+  let hostExecRanAsMember = false;
+  let hostExecRan = false;
 
   const fakeSandboxTool: ToolCatalogEntry = {
     assigned: true,
@@ -605,6 +610,26 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
           const err = new Error("spawn docker ENOENT") as NodeJS.ErrnoException;
           err.code = "ENOENT";
           throw err;
+        },
+      };
+    },
+  };
+  const ownerExecTool: ToolCatalogEntry = {
+    ...fakeSandboxTool,
+    contract: {
+      ...fakeSandboxTool.contract,
+      name: "sandbox_host_exec",
+      requiredRole: "owner",
+      risk: "write",
+      sideEffects: true,
+    },
+    bind() {
+      return {
+        contract: this.contract,
+        parseInput: (input) => input,
+        handler: async () => {
+          hostExecRan = true;
+          return {};
         },
       };
     },
@@ -666,12 +691,28 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
         }
       } else if (request.tools?.some((t) => t.name === "sandbox_exec")) {
         if (toolMsgs.length === 0) {
+          memberSawHostExec = request.tools.some((t) => t.name === "sandbox_host_exec");
           yield {
             type: "tool_call",
             call: { id: "c1", name: "sandbox_exec", args: { command: "ls" } },
           };
-        } else {
+        } else if (toolMsgs.length === 1) {
           failErrorSeen = toolMsgs.at(-1)?.content ?? "";
+          yield {
+            type: "tool_call",
+            call: { id: "denied", name: "sandbox_host_exec", args: { command: "ls" } },
+          };
+        } else if (toolMsgs.length === 2) {
+          permissionErrorSeen = toolMsgs.at(-1)?.content ?? "";
+          hostExecRanAsMember = hostExecRan;
+          const { platform, userId } = event(2).payload.message.sender;
+          store.settings.setRole(platform, userId, "owner");
+          yield {
+            type: "tool_call",
+            call: { id: "promoted", name: "sandbox_host_exec", args: { command: "pwd" } },
+          };
+        } else {
+          ownerSawHostExec = request.tools.some((t) => t.name === "sandbox_host_exec");
           yield { type: "text_delta", text: "Docker 不可用，已如实停止。" };
         }
       } else if (request.input.includes("沙箱测试")) {
@@ -716,7 +757,7 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
     (id) => [
       ...agentToolCatalog(id),
       ...(id === "research.agent" || id === "coding.specialist"
-        ? [fakeSearchTool, fakeSandboxTool, fakeSandboxWriteTool]
+        ? [fakeSearchTool, fakeSandboxTool, fakeSandboxWriteTool, ownerExecTool]
         : []),
     ],
   );
@@ -739,6 +780,12 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
     platform.receive("mock", event(2, "帮我做个沙箱测试"));
     await platform.idle();
     assert.match(failErrorSeen, /Docker/);
+    assert.equal(memberSawHostExec, false);
+    assert.equal(hostExecRanAsMember, false);
+    assert.equal(hostExecRan, true);
+    assert.equal(ownerSawHostExec, true);
+    assert.match(permissionErrorSeen, /permission_denied/);
+    assert.match(permissionErrorSeen, /需要平台角色 owner.*平台角色为 member/);
     assert.equal(store.runs.list()[0]!.state, "done");
   } finally {
     await platform.stop();
