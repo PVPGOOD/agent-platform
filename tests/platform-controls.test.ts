@@ -605,3 +605,242 @@ test("platform_context_status is public and scoped while platform_compact_contex
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("update notice groups can be configured via HTTP API and used by UpdateNotices", async () => {
+  const directory = await temporaryDirectory("notice-groups-api");
+  const updates: UpdateControl = {
+    status: async () => ({
+      version: "v1.0.0",
+      targetVersion: "v1.3.0",
+      state: "waiting",
+      checkedAt: null,
+    }),
+    requestCheck: () => false,
+  };
+  const base = fixture(directory);
+  const app = await createApplication(
+    { ...base, updateNoticeGroups: [] },
+    { updates, trial: false },
+  );
+  try {
+    await app.app.ready();
+    const initial = await app.app.inject({ method: "GET", url: "/api/v1/updates/notice-groups" });
+    assert.equal(initial.statusCode, 200);
+    assert.deepEqual(initial.json(), []);
+
+    const chosen = [{ ...target }];
+    const saved = await app.app.inject({
+      method: "PUT",
+      url: "/api/v1/updates/notice-groups",
+      payload: chosen,
+    });
+    assert.equal(saved.statusCode, 200);
+    assert.deepEqual(saved.json(), chosen);
+
+    const fetched = await app.app.inject({ method: "GET", url: "/api/v1/updates/notice-groups" });
+    assert.equal(fetched.statusCode, 200);
+    assert.deepEqual(fetched.json(), chosen);
+
+    app.configuration.router = () =>
+      router(async function* () {
+        yield { type: "text_delta", text: "我正在自动更新到 v1.3.0 哦，等我回来！" };
+        yield { type: "end", reason: "stop" };
+      });
+    assert.equal(await app.readyForUpdate(), false);
+    await waitFor(() => app.readyForUpdate());
+    const sent = app.store.archive.messages().filter((m) => m.self);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.message.conversation.conversationId, target.conversationId);
+  } finally {
+    await app.app.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("platform_adjust_context proposes and applies maxContextTokens via confirmation", async () => {
+  const directory = await temporaryDirectory("adjust-context");
+  const app = await createApplication(fixture(directory));
+  const send = async (text: string) => {
+    const { messageId } = await app.connector.simulateBuiltinMock({
+      text,
+      userId: "alice",
+      nickname: "Alice",
+      conversationId: "g-ctx",
+      mentionBot: true,
+    });
+    await app.platform.idle();
+    const message = app.store.archive.messages().find((m) => m.message.messageId === messageId)!;
+    return app.store.runs.forMessage(message.id)!;
+  };
+  try {
+    await app.app.ready();
+    app.store.settings.setRole("mock", "alice", "admin");
+    let asked = false;
+    app.configuration.router = () =>
+      router(async function* (request) {
+        if (!asked && request.tools?.length) {
+          asked = true;
+          yield {
+            type: "tool_call",
+            call: {
+              id: "tc-ctx-1",
+              name: "platform_adjust_context",
+              args: { maxContextTokens: 65536 },
+            },
+          };
+          yield { type: "end", reason: "tool_use" };
+          return;
+        }
+        yield { type: "text_delta", text: "好的" };
+        yield { type: "end", reason: "stop" };
+      });
+
+    const first = await send("把上下文调到 65536");
+    assert.equal(first.state, "done", first.error);
+    const match = /确认\s+([0-9A-F]{8})/.exec(first.output ?? "");
+    assert.ok(match, `expected confirmation code in ${first.output}`);
+
+    const second = await send(`确认 ${match[1]}`);
+    assert.equal(second.state, "done", second.error);
+    assert.equal(app.configuration.agent().budget.maxContextTokens, 65536);
+  } finally {
+    await app.app.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("identities API supports upserting connector users, locking custom nickname, and deleting", async () => {
+  const directory = await temporaryDirectory("identities-crud");
+  const app = await createApplication(fixture(directory));
+  try {
+    await app.app.ready();
+    const created = await app.app.inject({
+      method: "POST",
+      url: "/api/v1/identities",
+      payload: { platform: "qq", userId: "u-99", nickname: "群友甲", role: "admin" },
+    });
+    assert.equal(created.statusCode, 200);
+    const createdBody = created.json();
+    assert.equal(createdBody.platform, "qq");
+    assert.equal(createdBody.userId, "u-99");
+    assert.equal(createdBody.nickname, "群友甲");
+    assert.equal(createdBody.role, "admin");
+
+    const patched = await app.app.inject({
+      method: "PATCH",
+      url: `/api/v1/identities/${encodeURIComponent(createdBody.id)}`,
+      payload: { revision: createdBody.revision, nickname: "自定义备注", role: "owner" },
+    });
+    assert.equal(patched.statusCode, 200);
+    const patchedBody = patched.json();
+    assert.equal(patchedBody.nickname, "自定义备注");
+    assert.equal(patchedBody.role, "owner");
+
+    // Incoming connector message must not overwrite locked custom nickname.
+    const ts = new Date().toISOString();
+    app.store.archive.ingest("qq-1", {
+      v: 1,
+      kind: "event",
+      seq: 1,
+      ts,
+      payload: {
+        type: "message.created",
+        self: false,
+        message: {
+          messageId: "qq-m-1",
+          conversation: { platform: "qq", conversationId: "888999", kind: "group" },
+          sender: { platform: "qq", userId: "u-99", nickname: "新QQ昵称" },
+          segments: [{ type: "text", text: "你好" }],
+          sentAt: ts,
+        },
+      },
+    });
+    const listAfter = app.store.settings.identities();
+    const found = listAfter.find((item) => item.id === createdBody.id);
+    assert.equal(found?.nickname, "自定义备注");
+    assert.equal(found?.role, "owner");
+
+    const deleted = await app.app.inject({
+      method: "DELETE",
+      url: `/api/v1/identities/${encodeURIComponent(createdBody.id)}`,
+    });
+    assert.equal(deleted.statusCode, 200);
+    assert.equal(
+      app.store.settings.identities().some((item) => item.id === createdBody.id),
+      false,
+    );
+  } finally {
+    await app.app.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("platform_update_notices lets admin subscribe and unsubscribe the current group", async () => {
+  const directory = await temporaryDirectory("notice-tool");
+  const base = fixture(directory);
+  const app = await createApplication({ ...base, updateNoticeGroups: [] });
+  let action: "status" | "subscribe" | "unsubscribe" = "subscribe";
+  const send = async (text: string) => {
+    const { messageId } = await app.connector.simulateBuiltinMock({
+      text,
+      userId: "alice",
+      nickname: "Alice",
+      conversationId: "g-sub",
+      mentionBot: true,
+    });
+    await app.platform.idle();
+    const message = app.store.archive.messages().find((m) => m.message.messageId === messageId)!;
+    const run = app.store.runs.forMessage(message.id)!;
+    return { run, nodes: app.store.executions.list(run.id) };
+  };
+  try {
+    await app.app.ready();
+    app.store.settings.setRole("mock", "alice", "admin");
+    app.configuration.router = () =>
+      router(async function* (request) {
+        if (request.tools?.length && !request.messages?.some((m) => m.role === "tool")) {
+          yield {
+            type: "tool_call",
+            call: { id: "tc-sub", name: "platform_update_notices", args: { action } },
+          };
+          yield { type: "end", reason: "tool_use" };
+          return;
+        }
+        yield { type: "text_delta", text: "已处理订阅" };
+        yield { type: "end", reason: "stop" };
+      });
+
+    const sub = await send("订阅这个群的更新通知");
+    assert.equal(sub.run.state, "done", sub.run.error);
+    const subOut = sub.nodes.find((n) => n.name === "platform_update_notices")?.output as Record<
+      string,
+      unknown
+    >;
+    assert.equal(subOut.subscribed, true);
+    assert.equal(subOut.changed, true);
+
+    const groupsAfterSub = (
+      await app.app.inject({ method: "GET", url: "/api/v1/updates/notice-groups" })
+    ).json() as { conversationId: string }[];
+    assert.deepEqual(
+      groupsAfterSub.map((g) => g.conversationId),
+      ["g-sub"],
+    );
+
+    action = "unsubscribe";
+    const unsub = await send("取消订阅这个群的更新通知");
+    assert.equal(unsub.run.state, "done", unsub.run.error);
+    const unsubOut = unsub.nodes.find((n) => n.name === "platform_update_notices")
+      ?.output as Record<string, unknown>;
+    assert.equal(unsubOut.subscribed, false);
+    assert.equal(unsubOut.changed, true);
+
+    const groupsAfterUnsub = (
+      await app.app.inject({ method: "GET", url: "/api/v1/updates/notice-groups" })
+    ).json() as { conversationId: string }[];
+    assert.deepEqual(groupsAfterUnsub, []);
+  } finally {
+    await app.app.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

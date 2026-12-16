@@ -254,3 +254,83 @@ test("detects CLIProxyAPI and New API and leaves conflicting markers unidentifie
     assert.equal(result.gateway, expected);
   }
 });
+
+test("maps versionless deepseek-flash/pro, deepseek thinking suffix, and -latest aliases to newest catalog entry", async () => {
+  const discovery = new ProviderDiscovery(async (url) => {
+    if (String(url).startsWith("https://models.loveloli.de/")) {
+      return Response.json({
+        "deepseek/deepseek-v4-flash": {
+          id: "deepseek/deepseek-v4-flash",
+          name: "DeepSeek V4 Flash",
+          tool_call: true,
+          reasoning: true,
+          limit: { context: 1_000_000 },
+          release_date: "2026-04-24",
+        },
+        "deepseek/deepseek-v4.1-flash": {
+          id: "deepseek/deepseek-v4.1-flash",
+          name: "DeepSeek V4.1 Flash",
+          tool_call: true,
+          reasoning: true,
+          modalities: { input: ["text", "image"] },
+          limit: { context: 1_000_000 },
+          release_date: "2026-09-10",
+        },
+        "deepseek/deepseek-v4-pro": {
+          id: "deepseek/deepseek-v4-pro",
+          name: "DeepSeek V4 Pro",
+          tool_call: true,
+          reasoning: true,
+          limit: { context: 1_000_000 },
+          release_date: "2026-04-24",
+        },
+        "subquadratic/subq-savant-1.4": {
+          id: "subquadratic/subq-savant-1.4",
+          name: "SubQ Savant 1.4",
+          tool_call: true,
+          reasoning: true,
+          limit: { context: 4_194_304 },
+          release_date: "2026-12-02",
+        },
+      });
+    }
+    return Response.json({
+      data: [
+        { id: "deepseek-flash" },
+        { id: "deepseek-pro" },
+        { id: "deepseek-v4-pro-thinking" },
+        { id: "subq-savant-latest" },
+      ],
+    });
+  });
+
+  const result = await discovery.probe({
+    adapter: "openai-compatible",
+    baseUrl: "https://fixture.example/v1",
+    apiKey: "fixture-key",
+    includeModels: true,
+  });
+  const byId = new Map(result.models?.map((m) => [m.remoteModelId, m]));
+
+  const flash = byId.get("deepseek-flash");
+  assert.equal(flash?.contextWindow, 1_000_000);
+  assert.equal(flash?.metadata?.catalogId, "deepseek/deepseek-v4.1-flash");
+  assert.equal(flash?.metadata?.match, "base-model");
+  assert.equal(flash?.metadata?.tools, true);
+  assert.equal(flash?.metadata?.reasoning, true);
+  assert.equal(flash?.metadata?.images, true);
+
+  const pro = byId.get("deepseek-pro");
+  assert.equal(pro?.contextWindow, 1_000_000);
+  assert.equal(pro?.metadata?.catalogId, "deepseek/deepseek-v4-pro");
+  assert.equal(pro?.metadata?.match, "base-model");
+
+  const proThinking = byId.get("deepseek-v4-pro-thinking");
+  assert.equal(proThinking?.contextWindow, 1_000_000);
+  assert.equal(proThinking?.metadata?.catalogId, "deepseek/deepseek-v4-pro");
+  assert.equal(proThinking?.metadata?.effort, "thinking");
+
+  const subq = byId.get("subq-savant-latest");
+  assert.equal(subq?.contextWindow, 4_194_304);
+  assert.equal(subq?.metadata?.catalogId, "subquadratic/subq-savant-1.4");
+});
