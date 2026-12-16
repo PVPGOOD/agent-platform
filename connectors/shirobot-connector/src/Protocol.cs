@@ -20,13 +20,15 @@ public sealed record ProtocolUserRef(
     string Platform,
     string UserId,
     string? Nickname = null,
-    string? PlatformRole = null);
+    string? PlatformRole = null,
+    string? AvatarUrl = null);
 
 public sealed record ProtocolConversationRef(
     string Platform,
     string ConversationId,
     string Kind,
-    string? Name = null);
+    string? Name = null,
+    int? MemberCount = null);
 
 public sealed record ProtocolSegment(
     string Type,

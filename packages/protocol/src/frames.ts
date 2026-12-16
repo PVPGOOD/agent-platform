@@ -5,12 +5,18 @@ export const userRefSchema = z.object({
   userId: z.string().min(1),
   nickname: z.string().optional(),
   platformRole: z.string().optional(),
+  avatarUrl: z
+    .url({ protocol: /^https?$/ })
+    .max(2048)
+    .optional()
+    .catch(undefined),
 });
 export const conversationRefSchema = z.object({
   platform: z.string().min(1),
   conversationId: z.string().min(1),
   kind: z.enum(["private", "group", "channel"]),
   name: z.string().optional(),
+  memberCount: z.number().int().nonnegative().optional(),
 });
 // The executable MVP supports text, mentions, quotes, and media. Other segments are retained as unknown.
 export const mediaSegmentSchema = z.object({
