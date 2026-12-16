@@ -1,4 +1,6 @@
 import { hasRole, type Role } from "@agent-platform/protocol";
+export type ToolCategory = "builtin" | "platform" | "research" | "sandbox" | "external";
+
 export interface ToolContract {
   name: string;
   description: string;
@@ -9,6 +11,8 @@ export interface ToolContract {
   scope: "conversation" | "cross_conversation" | "global";
   timeoutMs: number;
   capability?: string;
+  category?: ToolCategory;
+  archiveResult?: boolean;
 }
 export interface ToolContext {
   actorId: string;

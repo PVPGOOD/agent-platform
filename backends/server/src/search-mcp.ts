@@ -39,6 +39,8 @@ const contract = {
   idempotent: false,
   scope: "conversation",
   timeoutMs: 14_000,
+  category: "research",
+  archiveResult: true,
 } as const;
 const { $schema: _, ...inputSchema } = searchInputSchema;
 

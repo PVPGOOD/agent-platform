@@ -24,6 +24,7 @@ import {
 import {
   DEFAULT_CHAT_PERSONA,
   DEFAULT_RESPONSE_SEGMENT,
+  agentLegacyIds,
   chatAgentRegistration,
   composeChatInstruction,
   configurableAgents,
@@ -99,9 +100,18 @@ export class ConfigurationService {
   models(): ModelView[] {
     return this.read().models;
   }
+  private specialistBinding(config: Configuration, id: string): AgentBinding | undefined {
+    const direct = config.specialistBindings?.[id];
+    if (direct) return direct;
+    for (const legacyId of agentLegacyIds(id)) {
+      const found = config.specialistBindings?.[legacyId];
+      if (found) return found;
+    }
+    return undefined;
+  }
   private views(config: Configuration): AgentView[] {
     return configurableAgents.map(({ agent, configuration, kind }) => {
-      const binding = kind === "main" ? config.binding : config.specialistBindings?.[agent.id];
+      const binding = kind === "main" ? config.binding : this.specialistBinding(config, agent.id);
       return {
         id: agent.id,
         ...configuration,
@@ -294,7 +304,7 @@ export class ConfigurationService {
   agent(definition = chatAgentRegistration.agent): AgentDefinition {
     const config = this.read();
     const isMain = definition.id === chatAgentRegistration.agent.id;
-    const binding = isMain ? config.binding : config.specialistBindings?.[definition.id];
+    const binding = isMain ? config.binding : this.specialistBinding(config, definition.id);
     if (!binding) return definition;
     const persona = isMain ? (binding.persona ?? DEFAULT_CHAT_PERSONA) : undefined;
     const responseSegment = isMain
@@ -351,10 +361,12 @@ export class ConfigurationService {
         math: config.binding.models,
       },
       agentRoutes: Object.fromEntries(
-        Object.entries(config.specialistBindings ?? {}).map(([id, binding]) => [
-          id,
-          binding.models,
-        ]),
+        configurableAgents
+          .filter(({ kind }) => kind !== "main")
+          .flatMap(({ agent }) => {
+            const binding = this.specialistBinding(config, agent.id);
+            return binding ? [[agent.id, binding.models]] : [];
+          }),
       ),
       models: config.models.map((model) => ({
         modelId: model.id,

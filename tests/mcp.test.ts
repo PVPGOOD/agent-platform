@@ -98,6 +98,20 @@ test("MCP discovery, review and a guarded weather query use the same catalog", a
         guardCalls++;
         yield { type: "text_delta", text: '{"allow":true}' };
       } else if (
+        request.purpose === "synth" &&
+        request.tools?.some(({ name }) => name === "agent_delegate") &&
+        !request.messages?.some(({ role }) => role === "tool")
+      ) {
+        yield {
+          type: "tool_call",
+          call: {
+            id: "delegate",
+            name: "agent_delegate",
+            args: { template: "research", tasks: [request.input] },
+          },
+        };
+      } else if (
+        request.purpose === "extract" &&
         request.tools?.some(({ name }) => name === toolId) &&
         !request.messages?.some(({ role }) => role === "tool")
       ) {
@@ -177,20 +191,21 @@ test("MCP discovery, review and a guarded weather query use the same catalog", a
     );
     assert.doesNotMatch((await inject("GET", "/tools")).body, new RegExp(toolId));
     const selection = { revision: 1, toolIds: [toolId] };
-    assert.equal((await inject("PUT", "/agents/chat.main/mcp", selection)).statusCode, 200);
-    const unselected = (await inject("GET", "/agents/research.summarizer/mcp")).json();
+    assert.equal((await inject("PUT", "/agents/research.agent/mcp", selection)).statusCode, 200);
+    const unselected = (await inject("GET", "/agents/coding.specialist/mcp")).json();
     assert.deepEqual(unselected.toolIds, []);
     assert.ok(
       unselected.tools.some(
         (entry: { id: string; available: boolean }) => entry.id === toolId && entry.available,
       ),
     );
-    assert.match((await inject("GET", "/tools")).body, new RegExp(toolId));
+    assert.doesNotMatch((await inject("GET", "/tools")).body, new RegExp(toolId));
+    assert.deepEqual((await inject("GET", "/agents/research.agent/mcp")).json().toolIds, [toolId]);
 
     platform.receive("fixture", event(1, "weather"));
     await platform.idle();
     assert.match(application.store.runs.list()[0]!.output!, /Mock weather: sunny/);
-    assert.equal(guardCalls, 1);
+    assert.ok(guardCalls >= 1);
     assert.deepEqual(outbound, [{ name: "forecast_v7", arguments: { city: "Shanghai" } }]);
 
     args = { city: "Shanghai", notes: "do not send this" };

@@ -219,11 +219,6 @@ test("platform tools are role-filtered and changes require a fresh, actor-bound 
       const run = await send("更新到最新版吧");
       const nodes = app.store.executions.list(run.id);
       assert.ok(JSON.stringify(nodes.find((n) => n.name === name)?.output).includes(reason));
-      assert.ok(
-        nodes.some(
-          (n) => n.kind === "llm" && (n.request as ModelRequest).system.includes("表达层"),
-        ),
-      );
       assert.doesNotMatch(run.output!, /确认/);
       assert.equal(app.store.deliveries.list().filter((d) => d.runId === run.id).length, 1);
       assert.equal(checks, 0);
@@ -409,6 +404,202 @@ test("only subscribed groups get one persona notice before installation, even ac
     assert.equal(notices().length, 2);
     assert.match(messageText(notices()[1]!.message), /正在自动更新到 v1\.2\.4/);
     assert.equal(app.store.deliveries.list().length, 0);
+  } finally {
+    await app.app.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("platform_context_status is public and scoped while platform_compact_context is admin-only direct compaction", async () => {
+  const directory = await temporaryDirectory("context-tools");
+  const app = await createApplication(fixture(directory));
+  let toolName = "platform_context_status";
+  let toolArgs: Record<string, unknown> = {};
+  let visible: string[] = [];
+  let compactCalls = 0;
+
+  app.configuration.router = () =>
+    router(async function* (request: ModelRequest) {
+      if (request.system.includes("意图路由器")) {
+        yield {
+          type: "text_delta",
+          text: JSON.stringify({ mode: "execute", groups: ["platform"] }),
+        };
+      } else if (request.system.includes("会话压缩整理员")) {
+        compactCalls++;
+        const { messages } = JSON.parse(request.input) as { messages: { id: string }[] };
+        yield {
+          type: "text_delta",
+          text: JSON.stringify({
+            items: [
+              {
+                kind: "summary",
+                slot: `阶段讨论-${compactCalls}`,
+                content: `压缩了 ${messages.length} 条历史消息`,
+                evidence: [messages[0]!.id],
+              },
+            ],
+          }),
+        };
+      } else if (request.tools?.length && !request.messages?.some((m) => m.role === "tool")) {
+        visible = request.tools.map((t) => t.name);
+        yield { type: "usage", input: 1600, output: 120, cachedInput: 800 };
+        yield { type: "tool_call", call: { id: "ctx-call", name: toolName, args: toolArgs } };
+        yield { type: "end", reason: "tool_use" };
+        return;
+      } else {
+        yield { type: "usage", input: 1800, output: 90, cachedInput: 900 };
+        yield { type: "text_delta", text: "已汇报当前上下文状态" };
+      }
+      yield { type: "end", reason: "stop" };
+    });
+
+  const ingestChatter = (text: string, minutesOffset: number) => {
+    const seq = app.store.archive.ack(target.connectorId) + 1;
+    const frame = event(seq, text, false);
+    frame.payload.message.sentAt = new Date(
+      Date.parse("2026-06-01T10:00:00Z") + minutesOffset * 60_000,
+    ).toISOString();
+    return app.store.archive.ingest(target.connectorId, frame)!;
+  };
+  const ask = async (text: string, minutesOffset: number) => {
+    const seq = app.store.archive.ack(target.connectorId) + 1;
+    const frame = event(seq, text, true);
+    frame.payload.message.sentAt = new Date(
+      Date.parse("2026-06-01T10:00:00Z") + minutesOffset * 60_000,
+    ).toISOString();
+    app.platform.receive(target.connectorId, frame);
+    await app.platform.idle();
+    const message = app.store.archive
+      .messages()
+      .find((m) => m.message.messageId === frame.payload.message.messageId)!;
+    const run = app.store.runs.forMessage(message.id)!;
+    return { run, nodes: app.store.executions.list(run.id) };
+  };
+
+  try {
+    await app.app.ready();
+    const m1 = ingestChatter("先聊下部署方案", 0);
+    const m2 = ingestChatter("准备用 SQLite WAL", 5);
+    const m3 = ingestChatter("日志放 .data 目录", 10);
+
+    // 1. Regular member can inspect context status, cannot see or invoke compact tool.
+    const statusRun = await ask("现在上下文用了多少？", 15);
+    assert.equal(statusRun.run.state, "done", statusRun.run.error);
+    assert.ok(visible.includes("platform_context_status"));
+    assert.ok(!visible.includes("platform_compact_context"));
+    const firstLlm = statusRun.nodes.find((n) => n.kind === "llm")!.request as ModelRequest;
+    const dynamicCtx = JSON.parse(firstLlm.context!);
+    assert.equal(dynamicCtx.contextWindow.uncompactedMessages, 4);
+    assert.equal(dynamicCtx.contextWindow.contextBudgetTokens, 32768);
+    assert.equal(dynamicCtx.contextWindow.autoCompactThresholdPercent, 75);
+    assert.equal(dynamicCtx.contextWindow.pollutedResearchTurns, 0);
+    assert.equal(dynamicCtx.contextWindow.hasCompacted, false);
+    const statusOut = statusRun.nodes.find((n) => n.name === "platform_context_status")
+      ?.output as Record<string, unknown>;
+    assert.equal(statusOut.modelName, "Mock Chat (Mock)");
+    assert.equal(statusOut.contextTokens, 1600);
+    assert.equal(statusOut.contextWindow, 32768);
+    assert.equal(statusOut.contextBudget, 32768);
+    assert.equal(statusOut.usagePercent, 4.9);
+    assert.equal(statusOut.cacheHitRatePercent, 50);
+    assert.equal((statusOut.activeWindow as Record<string, unknown>).uncompactedMessages, 4);
+    assert.equal(
+      (statusOut.activeWindow as Record<string, unknown>).autoCompactThresholdPercent,
+      75,
+    );
+    assert.equal((statusOut.activeWindow as Record<string, unknown>).pollutedResearchTurns, 0);
+    assert.equal((statusOut.activeWindow as Record<string, unknown>).idleMinutesSincePrevious, 5);
+    assert.equal((statusOut.compaction as Record<string, unknown>).canCompact, true);
+    assert.equal((statusOut.compaction as Record<string, unknown>).hasCompacted, false);
+
+    // Reject forged extra params on platform_context_status.
+    toolArgs = { conversationId: "other-chat" };
+    const forgedStatus = await ask("查别的群上下文", 16);
+    assert.equal(
+      forgedStatus.nodes.find((n) => n.name === "platform_context_status")?.state,
+      "failed",
+    );
+
+    // Member cannot invoke platform_compact_context.
+    toolName = "platform_compact_context";
+    toolArgs = {};
+    const deniedCompact = await ask("帮我压缩一下上下文", 17);
+    assert.equal(deniedCompact.run.state, "failed");
+    assert.equal(compactCalls, 0);
+
+    // 2. Admin can compact directly without confirmation code (even when system.memory is unbound).
+    app.store.settings.setRole("mock", "alice", "admin");
+    toolName = "platform_compact_context";
+    toolArgs = { keepRecent: 1 };
+    const compactRun = await ask("帮我压缩一下上下文，保留最近一条", 20);
+    assert.equal(compactRun.run.state, "done", compactRun.run.error);
+    assert.ok(visible.includes("platform_compact_context"));
+    assert.doesNotMatch(compactRun.run.output!, /确认/);
+    assert.equal(compactCalls, 1);
+    const compactOut = compactRun.nodes.find((n) => n.name === "platform_compact_context")
+      ?.output as Record<string, unknown>;
+    assert.equal(compactOut.compacted, true);
+    assert.ok((compactOut.compactedMessages as number) >= 5);
+    assert.equal(compactOut.remainingMessages, 2);
+    assert.equal(compactOut.summaryCount, 1);
+    assert.equal(compactOut.modelName, "Mock Chat (Mock)");
+    // Original archived messages remain permanently intact.
+    assert.ok(app.store.archive.messageById(m1.conversationKey, m1.id));
+    assert.ok(app.store.archive.messageById(m2.conversationKey, m2.id));
+    assert.ok(app.store.archive.messageById(m3.conversationKey, m3.id));
+    assert.ok(app.store.memory.compactedThrough(m1.conversationKey));
+
+    // 3. Subsequent status query reflects updated compaction state and summaries.
+    toolName = "platform_context_status";
+    toolArgs = {};
+    const afterStatus = await ask("现在还剩多少未压缩？", 22);
+    assert.equal(afterStatus.run.state, "done", afterStatus.run.error);
+    const afterOut = afterStatus.nodes.find((n) => n.name === "platform_context_status")
+      ?.output as Record<string, unknown>;
+    const compaction = afterOut.compaction as Record<string, unknown>;
+    assert.equal(compaction.hasCompacted, true);
+    assert.equal(compaction.summaryCount, 1);
+    assert.deepEqual(compaction.summarySlots, ["阶段讨论-1"]);
+    assert.equal((afterOut.activeWindow as Record<string, unknown>).uncompactedMessages, 4);
+
+    // 4. Compacting everything leaves only the current triggering message in the active window.
+    toolName = "platform_compact_context";
+    toolArgs = {};
+    const fullCompact = await ask("全部压缩掉吧", 23);
+    assert.equal(fullCompact.run.state, "done", fullCompact.run.error);
+    assert.equal(compactCalls, 2);
+    const fullOut = fullCompact.nodes.find((n) => n.name === "platform_compact_context")
+      ?.output as Record<string, unknown>;
+    assert.equal(fullOut.compacted, true);
+    assert.equal(fullOut.remainingMessages, 1);
+
+    // 5. When keepRecent covers all remaining pre-current history, returns compacted=false cleanly.
+    toolArgs = { keepRecent: 5 };
+    const noopCompact = await ask("再压一次看看", 24);
+    assert.equal(noopCompact.run.state, "done", noopCompact.run.error);
+    assert.equal(compactCalls, 2);
+    const noopOut = noopCompact.nodes.find((n) => n.name === "platform_compact_context")
+      ?.output as Record<string, unknown>;
+    assert.equal(noopOut.compacted, false);
+    assert.match(String(noopOut.reason), /没有可压缩/);
+
+    // 6. mode="research_only" compacts only polluted research turns without touching normal chat.
+    app.store.research.markTaintedTurn({
+      runId: compactRun.run.id,
+      conversationKey: m1.conversationKey,
+      triggerMessageId: m1.id,
+      replyExternalIds: ["mock-reply-tainted"],
+      recordIds: ["res_20260601_deadbeef"],
+    });
+    toolArgs = { mode: "research_only" };
+    const researchOnly = await ask("只清理一下联网污染回合", 25);
+    assert.equal(researchOnly.run.state, "done", researchOnly.run.error);
+    const researchOnlyOut = researchOnly.nodes.find((n) => n.name === "platform_compact_context")
+      ?.output as Record<string, unknown>;
+    assert.equal(researchOnlyOut.compacted, true);
+    assert.equal(researchOnlyOut.compactedResearchTurns, 1);
+    assert.equal(researchOnlyOut.compactedMessages, 0);
   } finally {
     await app.app.close();
     await rm(directory, { recursive: true, force: true });

@@ -158,33 +158,39 @@ export class WebFetchMcpConfiguration implements BuiltinMcpPlugin {
     const current = this.read();
     if (!current.enabled) return [];
     const timeoutMs = Math.min(60, Math.max(5, current.timeoutSeconds)) * 1000;
+    const fetchContract = {
+      name: webFetchName,
+      description: webFetchDescription,
+      capability: "web.fetch",
+      risk: "read" as const,
+      requiredRole: "member" as const,
+      sideEffects: false,
+      idempotent: true,
+      scope: "conversation" as const,
+      timeoutMs: timeoutMs + 5_000,
+      category: "research" as const,
+      archiveResult: true,
+    };
+    const imageContract = {
+      name: imageInspectName,
+      description: imageInspectDescription,
+      capability: "web.image_inspect",
+      risk: "read" as const,
+      requiredRole: "member" as const,
+      sideEffects: false,
+      idempotent: true,
+      scope: "conversation" as const,
+      timeoutMs: timeoutMs + 5_000,
+      category: "research" as const,
+      archiveResult: true,
+    };
     return [
       {
-        contract: {
-          name: webFetchName,
-          description: webFetchDescription,
-          capability: "web.fetch",
-          risk: "read" as const,
-          requiredRole: "member" as const,
-          sideEffects: false,
-          idempotent: true,
-          scope: "conversation" as const,
-          timeoutMs: timeoutMs + 5_000,
-        },
+        contract: fetchContract,
         inputSchema: webFetchSchema,
         assigned: true,
         bind: () => ({
-          contract: {
-            name: webFetchName,
-            description: webFetchDescription,
-            capability: "web.fetch",
-            risk: "read" as const,
-            requiredRole: "member" as const,
-            sideEffects: false,
-            idempotent: true,
-            scope: "conversation" as const,
-            timeoutMs: timeoutMs + 5_000,
-          },
+          contract: fetchContract,
           inputSchema: webFetchSchema,
           parseInput: (input) => webFetchInput.parse(input),
           handler: async (input, context) => {
@@ -204,31 +210,11 @@ export class WebFetchMcpConfiguration implements BuiltinMcpPlugin {
         }),
       },
       {
-        contract: {
-          name: imageInspectName,
-          description: imageInspectDescription,
-          capability: "web.image_inspect",
-          risk: "read" as const,
-          requiredRole: "member" as const,
-          sideEffects: false,
-          idempotent: true,
-          scope: "conversation" as const,
-          timeoutMs: timeoutMs + 5_000,
-        },
+        contract: imageContract,
         inputSchema: imageInspectSchema,
         assigned: true,
         bind: () => ({
-          contract: {
-            name: imageInspectName,
-            description: imageInspectDescription,
-            capability: "web.image_inspect",
-            risk: "read" as const,
-            requiredRole: "member" as const,
-            sideEffects: false,
-            idempotent: true,
-            scope: "conversation" as const,
-            timeoutMs: timeoutMs + 5_000,
-          },
+          contract: imageContract,
           inputSchema: imageInspectSchema,
           parseInput: (input) => imageInspectInput.parse(input),
           handler: async (input, context) => {

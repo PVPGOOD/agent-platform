@@ -1,5 +1,5 @@
 import type { AgentMcpSelection, AgentMcpView } from "@agent-platform/api-contracts";
-import { configurableAgents } from "@agent-platform/domains";
+import { agentLegacyIds, configurableAgents } from "@agent-platform/domains";
 import type { PlatformStore } from "@agent-platform/store";
 import { ToolPolicyError, type ToolCatalogEntry } from "@agent-platform/tools";
 import { HttpError } from "./errors.js";
@@ -16,9 +16,18 @@ export class AgentMcp {
   ) {}
 
   private read(id: string) {
-    return (
-      this.store.settings.get<AgentMcpSelection>(`agent-mcp:${id}`) ?? { revision: 1, toolIds: [] }
-    );
+    const stored = this.store.settings.get<AgentMcpSelection>(`agent-mcp:${id}`);
+    if (stored) return stored;
+    const legacy = agentLegacyIds(id)
+      .map((legacyId) => this.store.settings.get<AgentMcpSelection>(`agent-mcp:${legacyId}`))
+      .filter((item): item is AgentMcpSelection => Boolean(item));
+    if (legacy.length) {
+      return {
+        revision: 1,
+        toolIds: [...new Set(legacy.flatMap((item) => item.toolIds))],
+      };
+    }
+    return { revision: 1, toolIds: [] };
   }
 
   view(id: string): AgentMcpView {

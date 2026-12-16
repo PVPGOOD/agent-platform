@@ -160,6 +160,8 @@ export class McpExtensions {
           idempotent: false,
           scope: "conversation",
           timeoutMs: 10_000,
+          category: "external",
+          archiveResult: true,
         } as const;
         const verifyApproval = () => {
           const state = this.state(id, endpoint);

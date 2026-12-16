@@ -9,17 +9,17 @@ test("the tool catalog advertises only registered templates allowed for the call
     agentCatalog.map(({ agent, kind }) => [agent.id, kind]),
     [
       ["chat.main", "main"],
-      ["research.summarizer", "subagent"],
-      ["research.web", "subagent"],
-      ["research.dig", "subagent"],
-      ["research.math", "subagent"],
+      ["research.agent", "subagent"],
       ["coding.specialist", "subagent"],
       ["system.guard", "internal"],
       ["system.memory", "background"],
     ],
   );
-  assert.equal(delegationTemplates("chat.main")[0]?.agent.id, "research.summarizer");
-  for (const id of ["research.summarizer", "system.guard", "unregistered"]) {
+  assert.deepEqual(
+    delegationTemplates("chat.main").map((entry) => entry.agent.id),
+    ["research.agent", "coding.specialist"],
+  );
+  for (const id of ["research.agent", "coding.specialist", "system.guard", "unregistered"]) {
     assert.deepEqual(delegationTemplates(id), []);
     assert.ok(!agentToolCatalog(id).some(({ contract }) => contract.name === "agent_delegate"));
   }
@@ -46,7 +46,7 @@ test("the tool catalog advertises only registered templates allowed for the call
     allowedTools: ["agent_delegate"],
     signal: new AbortController().signal,
   };
-  const allowed = { template: "summarizer", tasks: ["summary"] };
+  const allowed = { template: "research", tasks: ["verify official docs"] };
   await assert.rejects(
     registry.call("agent_delegate", { ...allowed, template: "system.guard" }, context),
   );

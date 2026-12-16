@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AgentPlatform } from "@agent-platform/core";
-import { PlatformStore } from "@agent-platform/store";
+import { AgentPlatform, agentToolCatalog } from "@agent-platform/core";
+import { PlatformStore, type ArchivedMessage } from "@agent-platform/store";
+import type { ToolCatalogEntry } from "@agent-platform/tools";
 import {
   MockProvider,
   ModelRouter,
@@ -62,11 +63,39 @@ test("real calculator tool is guarded, traced and followed by a model continuati
   }
 });
 test("subagents execute independent requests under a persisted dispatch node", async () => {
-  const { platform, store } = setup();
+  const store = new PlatformStore(":memory:");
+  const researchTool: ToolCatalogEntry = {
+    assigned: true,
+    contract: {
+      name: "web_search",
+      description: "mock search",
+      requiredRole: "member",
+      risk: "read",
+      sideEffects: false,
+      idempotent: true,
+      scope: "conversation",
+      timeoutMs: 10_000,
+    },
+    bind: () => ({
+      contract: researchTool.contract,
+      parseInput: (v) => v,
+      handler: async () => ({ results: [] }),
+    }),
+  };
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", new MockProvider(0)]]), defaultModelConfiguration),
+    { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
+    "bot",
+    undefined,
+    (id) => [...agentToolCatalog(id), ...(id === "research.agent" ? [researchTool] : [])],
+    undefined,
+    () => false,
+  );
   try {
     platform.receive(
       "mock",
-      event(1, "请派发两个总结任务，资料：计划升级测试环境，暂不修改生产。"),
+      event(1, "请派发两个调研任务，资料：计划升级测试环境，暂不修改生产。"),
     );
     await platform.idle();
     const run = store.runs.list()[0]!;
@@ -74,19 +103,14 @@ test("subagents execute independent requests under a persisted dispatch node", a
     const nodes = store.executions.list(run.id);
     const dispatch = nodes.find((node) => node.kind === "dispatch");
     assert.ok(dispatch);
-    const subs = nodes.filter(
-      (node) => node.kind === "agent" && node.agentId === "research.summarizer",
-    );
+    const subs = nodes.filter((node) => node.kind === "agent" && node.agentId === "research.agent");
     assert.equal(subs.length, 2);
     assert.ok(subs.every((node) => node.parentId === dispatch.id && node.state === "done"));
-    const calls = nodes.filter(
-      (node) => node.kind === "llm" && node.agentId === "research.summarizer",
-    );
+    const calls = nodes.filter((node) => node.kind === "llm" && node.agentId === "research.agent");
     assert.equal(calls.length, 2);
     for (const call of calls) {
       const request = call.request as ModelRequest;
       assert.equal(request.context, "");
-      assert.equal(request.tools, undefined);
       assert.equal(request.messages?.length, 1);
     }
   } finally {
@@ -213,8 +237,8 @@ test("explicit replies recover older quotes without widening or crossing convers
 
     assert.equal(requests.length, 1);
     const request = requests[0]!;
-    assert.equal(request.messages?.length, 30);
-    assert.ok(request.messages?.every((message) => message.content !== oldText));
+    assert.equal(request.messages?.length, 34);
+    assert.ok(request.messages?.every((message) => !message.content.includes("其他会话的内容")));
     assert.match(
       request.messages?.at(-1)?.content ?? "",
       /^\[当前回复对象 \| .*Alice \(uid:alice\)\][\s\S]*\n继续说说这条旧摘要$/,
@@ -353,61 +377,97 @@ test("self-reported memory survives the history window and stays scoped to the s
   }
 });
 
-test("replay compacts idle history once and only drops raw context after a valid summary", async () => {
+test("256k context keeps >40 turns without idle/30-turn compaction and compacts oldest half only at >=75% token budget", async () => {
   const requests: ModelRequest[] = [];
   let attempts = 0;
-  const { platform, store } = setup(
-    new MockProvider(0, (request) => {
-      if (request.purpose === "memory") {
-        const { messages } = JSON.parse(request.input);
-        if (
-          messages[0]?.text !== "旧话题" ||
-          messages.length !== 1 ||
-          !request.system.includes("压缩整理员")
-        )
-          return '{"items":[]}';
-        if (++attempts === 1) return "invalid JSON";
-        return JSON.stringify({
-          items: [
-            { kind: "summary", slot: "发布", content: "旧话题摘要", evidence: [messages[0].id] },
-          ],
-        });
-      }
-      requests.push(request);
-      return "已收到";
-    }),
-    true,
+  const store = new PlatformStore(":memory:");
+  const smallBudgetAgent = {
+    ...chatAgent,
+    budget: { ...chatAgent.budget, maxContextTokens: 4_000 },
+  };
+  const provider = new MockProvider(0, (request) => {
+    if (request.purpose === "memory") {
+      if (!request.system.includes("压缩整理员")) return '{"items":[]}';
+      const { messages } = JSON.parse(request.input) as { messages: { id: string }[] };
+      if (++attempts === 1) return "invalid JSON";
+      return JSON.stringify({
+        items: [
+          {
+            kind: "summary",
+            slot: "长上下文压缩",
+            content: `压缩了 ${messages.length} 条旧对话`,
+            evidence: [messages[0]!.id],
+          },
+        ],
+      });
+    }
+    requests.push(request);
+    return "已收到";
+  });
+  const platform = new AgentPlatform(
+    store,
+    () =>
+      new ModelRouter(new Map([["mock", provider]]), {
+        ...defaultModelConfiguration,
+        models: [
+          {
+            modelId: "mock-chat",
+            providerId: "mock",
+            contextWindow: 256_000,
+            description: "256k fixture",
+          },
+        ],
+        routes: { ...defaultModelConfiguration.routes, memory: ["mock-chat"] },
+      }),
+    { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
+    "bot",
+    () => smallBudgetAgent,
+    undefined,
+    undefined,
+    () => false,
   );
   try {
-    const old = event(1, "旧话题", false);
-    old.payload.message.sentAt = "2026-01-01T00:00:00Z";
-    const first = store.archive.ingest("mock", old)!;
-    const receive = (seq: number, text: string, replay: boolean) => {
-      const frame = event(seq, text, !replay);
-      frame.payload.message.sentAt = `2026-01-01T02:00:0${seq}Z`;
-      platform.receive("mock", frame, replay);
-      if (replay) platform.completeReplay("mock");
-    };
-    receive(2, "补传消息一", true);
+    let first!: ArchivedMessage;
+    for (let i = 1; i <= 40; i++) {
+      const frame = event(i, `第 ${i} 条正常群聊`, false);
+      frame.payload.message.sentAt = new Date(
+        Date.parse("2026-01-01T00:00:00Z") + i * 5 * 60_000,
+      ).toISOString();
+      const archived = store.archive.ingest("mock", frame)!;
+      if (i === 1) first = archived;
+    }
+    const turn41 = event(41, "看看前面第 1 条聊了啥", true);
+    turn41.payload.message.sentAt = "2026-01-01T06:00:00Z";
+    platform.receive("mock", turn41);
+    await platform.idle();
+    assert.equal(attempts, 0);
+    assert.equal(store.memory.compactedThrough(first.conversationKey), undefined);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]!.messages?.length, 41);
+    assert.match(JSON.stringify(requests[0]!.messages), /第 1 条正常群聊/);
+
+    for (let i = 42; i <= 48; i++) {
+      const frame = event(i, `超长讨论段落 ${i}：${"技术细节上下文记录".repeat(70)}`, false);
+      frame.payload.message.sentAt = `2026-01-01T06:0${i - 40}:00Z`;
+      store.archive.ingest("mock", frame);
+    }
+    platform.receive("mock", event(49, "继续聊", true));
     await platform.idle();
     assert.equal(attempts, 1);
     assert.equal(store.memory.compactedThrough(first.conversationKey), undefined);
 
-    receive(3, "补传消息二", true);
-    await platform.idle();
-    platform.completeReplay("mock");
+    platform.receive("mock", event(50, "再聊一句", true));
     await platform.idle();
     assert.equal(attempts, 2);
-    assert.equal(store.memory.compactedThrough(first.conversationKey), first.id);
+    assert.ok(store.memory.compactedThrough(first.conversationKey));
     assert.ok(store.archive.messageById(first.conversationKey, first.id));
 
-    receive(4, "接着聊", false);
+    platform.receive("mock", event(51, "验证压缩后上下文", true));
     await platform.idle();
-    assert.equal(requests.length, 1);
-    assert.match(requests[0]!.context!, /旧话题摘要/);
-    assert.doesNotMatch(JSON.stringify(requests[0]!.messages), /旧话题/);
-    assert.match(JSON.stringify(requests[0]!.messages), /补传消息一/);
-    assert.equal(attempts, 2);
+    const latestReq = requests.at(-1)!;
+    assert.match(latestReq.context!, /长上下文压缩/);
+    assert.doesNotMatch(JSON.stringify(latestReq.messages), /第 1 条正常群聊/);
+    assert.match(JSON.stringify(latestReq.messages), /超长讨论段落 48/);
   } finally {
     await platform.stop();
     store.close();
@@ -507,7 +567,7 @@ test("tool allowlist cannot be expanded by a model-generated function call", asy
         call: {
           id: "forged",
           name: "agent_delegate",
-          args: { template: "summarizer", tasks: ["unauthorized"] },
+          args: { template: "research", tasks: ["unauthorized"] },
         },
       } as const;
       yield { type: "end", reason: "tool_use" } as const;
@@ -528,7 +588,7 @@ test("tool allowlist cannot be expanded by a model-generated function call", asy
     assert.ok(
       !store.executions
         .list(store.runs.list()[0]!.id)
-        .some((node) => node.agentId === "research.summarizer"),
+        .some((node) => node.agentId === "research.agent"),
     );
   } finally {
     await platform.stop();

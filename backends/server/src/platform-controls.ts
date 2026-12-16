@@ -5,8 +5,14 @@ import {
   type BuildInfo,
   type ConnectorView,
 } from "@agent-platform/api-contracts";
-import { actorContext } from "@agent-platform/core";
-import { chatAgent } from "@agent-platform/domains";
+import {
+  AUTO_COMPACT_RATIO,
+  actorContext,
+  formatLocalTime,
+  resolveContextBudget,
+  type ManualCompactResult,
+} from "@agent-platform/core";
+import { chatAgent, memoryAgent } from "@agent-platform/domains";
 import { hasRole, identityKey } from "@agent-platform/protocol";
 import type { ArchivedMessage, PlatformStore, RunRecord } from "@agent-platform/store";
 import {
@@ -20,6 +26,21 @@ import type { UpdateControl } from "./updates.js";
 import { HttpError } from "./errors.js";
 
 const empty = z.strictObject({});
+const compactInput = z.strictObject({
+  mode: z
+    .enum(["all", "research_only"])
+    .optional()
+    .describe(
+      "可选压缩模式：research_only（仅压缩联网调研产生的外部污染回合，保留全部正常对话）或 all（默认，清理联网污染回合并压缩活跃历史窗口）。",
+    ),
+  keepRecent: z
+    .number()
+    .int()
+    .min(0)
+    .max(10)
+    .optional()
+    .describe("可选（mode=all 时生效）：压缩后在活跃窗口中保留最近几条历史消息（0–10，默认 0）。"),
+});
 const change = z.strictObject({
   revision: agentBindingSchema.shape.revision,
   models: agentBindingSchema.shape.models
@@ -36,6 +57,16 @@ interface Proposal {
   apply(): string;
 }
 
+export interface ContextControl {
+  isCompacting(conversationKey: string): boolean;
+  compact(
+    conversationKey: string,
+    currentMessageId: string,
+    signal: AbortSignal,
+    options?: { keepRecent?: number | undefined; mode?: "all" | "research_only" | undefined },
+  ): Promise<ManualCompactResult>;
+}
+
 export class PlatformControls {
   private readonly pending = new Map<string, Proposal>();
   private catalog?: ToolCatalogEntry[];
@@ -46,6 +77,7 @@ export class PlatformControls {
     private readonly connectors: () => ConnectorView[],
     private readonly build?: BuildInfo,
     private readonly updates?: UpdateControl,
+    private readonly contextControl?: ContextControl,
   ) {}
 
   private binding() {
@@ -215,6 +247,138 @@ export class PlatformControls {
     );
   }
 
+  private modelLabel(modelId: string | null | undefined): string | null {
+    if (!modelId) return null;
+    const available = this.models().find((m) => m.id === modelId);
+    if (available) return `${available.name}${available.simulated ? " (Mock)" : ""}`;
+    return this.config.models().find((m) => m.id === modelId)?.name ?? null;
+  }
+
+  private contextStatus(ctx: ToolContext) {
+    const run = this.store.runs.get(ctx.runId);
+    const source = run
+      ? this.store.archive.messageById(ctx.conversationId, run.messageId)
+      : undefined;
+    const main = this.config.agent();
+    const usage = this.store.executions.conversationUsage(ctx.conversationId, main.id);
+    const primaryModelId = usage?.modelId ?? this.binding().models[0] ?? null;
+    const modelRecord = primaryModelId
+      ? this.config.models().find((model) => model.id === primaryModelId)
+      : undefined;
+    const nativeWindow = usage?.contextWindow ?? modelRecord?.contextWindow ?? null;
+    const contextBudget = resolveContextBudget(nativeWindow, main.budget.maxContextTokens);
+    const autoCompactThresholdPercent = Math.round(AUTO_COMPACT_RATIO * 100);
+    const autoCompactThresholdTokens = Math.floor(contextBudget * AUTO_COMPACT_RATIO);
+    const contextTokens = usage?.contextTokens ?? null;
+    const usagePercent =
+      contextTokens != null && contextBudget > 0
+        ? Number(((contextTokens / contextBudget) * 100).toFixed(1))
+        : null;
+    const cacheHitRatePercent =
+      usage?.cachedInputTokens != null &&
+      usage.cacheReportedInputTokens != null &&
+      usage.cacheReportedInputTokens > 0
+        ? Number(((usage.cachedInputTokens / usage.cacheReportedInputTokens) * 100).toFixed(1))
+        : null;
+    const compactedThroughId = this.store.memory.compactedThrough(ctx.conversationId);
+    const compactedThroughMsg = compactedThroughId
+      ? this.store.archive.messageById(ctx.conversationId, compactedThroughId)
+      : undefined;
+    const stats = this.store.archive.uncompactedStats(
+      ctx.conversationId,
+      compactedThroughId,
+      source?.id,
+    );
+    const idleMinutesSincePrevious =
+      stats.previousSentAt && stats.newestSentAt
+        ? Math.max(
+            0,
+            Math.round(
+              (Date.parse(stats.newestSentAt) - Date.parse(stats.previousSentAt)) / 60_000,
+            ),
+          )
+        : null;
+    const summaries = this.store.memory
+      .list(ctx.conversationId)
+      .filter(
+        (item) => item.status === "active" && item.subject === "group" && item.kind === "summary",
+      );
+    const availableModelIds = new Set(this.models().map((model) => model.id));
+    const memoryBinding = this.config.agents().find(({ id }) => id === memoryAgent.id)?.binding;
+    const memoryModelBound = Boolean(memoryBinding?.models.some((id) => availableModelIds.has(id)));
+    const mainModelBound = this.binding().models.some((id) => availableModelIds.has(id));
+    const taintedTurns = this.store.research.listTaintedTurns(ctx.conversationId, false);
+    const pollutedResearchTurns = taintedTurns.filter((t) => !t.compactedAt).length;
+    const compactedResearchTurns = taintedTurns.length - pollutedResearchTurns;
+    return {
+      modelName: this.modelLabel(primaryModelId),
+      contextTokens,
+      contextEstimated: usage?.contextEstimated ?? false,
+      contextWindow: nativeWindow,
+      contextBudget,
+      usagePercent,
+      totalTokens: usage?.totalTokens ?? null,
+      totalInputTokens: usage?.totalInputTokens ?? null,
+      totalOutputTokens: usage?.totalOutputTokens ?? null,
+      cachedInputTokens: usage?.cachedInputTokens ?? null,
+      cacheHitRatePercent,
+      activeWindow: {
+        uncompactedMessages: stats.count,
+        estimatedActiveTokens: stats.estimatedTokens,
+        autoCompactThresholdPercent,
+        autoCompactThresholdTokens,
+        pollutedResearchTurns,
+        compactedResearchTurns,
+        oldestActiveMessageAt: stats.oldestSentAt ? formatLocalTime(stats.oldestSentAt) : null,
+        newestActiveMessageAt: stats.newestSentAt ? formatLocalTime(stats.newestSentAt) : null,
+        idleMinutesSincePrevious,
+      },
+      compaction: {
+        hasCompacted: Boolean(compactedThroughId),
+        compactedThroughAt: compactedThroughMsg
+          ? formatLocalTime(compactedThroughMsg.message.sentAt)
+          : null,
+        summaryCount: summaries.length,
+        summarySlots: summaries.slice(0, 6).map((item) => item.slot),
+        memoryModelBound,
+        canCompact: Boolean(this.contextControl) && (memoryModelBound || mainModelBound),
+        inProgress: this.contextControl?.isCompacting(ctx.conversationId) ?? false,
+      },
+    };
+  }
+
+  private async compactContext(input: z.infer<typeof compactInput>, ctx: ToolContext) {
+    if (!this.contextControl) {
+      return {
+        compacted: false,
+        reason: "当前实例未启用上下文压缩控制器",
+        compactedMessages: 0,
+        remainingMessages: 0,
+        compactedThroughAt: null,
+        summaries: [],
+      };
+    }
+    const run = this.store.runs.get(ctx.runId);
+    if (!run) throw new ToolPolicyError("无法定位本次会话运行记录");
+    const { modelId, ...result } = await this.contextControl.compact(
+      ctx.conversationId,
+      run.messageId,
+      ctx.signal,
+      input,
+    );
+    const summaryCount = this.store.memory
+      .list(ctx.conversationId)
+      .filter(
+        (item) => item.status === "active" && item.subject === "group" && item.kind === "summary",
+      ).length;
+    const modelName = this.modelLabel(modelId);
+    return {
+      ...result,
+      summaryCount,
+      ...(modelName ? { modelName } : {}),
+    };
+  }
+
   tools(id: string): ToolCatalogEntry[] {
     if (id !== chatAgent.id) return [];
     return (this.catalog ??= this.createTools());
@@ -225,20 +389,23 @@ export class PlatformControls {
       name: string,
       description: string,
       schema: S,
-      access: "public" | "admin" | "proposal",
+      access: "public" | "admin" | "admin_write" | "proposal",
       handler: (input: z.infer<S>, context: ToolContext) => unknown,
+      timeoutMs = 22_000,
     ): ToolCatalogEntry => {
       const { $schema: _, ...inputSchema } = z.toJSONSchema(schema);
-      const write = access === "proposal";
+      const write = access === "proposal" || access === "admin_write";
+      const conversationScoped = access === "public" || access === "admin_write";
       const contract: ToolCatalogEntry["contract"] = {
         name,
         description,
         requiredRole: access === "public" ? "member" : "admin",
-        scope: access === "public" ? "conversation" : "global",
+        scope: conversationScoped ? "conversation" : "global",
         risk: write ? "write" : "read",
         sideEffects: write,
         idempotent: !write,
-        timeoutMs: 22_000,
+        timeoutMs,
+        category: "platform",
       };
       return {
         contract,
@@ -286,6 +453,21 @@ export class PlatformControls {
         empty,
         "public",
         (_, ctx) => this.checkUpdate(ctx, false),
+      ),
+      define(
+        "platform_context_status",
+        "只读查询当前会话的上下文窗口状态：最近主模型输入 Token、上下文预算与占用百分比、缓存命中率、活跃未压缩消息数与空闲时长、最近压缩时间、现有群短记忆摘要及是否支持立即压缩。严格限定当前会话。",
+        empty,
+        "public",
+        (_, ctx) => this.contextStatus(ctx),
+      ),
+      define(
+        "platform_compact_context",
+        "直接压缩当前会话的活跃历史窗口：将当前触发消息之前的未压缩消息整理为群短记忆摘要并推进压缩游标，原文永久保留在归档中可随时回查。仅 admin/owner 可用，免确认码；可按需传入 keepRecent（0–10）保留最近几条旧消息。",
+        compactInput,
+        "admin_write",
+        (input, ctx) => this.compactContext(input, ctx),
+        60_000,
       ),
       define(
         "platform_status",

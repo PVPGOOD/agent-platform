@@ -66,7 +66,7 @@ test("loopback console saves search and Agent MCP configuration without requirin
         assert.ok(!saved.body.includes("fixture-not-a-real-key"));
         const selection = await app.inject({
           method: "PUT",
-          url: "/api/v1/agents/research.web/mcp",
+          url: "/api/v1/agents/research.agent/mcp",
           headers,
           payload: { revision: 1, toolIds: ["web_search"] },
         });
@@ -252,16 +252,16 @@ test("search credentials are durable and enabling the MCP does not grant any Age
     search = new SearchMcpConfiguration(store, new CredentialVault(keyPath), provider);
     assert.equal((await search.check()).providers.exa.credentials[0]?.status, "ok");
     const agentMcp = new AgentMcp(store, new McpExtensions(store, {}), search);
-    for (const id of ["chat.main", "research.web"]) {
+    for (const id of ["chat.main", "research.agent"]) {
       assert.deepEqual(agentMcp.tools(id), []);
       assert.ok(agentMcp.view(id).tools.some((tool) => tool.id === "web_search" && tool.available));
     }
-    agentMcp.save("research.web", { revision: 1, toolIds: ["web_search"] });
+    agentMcp.save("research.agent", { revision: 1, toolIds: ["web_search"] });
     assert.deepEqual(agentMcp.tools("chat.main"), []);
-    const selected = agentMcp.tools("research.web")[0]!;
+    const selected = agentMcp.tools("research.agent")[0]!;
     const bound = selected.bind({ read: () => [], delegate: async () => [] });
     search.patch({ revision: saved.revision, enabled: false });
-    assert.deepEqual(agentMcp.tools("research.web"), []);
+    assert.deepEqual(agentMcp.tools("research.agent"), []);
     await assert.rejects(
       async () =>
         bound.handler(

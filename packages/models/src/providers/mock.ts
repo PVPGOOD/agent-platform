@@ -50,9 +50,9 @@ export class MockProvider implements ModelProvider {
           id: crypto.randomUUID(),
           name: "agent_delegate",
           args: {
-            template: "summarizer",
+            template: "research",
             tasks: [
-              `根据以下用户资料总结目标，不增加外部事实：${request.input}`,
+              `根据以下用户资料调研目标，不增加外部事实：${request.input}`,
               `根据以下用户资料列出未决问题，不增加外部事实：${request.input}`,
             ],
           },
@@ -82,7 +82,7 @@ export class MockProvider implements ModelProvider {
           : results.length
             ? `【Mock 回复】以下工具结果来自本次真实执行，模型解释为 mock：\n${results.map((result) => result.content).join("\n")}`
             : request.purpose === "extract"
-              ? `【Mock 总结员】已读取独立派单：${request.input}`
+              ? `【Mock 调研员】已读取独立派单：${request.input}`
               : `【Mock 回复】收到：${request.input}\n\n本次使用脚本化模型。历史来自当前连接器会话，可继续对话；工具与派发记录只在实际执行后产生。`;
     for (const chunk of text.match(/.{1,24}/gs) ?? []) {
       signal.throwIfAborted();

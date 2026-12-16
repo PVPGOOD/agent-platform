@@ -22,11 +22,28 @@ export interface ConversationReadInput {
   startDate?: string | undefined;
   endDate?: string | undefined;
 }
+export interface ResearchSearchToolInput {
+  query?: string | undefined;
+  url?: string | undefined;
+  tool?: string | undefined;
+  conversationOnly?: boolean | undefined;
+  limit?: number | undefined;
+}
+export interface ResearchReadToolInput {
+  recordId: string;
+  jsonPath?: string | undefined;
+  grep?: string | undefined;
+  startLine?: number | undefined;
+  endLine?: number | undefined;
+  maxChars?: number | undefined;
+}
 export interface BuiltinToolHandlers {
   read(input: ConversationReadInput): unknown;
   delegate(template: string, tasks: string[], context: ToolContext): Promise<unknown>;
   saveMemory?(input: MemorySaveInput, context: ToolContext): unknown;
   recallMemory?(input: MemoryRecallInput, context: ToolContext): unknown;
+  searchResearch?(input: ResearchSearchToolInput, context: ToolContext): unknown;
+  readResearch?(input: ResearchReadToolInput, context: ToolContext): unknown;
   grepArtifact?(input: ArtifactGrepInput, context: ToolContext): unknown;
   readArtifact?(input: ArtifactReadInput, context: ToolContext): unknown;
 }
@@ -113,6 +130,69 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       tasks: z.array(z.string().min(1).max(4000)).min(1).max(4),
     })
     .strict();
+  const researchSearchSchema = z
+    .object({
+      query: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe("检索关键词（支持空格分隔多词匹配标题、检索词、URL 与落盘正文）"),
+      url: z.string().trim().min(1).max(300).optional().describe("可选：按来源 URL 子串过滤"),
+      tool: z
+        .string()
+        .trim()
+        .min(1)
+        .max(80)
+        .optional()
+        .describe("可选：按来源工具名过滤（如 web_search、web_fetch、info_digest）"),
+      conversationOnly: z
+        .boolean()
+        .default(true)
+        .describe("严格隔离当前会话的研究记录（防跨会话上下文泄露，始终仅检索本会话）"),
+      limit: z.number().int().min(1).max(20).default(8).describe("最多返回记录条数，默认 8"),
+    })
+    .strict();
+  const researchReadSchema = z
+    .object({
+      recordId: z
+        .string()
+        .trim()
+        .min(1)
+        .max(80)
+        .describe(
+          "本会话的本地研究记录 ID（来自 research_search 或 research 子 Agent 返回的 recordId）",
+        ),
+      jsonPath: z
+        .string()
+        .trim()
+        .max(200)
+        .optional()
+        .describe("可选 JSON 路径（如 results[0].content、content、items），只读指定字段"),
+      grep: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe("可选关键词定位（忽略大小写），直接返回匹配行及前后上下文，避免反复翻页"),
+      startLine: z.number().int().min(1).default(1).describe("起始行号（从 1 开始），默认 1"),
+      endLine: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe("结束行号（默认 startLine+119，单次最多 200 行）"),
+      maxChars: z
+        .number()
+        .int()
+        .min(500)
+        .max(20_000)
+        .default(10_000)
+        .describe("单次最大返回字符数，默认 10000"),
+    })
+    .strict();
   const artifactGrepSchema = z
     .object({
       pattern: z.string().trim().min(1).max(200).describe("要搜索的关键词或正则表达式"),
@@ -190,6 +270,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       idempotent: true,
       scope: "conversation",
       timeoutMs,
+      category: "builtin",
     };
     return {
       contract,
@@ -226,6 +307,22 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         handlers.recallMemory
           ? handlers.recallMemory(input, context)
           : { memories: [], archive: [] },
+    ),
+    define(
+      "research_search",
+      "二次检索当前会话永久落盘的本地研究资料库（保存了本会话中 research 子 Agent 历次联网搜索、网页抓取、资讯速览与 GitHub 调研的完整原文，严格按会话隔离不跨群泄露）。群友追问本会话之前查过的细节、参数或原文时，优先先查本地库，命中后用 research_read（支持 grep 关键词定位）读原文，无需重复联网。",
+      researchSearchSchema,
+      async (input, context, handlers) =>
+        handlers.searchResearch ? handlers.searchResearch(input, context) : { records: [] },
+    ),
+    define(
+      "research_read",
+      "按 recordId 读取本会话本地永久落盘的调研原文（支持 grep 关键词精准定位、jsonPath 字段提取或行号区间分段读取），用于二次核对具体参数、原文摘录、链接与细节。",
+      researchReadSchema,
+      async (input, context, handlers) =>
+        handlers.readResearch
+          ? handlers.readResearch(input, context)
+          : { error: "Research read handler not configured" },
     ),
     define(
       "math_calculate",
@@ -267,10 +364,10 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       ? [
           define(
             "agent_delegate",
-            "单次调用即可并行派发 1 至 4 个独立任务到同一模板（请把同一批并行子任务放进同一次调用的 tasks 数组，不要拆成多次 agent_delegate 调用）。多维资讯查证或 GitHub 候选比较：浅查找到入口后用 dig，按待核实问题或候选仓库各写一项 tasks，附来源 URL 或 owner/repo，让 Dig 查原文、README、发布记录等并反馈证据。其他模板：summarizer 离线摘要；web_research 联网取证；math 复杂推导；coding 复杂编程分析。只提供完成派单所需信息，子 Agent 不再派发。",
+            "将外部深度调研或沙箱编程/PoC 验证与开 PR 派发给专职子 Agent（单次调用可将 1 至 4 个独立子任务放进 tasks 数组并行执行）。模板：research（全部联网搜索、网页原文抓取、社区现成思路/案例检索、资讯/维基速览、GitHub 开源项目检索与多维深度调研，全部联网结果自动落盘到本地供后续 research_search/research_read 二次检索）；coding（隔离 Alpine 沙箱内完整阅读项目上下文、编写 PoC 验证代码、修改源码、跑构建测试、git 切分支提交推送并创建 GitHub PR）。派单时写清目标、已知链接/仓库/沙箱路径与用户关心的重点，不传递无关私密信息。",
             delegateSchema,
             (input, context, handlers) => handlers.delegate(input.template, input.tasks, context),
-            180_000,
+            300_000,
           ),
         ]
       : []),
