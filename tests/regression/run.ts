@@ -380,6 +380,18 @@ async function main() {
             await new Promise((r) => setTimeout(r, 120));
             continue;
           }
+          const midRunMessageIds: string[] = [];
+          const midRunJobs = (turn.midRunMessages ?? []).map(async (mid) => {
+            if (mid.delayMs > 0) await new Promise((r) => setTimeout(r, mid.delayMs));
+            const midSent = await api.simulate({
+              conversationId,
+              userId: mid.userId,
+              nickname: mid.nickname,
+              text: mid.text,
+              mentionBot: mid.mentionBot,
+            });
+            midRunMessageIds.push(midSent.messageId);
+          });
           messageIdToFind = sentMsg.messageId;
           const findTurnRun = () => {
             const archived = active.store.archive
@@ -393,17 +405,43 @@ async function main() {
             return archived && active.store.runs.forMessage(archived.id);
           };
           await waitFor(() => findTurnRun() !== undefined, 30_000);
-          const turnRun = await waitForRunDone(findTurnRun()!.id);
+          const [turnRun] = await Promise.all([
+            waitForRunDone(findTurnRun()!.id),
+            Promise.all(midRunJobs),
+          ]);
+          if (turn.midRunMessages?.length) {
+            await active.platform.idle();
+          }
           if (!turnRun || turnRun.state !== "done" || !turnRun.output) {
             extraTurnFailures.push(
               `第 ${turnIdx + 1} 步（${turn.nickname}）未完成回复${turnRun?.error ? `：${turnRun.error}` : ""}`,
             );
-          } else if (turn.checkTurn) {
+          } else {
             const turnTools = active.store.executions
               .list(turnRun.id)
               .filter(({ kind }) => kind === "tool" || kind === "dispatch")
               .map(({ name, state }) => ({ name, state }));
-            extraTurnFailures.push(...turn.checkTurn(turnRun.output, turnTools));
+            if (turn.checkTurn) {
+              extraTurnFailures.push(...turn.checkTurn(turnRun.output, turnTools));
+            }
+            if (turn.checkTurnDetailed) {
+              const turnDeliveries = active.store.deliveries
+                .list()
+                .filter((d) => d.runId === turnRun.id);
+              const convRuns = active.store.runs
+                .list()
+                .filter((r) => r.conversationKey === turnRun.conversationKey);
+              extraTurnFailures.push(
+                ...turn.checkTurnDetailed({
+                  answer: turnRun.output,
+                  tools: turnTools,
+                  run: turnRun,
+                  deliveries: turnDeliveries,
+                  allRuns: convRuns,
+                  midRunMessageIds,
+                }),
+              );
+            }
           }
         }
       } else {
