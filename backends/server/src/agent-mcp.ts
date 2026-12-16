@@ -27,6 +27,18 @@ export class AgentMcp {
         toolIds: [...new Set(legacy.flatMap((item) => item.toolIds))],
       };
     }
+    if (id === "coding.specialist") {
+      const main = this.store.settings.get<AgentMcpSelection>("agent-mcp:chat.main");
+      const sandboxToolIds = (main?.toolIds ?? []).filter((toolId) =>
+        toolId.startsWith("sandbox_"),
+      );
+      if (sandboxToolIds.length) {
+        return {
+          revision: 1,
+          toolIds: [...new Set([...sandboxToolIds, "sandbox_git_prepare", "sandbox_git_pr"])],
+        };
+      }
+    }
     return { revision: 1, toolIds: [] };
   }
 
