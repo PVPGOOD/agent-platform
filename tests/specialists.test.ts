@@ -73,7 +73,14 @@ test("research uses its own model, persists full results to disk for secondary r
         assert.equal(request.context, "");
         assert.deepEqual(
           request.tools?.map(({ name }) => name),
-          ["research_search", "research_read", "skills_read", "artifact_grep", "artifact_read", "web_search"],
+          [
+            "research_search",
+            "research_read",
+            "skills_read",
+            "artifact_grep",
+            "artifact_read",
+            "web_search",
+          ],
         );
         if (!toolMsg) {
           yield {
