@@ -8,6 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import {
   archiveName,
+  currentPlatformKey,
   legacyManifest,
   maxArchiveSize,
   parseManifest,
@@ -135,11 +136,14 @@ export class ReleaseClient {
   }
 
   async artifact(release) {
-    const name = archiveName(release.version);
-    const url = `${this.releases}/download/${release.version}/${name}`;
-    if (!this.token) return { ...release, url, official: url };
+    const preferred = release.file ?? archiveName(release.version, currentPlatformKey());
+    if (!this.token) {
+      const file = release.file ?? archiveName(release.version, "macos-x64");
+      const url = `${this.releases}/download/${release.version}/${file}`;
+      return { ...release, file, url, official: url };
+    }
     const find = (file) => release.assets.find((entry) => entry.name === file);
-    const asset = find(name);
+    const asset = find(preferred) ?? find(archiveName(release.version, "macos-x64"));
     const manifest = find("latest.json");
     const info = manifest ?? find("SHA256SUMS");
     if (
@@ -155,9 +159,17 @@ export class ReleaseClient {
     const data = manifest
       ? parseManifest(text, this.repository, this.publicKey)
       : legacyManifest(text, this.publicKey);
-    if (data.version !== release.version || (manifest && data.size !== asset.size))
+    const matchedAsset = (data.file ? find(data.file) : null) ?? asset;
+    const url = `${this.releases}/download/${release.version}/${matchedAsset.name}`;
+    if (data.version !== release.version || (manifest && data.size !== matchedAsset.size))
       throw new Error("Release metadata mismatch");
-    return { ...data, size: asset.size, url, official: `${base}/${asset.id}` };
+    return {
+      ...data,
+      file: matchedAsset.name,
+      size: matchedAsset.size,
+      url,
+      official: `${base}/${matchedAsset.id}`,
+    };
   }
 
   async download(asset, file, mirror) {
@@ -241,7 +253,7 @@ export class ReleaseClient {
 
   async stage(release, versions) {
     const asset = await this.artifact(release);
-    const name = archiveName(asset.version);
+    const name = asset.file ?? archiveName(asset.version);
     const partial = join(versions, `.partial-${asset.sha256}`);
     await this.archive(asset, partial);
     const work = await mkdtemp(join(versions, ".download-"));
