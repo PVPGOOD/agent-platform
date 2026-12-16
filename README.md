@@ -13,17 +13,14 @@
 
 ## 下载与安装（推荐）
 
-前往 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases) 下载对应平台的最新发行包（需本机安装 **Node.js 24+**）：
+直接下载对应平台的最新稳定发行包（需本机安装 **Node.js 24+**）：
 
-- **Windows**
-  - **64位（推荐）**：`agent-platform-vX.Y.Z-windows-x64.tar.gz`
-- **macOS**
-  - **Apple M 芯片（推荐）**：`agent-platform-vX.Y.Z-macos-arm64.tar.gz`
-  - **Intel 芯片**：`agent-platform-vX.Y.Z-macos-x64.tar.gz`
-- **Linux**
-  - **64位（推荐）**：`agent-platform-vX.Y.Z-linux-x64.tar.gz`
+- **Windows**：[64位（推荐）](https://github.com/PVPGOOD/agent-platform/releases/latest/download/agent-platform-windows-x64.tar.gz)
+- **macOS**：[Apple M 芯片（推荐）](https://github.com/PVPGOOD/agent-platform/releases/latest/download/agent-platform-macos-arm64.tar.gz) | [Intel 芯片](https://github.com/PVPGOOD/agent-platform/releases/latest/download/agent-platform-macos-x64.tar.gz)
+- **Linux**：[64位（推荐）](https://github.com/PVPGOOD/agent-platform/releases/latest/download/agent-platform-linux-x64.tar.gz)
+- **校验与历史版本**：[`SHA256SUMS`](https://github.com/PVPGOOD/agent-platform/releases/latest/download/SHA256SUMS) | [全部 Releases](https://github.com/PVPGOOD/agent-platform/releases) | [更新日志](CHANGELOG.md)
 
-下载对应压缩包与 `SHA256SUMS` 校验后解压，按 [生产部署指南](deploy/README.md) 执行 `node deploy/install.mjs <安装目录>` 即可启用托管自动更新。版本变更记录见 [CHANGELOG.md](./CHANGELOG.md)。
+下载对应压缩包与 `SHA256SUMS` 校验后解压，按 [生产部署指南](deploy/README.md) 执行 `node deploy/install.mjs <安装目录>` 即可启用托管自动更新。
 
 ## 本地开发
 

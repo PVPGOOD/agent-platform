@@ -2,6 +2,13 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.5.2] - 2026-12-17
+
+### 修复与优化
+
+- 修复 Windows GitHub Actions 跨盘符暂存目录导致的 `pnpm deploy` 打包失败（将暂存目录保持在与仓库相同的盘符内）。
+- 发布资产同步生成固定名最新别名（`agent-platform-<platform>.tar.gz`）并写入 `SHA256SUMS`，使 `README.md` 的各平台 `releases/latest/download/...` 直链可直接下载最新版。
+
 ## [v0.5.1] - 2026-12-17
 
 ### 新增
