@@ -93,10 +93,10 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
   const skillsReadSchema = z
     .object({
       names: z
-        .array(z.string().trim().min(1).max(64))
+        .array(z.string().trim().min(1).max(128))
         .min(1)
-        .max(4)
-        .describe("要按需读取的 Skill 名称列表（一次最多 4 个）"),
+        .max(6)
+        .describe("要按需读取的 Skill 或参考文档名称列表（建议单次 1–4 项，最多 6 项）"),
     })
     .strict();
   const mathSchema = z
@@ -339,7 +339,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     ),
     define(
       "skills_read",
-      "按名称按需读取专项 Skill 指引或参考文档（传入 `<skill-name>` 读取主文档；若包含 `references` 列表，可传 `<skill-name>/<ref.md>` 深读参考手册）。仅在遇到对应场景需要专项方法时调用。",
+      "按名称按需读取当前 Agent 可用的专项 Skill 指引或参考手册（传入 `<skill-name>` 读取主文档；主文档列出的参考手册用 `<skill-name>/<ref.md>` 深读，已在上下文中直接沿用）。仅在遇到对应场景需要专项方法时调用。",
       skillsReadSchema,
       async (input, context, handlers) =>
         handlers.readSkills
@@ -386,7 +386,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       ? [
           define(
             "agent_delegate",
-            "将外部深度调研或沙箱编程/PoC 验证与开 PR 派发给专职子 Agent（单次调用可将 1 至 4 个独立子任务放进 tasks 数组并行执行）。模板：research（全部联网搜索、网页原文抓取、社区现成思路/案例检索、资讯/维基速览、GitHub 开源项目检索与多维深度调研，全部联网结果自动落盘到本地供后续 research_search/research_read 二次检索）；coding（隔离 Alpine 沙箱内完整阅读项目上下文、编写 PoC 验证代码、修改源码、跑构建测试、git 切分支提交推送并创建 GitHub PR）。派单时写清目标、已知链接/仓库/沙箱路径与用户关心的重点，不传递无关私密信息。",
+            "将外部深度调研或沙箱仓库分析/编程与开 PR 派发给专职子 Agent（单次调用可将 1 至 4 个独立子任务放进 tasks 数组并行执行）。模板：research（全部联网搜索、网页原文抓取、社区现成思路/案例检索、资讯/维基速览、GitHub 公开 API 轻检索与多仓概览，全部联网结果自动落盘到本地供后续 research_search/research_read 二次检索）；coding（隔离 Alpine 沙箱 /workspace 内拉取与更新 GitHub 仓库、完整阅读项目架构与源码、深度分析近期 git diff 具体改动与 commit 提交时间/频率/作者、编写 PoC 验证代码、修改源码、跑构建测试、git 切分支提交推送并创建 GitHub PR）。派单时写清目标、已知链接/仓库/沙箱路径与用户关心的重点，不传递无关私密信息。",
             delegateSchema,
             (input, context, handlers) => handlers.delegate(input.template, input.tasks, context),
             300_000,

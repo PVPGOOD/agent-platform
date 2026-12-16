@@ -9,6 +9,7 @@ import {
   chatAgent,
   composeChatInstruction,
   finalizeSegments,
+  formatSkillsIndexForAgent,
   parseStreamingSegments,
   readSkills,
   resolvePersonaTier,
@@ -160,7 +161,7 @@ test("ConfigurationService persists chat.main persona & responseSegment and reje
   }
 });
 
-test("system_skills tiering and on-demand skills_read catalog work across models", () => {
+test("system_skills tiering, agent-scoped skills index, and anti-leak skills_read work across models", () => {
   assert.equal(resolvePersonaTier("deepseek-flash"), "full");
   assert.equal(resolvePersonaTier("mock-chat"), "full");
   assert.equal(resolvePersonaTier("gemini-4-hydrogen"), "compact");
@@ -171,10 +172,30 @@ test("system_skills tiering and on-demand skills_read catalog work across models
     includeSkillsIndex: true,
   });
   assert.ok(compact.includes("按需 Skills 目录"));
-  assert.ok(compact.includes("github-workspace-research"));
+  assert.ok(compact.includes("asking-questions"));
+  assert.ok(compact.includes("emotion-analysis"));
   assert.ok(compact.includes("emotional-support"));
   assert.ok(compact.includes("guessing-game"));
+  assert.ok(compact.includes("tech-comparison-decision"));
+  assert.ok(compact.includes("deep-explanation-teaching"));
+  assert.ok(compact.includes("incident-postmortem-rca"));
+  assert.ok(compact.includes("group-discussion-summary"));
+  // Level 1 progressive disclosure must not dump reference filenames or subagent-only skills into chat.main.
+  assert.ok(!compact.includes("[references:"));
+  assert.ok(!compact.includes("github-workspace-research"));
+  assert.ok(!compact.includes("sandbox-coding-pr"));
+  assert.ok(!compact.includes("web-deep-search"));
   assert.ok(!compact.includes("[参考语感片段"));
+
+  // Custom persona style must NOT be overwritten by default ATRI system_persona_core on compact models.
+  const customCompact = composeChatInstruction(
+    "基础约束",
+    { ...DEFAULT_CHAT_PERSONA, name: "小雪", style: "冷静简短的技术伙伴，不卖萌。" },
+    undefined,
+    { personaTier: "compact", includeSkillsIndex: true },
+  );
+  assert.ok(customCompact.includes("冷静简短的技术伙伴"));
+  assert.ok(!customCompact.includes("亚托莉"));
 
   const full = composeChatInstruction("基础约束", DEFAULT_CHAT_PERSONA, undefined, {
     personaTier: "full",
@@ -183,26 +204,74 @@ test("system_skills tiering and on-demand skills_read catalog work across models
   assert.ok(full.includes("[参考语感片段"));
   assert.ok(full.length > compact.length);
 
-  const loaded = readSkills(["github-workspace-research", "emotional-support", "missing-skill"]);
+  // Subagent-scoped indexes expose only their own skills.
+  const researchIndex = formatSkillsIndexForAgent("research.agent");
+  assert.ok(researchIndex.includes("github-workspace-research"));
+  assert.ok(researchIndex.includes("web-deep-search"));
+  assert.ok(!researchIndex.includes("emotional-support"));
+
+  const codingIndex = formatSkillsIndexForAgent("coding.specialist");
+  assert.ok(codingIndex.includes("sandbox-coding-pr"));
+  assert.ok(codingIndex.includes("code-review-audit"));
+  assert.ok(codingIndex.includes("incident-postmortem-rca"));
+  assert.ok(!codingIndex.includes("guessing-game"));
+  assert.ok(!codingIndex.includes("group-discussion-summary"));
+
+  // Anti-leak: system skills and out-of-scope skills cannot be read via skills_read.
+  const blocked = readSkills(["system_persona_core", "sandbox-coding-pr", "missing-skill"], {
+    agentId: "chat.main",
+  });
+  assert.equal(blocked.skills.length, 0);
+  assert.deepEqual(blocked.missing, ["system_persona_core", "sandbox-coding-pr", "missing-skill"]);
+
+  // Main agent loads integrated + newly created skills and references (with or without .md).
+  const loaded = readSkills(
+    [
+      "asking-questions",
+      "asking-questions/clarify-requirements",
+      "emotion-analysis",
+      "emotion-analysis/unpack.md",
+      "guessing-game/verify.md",
+      "tech-comparison-decision/tradeoff-matrix.md",
+      "deep-explanation-teaching/visual-and-code-walkthrough",
+      "incident-postmortem-rca/rca-checklists.md",
+      "group-discussion-summary",
+      "guessing-game/../secret.md",
+    ],
+    { agentId: "chat.main" },
+  );
   assert.deepEqual(
     loaded.skills.map((s) => s.name),
-    ["github-workspace-research", "emotional-support"],
+    ["asking-questions", "emotion-analysis", "group-discussion-summary"],
   );
-  assert.ok(loaded.skills[0]?.references?.includes("git-history-and-diff.md"));
-  assert.deepEqual(loaded.missing, ["missing-skill"]);
+  assert.deepEqual(
+    loaded.references.map((r) => `${r.skill}/${r.reference}`),
+    [
+      "asking-questions/clarify-requirements.md",
+      "emotion-analysis/unpack.md",
+      "guessing-game/verify.md",
+      "tech-comparison-decision/tradeoff-matrix.md",
+      "deep-explanation-teaching/visual-and-code-walkthrough.md",
+      "incident-postmortem-rca/rca-checklists.md",
+    ],
+  );
+  assert.deepEqual(loaded.missing, ["guessing-game/../secret.md"]);
 
-  const refLoaded = readSkills([
-    "github-workspace-research/git-history-and-diff.md",
-    "github-workspace-research/../secret.md",
-    "code-review-audit",
-  ]);
+  // Research agent reads its scoped references cleanly.
+  const refLoaded = readSkills(
+    [
+      "github-workspace-research",
+      "github-workspace-research/git-history-and-diff.md",
+      "github-workspace-research/../secret.md",
+    ],
+    { agentId: "research.agent" },
+  );
   assert.deepEqual(
     refLoaded.skills.map((s) => s.name),
-    ["code-review-audit"],
+    ["github-workspace-research"],
   );
+  assert.ok(refLoaded.skills[0]?.references?.includes("git-history-and-diff.md"));
   assert.equal(refLoaded.references.length, 1);
-  assert.equal(refLoaded.references[0]?.skill, "github-workspace-research");
-  assert.equal(refLoaded.references[0]?.reference, "git-history-and-diff.md");
   assert.ok(refLoaded.references[0]?.content.includes("git shortlog"));
   assert.deepEqual(refLoaded.missing, ["github-workspace-research/../secret.md"]);
 });

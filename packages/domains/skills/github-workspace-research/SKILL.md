@@ -1,6 +1,7 @@
 ---
 name: github-workspace-research
 kind: ondemand
+agents: [research.agent, coding.specialist]
 title: GitHub 与热点项目沙箱调研
 description: 调研开源/热点项目定位、架构拓扑、近期 diff、commit 频率、组织多仓汇总或源码核实时读取
 ---

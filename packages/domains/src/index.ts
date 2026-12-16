@@ -11,10 +11,14 @@ export {
   ONDEMAND_SKILLS,
   SYSTEM_SKILLS,
   formatSkillsIndex,
+  formatSkillsIndexForAgent,
   readSkills,
   resolvePersonaTier,
+  skillAllowedForAgent,
+  skillsForAgent,
   type LoadedReference,
   type PersonaTier,
+  type ReadSkillsOptions,
   type SkillDefinition,
 } from "./skills.js";
 export {
