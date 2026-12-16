@@ -299,7 +299,11 @@ export class PlatformControls {
   private async checkUpdate(ctx: ToolContext, propose: boolean) {
     const updates = this.updates;
     if (!updates)
-      return { state: "unmanaged", build: this.build ?? null, reason: "当前实例未连接自动更新器" };
+      return {
+        state: "unmanaged",
+        build: this.build ?? null,
+        reason: "尚未连接自动更新通道，暂时无法在线检查新版本",
+      };
     const latest = await updates.inspect?.(ctx.signal).catch(() => null);
     const status = await updates.status();
     ctx.signal.throwIfAborted();

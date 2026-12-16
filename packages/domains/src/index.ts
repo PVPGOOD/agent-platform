@@ -1,6 +1,10 @@
 export type { Domain, AgentDefinition } from "./contracts.js";
 export { chatAgent } from "./chat/agent.js";
 export {
+  ATRI_CORE_EXAMPLES,
+  ATRI_CORE_STYLE,
+  ATRI_MAMA_EXAMPLES,
+  ATRI_MAMA_STYLE,
   DEFAULT_CHAT_PERSONA,
   composeChatInstruction,
   type AgentPersona,
