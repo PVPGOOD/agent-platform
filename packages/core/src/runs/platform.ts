@@ -478,6 +478,10 @@ export class AgentPlatform {
         : "";
       const agent: AgentDefinition = {
         ...configured,
+        budget: {
+          ...configured.budget,
+          wallMs: Math.max(configured.budget.wallMs, 300_000),
+        },
         ...(extraInstruction
           ? { instruction: `${configured.instruction}\n${extraInstruction}` }
           : {}),

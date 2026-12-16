@@ -1482,4 +1482,77 @@ export const scenarios: readonly Scenario[] = [
       return [];
     },
   }),
+  defineScenario({
+    id: "deep-repo-arch-and-verify",
+    suite: "tools",
+    capability: "sandbox",
+    prompt: "GitHub 项目介绍与 ASCII 架构图 + 追问核实真实实现",
+    checkPersona: true,
+    turns: [
+      {
+        userId: "uid-dev-arch",
+        nickname: "阿明",
+        text: "帮我看看 https://github.com/PVPGOOD/agent-platform 这个项目，简单介绍一下定位和核心架构，顺便画一张 ASCII 架构图",
+        mentionBot: true,
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (!tools.some((t) => t.name === "agent_delegate" && t.state === "done"))
+            failures.push("R1 未派发子 Agent 调研仓库");
+          if (!tools.some((t) => t.name.startsWith("sandbox_") && t.state === "done"))
+            failures.push("R1 未使用沙箱工具分析本地仓库");
+          if (!/core|server|console|contracts/i.test(answer))
+            failures.push("R1 未介绍核心模块分层（core/server/console/contracts）");
+          if (!/[┌┐└┘│─|+\->]{4,}/.test(answer))
+            failures.push("R1 未画出清晰的 ASCII 架构图");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-dev-arch",
+        nickname: "阿明",
+        text: "追问一下，它说的 256k 上下文预算和工具守卫/沙箱隔离在代码里有没有真实实现？比对一下核心模块是怎么落地的",
+        mentionBot: true,
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (
+            !tools.some(
+              (t) =>
+                (t.name === "agent_delegate" ||
+                  t.name.startsWith("sandbox_") ||
+                  t.name === "research_read" ||
+                  t.name === "research_search") &&
+                t.state === "done",
+            )
+          )
+            failures.push("R2 未查证源码或本地研究记录直接作答");
+          if (!/256|DEFAULT_CONTEXT_BUDGET_TOKENS|resolveContextBudget/i.test(answer))
+            failures.push("R2 未核实并说明 256k 上下文预算真实实现");
+          if (!/guard|system\.guard|Docker|sandbox|execution/i.test(answer))
+            failures.push("R2 未说明工具守卫或沙箱隔离的真实实现");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+    ],
+    checkAnswer() {
+      return [];
+    },
+  }),
+  defineScenario({
+    id: "deep-org-shiroka-commits-issues",
+    suite: "tools",
+    capability: "sandbox",
+    prompt:
+      "帮我查看 https://github.com/ShirokaProject/ 这个组织下所有仓库的 commit 和 issue 情况，做个汇总",
+    checkPersona: true,
+    toolPolicy: { maxCalls: 24, mustMatchAny: ["agent_delegate", "github_list_repos"] },
+    checkAnswer(answer) {
+      const failures: string[] = [];
+      if (!/ShiroBot/i.test(answer)) failures.push("未列出核心仓库 ShiroBot");
+      if (!/commit|提交/i.test(answer)) failures.push("未汇总各仓库 commit 情况");
+      if (!/issue/i.test(answer)) failures.push("未汇总各仓库 issue 情况");
+      return failures;
+    },
+  }),
 ];

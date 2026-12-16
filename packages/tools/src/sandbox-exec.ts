@@ -271,7 +271,7 @@ const safeBranchName = z
 
 export const sandboxGitPrepareName = "sandbox_git_prepare";
 export const sandboxGitPrepareDescription =
-  "在 Alpine 沙箱 /workspace/<cwd> 中准备待修改的 Git 仓库与特性分支：若目录尚不存在则从指定 GitHub 仓库（owner/repo 或 HTTPS URL）克隆；若已存在则 fetch 最新远端，随后从基准分支切出新的特性分支（禁止使用 main/master）。服务端加密 GitHub Token 仅瞬态注入，绝不写入 .git/config。";
+  "在 Alpine 沙箱 /workspace/<cwd> 中同步或准备 Git 仓库：若目录尚不存在则从指定 GitHub 仓库（owner/repo 或 HTTPS URL）克隆；若已存在则 fetch 最新远端（无需调 GitHub API）。省略 branch 时进入只读同步模式，直接 fast-forward 到最新基准主干并汇报是否已是最新；传入 branch 时从基准分支切出特性分支（禁止 main/master）用于改代码开 PR。";
 export const sandboxGitPrepareInput = z.strictObject({
   cwd: relativeCwd.min(1).describe("必填：/workspace 下的相对项目目录，例如 'agent-platform'"),
   repo: z
@@ -290,9 +290,11 @@ export const sandboxGitPrepareInput = z.strictObject({
     .max(100)
     .optional()
     .describe("可选：基准分支名（留空则自动探测 origin 默认分支，如 main）"),
-  branch: safeBranchName.describe(
-    "必填：要创建或切换的特性分支名（如 feat/context-compact），禁止 main/master",
-  ),
+  branch: safeBranchName
+    .optional()
+    .describe(
+      "可选：要创建或切换的特性分支名（如 feat/context-compact，禁止 main/master）。仅改代码开 PR 时填写；留空则只同步基准分支到最新用于只读分析",
+    ),
 });
 export const sandboxGitPrepareSchema = (() => {
   const { $schema: _, ...rest } = z.toJSONSchema(sandboxGitPrepareInput, { io: "input" });
@@ -1180,6 +1182,7 @@ export class DockerSandboxClient {
       '  return execFileSync("git", full, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();',
       "};",
       'const exists = fs.existsSync(path.join(payload.targetDir, ".git"));',
+      'let beforeSha = null;',
       "if (!exists) {",
       '  if (!payload.cloneUrl) throw new Error("目标目录尚未初始化 Git 仓库，请提供 repo 参数（owner/repo）");',
       "  fs.mkdirSync(path.dirname(payload.targetDir), { recursive: true });",
@@ -1187,6 +1190,7 @@ export class DockerSandboxClient {
       "} else {",
       '  const dirty = runGit(["status", "--porcelain"], payload.targetDir);',
       '  if (dirty) throw new Error("沙箱工作区存在未提交改动，请先提交、清理或另选目录");',
+      '  try { beforeSha = runGit(["rev-parse", "HEAD"], payload.targetDir); } catch {}',
       '  runGit(["fetch", "origin", "--prune"], payload.targetDir, true);',
       "}",
       "let base = payload.baseBranch;",
@@ -1204,10 +1208,16 @@ export class DockerSandboxClient {
       "} catch {",
       "  startPoint = base;",
       "}",
-      'runGit(["checkout", "-B", payload.branch, startPoint], payload.targetDir);',
+      "const targetBranch = payload.branch || base;",
+      'runGit(["checkout", "-B", targetBranch, startPoint], payload.targetDir);',
       'const headSha = runGit(["rev-parse", "HEAD"], payload.targetDir);',
       'const remoteUrl = runGit(["remote", "get-url", "origin"], payload.targetDir);',
-      "console.log(JSON.stringify({ prepared: true, cloned: !exists, baseBranch: base, branch: payload.branch, headSha, remoteUrl }));",
+      "const upToDate = Boolean(exists && beforeSha && beforeSha === headSha);",
+      "let newCommits = 0;",
+      "if (exists && beforeSha && beforeSha !== headSha) {",
+      '  try { newCommits = Number(runGit(["rev-list", "--count", `${beforeSha}..${headSha}`], payload.targetDir)) || 0; } catch {}',
+      "}",
+      "console.log(JSON.stringify({ prepared: true, cloned: !exists, synced: exists, upToDate, newCommits, baseBranch: base, branch: targetBranch, headSha, remoteUrl }));",
     ].join("\n");
     const res = await this.runDocker(
       ["exec", "-i", "-w", "/workspace", options.containerName, "node", "-e", script],
@@ -1220,7 +1230,7 @@ export class DockerSandboxClient {
             ? `https://github.com/${parsedRepo.owner}/${parsedRepo.repo}.git`
             : null,
           baseBranch: input.baseBranch ?? null,
-          branch: input.branch,
+          branch: input.branch ?? null,
           authB64,
         }),
         "utf8",
@@ -1233,6 +1243,9 @@ export class DockerSandboxClient {
     const parsed = JSON.parse(res.stdout) as {
       prepared: true;
       cloned: boolean;
+      synced: boolean;
+      upToDate: boolean;
+      newCommits: number;
       baseBranch: string;
       branch: string;
       headSha: string;
@@ -1242,6 +1255,9 @@ export class DockerSandboxClient {
     return {
       prepared: true,
       cloned: parsed.cloned,
+      synced: parsed.synced,
+      upToDate: parsed.upToDate,
+      newCommits: parsed.newCommits,
       cwd: cleanCwd,
       ...(remoteRepo ? { repo: `${remoteRepo.owner}/${remoteRepo.repo}` } : {}),
       baseBranch: parsed.baseBranch,

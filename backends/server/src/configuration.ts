@@ -28,6 +28,7 @@ import {
   chatAgentRegistration,
   composeChatInstruction,
   configurableAgents,
+  resolvePersonaTier,
   type AgentDefinition,
 } from "@agent-platform/domains";
 import type { PlatformStore } from "@agent-platform/store";
@@ -310,11 +311,20 @@ export class ConfigurationService {
     const responseSegment = isMain
       ? (binding.responseSegment ?? DEFAULT_RESPONSE_SEGMENT)
       : undefined;
+    const primaryModel = isMain
+      ? config.models.find((model) => model.id === binding.models[0])
+      : undefined;
+    const personaTier = isMain
+      ? resolvePersonaTier(primaryModel?.remoteModelId ?? primaryModel?.name)
+      : undefined;
     return {
       ...definition,
       ...(isMain
         ? {
-            instruction: composeChatInstruction(definition.instruction, persona, responseSegment),
+            instruction: composeChatInstruction(definition.instruction, persona, responseSegment, {
+              personaTier,
+              includeSkillsIndex: true,
+            }),
             ...(persona?.enabled ? { personaName: persona.name, persona } : {}),
             responseSegment,
           }

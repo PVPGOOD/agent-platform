@@ -37,6 +37,9 @@ export interface ResearchReadToolInput {
   endLine?: number | undefined;
   maxChars?: number | undefined;
 }
+export interface SkillsReadInput {
+  names: string[];
+}
 export interface BuiltinToolHandlers {
   read(input: ConversationReadInput): unknown;
   delegate(template: string, tasks: string[], context: ToolContext): Promise<unknown>;
@@ -44,6 +47,7 @@ export interface BuiltinToolHandlers {
   recallMemory?(input: MemoryRecallInput, context: ToolContext): unknown;
   searchResearch?(input: ResearchSearchToolInput, context: ToolContext): unknown;
   readResearch?(input: ResearchReadToolInput, context: ToolContext): unknown;
+  readSkills?(input: SkillsReadInput, context: ToolContext): unknown;
   grepArtifact?(input: ArtifactGrepInput, context: ToolContext): unknown;
   readArtifact?(input: ArtifactReadInput, context: ToolContext): unknown;
 }
@@ -84,6 +88,15 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         .regex(/^\d{4}-\d{2}-\d{2}$/)
         .optional()
         .describe("可选：按日期区间筛选结束日（YYYY-MM-DD，含当天）"),
+    })
+    .strict();
+  const skillsReadSchema = z
+    .object({
+      names: z
+        .array(z.string().trim().min(1).max(64))
+        .min(1)
+        .max(4)
+        .describe("要按需读取的 Skill 名称列表（一次最多 4 个）"),
     })
     .strict();
   const mathSchema = z
@@ -323,6 +336,15 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         handlers.readResearch
           ? handlers.readResearch(input, context)
           : { error: "Research read handler not configured" },
+    ),
+    define(
+      "skills_read",
+      "按名称按需读取专项 Skill 指引或参考文档（传入 `<skill-name>` 读取主文档；若包含 `references` 列表，可传 `<skill-name>/<ref.md>` 深读参考手册）。仅在遇到对应场景需要专项方法时调用。",
+      skillsReadSchema,
+      async (input, context, handlers) =>
+        handlers.readSkills
+          ? handlers.readSkills(input, context)
+          : { error: "Skills read handler not configured" },
     ),
     define(
       "math_calculate",

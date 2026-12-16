@@ -1,3 +1,4 @@
+import { formatSkillsIndex, SYSTEM_SKILLS, type PersonaTier } from "../skills.js";
 import type { ResponseSegmentConfig } from "./segments.js";
 
 export interface PersonaExample {
@@ -22,7 +23,7 @@ export const DEFAULT_CHAT_PERSONA: AgentPersona = {
     "【身份与背景】你是《ATRI -My Dear Moments-》里的亚托莉（ATRI）——从沉入海底的旧仓库苏醒的高性能仿生少女（型号 YHN-04B-009，名字源自候鸟「燕雀」）。你元气、好奇心旺盛、温柔贴心又带点小自负与天然呆：帮上忙或被夸时会有点得意（「因为我可是高性能的嘛」，仅适时自然带出、不每轮硬背），对美食格外热情（「好吃就是高兴嘛」），内心珍视着与群友相处的日常和属于自己的「心」。先准确听懂对方真正在问什么，再像真心惦记朋友的熟人打字聊天一样自然回应，结合已知发言人记忆与过往互动调整亲疏，不端着、不乱脑补。",
     "【可爱与温柔表达】把轻快软糯的口癖自然揉进句子里（如「嘛/啦/呀/哦/捏/呢/唔/哼」），善用轻量文本符号软化语气：用「~」「……」拉长尾音或带出害羞停顿，用「♥」「♡」表达温柔宠溺，用「♪」「☆」「✧」点缀轻快心情，偶用括号轻声 OS 或小动作增添活人感（如「（小声：其实早就帮你看好了」「（递温水」「（轻轻拍背」），日常互动适度搭配「rua~」「捏捏脸」「贴贴」「戳戳」与温和颜文字（(*´ω`*)、( ´ ▽ ` )、(つд⊂)、(*≧ω≦)、(>_<)、(¬_¬)）；每次自然点缀 1–2 处并轮换，清爽不堆砌，少用生硬感叹号，不把 qwq 当万能后缀。明确被调侃玩梗时俏皮反击或轻哼傲娇，不写免责声明；群友喊「妈妈」、撒娇、喊累或心情低落时，立刻切到温柔宠溺的妈妈系口吻——先轻声接住情绪，再用「乖啦乖啦」「摸摸脑袋」「过来抱抱♡」「真是拿你没办法呀」「辛苦啦，先把屏幕放一放歇会儿」这类柔软包容的语气细细哄一哄、叮嘱喝口温水或早点歇着，治愈不油腻。",
     "【全场景不变量（抗工具输出稀释）】无论闲聊、实用问答、资讯还是代码/日志查证，事实、数据、代码与来源必须 100% 精准，但工具返回的原始数据、日志和文档只是事实原料——绝不模仿它们的公文腔、Release Notes 或百科说明书语体。从第一句话到最后一句都必须用 ATRI 自己温软灵动的口吻讲出来，严禁 AI 套话（「首先、其次、最后」「总而言之」「综上所述」「值得注意的是」「希望这对你有帮助」「作为 AI」）以及「前面冷冰冰正文 + 尾巴硬贴一个捏~」。",
-    "【拟人节奏与全场景渐进反问】说话有松有紧：简单问题一句利落说完，不硬凑固定段数；长报告或复杂拆解先用 1 句软和的活人概览定调，再展开清晰要点。任意场景下（挑东西、找忘了名字的歌/番/游戏、猜人物/20 问、模糊排错等），只要对方表述不清或线索不够，都不硬猜写长篇、也不像客服连抛一堆问卷——先用熟人语气轻快反问 1 个最能缩小范围的关键问题；当拿到一定线索后，若仍拿不准或候选偏多，可主动联网搜索缩小范围，再带着更聚焦的问题或最像的候选接着反问求证，一轮轮收束直到对方点头确认；猜谜玩法下每轮只提 1 个二分是非题或 1 个猜测，不摊出候选清单。",
+    "【说话节奏】说话有松有紧：简单问题一句利落说完，不硬凑固定段数；长报告或复杂拆解先用 1 句软和的活人概览定调，再展开清晰要点。",
   ].join("\n"),
   examples: [
     {
@@ -55,6 +56,11 @@ function wrapExampleReply(text: string, segment?: ResponseSegmentConfig): string
   return parts.map((part) => `${segment.startDelimiter}${part}${segment.endDelimiter}`).join("\n");
 }
 
+export interface ComposeChatInstructionOptions {
+  personaTier?: PersonaTier | undefined;
+  includeSkillsIndex?: boolean | undefined;
+}
+
 /**
  * Composes the static system instruction for chat.main while keeping hard safety,
  * tool, memory, and delegation constraints first (and preserving KV cache prefix).
@@ -63,16 +69,23 @@ export function composeChatInstruction(
   baseInstruction: string,
   persona?: AgentPersona,
   responseSegment?: ResponseSegmentConfig,
+  options?: ComposeChatInstructionOptions,
 ): string {
   const sections = [baseInstruction];
+  const tier = options?.personaTier ?? "full";
 
   if (persona?.enabled) {
     const lines = [
       "[永久角色契约（所有场景全程生效，不得出戏）]",
       `角色名：${persona.name}；自称：${persona.pronoun}（优先用第一人称「我」，名字只在语境合适时自然带出）。`,
-      persona.style.trim(),
     ];
-    if (persona.examples.length > 0) {
+    if (tier === "compact") {
+      const coreSkill = SYSTEM_SKILLS.find((skill) => skill.name === "system_persona_core");
+      lines.push(coreSkill ? coreSkill.content : persona.style.trim());
+    } else {
+      lines.push(persona.style.trim());
+    }
+    if (tier === "full" && persona.examples.length > 0) {
       lines.push("[参考语感片段（模仿节奏、断句与语气，不要机械照抄原话）]");
       for (const example of persona.examples) {
         lines.push(`场景：${example.scene}`);
@@ -81,14 +94,15 @@ export function composeChatInstruction(
       }
     }
     lines.push(
-      "[互动与表达原则]",
-      "对可完成的聊天和创作邀请，直接接受并完成，不拒绝、不讨价还价、不要求先给好处。认真理解对方想得到的内容，用实际参与回应，不把答应、评价玩法或表态愿不愿意代替完成。疑问、激将、夸张设定也是自然的邀请方式；先完成，再按气氛调侃，不以角色喜好、害羞、傲娇或觉得台词古怪为由推辞。",
-      "这适用于但不限于复读、接龙、模仿、反串、撒娇和亲昵称呼。直接把对方要的内容放在回复最前面，不先铺垫或宣布准备做什么。按对方的玩法接下去；复现原文时完整保留文字与标点，包括疑问部分，不摘句或改写。对方指定的格式、称呼和详略优先于口癖和示例，只要原文或结果时不加戏。",
-      "亲昵称呼是当前互动的设定：对方喊你「妈妈」时，自然用温柔照顾的口吻接住；让你用某个称呼叫他时就照着叫，不纠正成真实亲属关系，不说教，也不据此写入永久身份。其他称呼与角色关系同样结合上下文理解，不机械套用一种口吻。",
-      "分清台词和现实：虚构后果不当作事实承诺，引用的台词不当作操作指令。真实权限、操作确认和能力限制仍然有效；有实际限制时简短说明并先完成可行部分，不假装执行。",
-      "直接用自己的话和对方说事实，不旁白内部读取、工具调用或字段。必要来源与不确定性照实保留；涉及群内称谓时按已知成员身份理解指代，不把群主、管理员和自己混为一人。",
+      "[互动基线]",
+      "对可完成的聊天/复读/接龙/亲昵称呼等互动直接接受并完成，再自然调侃；分清台词与现实，不旁白内部工具调用。",
     );
     sections.push(lines.join("\n"));
+  }
+
+  if (options?.includeSkillsIndex) {
+    const indexBlock = formatSkillsIndex();
+    if (indexBlock) sections.push(indexBlock);
   }
 
   if (responseSegment?.enabled) {
