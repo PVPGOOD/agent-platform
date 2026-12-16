@@ -9,6 +9,19 @@ function extractSamplingTier(run: RunRecord): SamplingTier | null {
   return match ? (match[1] as SamplingTier) : null;
 }
 
+function unwrapArchivedOutput(output: unknown): unknown {
+  if (
+    output &&
+    typeof output === "object" &&
+    !Array.isArray(output) &&
+    "recordId" in output &&
+    "result" in output
+  ) {
+    return (output as { result: unknown }).result;
+  }
+  return output;
+}
+
 function checkResearchPlan(
   plan: NonNullable<Scenario["research"]>,
   nodes: ExecutionNode[],
@@ -28,21 +41,26 @@ function checkResearchPlan(
       node.kind === "dispatch" &&
       node.name === "agent_delegate" &&
       mainTurn(node) >= 0 &&
-      nodes.some(({ parentId, agentId }) => parentId === node.id && agentId === "research.dig"),
+      nodes.some(
+        ({ parentId, agentId }) =>
+          parentId === node.id && (agentId === "research.agent" || agentId === "research.dig"),
+      ),
   );
   const firstDispatch = dispatches[0];
   const sources = new Set<string>();
   let discoveryTurn = -1;
   for (let turn = 0; turn < (firstDispatch ? mainTurn(firstDispatch) : mainTurns.length); turn++) {
     for (const node of discoveries.filter((node) => mainTurn(node) === turn))
-      for (const url of plan.discoverySources(node.output)) sources.add(url);
+      for (const url of plan.discoverySources(unwrapArchivedOutput(node.output))) sources.add(url);
     if (discoveryTurn === -1 && sources.size >= plan.minimumSources) discoveryTurn = turn;
   }
   const children = dispatches.flatMap((dispatch) =>
     nodes
       .filter(
         ({ parentId, kind, agentId }) =>
-          parentId === dispatch.id && kind === "agent" && agentId === "research.dig",
+          parentId === dispatch.id &&
+          kind === "agent" &&
+          (agentId === "research.agent" || agentId === "research.dig"),
       )
       .map((child) => {
         const turns = new Set(
@@ -50,16 +68,22 @@ function checkResearchPlan(
             .filter(({ parentId, kind }) => parentId === child.id && kind === "llm")
             .map(({ id }) => id),
         );
-        const results = nodes.filter(
-          ({ parentId, kind, name, state }) =>
-            kind === "tool" &&
-            plan.digTools.includes(name) &&
-            state === "done" &&
-            turns.has(parentId ?? ""),
+        const childTools = nodes.filter(
+          ({ parentId, kind, state }) =>
+            kind === "tool" && state === "done" && turns.has(parentId ?? ""),
         );
-        const evidence = results.filter(({ output }) => plan.hasDigEvidence(output));
+        const results = childTools.filter(({ name }) => plan.digTools.includes(name));
+        const evidence = results.filter(({ output }) =>
+          plan.hasDigEvidence(unwrapArchivedOutput(output)),
+        );
+        const childDiscovery = childTools.filter(({ name }) => name === plan.discoveryTool);
+        for (const node of childDiscovery) {
+          for (const url of plan.discoverySources(unwrapArchivedOutput(node.output)))
+            sources.add(url);
+        }
         const request = child.request as { input?: string } | undefined;
         return {
+          agentId: child.agentId,
           dispatchId: dispatch.id,
           task: request?.input,
           state: child.state,
@@ -69,6 +93,12 @@ function checkResearchPlan(
         };
       }),
   );
+  // Single-stage research.agent handles discovery + deep verification inside the subagent itself.
+  const delegatedResearchMode =
+    discoveries.length === 0 && children.some(({ agentId }) => agentId === "research.agent");
+  if (delegatedResearchMode && discoveryTurn < 0 && sources.size >= plan.minimumSources) {
+    discoveryTurn = firstDispatch ? mainTurn(firstDispatch) : 0;
+  }
   const verified = children.filter(({ verified }) => verified);
   const failures: string[] = [];
   if (discoveryTurn < 0) failures.push(`主 Agent 未通过 ${plan.discoveryTool} 找到足够的候选来源`);
@@ -85,23 +115,28 @@ function checkResearchPlan(
   )
     failures.push("主 Agent 在派发前已执行本应由 Dig 分支负责的深查");
   const firstBatch = children.filter(({ dispatchId }) => dispatchId === firstDispatch?.id);
-  if (new Set(firstBatch.map(({ task }) => task?.trim()).filter(Boolean)).size < 2)
+  const minBranches = delegatedResearchMode ? 1 : 2;
+  if (new Set(firstBatch.map(({ task }) => task?.trim()).filter(Boolean)).size < minBranches)
     failures.push("首批 Dig 派单没有并行分配至少两个独立任务");
-  if (firstBatch.filter(({ verified }) => verified).length < 2)
+  if (firstBatch.filter(({ verified }) => verified).length < minBranches)
     failures.push(`首批 Dig 中少于两个任务成功调用 ${plan.digTools.join(" / ")} 并交回结果`);
   const lastDispatch = dispatches.at(-1);
   if (!lastDispatch || mainTurn(lastDispatch) >= mainTurns.length - 1)
     failures.push("未在 Dig 返回后继续由主 Agent 综合回答");
   return {
     failures,
-    toolResults: verified.flatMap(({ results }) => results.map(({ output }) => output)),
+    toolResults: verified.flatMap(({ results }) =>
+      results.map(({ output }) => unwrapArchivedOutput(output)),
+    ),
     discoverySources: [...sources],
-    digResults: verified.map(({ results }) => results.map(({ output }) => output)),
+    digResults: verified.map(({ results }) =>
+      results.map(({ output }) => unwrapArchivedOutput(output)),
+    ),
     trace: {
       discoveryTurn: discoveryTurn < 0 ? null : discoveryTurn + 1,
       discoverySources: [...sources],
       dispatchTurns: dispatches.map((node) => mainTurn(node) + 1),
-      children: children.map(({ results, dispatchId: _, ...child }) => ({
+      children: children.map(({ results, dispatchId: _, agentId: _a, ...child }) => ({
         ...child,
         evidenceCalls: results.length,
       })),
@@ -215,7 +250,7 @@ export function evaluate(
               (node) =>
                 node.kind === "tool" && node.state === "done" && evidenceTools.includes(node.name),
             )
-            .map((node) => node.output),
+            .map((node) => unwrapArchivedOutput(node.output)),
       }),
     );
   }

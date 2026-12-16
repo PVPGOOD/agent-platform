@@ -34,11 +34,11 @@ contracts/api/         前后端唯一 HTTP 契约（Zod schema + ApiClient + Op
 docker/                1c1g Alpine 隔离沙箱镜像（agent-sandbox.Dockerfile）
 packages/
   protocol/            连接器 WS 帧、消息校验、身份基础类型
-  core/                AgentRunner（流式正文/thinking_delta/长度重试/最终轮收束）、LLM 语义采样路由（sampling.ts）、群聊焦点防串台、上下文与时间锚定、1h KV Cache Compact、非阻塞后台记忆、投递编排
-  domains/             Agent 定义与目录（主 Agent chat.main 含精简永久角色契约；子 Agent summarizer/web_research/math/coding/dig；内部 system.guard；后台 system.memory）
+  core/                AgentRunner（单阶段流式正文/thinking_delta/长度重试/最终轮收束）、群聊焦点防串台、256k 上下文与时间锚定、Token 阈值驱动 Compact、非阻塞后台记忆、投递编排
+  domains/             Agent 定义与目录（主 Agent chat.main 含精简永久角色契约与 256k 上下文；2 个正交子 Agent：research.agent 深度并发调研与社区方案检索、coding.specialist 沙箱阅读/PoC 验证/改代码与开 PR；内部 system.guard；后台 system.memory）
   models/              统一流式模型事件、路由与回退、Mock 与 OpenAI/Anthropic/Google 适配器（含跨协议 prompt cache 统计与 reasoningEffort）
-  tools/               ToolRegistry 与守卫门禁、ToolArtifactStore（大结果落盘与 grep/分段读）、内置 MCP（混合搜索/GitHub/web_fetch+CloakBrowser/info-feeds 含安全情报/Docker 沙箱文件与代码分析）
-  store/               node:sqlite WAL 持久化（退出自动 checkpoint）、Archive/Run/Execution/Delivery/Settings/Memory Repository
+  tools/               ToolRegistry 与守卫门禁、ToolArtifactStore（大结果落盘与 grep/分段读）、本地研究库二次检索（research_search/research_read）、内置 MCP（混合搜索/GitHub/web_fetch+CloakBrowser/info-feeds 含安全情报/Docker 沙箱文件、代码分析与 git 推送开 PR）
+  store/               node:sqlite WAL 持久化（退出自动 checkpoint）、Archive/Run/Execution/Delivery/Settings/Memory/Research Repository
 docs/                  长期维护架构文档 + roadmap/ 待实现规划
 tests/                 跨包单元/集成测试与真实模型回归套件（tests/regression/）
 ```
@@ -50,9 +50,9 @@ tests/                 跨包单元/集成测试与真实模型回归套件（te
 
 ### 当前演进主线
 
-- **记忆、缓存与多人群聊（[docs/02](docs/02-群聊与多用户.md)、[docs/09](docs/09-记忆.md)、[docs/10](docs/10-上下文与缓存.md)）**：已落地用户长记忆 / 群短记忆 / 群长记忆、尾部发言人记忆注入（保 1h KV Cache）、跨协议真实缓存命中率与 `tok/s` 统计、群聊旁路静态标签与 `[当前回复对象]` 防串台焦点头。
-- **人设契约与语义路由（[docs/11](docs/11-人设与表达.md)）**：已收束为 4 条通用不变量 + 3 个正交通用原型，结合末端 PHI 角色锚点抗工具输出稀释，并由轻量无思考 LLM 按上下文语义路由 `casual / lookup / deep` 动态映射温度与思考档位。
-- **内置 MCP、安全情报与 Alpine 沙箱（[docs/05](docs/05-工具与来源.md)）**：已统一收束至 `BuiltinMcpRegistry`，涵盖混合搜索、GitHub 只读全集、CloakBrowser 兜底的 `web_fetch`、含 CVE 安全情报源的 `info_digest`、1c1g Alpine 沙箱（含文件读写/补丁/媒体导入导出与代码/Git 分析）及 ShiroBot 真实 QQ 连接器。
+- **256k 主上下文与单阶段主循环（[docs/02](docs/02-群聊与多用户.md)、[docs/09](docs/09-记忆.md)、[docs/10](docs/10-上下文与缓存.md)）**：主 Agent `chat.main` 保持约 256k 工作上下文窗口，取消 24/30 条消息硬限制与 1 小时空闲自动压缩，改为按 Token 预算（达 75% 自动压缩）与 `platform_compact_context` 手动压缩双轨控制；移除旧双阶段路由改写，主 Agent 直接带人设流式对话并负责记忆与任务派发。
+- **深度调研派发与本地永久落盘（[docs/05](docs/05-工具与来源.md)）**：全部联网搜索、网页抓取与资讯调研统一派发给 `research`（`research.agent`）并发执行；所有联网工具返回全量落盘至 `.data/research/` 与 SQLite 索引，主 Agent 与 `research` 可通过 `research_search` / `research_read` 跨轮二次检索，避免重复联网。
+- **沙箱完整阅读、改代码与 Git 开 PR（[docs/05](docs/05-工具与来源.md)）**：`coding`（`coding.specialist`）在 1c1g Alpine Docker 沙箱中完成项目拓扑/AST 阅读、精确补丁修改、编译测试验证，并在 `admin / owner` 权限下通过 `sandbox_git_prepare` / `sandbox_git_pr` 切特性分支、推送远端并开启 GitHub PR（服务端加密 Token 仅瞬态注入，不落盘、不直推 `main`/`master`）。
 
 ## 3. 硬性不变量（违反即视为 bug）
 
@@ -82,7 +82,7 @@ corepack pnpm format:check     # 校验格式
 ```
 
 - 改代码前先搜同类实现，避免第二个近似组件、近似校验、近似 repository。
-- 改了 `packages/*` 或 `contracts/api` 后，若仅跑 `dev:server`（`--watch` 只监听 `backends/server/src`），需重新 `build` 相关包并重启 `dev:server`。
+- `dev` 与 `dev:server` 使用 `--conditions=development --import tsx --watch-path` 直接监听 `backends/server/src`、`contracts/api/src` 及 `packages/*/src`，本地修改上述任意源码都会自动热重启，无需手工 `build`；前端 Vite 已排除 `@agent-platform/api-contracts` 预构建缓存以支持契约热更新。提交前仍须跑 `corepack pnpm check` 验证完整构建。
 - 本地若启用 HTTP 代理访问外网模型/GitHub，**务必同时设置 `NO_PROXY=127.0.0.1,localhost`**，防止本地连接器与回环接口误走代理。
 - 前端只调用 `ApiClient`；页面不直接 `fetch`，不手写 DTO。服务端不把数据库类型直接返回给前端。
 - 修改配置必须带 `revision`，冲突返回 `409`，不得静默覆盖。

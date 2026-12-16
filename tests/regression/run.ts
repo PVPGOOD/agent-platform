@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { ApiClient } from "@agent-platform/api-contracts";
-import { configurableAgents } from "@agent-platform/domains";
+import { agentLegacyIds, configurableAgents } from "@agent-platform/domains";
 import { conversationKey } from "@agent-platform/protocol";
 import { PlatformStore } from "@agent-platform/store";
 import { buildInfo } from "../../deploy/build-info.js";
@@ -99,7 +99,10 @@ async function main() {
               "builtin-sandbox:configuration",
               ...configurableAgents
                 .filter(({ kind }) => kind === "main" || kind === "subagent")
-                .map(({ agent }) => `agent-mcp:${agent.id}`),
+                .flatMap(({ agent }) => [
+                  `agent-mcp:${agent.id}`,
+                  ...agentLegacyIds(agent.id).map((legacy) => `agent-mcp:${legacy}`),
+                ]),
             ]
           : []),
       ];
@@ -168,15 +171,13 @@ async function main() {
       blocked: [],
     };
     const catalog = report.withMcp ? await api.agentMcp(agent.id) : null;
-    const digCatalog =
-      report.withMcp && selected.some(({ research }) => research)
-        ? await api.agentMcp("research.dig")
-        : null;
+    const digCatalog = report.withMcp ? await api.agentMcp("research.agent") : null;
+    const codingCatalog = report.withMcp ? await api.agentMcp("coding.specialist") : null;
     const waitForRunDone = async (runId: string) => {
       await waitFor(() => {
         const current = active.store.runs.get(runId);
         return current !== undefined && (current.state === "done" || current.state === "failed");
-      }, 150_000);
+      }, 180_000);
       return active.store.runs.get(runId)!;
     };
     const orderedResults: ((Result & { comparison?: ReturnType<typeof compare> }) | undefined)[] =
@@ -184,13 +185,29 @@ async function main() {
     let nextIndex = 0;
     const runScenario = async (scenarioIndex: number) => {
       const scenario = selected[scenarioIndex]!;
+      const capabilityCatalog =
+        scenario.capability === "sandbox"
+          ? (codingCatalog ?? catalog)
+          : scenario.capability
+            ? (digCatalog ?? catalog)
+            : catalog;
+      const capabilityAgentId =
+        scenario.capability === "sandbox"
+          ? "coding.specialist"
+          : scenario.capability
+            ? "research.agent"
+            : scenario.agentId;
       const target = scenario.capability
-        ? resolveTool(scenario.capability, scenario.agentId, mappings, catalog)
+        ? resolveTool(scenario.capability, capabilityAgentId, mappings, capabilityCatalog)
         : undefined;
       const missing = scenario.research
         ? [
-            { id: scenario.agentId, tools: [scenario.research.discoveryTool], catalog },
-            { id: "research.dig", tools: scenario.research.digTools, catalog: digCatalog },
+            {
+              id: "research.agent",
+              tools: [scenario.research.discoveryTool],
+              catalog: digCatalog,
+            },
+            { id: "research.agent", tools: scenario.research.digTools, catalog: digCatalog },
           ].filter(
             ({ tools, catalog }) =>
               !catalog?.tools.some(
@@ -218,6 +235,61 @@ async function main() {
       }
       const conversationId = `regression-${scenario.id}-${crypto.randomUUID()}`;
       let seededSelfCount = 0;
+      if (scenario.preConversations?.length) {
+        const connectorId = active.connector.status().connectorId;
+        if (!connectorId) throw new Error("连接器未上报 connectorId");
+        for (const [preIdx, pre] of scenario.preConversations.entries()) {
+          const preConvId = `regression-pre-${scenario.id}-${preIdx}-${crypto.randomUUID().slice(0, 8)}`;
+          let preMsgId: string;
+          if (pre.kind === "private") {
+            preMsgId = `pre-dm-${crypto.randomUUID()}`;
+            const dmConnectorId = "regression-dm";
+            active.platform.receive(dmConnectorId, {
+              v: 1,
+              kind: "event",
+              seq: active.store.archive.ack(dmConnectorId) + 1,
+              ts: new Date().toISOString(),
+              payload: {
+                type: "message.created",
+                self: false,
+                message: {
+                  messageId: preMsgId,
+                  conversation: {
+                    platform: "mock",
+                    conversationId: preConvId,
+                    kind: "private",
+                    name: preConvId,
+                  },
+                  sender: {
+                    platform: "mock",
+                    userId: pre.userId,
+                    nickname: pre.nickname,
+                  },
+                  segments: [{ type: "text", text: pre.text }],
+                  sentAt: new Date().toISOString(),
+                },
+              },
+            });
+          } else {
+            const sent = await api.simulate({
+              conversationId: preConvId,
+              userId: pre.userId,
+              nickname: pre.nickname,
+              text: pre.text,
+              mentionBot: true,
+            });
+            preMsgId = sent.messageId;
+          }
+          const findPreRun = () => {
+            const archived = active.store.archive
+              .messages()
+              .find((item) => !item.self && item.message.messageId === preMsgId);
+            return archived && active.store.runs.forMessage(archived.id);
+          };
+          await waitFor(() => findPreRun() !== undefined, 30_000);
+          await waitForRunDone(findPreRun()!.id);
+        }
+      }
       if (scenario.seedHistory?.length) {
         const connectorId = active.connector.status().connectorId;
         if (!connectorId) throw new Error("连接器未上报 connectorId");
