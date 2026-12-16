@@ -99,7 +99,7 @@ jobs:
         run: |
           sha256sum --strict -c SHA256SUMS
           gh release create "$GITHUB_REF_NAME" \
-            agent-platform-"$GITHUB_REF_NAME"-*.tar.gz \
+            agent-platform-*.tar.gz \
             SHA256SUMS latest.json \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \

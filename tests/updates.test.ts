@@ -346,6 +346,14 @@ test("multi-platform manifest selects matching OS/arch and assemble-release buil
     assert.ok(notes.includes("agent-platform-v0.5.0-linux-x64.tar.gz"));
     assert.ok(notes.includes("默认配置分离与一键重置"));
 
+    // Verify stable latest-download alias files and SHA256SUMS entries exist
+    const sums = await readFile(join(dir, "SHA256SUMS"), "utf8");
+    for (const platform of ["macos-arm64", "macos-x64", "windows-x64", "linux-x64"] as const) {
+      const stableFile = `agent-platform-${platform}.tar.gz`;
+      assert.ok(sums.includes(`  ${stableFile}`));
+      assert.equal(await readFile(join(dir, stableFile), "utf8"), `archive-${platform}`);
+    }
+
     // Verify single-platform manifest still parses cleanly with fallback
     const single = signManifest(
       {
