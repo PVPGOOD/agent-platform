@@ -240,11 +240,6 @@
 .skip-link:focus {
   transform: translateY(0);
 }
-.settings-auth {
-  padding-top: var(--space-6);
-  margin-top: var(--space-2);
-  border-top: 1px solid var(--border);
-}
 .inline-heading {
   display: flex;
   gap: var(--space-3);

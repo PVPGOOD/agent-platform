@@ -1,3 +1,84 @@
+.console-settings-layout,
+.identity-layout {
+  display: grid;
+  grid-template-columns: 12rem minmax(0, 1fr);
+  align-items: start;
+}
+.console-settings-layout {
+  gap: var(--space-6);
+}
+.console-settings-nav,
+.identity-filter {
+  padding: var(--space-3);
+  min-width: 0;
+}
+.identity-layout {
+  border-top: 1px solid var(--border-subtle);
+}
+.identity-layout > .surface-body {
+  border-left: 1px solid var(--border-subtle);
+}
+.identity-filter > .caption {
+  padding-inline: var(--space-2);
+}
+.identity-filter__heading {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+.identity-filter__group {
+  min-width: 0;
+  display: grid;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.identity-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.identity-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+.identity-list__user {
+  display: grid;
+  flex: 1 1 12rem;
+  min-width: 0;
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
+}
+.identity-list__role {
+  flex: 0 1 8rem;
+}
+.identity-list__role select {
+  width: 100%;
+}
+
+@media (max-width: 840px) {
+  .console-settings-layout,
+  .identity-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+  .console-settings-nav,
+  .identity-filter {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .identity-layout > .surface-body {
+    border-top: 1px solid var(--border-subtle);
+    border-left: 0;
+  }
+  .identity-filter__heading {
+    flex-basis: 100%;
+  }
+}
+
 .agent-settings-layout,
 .tools-layout,
 .memory-layout {

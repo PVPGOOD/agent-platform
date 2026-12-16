@@ -473,6 +473,18 @@ export class ArchiveRepository {
       nextCursor: rows.length > 50 ? String(visible.at(-1)!.rowid) : null,
     };
   }
+  hasSpeaker(conversationKey: string, platform: string, userId: string): boolean {
+    return Boolean(
+      this.db.sql
+        .prepare(
+          `SELECT 1 FROM messages WHERE conversation_key=?
+           AND json_extract(data,'$.self')=0
+           AND json_extract(data,'$.message.sender.platform')=?
+           AND json_extract(data,'$.message.sender.userId')=? LIMIT 1`,
+        )
+        .get(conversationKey, platform, userId),
+    );
+  }
   queryMessages(
     key: string,
     options: {

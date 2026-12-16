@@ -40,7 +40,6 @@ import {
   type ConversationTarget,
   type LocalConversation,
 } from "./workbench/ConversationDirectory.js";
-import { IdentityManager } from "./workbench/IdentityManager.js";
 
 const newConversationId = () =>
   `新对话-${Array.from(crypto.getRandomValues(new Uint8Array(2)), (byte) =>
@@ -55,7 +54,6 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
   const [text, setText] = useState("");
   const [user, setUser] = useState("Alice");
   const [nickname, setNickname] = useState("Alice");
-  const [managingIdentities, setManagingIdentities] = useState(false);
   const [mention, setMention] = useState(true);
   const [quote, setQuote] = useState<MessageView | null>(null);
   const [inspectedRun, setInspectedRun] = useState<string | null>(null);
@@ -442,7 +440,11 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
                   <Pencil size={14} strokeWidth={1.75} aria-hidden="true" />
                 </Button>
               )}
-              <Button variant="ghost" shape="rounded" onClick={() => setManagingIdentities(true)}>
+              <Button
+                variant="ghost"
+                shape="rounded"
+                onClick={() => (window.location.hash = "identities")}
+              >
                 身份与角色
               </Button>
             </div>
@@ -851,7 +853,7 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
                     onChange={(event) => setNickname(event.target.value)}
                     maxLength={100}
                   />
-                  <Button shape="rounded" onClick={() => setManagingIdentities(true)}>
+                  <Button shape="rounded" onClick={() => (window.location.hash = "identities")}>
                     管理平台角色
                   </Button>
                 </div>
@@ -890,13 +892,6 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
           />
         )}
       </div>
-      {managingIdentities && (
-        <IdentityManager
-          api={api}
-          mockUserId={user.trim()}
-          onClose={() => setManagingIdentities(false)}
-        />
-      )}
       {creating && (
         <Dialog
           open

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { rm } from "node:fs/promises";
 import test from "node:test";
+import type { IdentityView } from "@agent-platform/api-contracts";
 import {
   defaultModelConfiguration,
   ModelRouter,
@@ -67,14 +68,24 @@ test("group member context uses the latest observed connector rank without cross
   const otherConnector = { ...archived(5, "foreign", "owner"), connectorId: "two" };
   const bot = { ...archived(6, "bot", "owner"), self: true };
   const current = archived(7, "alice", "admin");
+  current.message.sender.avatarUrl = "https://example.org/alice.png";
+  current.message.conversation.memberCount = 42;
   const history = [demoted, owner, formerOwner, otherChat, otherConnector, bot];
   const context = JSON.parse(assembleContext(current, history, "member", [], []));
   assert.deepEqual(context.observedGroupMembers, [
     { platform: "mock", userId: "former", nickname: "former", groupRole: "member" },
     { platform: "mock", userId: "night", nickname: "night", groupRole: "owner" },
-    { platform: "mock", userId: "alice", nickname: "alice", groupRole: "admin" },
+    {
+      platform: "mock",
+      userId: "alice",
+      nickname: "alice",
+      avatarUrl: "https://example.org/alice.png",
+      groupRole: "admin",
+    },
   ]);
   assert.equal(context.actor.role, "member");
+  assert.equal(context.actor.avatarUrl, "https://example.org/alice.png");
+  assert.equal(context.conversation.memberCount, 42);
   assert.ok(
     context.observedGroupMembers.every(
       (member: object) => !("role" in member) && !("platformRole" in member),
@@ -114,22 +125,121 @@ test("actor context distinguishes group rank from platform permission and whoami
     const nodes = await query();
     const request = nodes.find((node) => node.kind === "llm")!.request as ModelRequest;
     assert.ok(request.context);
-    const { actor } = JSON.parse(request.context);
+    const { actor, messageSource } = JSON.parse(request.context);
     assert.equal(actor.role, "member");
     assert.equal(actor.groupRole, "owner");
     assert.ok(!("platformRole" in actor));
     assert.ok(!request.tools?.some((t) => t.name === "platform_update"));
+    assert.equal(messageSource, "simulator");
     assert.deepEqual(nodes.find((n) => n.name === "platform_whoami")?.output, {
       userId: "alice",
       nickname: "Alice",
       platform: "mock",
       groupRole: "owner",
       role: "admin",
+      messageSource: "simulator",
+    });
+    const resumed = nodes.filter((node) => node.kind === "llm").at(-1)!.request as ModelRequest;
+    assert.ok(resumed.context);
+    const resumedContext = JSON.parse(resumed.context);
+    assert.equal(resumedContext.actor.role, "admin");
+    assert.deepEqual(resumedContext.actorRoleChanged, {
+      previous: "member",
+      current: "admin",
     });
     args = { userId: "bob" };
     const forged = (await query()).find((n) => n.name === "platform_whoami");
     assert.equal(forged?.state, "failed");
     assert.equal(forged?.output, undefined);
+  } finally {
+    await app.app.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("only the current owner can confirm granting or revoking admin for a known conversation user", async () => {
+  const directory = await temporaryDirectory("manage-admin");
+  const app = await createApplication(fixture(directory));
+  let action: "grant" | "revoke" = "grant";
+  let userId = "bob";
+  let hasTool = false;
+  app.configuration.router = () =>
+    router(async function* (request) {
+      if (request.system.includes("意图路由器")) {
+        yield { type: "text_delta", text: '{"mode":"execute","groups":["platform"]}' };
+      } else if (!request.messages?.some(({ role }) => role === "tool")) {
+        hasTool = request.tools?.some(({ name }) => name === "platform_manage_admin") ?? false;
+        yield {
+          type: "tool_call",
+          call: { id: "admin", name: "platform_manage_admin", args: { userId, action } },
+        };
+      } else {
+        yield { type: "text_delta", text: "检查完毕" };
+      }
+      yield { type: "end", reason: "stop" };
+    });
+  const send = async (
+    text: string,
+    sender = "alice",
+    mentionBot = true,
+    conversationId = "roles",
+  ) => {
+    const { messageId } = await app.connector.simulateBuiltinMock({
+      text,
+      userId: sender,
+      nickname: sender,
+      conversationId,
+      mentionBot,
+    });
+    await app.platform.idle();
+    const message = app.store.archive
+      .messages()
+      .find((item) => item.message.messageId === messageId)!;
+    return app.store.runs.forMessage(message.id)!;
+  };
+  const propose = async () => {
+    const run = await send(action === "grant" ? "设为管理员" : "撤销管理员");
+    const code = run.output?.match(/确认 ([A-F0-9]{8})/)?.[1];
+    assert.ok(code, run.output);
+    return code;
+  };
+
+  try {
+    await app.app.ready();
+    await send("普通入站消息", "bob", false);
+    await send("不同群的消息", "outsider", false, "other");
+    app.store.settings.setRole("mock", "alice", "admin");
+    const denied = await send("设为管理员");
+    assert.equal(hasTool, false);
+    assert.equal(
+      app.store.executions.list(denied.id).find((node) => node.name === "platform_manage_admin")
+        ?.state,
+      "failed",
+    );
+    app.store.settings.setRole("mock", "alice", "owner");
+    userId = "outsider";
+    const otherGroup = await send("设为管理员");
+    assert.doesNotMatch(otherGroup.output ?? "", /确认 [A-F0-9]{8}/);
+    assert.equal(app.store.settings.roleFor('["mock","outsider"]'), "member");
+    userId = "bob";
+
+    const grant = await propose();
+    assert.equal(hasTool, true);
+    assert.equal(app.store.settings.roleFor('["mock","bob"]'), "member");
+    await send(`确认 ${grant}`, "bob");
+    assert.equal(app.store.settings.roleFor('["mock","bob"]'), "member");
+    assert.match((await send(`确认 ${grant}`)).output ?? "", /管理员（admin）/);
+    assert.equal(app.store.settings.roleFor('["mock","bob"]'), "admin");
+
+    action = "revoke";
+    const cancelled = await propose();
+    app.store.settings.setRole("mock", "alice", "admin");
+    assert.match((await send(`确认 ${cancelled}`)).output ?? "", /没有管理权限/);
+    assert.equal(app.store.settings.roleFor('["mock","bob"]'), "admin");
+    app.store.settings.setRole("mock", "alice", "owner");
+    const revoke = await propose();
+    assert.match((await send(`确认 ${revoke}`)).output ?? "", /成员（member）/);
+    assert.equal(app.store.settings.roleFor('["mock","bob"]'), "member");
   } finally {
     await app.app.close();
     await rm(directory, { recursive: true, force: true });
@@ -782,6 +892,80 @@ test("identities API supports upserting connector users, locking custom nickname
       app.store.settings.identities().some((item) => item.id === createdBody.id),
       false,
     );
+  } finally {
+    await app.app.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("identities API keeps same-name groups separate and shares roles only for explicitly linked users", async () => {
+  const directory = await temporaryDirectory("identity-groups");
+  const app = await createApplication(fixture(directory));
+  try {
+    const ts = new Date().toISOString();
+    for (const [index, [userId, groupId]] of [
+      ["openid-a", "group-a"],
+      ["openid-b", "group-b"],
+      ["openid-a", "group-c"],
+    ].entries()) {
+      app.store.archive.ingest("qq-1", {
+        v: 1,
+        kind: "event",
+        seq: index + 1,
+        ts,
+        payload: {
+          type: "message.created",
+          self: false,
+          message: {
+            messageId: `message-${index}`,
+            conversation: {
+              platform: "qq-official",
+              conversationId: groupId!,
+              kind: "group",
+              name: "同名群",
+            },
+            sender: { platform: "qq-official", userId: userId!, nickname: "同名用户" },
+            segments: [{ type: "text", text: "早" }],
+            sentAt: ts,
+          },
+        },
+      });
+    }
+    const fetchUsers = async () =>
+      (await app.app.inject({ method: "GET", url: "/api/v1/identities" })).json<IdentityView[]>();
+    const [primary, alias] = await fetchUsers();
+    assert.ok(primary && alias);
+    assert.deepEqual(
+      primary.groups?.map(({ id }) => id),
+      ["group-c", "group-a"],
+    );
+    assert.deepEqual(
+      alias.groups?.map(({ id }) => id),
+      ["group-b"],
+    );
+    assert.equal(primary.role, "member");
+    assert.equal(alias.role, "member");
+    const urlFor = (id: string) => `/api/v1/identities/${encodeURIComponent(id)}`;
+    const linked = await app.app.inject({
+      method: "PATCH",
+      url: urlFor(alias.id),
+      payload: { revision: alias.revision, linkedTo: primary.id },
+    });
+    assert.equal(linked.statusCode, 200);
+    const promoted = await app.app.inject({
+      method: "PATCH",
+      url: urlFor(primary.id),
+      payload: { revision: primary.revision, role: "admin" },
+    });
+    assert.equal(promoted.statusCode, 200);
+    assert.equal(app.store.settings.roleFor(alias.id), "admin");
+    const removed = await app.app.inject({ method: "DELETE", url: urlFor(primary.id) });
+    assert.equal(removed.statusCode, 200);
+    assert.equal(app.store.settings.roleFor(alias.id), "member");
+    const remaining = await fetchUsers();
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0]?.linkedTo, null);
+    assert.equal(app.store.archive.messages().length, 3);
   } finally {
     await app.app.close();
     await rm(directory, { recursive: true, force: true });
