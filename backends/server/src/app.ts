@@ -98,6 +98,9 @@ export async function createApplication(
           token: githubMcp.getToken(),
           createPullRequest: (input, signal) => githubMcp.createPullRequest(input, signal),
         }),
+        config.databasePath && config.databasePath !== ":memory:"
+          ? resolve(dirname(config.databasePath), "workspace")
+          : resolve(projectRoot, ".data", "workspace"),
       ),
     )
     .register(infoFeedsMcp);

@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import type { BuiltinMcpPatch, BuiltinMcpView } from "@agent-platform/api-contracts";
 import type { PlatformStore } from "@agent-platform/store";
 import {
@@ -27,6 +28,10 @@ import {
   sandboxGitPrInput,
   sandboxGitPrName,
   sandboxGitPrSchema,
+  sandboxHostExecDescription,
+  sandboxHostExecInput,
+  sandboxHostExecName,
+  sandboxHostExecSchema,
   sandboxImportFileDescription,
   sandboxImportFileInput,
   sandboxImportFileName,
@@ -55,6 +60,7 @@ import {
   type SandboxGitBridge,
   type SandboxMediaBridge,
   type SandboxOptions,
+  type SandboxRuntimeMode,
   type SandboxToolName,
   type ToolCatalogEntry,
 } from "@agent-platform/tools";
@@ -64,6 +70,8 @@ import { HttpError } from "./errors.js";
 type State = {
   revision: number;
   enabled: boolean;
+  mode?: SandboxRuntimeMode;
+  workspaceDir?: string;
   image: string;
   cpus: string;
   memoryMb: number;
@@ -89,6 +97,12 @@ const toolSpecs: readonly {
     description: sandboxExecDescription,
     schema: sandboxExecSchema,
     parse: (input) => sandboxExecInput.parse(input),
+  },
+  {
+    name: sandboxHostExecName,
+    description: sandboxHostExecDescription,
+    schema: sandboxHostExecSchema,
+    parse: (input) => sandboxHostExecInput.parse(input),
   },
   {
     name: sandboxStatusName,
@@ -166,6 +180,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
     private readonly client = new DockerSandboxClient(),
     private readonly resolveMedia?: (conversationKey: string) => SandboxMediaBridge | undefined,
     private readonly resolveGit?: () => SandboxGitBridge | undefined,
+    private readonly defaultWorkspaceDir = resolve(process.cwd(), ".data", "workspace"),
   ) {}
 
   private read(): State {
@@ -173,6 +188,8 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
       this.store.settings.get<State>(setting) ?? {
         revision: 1,
         enabled: false,
+        mode: "host",
+        workspaceDir: "",
         image: "agent-platform-sandbox:alpine",
         cpus: "1",
         memoryMb: 1024,
@@ -185,8 +202,19 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
     );
   }
 
+  private resolveMode(state: State): SandboxRuntimeMode {
+    return state.mode === "docker" ? "docker" : "host";
+  }
+
+  private resolveWorkspaceDir(state: State): string {
+    const custom = state.workspaceDir?.trim();
+    return custom ? resolve(custom) : this.defaultWorkspaceDir;
+  }
+
   private options(state: State): SandboxOptions {
     return {
+      mode: this.resolveMode(state),
+      workspaceDir: this.resolveWorkspaceDir(state),
       image: state.image || "agent-platform-sandbox:alpine",
       containerName: CONTAINER_NAME,
       volumeName: VOLUME_NAME,
@@ -199,24 +227,46 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
 
   builtinView(): BuiltinMcpView {
     const state = this.read();
+    const mode = this.resolveMode(state);
+    const workspaceDir = this.resolveWorkspaceDir(state);
     return {
       id: this.id,
-      title: "Alpine 容器沙箱（1C1G 隔离工作区）",
-      navLabel: "容器沙箱",
+      title: "代码工作区与沙箱（宿主机 Git / Docker 容器）",
+      navLabel: "工作区沙箱",
       icon: "terminal",
       description:
-        "为 Agent 分配独立的 Alpine Linux 容器（默认 1 核 1G，非 root，无宿主机目录挂载，独立持久化卷 /workspace），便于 git clone、全仓检索与代码架构分析。",
+        "默认使用宿主机工作目录与本机 git 拉取/分析 GitHub 仓库（免 Docker，支持结构化 diff/历史/拓扑/AST 检索），也可切换为 1C1G Alpine Docker 容器隔离。自由执行命令拆分为宿主 exec（sandbox_host_exec）与容器 exec（sandbox_exec），均仅限 owner。",
       revision: state.revision,
       enabled: state.enabled,
       supportsCheck: true,
       status: state.status,
-      statusSummary: state.statusSummary ?? `${state.image} · ${state.cpus}C / ${state.memoryMb}MB`,
+      statusSummary:
+        state.statusSummary ??
+        (mode === "host"
+          ? `宿主机工作区 · ${workspaceDir}`
+          : `容器模式 · ${state.image} · ${state.cpus}C / ${state.memoryMb}MB`),
       checkedAt: state.checkedAt,
       fields: [
         {
+          kind: "boolean",
+          key: "useDocker",
+          label: "使用 Alpine Docker 容器模式（关闭则使用宿主机工作目录与本机 git）",
+          description:
+            "宿主机模式下 GitHub 仓库直接拉取到工作目录分析，无需 Docker；开启后结构化工具切到 Docker 容器 /workspace。",
+          value: mode === "docker",
+        },
+        {
+          kind: "text",
+          key: "workspaceDir",
+          label: "宿主机工作目录（可选）",
+          description: "宿主机模式与宿主 exec 的根目录，留空默认使用平台数据目录下的 workspace。",
+          placeholder: this.defaultWorkspaceDir,
+          value: state.workspaceDir ?? "",
+        },
+        {
           kind: "text",
           key: "image",
-          label: "沙箱镜像名",
+          label: "Docker 沙箱镜像名（容器模式）",
           description:
             "可用 docker build -f docker/agent-sandbox.Dockerfile -t agent-platform-sandbox:alpine . 构建。",
           placeholder: "agent-platform-sandbox:alpine",
@@ -225,14 +275,14 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
         {
           kind: "text",
           key: "cpus",
-          label: "CPU 配额（核数）",
+          label: "容器 CPU 配额（核数）",
           placeholder: "1",
           value: state.cpus,
         },
         {
           kind: "number",
           key: "memoryMb",
-          label: "内存上限（MB）",
+          label: "容器内存上限（MB）",
           value: state.memoryMb,
           min: 256,
           max: 4096,
@@ -240,9 +290,9 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
         {
           kind: "text",
           key: "proxyUrl",
-          label: "容器内 HTTP 代理（可选）",
-          description: "例如 http://host.docker.internal:7897，用于容器内加速 git clone。",
-          placeholder: "http://host.docker.internal:7897",
+          label: "HTTP 代理（可选）",
+          description: "可选代理地址；宿主机模式留空时自动沿用宿主机 git/环境变量代理。",
+          placeholder: "http://127.0.0.1:7897",
           value: state.proxyUrl,
         },
         {
@@ -262,9 +312,25 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
   patchBuiltin(input: BuiltinMcpPatch): BuiltinMcpView {
     const state = this.read();
     if (state.revision !== input.revision)
-      throw new HttpError(409, "REVISION_CONFLICT", "容器沙箱配置已变化，请重新加载");
+      throw new HttpError(409, "REVISION_CONFLICT", "工作区沙箱配置已变化，请重新加载");
     state.enabled = input.enabled;
     if (input.values) {
+      if (typeof input.values.useDocker === "boolean") {
+        const nextMode: SandboxRuntimeMode = input.values.useDocker ? "docker" : "host";
+        if (state.mode !== nextMode) {
+          state.mode = nextMode;
+          state.status = "unchecked";
+          state.statusSummary = null;
+        }
+      }
+      if (typeof input.values.workspaceDir === "string") {
+        const nextDir = input.values.workspaceDir.trim();
+        if ((state.workspaceDir ?? "") !== nextDir) {
+          state.workspaceDir = nextDir;
+          state.status = "unchecked";
+          state.statusSummary = null;
+        }
+      }
       if (typeof input.values.image === "string" && input.values.image.trim()) {
         state.image = input.values.image.trim();
         state.status = "unchecked";
@@ -292,6 +358,8 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
     this.store.settings.set(setting, state);
     this.store.settings.audit("sandbox.mcp.updated", {
       enabled: state.enabled,
+      mode: this.resolveMode(state),
+      workspaceDir: state.workspaceDir || "(default)",
       image: state.image,
       cpus: state.cpus,
       memoryMb: state.memoryMb,
@@ -302,7 +370,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
   async checkBuiltin(): Promise<BuiltinMcpView> {
     const state = this.read();
     const health = await this.client.checkHealth(this.options(state));
-    state.status = health.dockerReady && health.imagePresent ? "ok" : "unavailable";
+    state.status = health.ready ? "ok" : "unavailable";
     state.statusSummary = health.summary;
     state.checkedAt = new Date().toISOString();
     this.store.settings.set(setting, state);
@@ -315,14 +383,24 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
     const baseTimeoutMs = (Math.min(120, Math.max(5, current.timeoutSeconds)) + 15) * 1000;
     return toolSpecs.map((spec) => {
       const isPrTool = spec.name === sandboxGitPrName;
+      const isHostExec = spec.name === sandboxHostExecName;
+      const isDockerExec = spec.name === sandboxExecName;
+      const isExecTool = isHostExec || isDockerExec;
       const isGitNetTool = isPrTool || spec.name === sandboxGitPrepareName;
       const contract = {
         name: spec.name,
         description: spec.description,
-        capability: isPrTool ? "sandbox.git.pr" : "sandbox.exec",
-        risk: (isPrTool ? "write" : "read") as "read" | "write",
-        requiredRole: (isPrTool ? "admin" : "member") as "member" | "admin",
-        sideEffects: isPrTool,
+        capability: isPrTool
+          ? "sandbox.git.pr"
+          : isHostExec
+            ? "sandbox.host_exec"
+            : isDockerExec
+              ? "sandbox.docker_exec"
+              : "sandbox.exec",
+        risk: (isPrTool || isExecTool ? "write" : "read") as "read" | "write",
+        requiredRole: (isExecTool ? "owner" : isPrTool ? "admin" : "member") as
+          "member" | "admin" | "owner",
+        sideEffects: isPrTool || isExecTool,
         idempotent: spec.name === sandboxStatusName,
         scope: "conversation" as const,
         timeoutMs: isGitNetTool ? Math.max(baseTimeoutMs, 90_000) : baseTimeoutMs,

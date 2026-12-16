@@ -1,7 +1,8 @@
 /**
- * Self-contained Node.js script executed inside the Alpine sandbox container
- * to analyze full `.git` history (earliest maintenance date, authors, monthly activity,
- * file hotspots, and single-file history), auto-unshallowing shallow clones when needed.
+ * Self-contained Node.js script executed inside the workspace (host or Alpine container)
+ * to analyze `.git` history (earliest maintenance date, recent commits with timestamps,
+ * structured diffs, authors, monthly activity, file hotspots, and single-file history),
+ * auto-unshallowing shallow clones when needed.
  */
 export const SANDBOX_GIT_INSIGHTS_SCRIPT = String.raw`
 const { execFileSync } = require("node:child_process");
@@ -11,6 +12,7 @@ const path = require("node:path");
 const payload = JSON.parse(process.argv[1] || "{}");
 const action = payload.action || "overview";
 const targetPath = (payload.path || "").replace(/^\/+|\/+$/g, "");
+const ref = (payload.ref || "").trim();
 const since = payload.since || "";
 const until = payload.until || "";
 const limit = Math.max(1, Math.min(100, Number(payload.limit) || 20));
@@ -20,7 +22,8 @@ function git(args, allowFail = false) {
   try {
     return execFileSync("git", args, {
       encoding: "utf8",
-      maxBuffer: 8 * 1024 * 1024,
+      maxBuffer: 12 * 1024 * 1024,
+      windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
   } catch (err) {
@@ -168,6 +171,141 @@ if (action === "hotspots") {
     .slice(0, limit)
     .map(([file, touches]) => ({ file, touches }));
   process.stdout.write(JSON.stringify({ action, isShallow, uniqueFilesTouched: counts.size, hotspots: files }));
+  process.exit(0);
+}
+
+if (action === "recent_commits") {
+  const count = Math.min(50, limit);
+  const raw = git(
+    [
+      "log",
+      "-n",
+      String(count),
+      "--format=%x1e%H%x09%h%x09%aI%x09%cI%x09%an%x09%ae%x09%s",
+      "--numstat",
+      ...rangeArgs,
+      ...pathArgs,
+    ],
+    true,
+  ) || "";
+  const commits = [];
+  const hourBuckets = Object.create(null);
+  const weekdayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const weekdayBuckets = Object.create(null);
+  for (const block of raw.split("\x1e")) {
+    const trimmed = block.trim();
+    if (!trimmed) continue;
+    const lines = trimmed.split(/\r?\n/);
+    const header = lines[0] || "";
+    const [sha, shortSha, authorDate, committerDate, author, email, ...subjectParts] = header.split("\t");
+    if (!sha) continue;
+    const files = [];
+    let insertions = 0;
+    let deletions = 0;
+    for (let i = 1; i < lines.length; i++) {
+      const statLine = lines[i].trim();
+      if (!statLine) continue;
+      const parts = statLine.split("\t");
+      if (parts.length < 3) continue;
+      const ins = parts[0] === "-" ? 0 : Number.parseInt(parts[0], 10) || 0;
+      const del = parts[1] === "-" ? 0 : Number.parseInt(parts[1], 10) || 0;
+      insertions += ins;
+      deletions += del;
+      files.push({ path: parts.slice(2).join("\t"), insertions: ins, deletions: del });
+    }
+    const hourMatch = /T(\d{2}):/.exec(authorDate || "");
+    if (hourMatch) {
+      const h = hourMatch[1];
+      hourBuckets[h] = (hourBuckets[h] || 0) + 1;
+    }
+    const parsedTs = Date.parse(authorDate || "");
+    if (Number.isFinite(parsedTs)) {
+      const wd = weekdayNames[new Date(parsedTs).getUTCDay()];
+      weekdayBuckets[wd] = (weekdayBuckets[wd] || 0) + 1;
+    }
+    commits.push({
+      sha,
+      shortSha,
+      authorDate,
+      committerDate,
+      author,
+      email,
+      subject: subjectParts.join("\t"),
+      filesChanged: files.length,
+      insertions,
+      deletions,
+      files: files.slice(0, 10),
+      ...(files.length > 10 ? { filesTruncated: true } : {}),
+    });
+  }
+  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], true) || "HEAD";
+  process.stdout.write(JSON.stringify({
+    action,
+    root: path.basename(process.cwd()),
+    branch,
+    isShallow,
+    count: commits.length,
+    commits,
+    hourDistribution: hourBuckets,
+    weekdayDistribution: weekdayBuckets,
+  }));
+  process.exit(0);
+}
+
+if (action === "diff") {
+  const totalCommits = Number.parseInt(git(["rev-list", "--count", "HEAD"], true) || "0", 10);
+  let resolvedRef = ref;
+  if (!resolvedRef) {
+    const span = Math.min(3, Math.max(0, totalCommits - 1));
+    resolvedRef = span > 0 ? "HEAD~" + span + "..HEAD" : "HEAD";
+  }
+  const isRange = resolvedRef.includes("..");
+  const logRaw = git(
+    [
+      "log",
+      ...(isRange ? [resolvedRef] : ["-n", "1", resolvedRef]),
+      "--format=%H%x09%h%x09%aI%x09%cI%x09%an%x09%ae%x09%s",
+      ...pathArgs,
+    ],
+    true,
+  ) || "";
+  const commits = logRaw
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .slice(0, 30)
+    .map((line) => {
+      const [sha, shortSha, authorDate, committerDate, author, email, ...rest] = line.split("\t");
+      return { sha, shortSha, authorDate, committerDate, author, email, subject: rest.join("\t") };
+    });
+
+  const pathSpec = targetPath
+    ? ["--", targetPath]
+    : ["--", ".", ":(exclude)*lock*", ":(exclude)*.min.*", ":(exclude)*.map"];
+  const rawStat = isRange
+    ? git(["diff", "--stat", resolvedRef, ...pathSpec], true) || ""
+    : git(["show", "--stat", "--format=", resolvedRef, ...pathSpec], true) || "";
+  const stat = rawStat.length > 2500 ? rawStat.slice(0, 2500) + "\n...(stat truncated)" : rawStat;
+  const fullPatch = isRange
+    ? git(["diff", resolvedRef, ...pathSpec], true) || ""
+    : git(["show", "--format=", "--patch", resolvedRef, ...pathSpec], true) || "";
+  const MAX_PATCH_CHARS = 6500;
+  const patchTruncated = fullPatch.length > MAX_PATCH_CHARS;
+  const patch = patchTruncated
+    ? fullPatch.slice(0, MAX_PATCH_CHARS) + "\n...(diff truncated, total " + fullPatch.length + " chars; pass path to focus on a specific file)"
+    : fullPatch;
+  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], true) || "HEAD";
+  process.stdout.write(JSON.stringify({
+    action,
+    root: path.basename(process.cwd()),
+    branch,
+    ref: resolvedRef,
+    ...(targetPath ? { path: targetPath } : {}),
+    commits,
+    stat,
+    patch,
+    patchTruncated,
+    totalPatchChars: fullPatch.length,
+  }));
   process.exit(0);
 }
 
