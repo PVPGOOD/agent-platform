@@ -1,6 +1,7 @@
 ---
 name: sandbox-coding-pr
 kind: ondemand
+agents: [coding.specialist]
 title: 沙箱编程、测试与 GitHub PR
 description: 需要在 /workspace 修改代码、编写 PoC 验证脚本、跑构建测试或提交 PR 时读取
 ---
