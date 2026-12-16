@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Activity, Bot, CornerDownRight, GitBranch, MessageSquare, Wrench, X } from "lucide-react";
+import {
+  Activity,
+  BookOpen,
+  Bot,
+  CornerDownRight,
+  GitBranch,
+  MessageSquare,
+  Wrench,
+  X,
+} from "lucide-react";
 import type { ApiClient, ExecutionNodeView } from "@agent-platform/api-contracts";
 import { Button } from "../../components/ui/Button.js";
 import { RadioGroup } from "../../components/ui/Fields.js";
@@ -8,6 +17,7 @@ import { useResource } from "../../hooks/useResource.js";
 import { formatDuration, formatPercent, number } from "../../lib/format.js";
 import { useCompact } from "../../hooks/useCompact.js";
 import { agentDisplayName } from "./execution-tree.js";
+import { extractSkillNamesFromRequest } from "./ToolCallTraceItem.js";
 
 const kinds = {
   agent: { label: "Agent", icon: Bot },
@@ -337,7 +347,14 @@ function ExecutionBranch({
   onSelect(id: string): void;
   depth: number;
 }) {
-  const Icon = kinds[node.kind].icon;
+  const isSkillRead = node.kind === "tool" && node.name === "skills_read";
+  const Icon = isSkillRead ? BookOpen : kinds[node.kind].icon;
+  const skillNames = isSkillRead ? extractSkillNamesFromRequest(node.request) : [];
+  const label = isSkillRead
+    ? skillNames.length
+      ? `阅读 Skill · ${skillNames.join("、")}`
+      : "阅读 Skill"
+    : node.name;
   return (
     <>
       <button
@@ -348,7 +365,7 @@ function ExecutionBranch({
         style={{ paddingInlineStart: `calc(var(--space-3) + ${depth} * var(--space-3))` }}
       >
         <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
-        <span className="execution-node-name">{node.name}</span>
+        <span className="execution-node-name">{label}</span>
         <span className="caption numeric">
           {node.durationMs === undefined ? "进行中" : formatDuration(node.durationMs)}
         </span>

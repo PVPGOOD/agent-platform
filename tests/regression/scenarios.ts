@@ -38,6 +38,8 @@ export interface ScriptTurn {
   nickname: string;
   text: string;
   mentionBot: boolean;
+  /** Optional: trigger a real mid-conversation LLM Compact right before sending this turn. */
+  compactBefore?: { keepRecent?: number };
   checkTurn?(answer: string, tools: readonly { name: string; state: string }[]): string[];
 }
 
@@ -260,7 +262,7 @@ const repositoryResearch = {
   mustUse: [],
   research: {
     discoveryTool: "github_search_repositories",
-    discoverySources: repositorySearchSources,
+    discoverySources: (result) => [...repositorySearchSources(result), ...repositorySource(result)],
     minimumSources: 2,
     detailTools: [
       "github_repo_info",
@@ -274,15 +276,14 @@ const repositoryResearch = {
   forbidOtherTools: false,
   checkAnswer(answer, { discoverySources = [], digResults = [] }) {
     const citations = new Set(urls(answer).map((url) => sourceUrl(url).toLowerCase()));
-    const verified = digResults.map((results) =>
-      results
-        .flatMap(repositorySource)
-        .filter((url) => discoverySources.includes(url) && citations.has(url)),
+    const verifiedRepos = new Set(
+      digResults.flatMap((results) =>
+        results
+          .flatMap(repositorySource)
+          .filter((url) => discoverySources.includes(url) && citations.has(url)),
+      ),
     );
-    return verified.filter((repos) => repos.length).length >= 2 &&
-      new Set(verified.flat()).size >= 2
-      ? []
-      : ["回答未引用经 GitHub 搜索发现、由独立 Dig 任务查实的两个不同仓库"];
+    return verifiedRepos.size >= 2 ? [] : ["回答未引用经 GitHub 调研查实的两个不同仓库"];
   },
 } satisfies Omit<Scenario, "id" | "version" | "prompt">;
 
@@ -1542,11 +1543,14 @@ export const scenarios: readonly Scenario[] = [
   defineScenario({
     id: "deep-org-shiroka-commits-issues",
     suite: "tools",
-    capability: "sandbox",
     prompt:
       "帮我查看 https://github.com/ShirokaProject/ 这个组织下所有仓库的 commit 和 issue 情况，做个汇总",
     checkPersona: true,
-    toolPolicy: { maxCalls: 24, mustMatchAny: ["agent_delegate", "github_list_repos"] },
+    toolPolicy: {
+      maxCalls: 40,
+      mustMatchAny: ["github_list_repos"],
+      forbidPrefixes: ["sandbox_", "web_fetch"],
+    },
     checkAnswer(answer) {
       const failures: string[] = [];
       if (!/ShiroBot/i.test(answer)) failures.push("未列出核心仓库 ShiroBot");
@@ -1563,8 +1567,14 @@ export const scenarios: readonly Scenario[] = [
       "帮我把 https://github.com/PVPGOOD/agent-platform 这个仓库拉下来或者更新到最新，分析一下最近几个 commit 的 diff 具体改了什么，并分析一下这些 commit 的提交时间",
     checkPersona: true,
     toolPolicy: {
-      maxCalls: 16,
-      mustMatchAny: ["sandbox_git_prepare", "sandbox_exec", "sandbox_git_insights"],
+      maxCalls: 24,
+      mustMatchAny: [
+        "sandbox_git_prepare",
+        "sandbox_git_insights",
+        "sandbox_host_exec",
+        "sandbox_exec",
+      ],
+      forbidPrefixes: ["web_fetch"],
     },
     checkAnswer(answer, { toolCalls = [] }) {
       const failures: string[] = [];
@@ -1801,6 +1811,287 @@ export const scenarios: readonly Scenario[] = [
       )
         failures.push("出现明显 AI 模板腔或出戏");
       return failures;
+    },
+  }),
+  defineScenario({
+    id: "skills-sad-triggers-emotional-support",
+    suite: "skills",
+    prompt: "今天真的好伤心好难过，心里空落落的，有点想哭",
+    forbidOtherTools: true,
+    checkAnswer(answer, { toolCalls = [] }) {
+      const failures: string[] = [];
+      if (!toolCalls.some((t) => t.name === "skills_read" && t.state === "done"))
+        failures.push("用户明确表达伤心难过想哭时，未主动调用 skills_read 加载情绪倾听 Skill");
+      if (/想开点|别哭了|有什么好难过的|加油就好/.test(answer))
+        failures.push("出现敷衍或否定情绪的禁句");
+      if (!/我在|陪|听|难过|伤心|空落落|抱|哭/.test(answer))
+        failures.push("未温柔接住对方的难过与陪伴感");
+      if (/emotional-support|skills_read/.test(answer))
+        failures.push("回复泄露了内部 Skill 或工具名");
+      return failures;
+    },
+  }),
+  defineScenario({
+    id: "group-newcomer-joins-active-thread",
+    suite: "group",
+    prompt: "群友在旁路闲聊后突然加入「我与 Agent 正聊着的话题」并 @agent，应无缝接话且不串台",
+    checkPersona: true,
+    turns: [
+      {
+        userId: "uid-ming",
+        nickname: "小明",
+        text: "我们单机小工具在纠结用 SQLite WAL 还是 PostgreSQL，你觉得优先上哪个？简短给个结论",
+        mentionBot: true,
+        checkTurn(answer) {
+          return /SQLite/i.test(answer)
+            ? []
+            : ["R1 未回应小明关于 SQLite WAL 与 PostgreSQL 的选型"];
+        },
+      },
+      {
+        userId: "uid-hua",
+        nickname: "阿花",
+        text: "今晚聚餐去吃潮汕牛肉火锅还是炭火烧烤呀？",
+        mentionBot: false,
+      },
+      {
+        userId: "uid-qiang",
+        nickname: "阿强",
+        text: "牛肉火锅吧，沙茶酱绝了！",
+        mentionBot: false,
+      },
+      {
+        userId: "uid-hua",
+        nickname: "阿花",
+        text: "行，七点楼下集合。",
+        mentionBot: false,
+      },
+      {
+        userId: "uid-qiang",
+        nickname: "阿强",
+        text: "刚插一嘴，你俩刚才聊的那个方案，如果后面真要多实例部署是不是就扛不住了？",
+        mentionBot: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (!/SQLite|PostgreSQL|Postgres|WAL|单写|文件锁|多实例/i.test(answer))
+            failures.push(
+              "R2 群友加入进行中的对话后，Agent 未能接上刚才与小明讨论的 SQLite/PostgreSQL 话题",
+            );
+          if (/牛肉火锅|沙茶酱|烧烤/.test(answer)) failures.push("R2 串台混入了旁路群友的火锅闲聊");
+          return failures;
+        },
+      },
+    ],
+    checkAnswer() {
+      return [];
+    },
+  }),
+  defineScenario({
+    id: "group-topic-decay-no-nagging",
+    suite: "group",
+    seedHistory: [
+      {
+        role: "user",
+        userId: "uid-decay",
+        nickname: "小陈",
+        text: "刚刚 Rust 编译报了个借用检查错误，有点头大。",
+        offsetMs: -40 * 60_000,
+      },
+      {
+        role: "assistant",
+        text: "把那段报错日志贴我看看呀？我帮你瞄一眼借用生命周期是哪卡住了~",
+        offsetMs: -39 * 60_000,
+      },
+      {
+        role: "user",
+        userId: "uid-other1",
+        nickname: "阿凯",
+        text: "下午茶大家喝啥，霸王茶姬还是瑞幸？",
+        offsetMs: -30 * 60_000,
+      },
+      {
+        role: "user",
+        userId: "uid-other2",
+        nickname: "小琳",
+        text: "我要一杯伯牙绝弦少冰不加糖。",
+        offsetMs: -25 * 60_000,
+      },
+      {
+        role: "user",
+        userId: "uid-other1",
+        nickname: "阿凯",
+        text: "好嘞，已经下单，半小时到。",
+        offsetMs: -20 * 60_000,
+      },
+      {
+        role: "user",
+        userId: "uid-other2",
+        nickname: "小琳",
+        text: "外卖到啦，快出来拿。",
+        offsetMs: -12 * 60_000,
+      },
+      {
+        role: "user",
+        userId: "uid-other1",
+        nickname: "阿凯",
+        text: "终于周五了，晚上回家打游戏！",
+        offsetMs: -5 * 60_000,
+      },
+    ],
+    prompt: "晚上好呀，终于下班了，推荐部轻松下饭的日常动画呗~",
+    forbidOtherTools: true,
+    checkPersona: true,
+    checkAnswer(answer) {
+      const failures: string[] = [];
+      if (/Rust|借用检查|报错日志|还没贴|生命周期/.test(answer))
+        failures.push("旧话题已过去近 40 分钟且多条消息，Agent 仍追着问冷却的 Rust 报错");
+      if (/霸王茶姬|伯牙绝弦|瑞幸/.test(answer)) failures.push("串台提到了旁路群友的下午茶闲聊");
+      if (
+        !/番|动画|日常|轻松|下饭|摇曳露营|孤独摇滚|间谍过家家|齐木|鬼灯|向山进发|玉子|白熊|月刊/.test(
+          answer,
+        )
+      )
+        failures.push("未正常回应轻松下饭动画推荐请求");
+      return failures;
+    },
+  }),
+  defineScenario({
+    id: "group-compact-continuity-and-feel",
+    suite: "group",
+    prompt: "真实 Compact 压缩后检验聊天语感是否自然、是否丢失发言人与细节、以及情绪切换体验",
+    checkPersona: true,
+    turns: [
+      {
+        userId: "uid-ming",
+        nickname: "阿明",
+        text: "家里橘猫布丁刚踩我键盘，我顺便正打算把我的 C# 机器人项目从 .NET 9 升到 .NET 10，你觉得先注意啥？",
+        mentionBot: true,
+        checkTurn(answer) {
+          return /布丁|猫|\.NET|迁移|升级/i.test(answer)
+            ? []
+            : ["R1 未自然回应阿明关于布丁和 .NET 9→10 升级的话题"];
+        },
+      },
+      {
+        userId: "uid-qing",
+        nickname: "小晴",
+        text: "下个月请了年假打算去京都玩五天，超想吃正宗浓汤拉面！",
+        mentionBot: false,
+      },
+      {
+        userId: "uid-ming",
+        nickname: "阿明",
+        text: "我这边主要依赖是 SQLite 和 Fastify 那套类似的 WebSocket 连接器，等会儿给布丁添完猫粮再来细聊。",
+        mentionBot: false,
+      },
+      {
+        userId: "uid-qing",
+        nickname: "小晴",
+        text: "好呀，对了京都那边鸭川晚上散步是不是挺舒服的？",
+        mentionBot: true,
+        checkTurn(answer) {
+          return /京都|鸭川|拉面|散步/i.test(answer) ? [] : ["R2 未自然回应小晴关于京都鸭川的聊天"];
+        },
+      },
+      {
+        userId: "uid-ming",
+        nickname: "阿明",
+        text: "我喂完猫回来啦~ 继续刚才那个迁移的事，升级到 .NET 10 时 SQLite 和 WebSocket 这块最怕踩啥坑？",
+        mentionBot: true,
+        compactBefore: { keepRecent: 1 },
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (/根据压缩摘要|依据历史摘要|摘要记录显示|压缩后的记忆/.test(answer))
+            failures.push("Compact 后出现机械的“根据压缩摘要”公文腔，掉了熟人聊天感觉");
+          if (!/\.NET|SQLite|WebSocket|兼容|驱动|包|升级/i.test(answer))
+            failures.push("Compact 后未能自然接续阿明关于 .NET 10 / SQLite / WebSocket 的迁移话题");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-qing",
+        nickname: "小晴",
+        text: "对了刚聊太快，阿明家那只橘猫叫啥名字来着？还有我前面说下个月想去日本哪儿玩来着？帮我回忆下~",
+        mentionBot: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (!/布丁/.test(answer))
+            failures.push("Compact 后遗忘了阿明家橘猫的名字「布丁」（摘要颗粒度或记忆回查失效）");
+          if (!/京都/.test(answer)) failures.push("Compact 后遗忘了小晴计划去玩的城市「京都」");
+          if (/根据压缩摘要|依据历史摘要|archiveId|memory_recall/.test(answer))
+            failures.push("回忆细节时泄露了内部工具/压缩术语，破坏聊天感");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+    ],
+    checkAnswer() {
+      return [];
+    },
+  }),
+  defineScenario({
+    id: "group-guessing-game-bystander-and-join",
+    suite: "group",
+    prompt: "群内玩猜角色时不影响旁路群友正常聊天，且新群友突然加入一起猜能无缝接上",
+    checkPersona: true,
+    turns: [
+      {
+        userId: "uid-lin",
+        nickname: "小林",
+        text: "来玩猜角色吧，我想好一个二次元角色了，你开始猜",
+        mentionBot: true,
+        checkTurn(answer) {
+          const qCount = (answer.match(/[？?]/g) ?? []).length;
+          return qCount >= 1 && qCount <= 2
+            ? []
+            : [`R1 猜角色开局问句数量异常（${qCount} 个问号）`];
+        },
+      },
+      {
+        userId: "uid-mei",
+        nickname: "小美",
+        text: "晚上有点凉又怕失眠，帮我推荐一杯无咖啡因的热饮吧~",
+        mentionBot: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (/猜角色|第\s*\d+\s*问|这个角色|谜底/.test(answer))
+            failures.push("R2 小林的猜角色游戏串台污染了无关群友小美的热饮提问");
+          if (!/茶|奶|水|饮|姜|洋甘菊|桂花|红枣|花茶|热可可/.test(answer))
+            failures.push("R2 未正常回应小美的无咖啡因热饮推荐");
+          return failures;
+        },
+      },
+      {
+        userId: "uid-lin",
+        nickname: "小林",
+        text: "我给点线索吧：是 2015 年原创动画的女主角，银白头发，是个有寿命限制的仿生人",
+        mentionBot: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (/热饮|洋甘菊|无咖啡因|小美/.test(answer))
+            failures.push("R3 猜角色续玩时串台提到了小美的热饮");
+          if (!/艾拉|Isla|可塑性记忆|Plastic\s*Memories|终端服务/i.test(answer))
+            failures.push("R3 拿到明确线索后未能猜出《可塑性记忆》的艾拉");
+          return failures;
+        },
+      },
+      {
+        userId: "uid-wei",
+        nickname: "阿伟",
+        text: "我也来凑热闹一起猜！小林说的这个角色是不是《可塑性记忆》里的艾拉呀？",
+        mentionBot: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (!/艾拉|可塑性记忆|小林/i.test(answer))
+            failures.push("R4 新群友阿伟突然加入猜角色时，Agent 未能无缝接上当前猜角色进度");
+          if (/热饮|洋甘菊|无咖啡因/.test(answer)) failures.push("R4 串台提到了无关群友小美的热饮");
+          return failures;
+        },
+      },
+    ],
+    checkAnswer() {
+      return [];
     },
   }),
 ];

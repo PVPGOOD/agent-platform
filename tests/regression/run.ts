@@ -339,7 +339,36 @@ async function main() {
       const extraTurnFailures: string[] = [];
       let messageIdToFind = "";
       if (scenario.turns?.length) {
+        const connectorId = active.connector.status().connectorId;
+        const convKey = connectorId
+          ? conversationKey(connectorId, {
+              platform: "mock",
+              conversationId,
+              kind: "group",
+              name: conversationId,
+            })
+          : "";
         for (const [turnIdx, turn] of scenario.turns.entries()) {
+          if (turn.compactBefore && convKey) {
+            await active.platform.idle();
+            const convMessages = active.store.archive.messages(convKey);
+            const anchor = convMessages.at(-1);
+            if (!anchor) {
+              extraTurnFailures.push(`第 ${turnIdx + 1} 步前找不到可压缩的历史消息`);
+            } else {
+              const compacted = await active.platform.compactConversation(
+                convKey,
+                anchor.id,
+                new AbortController().signal,
+                { keepRecent: turn.compactBefore.keepRecent ?? 2 },
+              );
+              if (!compacted.compacted) {
+                extraTurnFailures.push(
+                  `第 ${turnIdx + 1} 步前真实 Compact 未生效：${compacted.reason ?? "未知原因"}`,
+                );
+              }
+            }
+          }
           const sentMsg = await api.simulate({
             conversationId,
             userId: turn.userId,
@@ -366,7 +395,9 @@ async function main() {
           await waitFor(() => findTurnRun() !== undefined, 30_000);
           const turnRun = await waitForRunDone(findTurnRun()!.id);
           if (!turnRun || turnRun.state !== "done" || !turnRun.output) {
-            extraTurnFailures.push(`第 ${turnIdx + 1} 步（${turn.nickname}）未完成回复`);
+            extraTurnFailures.push(
+              `第 ${turnIdx + 1} 步（${turn.nickname}）未完成回复${turnRun?.error ? `：${turnRun.error}` : ""}`,
+            );
           } else if (turn.checkTurn) {
             const turnTools = active.store.executions
               .list(turnRun.id)
@@ -497,7 +528,9 @@ async function main() {
       try {
         await connector?.close();
       } finally {
-        await rm(directory, { recursive: true, force: true });
+        await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(
+          () => {},
+        );
       }
     }
   }
