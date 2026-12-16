@@ -408,18 +408,46 @@ export class ConfigurationService {
     const result = await this.probeStoredProvider(check(this.read()), true);
     const config = this.read();
     const current = check(config);
-    const existing = new Set(
+    const existingByRemote = new Map(
       config.models
         .filter((model) => model.connectionId === id)
-        .map((model) => model.remoteModelId),
+        .map((model) => [model.remoteModelId, model]),
     );
-    const additions = (result.models ?? []).filter((model) => !existing.has(model.remoteModelId));
-    if (additions.length) {
+    const additions = (result.models ?? []).filter(
+      (model) => !existingByRemote.has(model.remoteModelId),
+    );
+    let updated = 0;
+    for (const discovered of result.models ?? []) {
+      const saved = existingByRemote.get(discovered.remoteModelId);
+      if (!saved || !discovered.metadata) continue;
+      let changed = false;
+      if (!saved.metadata) {
+        saved.metadata = discovered.metadata;
+        changed = true;
+      }
+      if (saved.name === saved.remoteModelId && discovered.name !== discovered.remoteModelId) {
+        saved.name = discovered.name;
+        changed = true;
+      }
+      if (saved.contextWindow === 32768 && discovered.contextWindow > 32768) {
+        saved.contextWindow = discovered.contextWindow;
+        changed = true;
+      }
+      if (changed) {
+        saved.revision++;
+        updated++;
+      }
+    }
+    if (additions.length || updated > 0) {
       for (const model of additions)
         config.models.push({ ...model, id: crypto.randomUUID(), connectionId: id, revision: 1 });
       current.view.revision++;
       this.save(config);
-      this.store.settings.audit("provider.models.refreshed", { id, added: additions.length });
+      this.store.settings.audit("provider.models.refreshed", {
+        id,
+        added: additions.length,
+        updated,
+      });
     }
     return { added: additions.length, gateway: result.gateway };
   }

@@ -23,6 +23,20 @@ const entrySchema = z.object({
 type CatalogEntry = z.infer<typeof entrySchema>;
 type CatalogIndex = Map<string, CatalogEntry | null>;
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function pickNewestEntry(entries: CatalogEntry[]): CatalogEntry | undefined {
+  if (!entries.length) return undefined;
+  return [...entries].sort((a, b) => {
+    const dateA = a.release_date ?? a.last_updated ?? "";
+    const dateB = b.release_date ?? b.last_updated ?? "";
+    if (dateA !== dateB) return dateB.localeCompare(dateA);
+    return b.id.localeCompare(a.id, undefined, { numeric: true });
+  })[0];
+}
+
 function matchCatalog(catalog: CatalogIndex, id: string) {
   const key = id.toLowerCase();
   const lookup = (candidate: string) =>
@@ -30,7 +44,7 @@ function matchCatalog(catalog: CatalogIndex, id: string) {
   const exact = lookup(key);
   // Gateways append routing/effort options. Do not strip version, preview, or product suffixes.
   const short = key.split("/").at(-1)!;
-  const suffix = /^(?:gemini|claude|gpt|chatgpt|o[1-9])[.-]/.test(short)
+  const suffix = /^(?:gemini|claude|gpt|chatgpt|o[1-9]|deepseek|qwen|glm|grok)[.-]/.test(short)
     ? /(?:-(none|minimal|low|medium|high|xhigh|max|thinking|fast|tiered)|\((none|minimal|low|medium|high|xhigh|max|thinking|fast|tiered)\))$/
     : undefined;
   let effort: string | undefined;
@@ -48,6 +62,25 @@ function matchCatalog(catalog: CatalogIndex, id: string) {
   }
   if (exact) return { entry: exact, baseModel: false, effort, speed };
   if (nearest) return { entry: nearest, baseModel: true, effort, speed };
+
+  // Versionless / -latest alias fallback (e.g. deepseek-flash -> deepseek-v4.1-flash, subq-savant-latest -> subq-savant-1.4).
+  const strippedShort = candidate.split("/").at(-1)!;
+  const deepseekAlias = /^deepseek-(flash|pro)$/.exec(strippedShort);
+  const latestAlias = /^(.+)-latest$/.exec(strippedShort);
+  const aliasPattern = deepseekAlias
+    ? new RegExp(`^deepseek-v\\d+(?:\\.\\d+)?-${escapeRegExp(deepseekAlias[1]!)}$`)
+    : latestAlias
+      ? new RegExp(`^${escapeRegExp(latestAlias[1]!)}-[\\d.]+$`)
+      : undefined;
+  if (aliasPattern) {
+    const candidates: CatalogEntry[] = [];
+    for (const [entryKey, entry] of catalog.entries()) {
+      if (!entry || entryKey.includes("/")) continue;
+      if (aliasPattern.test(entryKey)) candidates.push(entry);
+    }
+    const matched = pickNewestEntry(candidates);
+    if (matched) return { entry: matched, baseModel: true, effort, speed };
+  }
 }
 
 const upstreamEntry = z.object({ id: z.string() });
