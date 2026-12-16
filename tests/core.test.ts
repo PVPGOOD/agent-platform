@@ -497,3 +497,88 @@ test("tools fail closed for external actions and missing guard", async () => {
 test("mock executor never claims LSP verification", async () => {
   assert.equal((await new MockExecutor().diagnose()).verified, false);
 });
+test("main agent retries transient network errors up to 2 times before failing", async () => {
+  let attempts = 0;
+  const traces: string[] = [];
+  const flakyProvider: ModelProvider = {
+    id: "mock",
+    health: async () => ({ ok: true }),
+    async *stream() {
+      attempts++;
+      if (attempts <= 2) {
+        throw new Error("fetch failed: ECONNRESET");
+      }
+      yield { type: "text_delta", text: "recovered after network jitter" };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const result = await new AgentRunner(() => router(flakyProvider)).run(
+    chatAgent,
+    { input: "ping", context: "", signal: new AbortController().signal },
+    (kind) => traces.push(kind),
+  );
+  assert.equal(attempts, 3);
+  assert.equal(result.output, "recovered after network jitter");
+  assert.equal(traces.filter((t) => t === "route.retry").length, 2);
+});
+test("hitting ledger tool cap and accidental tool call on summarize turn salvages collected evidence instead of crashing", async () => {
+  let modelCalls = 0;
+  const invoked: string[] = [];
+  const provider: ModelProvider = {
+    id: "mock",
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      modelCalls++;
+      if (modelCalls === 1) {
+        // Model asks for 3 parallel tool calls while ledger only allows 2.
+        yield { type: "tool_call", call: { id: "c1", name: "read", args: { n: 1 } } };
+        yield { type: "tool_call", call: { id: "c2", name: "read", args: { n: 2 } } };
+        yield { type: "tool_call", call: { id: "c3", name: "read", args: { n: 3 } } };
+        yield { type: "end", reason: "tool_use" };
+        return;
+      }
+      if (modelCalls === 2) {
+        // Summarize turn: simulate stubborn model still emitting a tool call despite toolChoice="none".
+        assert.equal(request.toolChoice, "none");
+        yield { type: "tool_call", call: { id: "c4", name: "read", args: { n: 4 } } };
+        yield { type: "end", reason: "tool_use" };
+        return;
+      }
+      // Forced text-only salvage turn: tools stripped, model summarizes collected facts cleanly.
+      assert.equal(request.tools, undefined);
+      yield { type: "text_delta", text: "salvaged from facts 1 and 2" };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const result = await new AgentRunner(() => router(provider)).run(
+    { ...chatAgent, allowedTools: ["read"], maxToolRounds: 4, maxToolCalls: 10 },
+    {
+      input: "collect facts",
+      context: "",
+      signal: new AbortController().signal,
+      execution: {
+        runId: "test-salvage",
+        parentId: null,
+        depth: 0,
+        save() {},
+        tools: [{ name: "read", description: "Read", inputSchema: { type: "object" } }],
+        invoke: async (call) => {
+          invoked.push(call.id);
+          return { fact: call.args };
+        },
+        ledger: {
+          modelCalls: 0,
+          maxModelCalls: 3,
+          toolCalls: 0,
+          maxToolCalls: 2,
+          outputTokens: 0,
+          maxOutputTokens: 1000,
+        },
+      },
+    },
+    () => {},
+  );
+  assert.deepEqual(invoked, ["c1", "c2"]);
+  assert.equal(modelCalls, 3);
+  assert.equal(result.output, "salvaged from facts 1 and 2");
+});

@@ -51,7 +51,7 @@ function parseListField(raw?: string): string[] {
 
 function parseFrontmatter(raw: string): { meta: Record<string, string>; body: string } {
   const normalized = raw.replace(/\r\n/g, "\n").replace(/^\uFEFF/, "");
-  const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(normalized);
+  const match = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n([\s\S]*))?$/.exec(normalized);
   if (!match) return { meta: {}, body: normalized.trim() };
   const meta: Record<string, string> = {};
   let activeListKey: string | null = null;
@@ -76,7 +76,7 @@ function parseFrontmatter(raw: string): { meta: Record<string, string>; body: st
       activeListKey = value === "" ? key : null;
     }
   }
-  return { meta, body: match[2]!.trim() };
+  return { meta, body: (match[2] ?? "").trim() };
 }
 
 function listReferenceFiles(skillDir: string): string[] {
@@ -184,7 +184,7 @@ export function formatSkillsIndex(skills: readonly SkillDefinition[] = ONDEMAND_
   // Level 1 progressive disclosure: keep the base system prompt compact by exposing only
   // name/title/trigger description. References are disclosed inside each SKILL.md (Level 2).
   const lines = [
-    "[按需 Skills 目录（仅遇到对应场景时调用 skills_read 加载主文档；主文档内列出的参考手册按需用 `<skill>/<file.md>` 深读，已在上下文中则直接沿用，勿重复读取）]",
+    "[按需 Skills 目录（命中以下任意场景时，先调用 skills_read 加载对应主文档再作答；主文档内列出的参考手册按需用 `<skill>/<file.md>` 深读，已在上下文中则直接沿用，勿重复读取）]",
     ...skills.map((skill) => `- ${skill.name}（${skill.title}）：${skill.whenToUse}`),
   ];
   return lines.join("\n");
@@ -238,20 +238,59 @@ export function readSkills(
   const skills: SkillDefinition[] = [];
   const references: LoadedReference[] = [];
   const missing: string[] = [];
-  const seen = new Set<string>();
+  const seenSkill = new Set<string>();
+  const seenRef = new Set<string>();
+  const seenMissing = new Set<string>();
   for (const raw of names) {
-    const name = raw.trim();
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
-    if (name.includes("/")) {
-      const ref = resolveReference(name, index);
-      if (ref) references.push(ref);
-      else missing.push(name);
+    const normalized = raw
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^\/+/, "")
+      .replace(/^skills\//i, "");
+    if (!normalized) continue;
+    // Normalize `<skill>/SKILL.md` or `<skill>.md` to main skill lookup so `.md` variants always resolve.
+    const skillMdMatch = /^([^/]+)\/SKILL\.md$/i.exec(normalized);
+    if (skillMdMatch) {
+      const skillName = skillMdMatch[1]!;
+      const found = index.get(skillName);
+      if (found) {
+        if (!seenSkill.has(found.name)) {
+          seenSkill.add(found.name);
+          skills.push(found);
+        }
+      } else if (!seenMissing.has(raw.trim())) {
+        seenMissing.add(raw.trim());
+        missing.push(raw.trim());
+      }
       continue;
     }
-    const found = index.get(name);
-    if (found) skills.push(found);
-    else missing.push(name);
+    if (normalized.includes("/")) {
+      const ref = resolveReference(normalized, index);
+      if (ref) {
+        const refKey = `${ref.skill}/${ref.reference}`;
+        if (!seenRef.has(refKey)) {
+          seenRef.add(refKey);
+          references.push(ref);
+        }
+      } else if (!seenMissing.has(raw.trim())) {
+        seenMissing.add(raw.trim());
+        missing.push(raw.trim());
+      }
+      continue;
+    }
+    const baseName = normalized.toLowerCase().endsWith(".md")
+      ? normalized.slice(0, -3)
+      : normalized;
+    const found = index.get(normalized) ?? index.get(baseName);
+    if (found) {
+      if (!seenSkill.has(found.name)) {
+        seenSkill.add(found.name);
+        skills.push(found);
+      }
+    } else if (!seenMissing.has(raw.trim())) {
+      seenMissing.add(raw.trim());
+      missing.push(raw.trim());
+    }
   }
   return { skills, references, missing };
 }

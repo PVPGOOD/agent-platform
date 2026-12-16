@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { agentToolCatalog } from "@agent-platform/core";
 import { agentCatalog, delegationTemplates } from "@agent-platform/domains";
-import { ToolPolicyError, ToolRegistry, type ToolContext } from "@agent-platform/tools";
+import {
+  ToolPolicyError,
+  ToolRegistry,
+  type DelegateBudget,
+  type ToolContext,
+} from "@agent-platform/tools";
 
 test("the tool catalog advertises only registered templates allowed for the caller", async () => {
   assert.deepEqual(
@@ -27,12 +32,14 @@ test("the tool catalog advertises only registered templates allowed for the call
   const audit: boolean[] = [];
   const registry = new ToolRegistry((entry) => audit.push(entry.ok));
   let calls = 0;
+  let lastBudget: DelegateBudget | undefined;
   for (const entry of agentToolCatalog("chat.main")) {
     registry.register(
       entry.bind({
         read: () => [],
-        delegate: async (template, tasks) => {
+        delegate: async (template, tasks, _ctx, budget) => {
           calls++;
+          lastBudget = budget;
           return { template, tasks };
         },
       }),
@@ -57,5 +64,14 @@ test("the tool catalog advertises only registered templates allowed for the call
   assert.equal(calls, 0);
   assert.deepEqual(await registry.call("agent_delegate", allowed, context), allowed);
   assert.equal(calls, 1);
-  assert.deepEqual(audit, [false, false, true]);
+  assert.deepEqual(
+    await registry.call(
+      "agent_delegate",
+      { ...allowed, maxToolCalls: 16, maxToolRounds: 6 },
+      context,
+    ),
+    allowed,
+  );
+  assert.deepEqual(lastBudget, { maxToolCalls: 16, maxToolRounds: 6 });
+  assert.deepEqual(audit, [false, false, true, true]);
 });

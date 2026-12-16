@@ -272,6 +272,6 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   );
   assert.ok(refLoaded.skills[0]?.references?.includes("git-history-and-diff.md"));
   assert.equal(refLoaded.references.length, 1);
-  assert.ok(refLoaded.references[0]?.content.includes("git shortlog"));
+  assert.ok(refLoaded.references[0]?.content.includes("recent_commits"));
   assert.deepEqual(refLoaded.missing, ["github-workspace-research/../secret.md"]);
 });

@@ -48,19 +48,117 @@ const TEXT_EXTENSIONS = new Set([
   ".env",
 ]);
 
+const KNOWN_BINARY_EXTENSIONS = new Set([
+  ".zip",
+  ".7z",
+  ".rar",
+  ".tar",
+  ".gz",
+  ".bz2",
+  ".xz",
+  ".exe",
+  ".dll",
+  ".so",
+  ".dylib",
+  ".wasm",
+  ".doc",
+  ".docx",
+  ".xls",
+  ".xlsx",
+  ".ppt",
+  ".pptx",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".bmp",
+  ".ico",
+  ".mp3",
+  ".wav",
+  ".ogg",
+  ".amr",
+  ".silk",
+  ".mp4",
+  ".mov",
+  ".avi",
+  ".mkv",
+  ".webm",
+  ".pdf",
+]);
+
 function isTextFile(seg: MediaSegment): boolean {
-  const mime = (seg.mimeType ?? "").toLowerCase();
+  const mime = (seg.mimeType ?? "").toLowerCase().split(";", 1)[0]?.trim() ?? "";
   if (
     mime.startsWith("text/") ||
     mime === "application/json" ||
     mime === "application/xml" ||
     mime === "application/javascript" ||
-    mime === "application/yaml"
+    mime === "application/yaml" ||
+    mime === "application/x-yaml" ||
+    mime === "application/markdown"
   ) {
     return true;
   }
   const ext = extname(seg.fileName ?? seg.localPath ?? "").toLowerCase();
   return TEXT_EXTENSIONS.has(ext);
+}
+
+function mightBeGenericTextFile(seg: MediaSegment): boolean {
+  if (seg.kind !== "file") return false;
+  const ext = extname(seg.fileName ?? seg.localPath ?? "").toLowerCase();
+  if (ext && KNOWN_BINARY_EXTENSIONS.has(ext)) return false;
+  const mime = (seg.mimeType ?? "").toLowerCase().split(";", 1)[0]?.trim() ?? "";
+  return !mime || mime === "application/octet-stream";
+}
+
+function decodeTextBuffer(buf: Buffer): string | null {
+  if (buf.length === 0) return "";
+  // UTF-16 LE BOM
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return buf.subarray(2).toString("utf16le");
+  }
+  // UTF-16 BE BOM
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const swapped = Buffer.allocUnsafe(buf.length - 2);
+    for (let i = 2; i + 1 < buf.length; i += 2) {
+      swapped[i - 2] = buf[i + 1]!;
+      swapped[i - 1] = buf[i]!;
+    }
+    return swapped.toString("utf16le");
+  }
+  // Reject binary payloads containing NUL bytes
+  const sample = buf.subarray(0, 4096);
+  if (sample.includes(0)) return null;
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {
+    // Fall back to GB18030 for legacy Chinese Windows text/markdown files
+    try {
+      text = new TextDecoder("gb18030").decode(buf);
+    } catch {
+      text = buf.toString("utf8");
+    }
+  }
+  // Reject binary-looking buffers with too many non-whitespace control characters
+  let controlCount = 0;
+  const checkLen = Math.min(text.length, 4096);
+  for (let i = 0; i < checkLen; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) {
+      controlCount++;
+    }
+  }
+  if (checkLen > 0 && controlCount / checkLen > 0.05) return null;
+  return text.replace(/^\uFEFF/, "");
+}
+
+function wrapInSafeFence(content: string): string {
+  const matches = content.match(/`{3,}/g);
+  const longest = matches ? Math.max(...matches.map((m) => m.length)) : 0;
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}\n${content}\n${fence}`;
 }
 
 function isPdfFile(seg: MediaSegment): boolean {
@@ -121,7 +219,7 @@ export interface LoadedConversationMedia {
 
 const RECENT_MEDIA_WINDOW_MS = 2 * 60 * 1000;
 const MEDIA_REFERENCE_RE =
-  /(?:图|截图|照片|相片|画面|壁纸|表情|视频|封面|文件|文档|附件|日志|报错|代码图|pdf|txt|上面|这张|那张|这图|那图|看看这个|看下这个|啥情况|什么情况|什么歌|这是啥|这是什么|发了啥|发了什么|帮我看|帮我认|ocr|识图)/i;
+  /(?:图|截图|照片|相片|画面|壁纸|表情|视频|封面|文件|文档|附件|日志|报错|代码图|pdf|txt|md|markdown|readme|笔记|总结|整理|翻译|上面|这张|那张|这图|那图|这份|这个文件|看看这个|看下这个|读一下|读下|帮我读|啥情况|什么情况|什么歌|这是啥|这是什么|发了啥|发了什么|帮我看|帮我认|ocr|识图)/i;
 
 const MEDIA_CREATE_RE =
   /(?:画|绘制|生成|创作|做一张|画一张|画一下|来一张|写一个).{0,12}(?:图|画|照片|svg|壁纸|头像|海报)/i;
@@ -229,17 +327,18 @@ export async function loadConversationMedia(
           fileName: seg.fileName ?? "document.pdf",
         });
         pdfCount++;
-      } else if (isTextFile(seg)) {
+      } else if (isTextFile(seg) || mightBeGenericTextFile(seg)) {
         if (pdfCount + textCount >= MAX_DOCS) continue;
         const buf = await readMediaBytes(seg, token, signal);
-        if (!buf || buf.subarray(0, 4096).includes(0)) continue;
-        const decoded = buf.toString("utf8");
+        if (!buf) continue;
+        const decoded = decodeTextBuffer(buf);
+        if (decoded === null) continue;
         const content =
           decoded.length > MAX_TEXT_CHARS
             ? `${decoded.slice(0, MAX_TEXT_CHARS)}\n...(truncated)`
             : decoded;
         textBlocks.push(
-          `[文件附件（${sourceLabel}）：${seg.fileName ?? "text.txt"}]\n\`\`\`\n${content}\n\`\`\``,
+          `[文件附件（${sourceLabel}）：${seg.fileName ?? "text.txt"}]\n${wrapInSafeFence(content)}`,
         );
         textCount++;
       }
