@@ -30,6 +30,9 @@ test("composeChatInstruction keeps hard constraints first and appends persona + 
   assert.ok(enabled.startsWith(base));
   assert.ok(enabled.includes("[永久角色契约"));
   assert.ok(enabled.includes("ATRI"));
+  assert.ok(enabled.includes("ATRI · 可爱灵动、动作白描与心里话"));
+  assert.ok(enabled.includes("妈妈系 · 浓得化不开的母性底色与日常轻撩"));
+  assert.ok(enabled.includes("统一用第一人称「我」"));
   assert.ok(enabled.includes("[参考语感片段"));
   assert.ok(enabled.includes("[流式完整片段契约]"));
   assert.ok(enabled.includes("<msg>"));
@@ -218,11 +221,19 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   assert.ok(!codingIndex.includes("group-discussion-summary"));
 
   // Anti-leak: system skills and out-of-scope skills cannot be read via skills_read.
-  const blocked = readSkills(["system_persona_core", "sandbox-coding-pr", "missing-skill"], {
-    agentId: "chat.main",
-  });
+  const blocked = readSkills(
+    ["system_persona_core", "system_persona_mama", "sandbox-coding-pr", "missing-skill"],
+    {
+      agentId: "chat.main",
+    },
+  );
   assert.equal(blocked.skills.length, 0);
-  assert.deepEqual(blocked.missing, ["system_persona_core", "sandbox-coding-pr", "missing-skill"]);
+  assert.deepEqual(blocked.missing, [
+    "system_persona_core",
+    "system_persona_mama",
+    "sandbox-coding-pr",
+    "missing-skill",
+  ]);
 
   // Main agent loads integrated + newly created skills and references (with or without .md).
   const loaded = readSkills(

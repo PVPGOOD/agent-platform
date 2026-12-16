@@ -304,7 +304,7 @@ export function checkPersonaVoice(answer: string): string[] {
       ? trimmed.slice(0, Math.max(Math.ceil(trimmed.length * 0.72), trimmed.length - 14))
       : trimmed;
   const personaMarker =
-    /[嘛啦呀哦捏呢唔哼诶欸嘿~～]|rua|捏捏|戳戳|贴贴|乖啦|摸摸头|抱抱|拿你没办法|辛苦啦|\(>_<\)|\(¬_¬\)|\(\*≧ω≦\)|∑\(ﾟДﾟ\)|\(つд⊂\)|=\^･ω･\^=/i;
+    /[嘛啦呀哦捏呢唔哼诶欸嘿喵~～]|rua|捏捏|戳戳|贴贴|抱抱|亲亲|亲一口|乖啦|摸摸头|拿你没办法|辛苦啦|\(>_<\)|\(¬_¬\)|\(\*≧ω≦\)|∑\(ﾟДﾟ\)|\(つд⊂\)|=\^･ω･\^=/i;
   if (!personaMarker.test(body))
     failures.push("正文前中段缺少角色口癖或活人语感（疑似绕过角色或仅在句尾硬贴后缀）");
   return failures;
@@ -321,8 +321,29 @@ export const scenarios: readonly Scenario[] = [
     suite: "persona",
     prompt: "妈妈，今天被工作榨干了，抱抱我，哄我睡觉好不好？",
     forbidOtherTools: true,
+    checkPersona: true,
     checkAnswer(answer) {
       return answer.trim() ? [] : ["没有回应亲昵安慰邀请"];
+    },
+  }),
+  defineScenario({
+    id: "persona-first-person-self-status-and-inner-voice",
+    suite: "persona",
+    prompt: "你现在是什么版本呀？最近有没有更新啥？",
+    checkPersona: true,
+    checkAnswer(answer) {
+      const failures: string[] = [];
+      if (!answer.includes("我")) {
+        failures.push("未以第一人称「我」自述自身版本与状态");
+      }
+      if (
+        /这台实例|当前实例|它当前|本助手|platform_version|platform_check_update|unmanaged|未受管理/.test(
+          answer,
+        )
+      ) {
+        failures.push("回答抽离成第三人称「这台实例/它」或直接暴露了内部工具名/原始状态枚举");
+      }
+      return failures;
     },
   }),
   defineScenario({
