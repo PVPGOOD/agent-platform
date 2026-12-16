@@ -38,9 +38,9 @@
 
 `GET /api/v1/tools` 返回主 Agent 的工具目录，`requiredRole` 表示最低平台角色。实际每轮按发言人权限和工具组裁剪。平台管理工具只在主 Agent 中提供，群内确认不通过 HTTP 接收。
 
-`GET /identities` 列出已上报的身份；`PUT /identities/{id}/role` 用 `revision` 和 `role` 更新平台角色。`system.guard` 使用同一 Agent 模型配置接口，支持 `guardEnabled`。
+`GET /identities` 列出已上报或预置的身份；`POST /identities` 支持手动添加/更新连接器用户身份（`platform`、`userId`、可选 `nickname` 与 `role`）；`PATCH /identities/{id}` 用 `revision` 更新 `role` 或 `nickname`；`PUT /identities/{id}/role` 兼容旧版仅更新 `role`；`DELETE /identities/{id}` 删除身份记录。`system.guard` 使用同一 Agent 模型配置接口，支持 `guardEnabled`。
 
 在仓库根目录安装依赖后，可在本目录运行 `corepack pnpm build` 或 `corepack pnpm typecheck`。新增前端通过 `workspace:*` 依赖本包，不复制一份类型。
-生产发行包：`GET /api/v1/updates` 返回当前版本、目标版本、上次检查时间和更新状态。`POST /api/v1/updates/check` 接受一次异步检查请求，不接收版本、下载地址或安装参数；开发模式返回 `409 UPDATE_UNAVAILABLE`。两个接口使用现有 API 鉴权。
+生产发行包：`GET /api/v1/updates` 返回当前版本、目标版本、上次检查时间和更新状态。`POST /api/v1/updates/check` 接受一次异步检查请求，不接收版本、下载地址或安装参数；开发模式返回 `409 UPDATE_UNAVAILABLE`。`GET /api/v1/updates/notice-groups` 与 `PUT /api/v1/updates/notice-groups` 读取和配置更新预告/恢复通知发送的目标群列表。以上接口使用现有 API 鉴权。
 
 Token 用量统计：`GET /api/v1/usage/summary?range=all|24h|7d|30d` 聚合全部实测模型用量与缓存命中率，拆分正式会话、Mock 调试会话与本地回归测试报告（`.data/regression/*.json`），并按 Agent 与按会话列出输入/输出/缓存与主/子 Agent 消耗。`GET /api/v1/conversations/{id}/usage` 同时返回主/子 Agent 拆分、未压缩消息数及待压缩联网研究轮次。
