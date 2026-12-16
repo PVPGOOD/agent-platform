@@ -10,7 +10,9 @@ import {
   type DockerRunner,
   type SandboxOptions,
 } from "@agent-platform/tools";
-import { PlatformStore } from "@agent-platform/store";
+import { loadConversationMedia } from "@agent-platform/core";
+import { readSkills } from "@agent-platform/domains";
+import { PlatformStore, type ArchivedMessage } from "@agent-platform/store";
 import { BuiltinMcpRegistry } from "../backends/server/src/builtin-mcp.js";
 import { SandboxMcpConfiguration } from "../backends/server/src/sandbox-mcp.js";
 
@@ -80,16 +82,16 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
   try {
     const initial = registry.list().find((item) => item.id === "sandbox")!;
     assert.equal(initial.enabled, false);
-    assert.equal(initial.tools.length, 12);
+    assert.equal(initial.tools.length, 13);
     assert.equal(registry.tools().length, 0);
 
     const enabled = registry.patch("sandbox", {
       revision: initial.revision,
       enabled: true,
-      values: { memoryMb: 1024, proxyUrl: "http://host.docker.internal:7897" },
+      values: { useDocker: true, memoryMb: 1024, proxyUrl: "http://host.docker.internal:7897" },
     });
     assert.equal(enabled.enabled, true);
-    assert.equal(registry.tools().length, 12);
+    assert.equal(registry.tools().length, 13);
 
     const checked = await registry.check("sandbox");
     assert.equal(checked.status, "ok");
@@ -456,7 +458,235 @@ test("DockerSandboxClient gitPrepare and gitPushAndPr reject main branch, pass t
     assert.equal(prTool.contract.requiredRole, "admin");
     assert.equal(prTool.contract.risk, "write");
     assert.equal(prTool.contract.sideEffects, true);
+
+    const hostExecTool = tools.find((t) => t.contract.name === "sandbox_host_exec");
+    assert.ok(hostExecTool);
+    assert.equal(hostExecTool.contract.requiredRole, "owner");
+    assert.equal(hostExecTool.contract.risk, "write");
+    assert.equal(hostExecTool.contract.sideEffects, true);
+
+    const dockerExecTool = tools.find((t) => t.contract.name === "sandbox_exec");
+    assert.ok(dockerExecTool);
+    assert.equal(dockerExecTool.contract.requiredRole, "owner");
+    assert.equal(dockerExecTool.contract.risk, "write");
+    assert.equal(dockerExecTool.contract.sideEffects, true);
   } finally {
     store.close();
+  }
+});
+
+test("Host workspace mode runs git insights (recent_commits + diff), read/write/patch, and splits host_exec vs docker_exec", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agent-platform-host-ws-"));
+  const repoDir = path.join(workspaceRoot, "demo-repo");
+  fs.mkdirSync(repoDir, { recursive: true });
+
+  try {
+    const runGit = (args: string[], env?: NodeJS.ProcessEnv) =>
+      execFileSync("git", args, {
+        cwd: repoDir,
+        encoding: "utf8",
+        windowsHide: true,
+        env: { ...process.env, ...env },
+      });
+    runGit(["init"]);
+    runGit(["config", "user.name", "Alice"]);
+    runGit(["config", "user.email", "alice@example.com"]);
+    fs.writeFileSync(path.join(repoDir, "README.md"), "\uFEFF# Demo\n\nInitial line\n", "utf8");
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "chore: initial commit"], {
+      GIT_AUTHOR_DATE: "2026-04-01T14:30:00+08:00",
+      GIT_COMMITTER_DATE: "2026-04-01T14:30:00+08:00",
+    });
+    fs.writeFileSync(
+      path.join(repoDir, "README.md"),
+      "# Demo\n\nInitial line\nAdded host workspace note\n",
+      "utf8",
+    );
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "feat: add host workspace note"], {
+      GIT_AUTHOR_DATE: "2026-04-02T21:15:00+08:00",
+      GIT_COMMITTER_DATE: "2026-04-02T21:15:00+08:00",
+    });
+
+    const neverDocker: DockerRunner = async () => {
+      throw new Error("Docker must NOT be invoked in host mode");
+    };
+    const client = new DockerSandboxClient(neverDocker);
+    const opts: SandboxOptions = {
+      mode: "host",
+      workspaceDir: workspaceRoot,
+      image: "agent-platform-sandbox:alpine",
+      containerName: "agent-platform-sandbox",
+      volumeName: "agent-platform-sandbox-workspace",
+      cpus: "1",
+      memoryMb: 1024,
+      timeoutSeconds: 30,
+    };
+
+    const health = await client.checkHealth(opts);
+    assert.equal(health.mode, "host");
+    assert.equal(health.ready, true);
+    assert.ok(health.gitVersion?.toLowerCase().includes("git"));
+
+    const status = await client.status(opts);
+    assert.equal(status.cachedRepos?.length, 1);
+    assert.equal(status.cachedRepos?.[0]?.dir, "demo-repo");
+
+    // Container exec must strictly refuse in host mode instead of silently falling back to host.
+    await assert.rejects(
+      client.exec({ command: "echo hi", cwd: "demo-repo" }, opts),
+      /sandbox_exec 仅用于 Alpine Docker 容器/,
+    );
+
+    // Host exec works cleanly inside the configured workspace.
+    const hostRun = await client.hostExec(
+      { command: "git rev-list --count HEAD", cwd: "demo-repo" },
+      opts,
+    );
+    assert.equal(hostRun.exitCode, 0);
+    assert.equal(hostRun.runtime, "host");
+    assert.equal(hostRun.stdout.trim(), "2");
+
+    // Structured recent_commits and diff work without any shell exec.
+    const recent = (await client.gitInsights(
+      { cwd: "demo-repo", action: "recent_commits", limit: 5, unshallow: false },
+      opts,
+    )) as {
+      count: number;
+      commits: Array<{ authorDate: string; subject: string; insertions: number }>;
+      hourDistribution: Record<string, number>;
+    };
+    assert.equal(recent.count, 2);
+    assert.equal(recent.commits[0]?.subject, "feat: add host workspace note");
+    assert.ok(recent.commits[0]?.authorDate.startsWith("2026-04-02T21:15:00"));
+    assert.equal(recent.hourDistribution["21"], 1);
+
+    const diff = (await client.gitInsights(
+      { cwd: "demo-repo", action: "diff", ref: "HEAD~1..HEAD", limit: 20, unshallow: false },
+      opts,
+    )) as { commits: Array<{ subject: string }>; patch: string; stat: string };
+    assert.equal(diff.commits.length, 1);
+    assert.match(diff.patch, /\+Added host workspace note/);
+    assert.match(diff.stat, /README\.md/);
+
+    // Read/patch/write work cleanly in host workspace.
+    const read = await client.readFile(
+      { path: "demo-repo/README.md", startLine: 1, endLine: 4 },
+      opts,
+    );
+    assert.match(read.content, /Added host workspace note/);
+
+    const patched = await client.patchFile(
+      {
+        path: "demo-repo/README.md",
+        edits: [
+          { target: "Added host workspace note", replacement: "Updated host workspace note" },
+        ],
+      },
+      opts,
+    );
+    assert.equal(patched.patched, true);
+    const readAfter = await client.readFile({ path: "demo-repo/README.md" }, opts);
+    assert.match(readAfter.content, /Updated host workspace note/);
+  } finally {
+    fs.rmSync(workspaceRoot, { recursive: true, force: true });
+  }
+});
+
+test("Markdown reading supports .md variants in readSkills and fenced/UTF-16/octet-stream .md attachments in loadConversationMedia", async () => {
+  // 1. readSkills handles <skill>/SKILL.md, <skill>.md, and backslash reference paths
+  const skillRes = readSkills(
+    [
+      "emotional-support/SKILL.md",
+      "asking-questions.md",
+      "github-workspace-research\\references\\git-history-and-diff.md",
+    ],
+    {},
+  );
+  assert.equal(skillRes.missing.length, 0);
+  assert.ok(skillRes.skills.some((s) => s.name === "emotional-support"));
+  assert.ok(skillRes.skills.some((s) => s.name === "asking-questions"));
+  assert.ok(
+    skillRes.references.some(
+      (r) => r.skill === "github-workspace-research" && r.reference === "git-history-and-diff.md",
+    ),
+  );
+
+  // 2. loadConversationMedia reads .md with inner triple backticks, UTF-16 LE BOM, and recent md follow-up
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-platform-md-media-"));
+  try {
+    const mdWithCode = "# 笔记\n\n```ts\nconst x = 1;\n```\n";
+    const mdUtf8Path = path.join(tmpDir, "notes.bin"); // simulates connector losing .md extension + octet-stream
+    fs.writeFileSync(mdUtf8Path, mdWithCode, "utf8");
+
+    const mdUtf16Path = path.join(tmpDir, "utf16.md");
+    fs.writeFileSync(
+      mdUtf16Path,
+      Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("# UTF16 标题\n正文内容", "utf16le")]),
+    );
+
+    const makeMsg = (
+      id: string,
+      sentAt: string,
+      segments: ArchivedMessage["message"]["segments"],
+    ): ArchivedMessage => ({
+      id,
+      connectorId: "mock",
+      conversationKey: "mock:group:g1",
+      self: false,
+      receivedAt: sentAt,
+      message: {
+        messageId: id,
+        conversation: { platform: "mock", conversationId: "g1", kind: "group", name: "测试群" },
+        sender: { platform: "mock", userId: "u1", nickname: "Alice" },
+        segments,
+        sentAt,
+      },
+    });
+
+    const sentFileMsg = makeMsg("m1", "2026-12-16T10:00:00Z", [
+      {
+        type: "media",
+        kind: "file",
+        fileName: "notes.bin",
+        mimeType: "application/octet-stream",
+        localPath: mdUtf8Path,
+      },
+    ]);
+    const followUpMsg = makeMsg("m2", "2026-12-16T10:00:30Z", [
+      { type: "text", text: "帮我读一下这个 md 里的代码" },
+    ]);
+
+    const loadedRecent = await loadConversationMedia(
+      followUpMsg,
+      [],
+      [sentFileMsg, followUpMsg],
+      new AbortController().signal,
+    );
+    assert.equal(loadedRecent.textBlocks.length, 1);
+    // Outer fence must use 4 backticks so inner ```ts does not break markdown framing.
+    assert.match(loadedRecent.textBlocks[0]!, /````\n# 笔记/);
+    assert.match(loadedRecent.textBlocks[0]!, /const x = 1;/);
+
+    const utf16Msg = makeMsg("m3", "2026-12-16T10:01:00Z", [
+      {
+        type: "media",
+        kind: "file",
+        fileName: "utf16.md",
+        mimeType: "text/markdown; charset=utf-8",
+        localPath: mdUtf16Path,
+      },
+    ]);
+    const loadedUtf16 = await loadConversationMedia(
+      utf16Msg,
+      [],
+      [utf16Msg],
+      new AbortController().signal,
+    );
+    assert.equal(loadedUtf16.textBlocks.length, 1);
+    assert.match(loadedUtf16.textBlocks[0]!, /UTF16 标题/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

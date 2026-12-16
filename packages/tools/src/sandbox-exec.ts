@@ -6,6 +6,21 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import {
+  checkHostWorkspaceHealth,
+  codeInspectInHostWorkspace,
+  execInHostWorkspace,
+  gitInsightsInHostWorkspace,
+  gitPrepareInHostWorkspace,
+  gitPushInHostWorkspace,
+  patchFileInHostWorkspace,
+  readBytesInHostWorkspace,
+  readFileInHostWorkspace,
+  repoTopologyInHostWorkspace,
+  statusInHostWorkspace,
+  writeBytesInHostWorkspace,
+  type HostWorkspaceOptions,
+} from "./host-workspace.js";
 import { SANDBOX_CODE_INSPECT_SCRIPT } from "./sandbox-code-inspect.js";
 import { SANDBOX_GIT_INSIGHTS_SCRIPT } from "./sandbox-git-insights.js";
 import { SANDBOX_TOPOLOGY_SCRIPT } from "./sandbox-topology.js";
@@ -14,7 +29,7 @@ const execFileAsync = promisify(execFile);
 
 export const sandboxExecName = "sandbox_exec";
 export const sandboxExecDescription =
-  "在隔离的 Alpine 沙箱（/workspace）中运行 Bash/Shell 命令、patch、git、Python、Node.js 等任意开发与脚本命令（允许在 /workspace 内修改、修补、编译与测试文件）。适合批量解析、复现计算、直接请求官方包仓/版本接口（Node.js releases JSON、npm、Maven Central、PyPI、NuGet、Cargo 等）、以及全仓代码、依赖图或完整 Git 历史分析；优先把相关处理合在一个有边界的脚本中，用退出状态和实际输出核实结果。找候选仓库、看 README、查发布记录等单点数据优先使用 GitHub 只读接口。";
+  "【容器 exec · 仅 owner】在隔离的 Alpine Docker 容器沙箱（/workspace）中运行 Bash/Shell 命令、构建与测试脚本。绝不降级到宿主机执行；若工作区运行在宿主机模式，请使用结构化 Git/文件工具或由 owner 调用 sandbox_host_exec。";
 
 const relativeCwd = z
   .string()
@@ -52,9 +67,30 @@ export const sandboxExecSchema = (() => {
   return rest;
 })();
 
+export const sandboxHostExecName = "sandbox_host_exec";
+export const sandboxHostExecDescription =
+  "【宿主 exec · 仅 owner】在宿主机受控工作目录（workspaceDir）中直接运行本机命令（如 git、node、pnpm build/test、rg 或验证脚本），无需 Docker 容器。仅 owner 可见可用；普通成员或只读仓库分析（拉仓、diff、提交时间、拓扑、AST、读文件）请直接使用结构化工具。";
+export const sandboxHostExecInput = z.strictObject({
+  command: z.string().trim().min(1).max(4000).describe("要在宿主机工作目录中执行的命令"),
+  cwd: relativeCwd
+    .optional()
+    .describe("可选：工作目录下的相对子目录，例如 'agent-platform'，默认工作区根目录"),
+  timeoutSeconds: z
+    .number()
+    .int()
+    .min(5)
+    .max(120)
+    .optional()
+    .describe("单条命令超时秒数，默认使用配置值（通常 30 秒，最高 120 秒）"),
+});
+export const sandboxHostExecSchema = (() => {
+  const { $schema: _, ...rest } = z.toJSONSchema(sandboxHostExecInput, { io: "input" });
+  return rest;
+})();
+
 export const sandboxStatusName = "sandbox_status";
 export const sandboxStatusDescription =
-  "查看 Alpine 沙箱容器状态与 /workspace 中已缓存的 git 仓库清单（目录名、remoteUrl、分支和最新 commit）。当用户问到常提项目（如 myparser、ShiroBot、moshiro 等）或涉及最早提交、提交历史、代码结构、文件修改时，优先先调用它确认是否已在本地缓存：已缓存就直接用 sandbox_git_insights / sandbox_repo_topology / sandbox_code_inspect / sandbox_exec 本地分析，不必再去调 GitHub API；未缓存且仓库体积较小（≤5MB）的常提项目可直接 clone 到 /workspace 本地分析。";
+  "查看工作区/沙箱运行模式与已缓存的 git 仓库清单（目录名、remoteUrl、分支和最新 commit）。当用户问到 GitHub 仓库的提交历史、近期 diff、代码结构或文件修改时，先调用它确认是否已在本地工作区缓存；未缓存时用 sandbox_git_prepare 拉取或同步到本地工作目录分析。";
 export const sandboxStatusInput = z.strictObject({});
 export const sandboxStatusSchema = (() => {
   const { $schema: _, ...rest } = z.toJSONSchema(sandboxStatusInput, { io: "input" });
@@ -119,18 +155,37 @@ export const sandboxCodeInspectSchema = (() => {
   return rest;
 })();
 
+const safeGitRef = z
+  .string()
+  .trim()
+  .min(1)
+  .max(160)
+  .refine(
+    (value) =>
+      !value.startsWith("-") &&
+      /^[a-zA-Z0-9._/^~:@-]+(?:\.{2,3}[a-zA-Z0-9._/^~:@-]+)?$/.test(value),
+    "ref 必须是合法的 Git 提交标识或范围（如 HEAD、HEAD~3..HEAD 或 commit SHA）",
+  );
+
 export const sandboxGitInsightsName = "sandbox_git_insights";
 export const sandboxGitInsightsDescription =
-  "直接基于沙箱 /workspace 里的本地 .git 分析完整历史（检测到浅克隆时自动 unshallow，无需调用 GitHub API）：支持 overview（最早提交/维护起始时间、最新提交、维护跨度、提交总数与主要作者）、authors（贡献者排行）、activity（按月提交频率）、hotspots（高频改动文件）、file_history（单文件演进历史）。问项目最早提交、提交统计或维护历史时，优先直接对 /workspace 里的仓库调本工具。";
+  "直接基于工作区本地 .git 分析完整历史与代码 Diff（检测到浅克隆时自动 unshallow，无需 Docker 也不消耗 GitHub API）：支持 overview（最早维护时间与总览）、recent_commits（近期 commit 精确时间戳含时区、改动文件统计与时段分布）、diff（指定提交或范围的真实代码改动与提交时间）、authors（贡献者排行）、activity（按月提交频率）、hotspots（高频改动文件）、file_history（单文件演进历史）。";
 export const sandboxGitInsightsInput = z.strictObject({
-  cwd: relativeCwd.describe("必填：/workspace 下的相对 git 仓库目录，例如 'moshiro'"),
+  cwd: relativeCwd.describe("必填：工作区下的相对 git 仓库目录，例如 'agent-platform'"),
   action: z
-    .enum(["overview", "authors", "activity", "hotspots", "file_history"])
+    .enum(["overview", "recent_commits", "diff", "authors", "activity", "hotspots", "file_history"])
     .default("overview")
     .describe(
-      "分析动作：overview（最早维护时间与总览）、authors（贡献者排行）、activity（按月活跃度）、hotspots（热点文件）、file_history（单文件演进历史）",
+      "分析动作：overview（最早维护时间与总览）、recent_commits（近期提交精确时间与改动统计）、diff（近期或指定 ref 的真实代码 diff）、authors（贡献者排行）、activity（按月活跃度）、hotspots（热点文件）、file_history（单文件演进历史）",
     ),
-  path: relativeCwd.optional().describe("可选（file_history 必填）：限定仓库内某个文件或子目录"),
+  ref: safeGitRef
+    .optional()
+    .describe(
+      "可选（diff 常用）：指定提交或范围，如 'HEAD'、'HEAD~3..HEAD' 或具体 SHA，默认最近 3 笔提交范围",
+    ),
+  path: relativeCwd
+    .optional()
+    .describe("可选（file_history 必填；diff 可用于聚焦单文件或目录）：限定仓库内某个文件或子目录"),
   since: z
     .string()
     .trim()
@@ -271,7 +326,7 @@ const safeBranchName = z
 
 export const sandboxGitPrepareName = "sandbox_git_prepare";
 export const sandboxGitPrepareDescription =
-  "在 Alpine 沙箱 /workspace/<cwd> 中同步或准备 Git 仓库：若目录尚不存在则从指定 GitHub 仓库（owner/repo 或 HTTPS URL）克隆；若已存在则 fetch 最新远端（无需调 GitHub API）。省略 branch 时进入只读同步模式，直接 fast-forward 到最新基准主干并汇报是否已是最新；传入 branch 时从基准分支切出特性分支（禁止 main/master）用于改代码开 PR。";
+  "在工作区目录（宿主机工作目录或容器 /workspace）中克隆或同步 Git 仓库：若目录尚不存在则从指定 GitHub 仓库（owner/repo 或 HTTPS URL）克隆；若已存在则 fetch 最新远端（无需调 GitHub API）。省略 branch 时进入只读同步模式，直接 fast-forward 到最新基准主干并汇报是否已是最新；传入 branch 时从基准分支切出特性分支（禁止 main/master）用于改代码开 PR。";
 export const sandboxGitPrepareInput = z.strictObject({
   cwd: relativeCwd.min(1).describe("必填：/workspace 下的相对项目目录，例如 'agent-platform'"),
   repo: z
@@ -331,6 +386,7 @@ export const sandboxGitPrSchema = (() => {
 
 export const sandboxToolNames = [
   sandboxExecName,
+  sandboxHostExecName,
   sandboxStatusName,
   sandboxReadFileName,
   sandboxWriteFileName,
@@ -384,7 +440,11 @@ export interface SandboxGitBridge {
   }>;
 }
 
+export type SandboxRuntimeMode = "host" | "docker";
+
 export interface SandboxOptions {
+  mode?: SandboxRuntimeMode | undefined;
+  workspaceDir?: string | undefined;
   image: string;
   containerName: string;
   volumeName: string;
@@ -513,16 +573,40 @@ function truncateOutput(text: string): { value: string; truncated: boolean } {
 }
 
 export interface SandboxHealth {
+  mode: SandboxRuntimeMode;
+  ready: boolean;
   dockerReady: boolean;
   imagePresent: boolean;
   containerRunning: boolean;
+  workspaceDir?: string | undefined;
+  gitVersion?: string | undefined;
   summary: string;
 }
 
 export class DockerSandboxClient {
   constructor(private readonly runDocker: DockerRunner = defaultDockerRunner) {}
 
+  private isHostMode(options: SandboxOptions): boolean {
+    return options.mode === "host";
+  }
+
+  private hostOptions(options: SandboxOptions): HostWorkspaceOptions {
+    const workspaceDir = options.workspaceDir?.trim();
+    if (!workspaceDir) {
+      throw new Error("宿主机工作目录未配置，请在「工具与 MCP → 工作区与沙箱」填写宿主机工作目录");
+    }
+    return {
+      workspaceDir,
+      proxyUrl: options.proxyUrl,
+      timeoutSeconds: options.timeoutSeconds,
+      gitToken: options.git?.token,
+    };
+  }
+
   async checkHealth(options: SandboxOptions, signal?: AbortSignal): Promise<SandboxHealth> {
+    if (this.isHostMode(options)) {
+      return checkHostWorkspaceHealth(this.hostOptions(options), signal);
+    }
     const info = await this.runDocker(
       ["version", "--format", "{{.Server.Version}}"],
       8_000,
@@ -530,6 +614,8 @@ export class DockerSandboxClient {
     );
     if (info.exitCode !== 0) {
       return {
+        mode: "docker",
+        ready: false,
         dockerReady: false,
         imagePresent: false,
         containerRunning: false,
@@ -541,6 +627,8 @@ export class DockerSandboxClient {
     const imagePresent = img.exitCode === 0;
     if (!imagePresent) {
       return {
+        mode: "docker",
+        ready: false,
         dockerReady: true,
         imagePresent: false,
         containerRunning: false,
@@ -555,6 +643,8 @@ export class DockerSandboxClient {
     );
     const running = inspect.exitCode === 0 && inspect.stdout.trim() === "true";
     return {
+      mode: "docker",
+      ready: true,
       dockerReady: true,
       imagePresent: true,
       containerRunning: running,
@@ -630,6 +720,11 @@ export class DockerSandboxClient {
     signal?: AbortSignal,
   ) {
     const input = sandboxExecInput.parse(rawInput);
+    if (this.isHostMode(options)) {
+      throw new Error(
+        "当前工作区运行在宿主机模式，容器沙箱未启用；sandbox_exec 仅用于 Alpine Docker 容器内执行，不会降级到宿主机。如需在宿主机工作目录执行命令请由 owner 调用 sandbox_host_exec；仓库拉取、近期 diff 与提交时间分析请使用 sandbox_git_prepare / sandbox_git_insights / sandbox_read_file。",
+      );
+    }
     await this.ensureRunning(options, signal);
 
     const workdir = input.cwd ? `/workspace/${input.cwd.replace(/^\/+|\/+$/g, "")}` : "/workspace";
@@ -644,6 +739,7 @@ export class DockerSandboxClient {
     const err = truncateOutput(res.stderr);
     return {
       exitCode: res.exitCode,
+      runtime: "docker" as const,
       workdir,
       stdout: out.value,
       stderr: err.value,
@@ -651,7 +747,19 @@ export class DockerSandboxClient {
     };
   }
 
+  async hostExec(
+    rawInput: z.infer<typeof sandboxHostExecInput>,
+    options: SandboxOptions,
+    signal?: AbortSignal,
+  ) {
+    const input = sandboxHostExecInput.parse(rawInput);
+    return execInHostWorkspace(input, this.hostOptions(options), signal);
+  }
+
   async status(options: SandboxOptions, signal?: AbortSignal) {
+    if (this.isHostMode(options)) {
+      return statusInHostWorkspace(this.hostOptions(options), signal);
+    }
     const health = await this.checkHealth(options, signal);
     if (!health.dockerReady || !health.imagePresent) {
       return { ...health, workspaceEntries: [] as string[] };
@@ -706,6 +814,8 @@ export class DockerSandboxClient {
       }
     }
     return {
+      mode: "docker" as const,
+      ready: true,
       dockerReady: true,
       imagePresent: true,
       containerRunning: true,
@@ -721,6 +831,9 @@ export class DockerSandboxClient {
     signal?: AbortSignal,
   ) {
     const input = sandboxRepoTopologyInput.parse(rawInput);
+    if (this.isHostMode(options)) {
+      return repoTopologyInHostWorkspace(input, this.hostOptions(options), signal);
+    }
     await this.ensureRunning(options, signal);
 
     const cleanCwd = input.cwd.replace(/^\/+|\/+$/g, "");
@@ -756,6 +869,9 @@ export class DockerSandboxClient {
     signal?: AbortSignal,
   ) {
     const input = sandboxCodeInspectInput.parse(rawInput);
+    if (this.isHostMode(options)) {
+      return codeInspectInHostWorkspace(input, this.hostOptions(options), signal);
+    }
     await this.ensureRunning(options, signal);
 
     const cleanCwd = input.cwd.replace(/^\/+|\/+$/g, "");
@@ -797,6 +913,9 @@ export class DockerSandboxClient {
     signal?: AbortSignal,
   ) {
     const input = sandboxGitInsightsInput.parse(rawInput);
+    if (this.isHostMode(options)) {
+      return gitInsightsInHostWorkspace(input, this.hostOptions(options), signal);
+    }
     await this.ensureRunning(options, signal);
 
     const cleanCwd = input.cwd.replace(/^\/+|\/+$/g, "");
@@ -804,6 +923,7 @@ export class DockerSandboxClient {
     const payload = JSON.stringify({
       action: input.action,
       ...(input.path ? { path: input.path } : {}),
+      ...(input.ref ? { ref: input.ref } : {}),
       ...(input.since ? { since: input.since } : {}),
       ...(input.until ? { until: input.until } : {}),
       limit: input.limit,
@@ -838,6 +958,9 @@ export class DockerSandboxClient {
     signal?: AbortSignal,
   ) {
     const input = sandboxReadFileInput.parse(rawInput);
+    if (this.isHostMode(options)) {
+      return readFileInHostWorkspace(input, this.hostOptions(options));
+    }
     await this.ensureRunning(options, signal);
     const cleanPath = input.path.replace(/^\/+|\/+$/g, "");
     const target = `/workspace/${cleanPath}`;
@@ -897,6 +1020,9 @@ export class DockerSandboxClient {
     options: SandboxOptions,
     signal?: AbortSignal,
   ): Promise<{ path: string; bytes: number }> {
+    if (this.isHostMode(options)) {
+      return writeBytesInHostWorkspace(cleanPath, bytes, this.hostOptions(options));
+    }
     await this.ensureRunning(options, signal);
     const target = `/workspace/${cleanPath}`;
     const script = [
@@ -943,6 +1069,9 @@ export class DockerSandboxClient {
     signal?: AbortSignal,
   ) {
     const input = sandboxPatchFileInput.parse(rawInput);
+    if (this.isHostMode(options)) {
+      return patchFileInHostWorkspace(input, this.hostOptions(options), signal);
+    }
     await this.ensureRunning(options, signal);
     const cleanPath = input.path.replace(/^\/+|\/+$/g, "");
     const target = `/workspace/${cleanPath}`;
@@ -1070,20 +1199,25 @@ export class DockerSandboxClient {
     if (!options.media) {
       throw new Error("当前未配置连接器媒体上传下载通道");
     }
-    await this.ensureRunning(options, signal);
     const cleanPath = input.path.replace(/^\/+|\/+$/g, "");
-    const target = `/workspace/${cleanPath}`;
-    const res = await this.runDocker(
-      ["exec", "-w", "/workspace", options.containerName, "cat", target],
-      20_000,
-      signal,
-    );
-    if (res.exitCode !== 0) {
-      throw new Error(
-        `读取待上传文件失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`,
+    let bytes: Buffer;
+    if (this.isHostMode(options)) {
+      bytes = readBytesInHostWorkspace(cleanPath, this.hostOptions(options));
+    } else {
+      await this.ensureRunning(options, signal);
+      const target = `/workspace/${cleanPath}`;
+      const res = await this.runDocker(
+        ["exec", "-w", "/workspace", options.containerName, "cat", target],
+        20_000,
+        signal,
       );
+      if (res.exitCode !== 0) {
+        throw new Error(
+          `读取待上传文件失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`,
+        );
+      }
+      bytes = res.stdoutBuffer ?? Buffer.from(res.stdout, "utf8");
     }
-    const bytes = res.stdoutBuffer ?? Buffer.from(res.stdout, "utf8");
     if (bytes.length > 20 * 1024 * 1024) {
       throw new Error("文件超过 20MB 上传上限");
     }
@@ -1159,15 +1293,43 @@ export class DockerSandboxClient {
     signal?: AbortSignal,
   ) {
     const input = sandboxGitPrepareInput.parse(rawInput);
-    await this.ensureRunning(options, signal);
     const cleanCwd = input.cwd.replace(/^\/+|\/+$/g, "");
-    const targetDir = `/workspace/${cleanCwd}`;
     const parsedRepo = input.repo ? parseGitHubRepoSpec(input.repo) : null;
     if (input.repo && !parsedRepo) {
       throw new Error(
         "repo 必须是合法的 GitHub 仓库（owner/repo 或 https://github.com/owner/repo）",
       );
     }
+    if (this.isHostMode(options)) {
+      const parsed = await gitPrepareInHostWorkspace(
+        {
+          cwd: cleanCwd,
+          cloneUrl: parsedRepo
+            ? `https://github.com/${parsedRepo.owner}/${parsedRepo.repo}.git`
+            : null,
+          baseBranch: input.baseBranch ?? null,
+          branch: input.branch ?? null,
+        },
+        this.hostOptions(options),
+        signal,
+      );
+      const remoteRepo = parseGitHubRepoSpec(parsed.remoteUrl);
+      return {
+        prepared: true,
+        runtime: "host" as const,
+        cloned: parsed.cloned,
+        synced: parsed.synced,
+        upToDate: parsed.upToDate,
+        newCommits: parsed.newCommits,
+        cwd: cleanCwd,
+        ...(remoteRepo ? { repo: `${remoteRepo.owner}/${remoteRepo.repo}` } : {}),
+        baseBranch: parsed.baseBranch,
+        branch: parsed.branch,
+        headSha: parsed.headSha,
+      };
+    }
+    await this.ensureRunning(options, signal);
+    const targetDir = `/workspace/${cleanCwd}`;
     const token = options.git?.token?.trim() || "";
     const authB64 = token ? Buffer.from(`x-access-token:${token}`, "utf8").toString("base64") : "";
     const script = [
@@ -1286,70 +1448,8 @@ export class DockerSandboxClient {
         "推送分支并创建 PR 需要服务端已配置 GitHub Token（请在「工具与 MCP → GitHub」配置具有 Contents 与 Pull requests 写权限的 Token）",
       );
     }
-    await this.ensureRunning(options, signal);
     const cleanCwd = input.cwd.replace(/^\/+|\/+$/g, "");
-    const targetDir = `/workspace/${cleanCwd}`;
-    const authB64 = Buffer.from(`x-access-token:${token}`, "utf8").toString("base64");
-    const script = [
-      'const fs = require("node:fs");',
-      'const path = require("node:path");',
-      'const { execFileSync } = require("node:child_process");',
-      'const payload = JSON.parse(fs.readFileSync(0, "utf8"));',
-      "const runGit = (args, withAuth = false) => {",
-      "  const full = withAuth",
-      '    ? ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${payload.authB64}`, ...args]',
-      "    : args;",
-      '  return execFileSync("git", full, { cwd: payload.targetDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();',
-      "};",
-      'if (!fs.existsSync(path.join(payload.targetDir, ".git"))) throw new Error("目标目录不是 Git 仓库");',
-      'const branch = runGit(["rev-parse", "--abbrev-ref", "HEAD"]);',
-      'if (!branch || branch === "HEAD" || ["main", "master"].includes(branch.toLowerCase())) {',
-      '  throw new Error(`禁止直接推送 ${branch || "HEAD"}，请先切出特性分支（如 feat/... 或 fix/...）`);',
-      "}",
-      'let dirty = runGit(["status", "--porcelain"]);',
-      "let committed = false;",
-      "if (dirty) {",
-      '  if (!payload.commitMessage) throw new Error("工作区存在未提交改动，请先 commit 或传入 commitMessage 参数");',
-      '  runGit(["add", "-A"]);',
-      '  runGit(["-c", "user.name=Agent Platform", "-c", "user.email=agent-platform@local", "commit", "-m", payload.commitMessage]);',
-      "  committed = true;",
-      "}",
-      "let base = payload.baseBranch;",
-      "if (!base) {",
-      "  try {",
-      '    const ref = runGit(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);',
-      '    base = ref.replace(/^origin\\//, "");',
-      "  } catch {",
-      '    base = "main";',
-      "  }",
-      "}",
-      "if (branch.toLowerCase() === base.toLowerCase()) throw new Error(`禁止直接向基准分支 ${base} 推送或开 PR`);",
-      'const ahead = Number(runGit(["rev-list", "--count", `origin/${base}..HEAD`]));',
-      "if (!Number.isFinite(ahead) || ahead <= 0) throw new Error(`当前分支 ${branch} 相对 origin/${base} 没有新的提交，无法创建 PR`);",
-      'const remoteUrl = runGit(["remote", "get-url", "origin"]);',
-      'runGit(["push", "-u", "origin", `HEAD:refs/heads/${branch}`], true);',
-      'const commitSha = runGit(["rev-parse", "HEAD"]);',
-      "console.log(JSON.stringify({ branch, baseBranch: base, commitSha, aheadCommits: ahead, committed, remoteUrl }));",
-    ].join("\n");
-    const res = await this.runDocker(
-      ["exec", "-i", "-w", "/workspace", options.containerName, "node", "-e", script],
-      Math.max(60_000, options.timeoutSeconds * 1000),
-      signal,
-      Buffer.from(
-        JSON.stringify({
-          targetDir,
-          baseBranch: input.baseBranch ?? null,
-          commitMessage: input.commitMessage ?? null,
-          authB64,
-        }),
-        "utf8",
-      ),
-    );
-    if (res.exitCode !== 0) {
-      const detail = scrubSecrets(res.stderr.trim() || res.stdout.trim(), token, authB64);
-      throw new Error(`推送沙箱分支失败：${detail}`);
-    }
-    const pushed = JSON.parse(res.stdout) as {
+    let pushed: {
       branch: string;
       baseBranch: string;
       commitSha: string;
@@ -1357,6 +1457,81 @@ export class DockerSandboxClient {
       committed: boolean;
       remoteUrl: string;
     };
+    if (this.isHostMode(options)) {
+      pushed = await gitPushInHostWorkspace(
+        {
+          cwd: cleanCwd,
+          baseBranch: input.baseBranch ?? null,
+          commitMessage: input.commitMessage ?? null,
+        },
+        this.hostOptions(options),
+        signal,
+      );
+    } else {
+      await this.ensureRunning(options, signal);
+      const targetDir = `/workspace/${cleanCwd}`;
+      const authB64 = Buffer.from(`x-access-token:${token}`, "utf8").toString("base64");
+      const script = [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        'const { execFileSync } = require("node:child_process");',
+        'const payload = JSON.parse(fs.readFileSync(0, "utf8"));',
+        "const runGit = (args, withAuth = false) => {",
+        "  const full = withAuth",
+        '    ? ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${payload.authB64}`, ...args]',
+        "    : args;",
+        '  return execFileSync("git", full, { cwd: payload.targetDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();',
+        "};",
+        'if (!fs.existsSync(path.join(payload.targetDir, ".git"))) throw new Error("目标目录不是 Git 仓库");',
+        'const branch = runGit(["rev-parse", "--abbrev-ref", "HEAD"]);',
+        'if (!branch || branch === "HEAD" || ["main", "master"].includes(branch.toLowerCase())) {',
+        '  throw new Error(`禁止直接推送 ${branch || "HEAD"}，请先切出特性分支（如 feat/... 或 fix/...）`);',
+        "}",
+        'let dirty = runGit(["status", "--porcelain"]);',
+        "let committed = false;",
+        "if (dirty) {",
+        '  if (!payload.commitMessage) throw new Error("工作区存在未提交改动，请先 commit 或传入 commitMessage 参数");',
+        '  runGit(["add", "-A"]);',
+        '  runGit(["-c", "user.name=Agent Platform", "-c", "user.email=agent-platform@local", "commit", "-m", payload.commitMessage]);',
+        "  committed = true;",
+        "}",
+        "let base = payload.baseBranch;",
+        "if (!base) {",
+        "  try {",
+        '    const ref = runGit(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);',
+        '    base = ref.replace(/^origin\\//, "");',
+        "  } catch {",
+        '    base = "main";',
+        "  }",
+        "}",
+        "if (branch.toLowerCase() === base.toLowerCase()) throw new Error(`禁止直接向基准分支 ${base} 推送或开 PR`);",
+        'const ahead = Number(runGit(["rev-list", "--count", `origin/${base}..HEAD`]));',
+        "if (!Number.isFinite(ahead) || ahead <= 0) throw new Error(`当前分支 ${branch} 相对 origin/${base} 没有新的提交，无法创建 PR`);",
+        'const remoteUrl = runGit(["remote", "get-url", "origin"]);',
+        'runGit(["push", "-u", "origin", `HEAD:refs/heads/${branch}`], true);',
+        'const commitSha = runGit(["rev-parse", "HEAD"]);',
+        "console.log(JSON.stringify({ branch, baseBranch: base, commitSha, aheadCommits: ahead, committed, remoteUrl }));",
+      ].join("\n");
+      const res = await this.runDocker(
+        ["exec", "-i", "-w", "/workspace", options.containerName, "node", "-e", script],
+        Math.max(60_000, options.timeoutSeconds * 1000),
+        signal,
+        Buffer.from(
+          JSON.stringify({
+            targetDir,
+            baseBranch: input.baseBranch ?? null,
+            commitMessage: input.commitMessage ?? null,
+            authB64,
+          }),
+          "utf8",
+        ),
+      );
+      if (res.exitCode !== 0) {
+        const detail = scrubSecrets(res.stderr.trim() || res.stdout.trim(), token, authB64);
+        throw new Error(`推送沙箱分支失败：${detail}`);
+      }
+      pushed = JSON.parse(res.stdout) as typeof pushed;
+    }
     const remoteRepo = parseGitHubRepoSpec(pushed.remoteUrl);
     if (!remoteRepo) {
       throw new Error("origin 远端不是 GitHub 仓库地址，无法自动创建 GitHub PR");
@@ -1445,6 +1620,15 @@ export async function callSandboxMcp(
     { description: sandboxExecDescription, inputSchema: sandboxExecInput },
     async (args) => ({
       content: [{ type: "text", text: JSON.stringify(await client.exec(args, options, signal)) }],
+    }),
+  );
+  server.registerTool(
+    sandboxHostExecName,
+    { description: sandboxHostExecDescription, inputSchema: sandboxHostExecInput },
+    async (args) => ({
+      content: [
+        { type: "text", text: JSON.stringify(await client.hostExec(args, options, signal)) },
+      ],
     }),
   );
   server.registerTool(

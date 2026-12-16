@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  BookOpen,
   Bot,
   ChevronDown,
   ChevronRight,
@@ -53,10 +54,12 @@ function describeStatus(run: RunView, nodes: ExecutionNodeView[], mainAgentId: s
   if (runningTools.length > 1)
     return `并发调用 ${runningTools.length} 个工具（${runningTools.at(-1)!.name}）…`;
   if (runningTools.length === 1) {
-    const target = summarizeToolRequest(runningTools[0]!.request);
-    return target
-      ? `正在调用 ${runningTools[0]!.name}（${target}）…`
-      : `正在调用 ${runningTools[0]!.name}…`;
+    const tool = runningTools[0]!;
+    const target = summarizeToolRequest(tool.request);
+    if (tool.name === "skills_read") {
+      return target ? `正在阅读 Skill（${target}）…` : "正在阅读 Skill…";
+    }
+    return target ? `正在调用 ${tool.name}（${target}）…` : `正在调用 ${tool.name}…`;
   }
   if (running.some((node) => node.agentId === "system.guard")) return "正在审核工具调用…";
   const runningSubagent = running.findLast(
@@ -203,8 +206,10 @@ export function PendingRunBubble({
     (sum, item) => sum + (item.kind === "thinking" ? item.text.length : 0),
     0,
   );
-  const doneTools = allTools.filter((node) => node.state === "done").length;
-  const runningToolsCount = allTools.filter((node) => node.state === "running").length;
+  const skillToolsCount = allTools.filter((node) => node.name === "skills_read").length;
+  const nonSkillTools = allTools.filter((node) => node.name !== "skills_read");
+  const doneTools = nonSkillTools.filter((node) => node.state === "done").length;
+  const runningToolsCount = nonSkillTools.filter((node) => node.state === "running").length;
   const statusLabel = describeStatus(run, nodes, mainAgentId);
   const elapsed = Math.max(0, nowMs - new Date(run.createdAt).getTime());
 
@@ -268,10 +273,16 @@ export function PendingRunBubble({
                     {hierarchy.subagents.length}
                   </span>
                 )}
-                {allTools.length > 0 && (
+                {skillToolsCount > 0 && (
+                  <span>
+                    <BookOpen size={11} strokeWidth={1.75} aria-hidden="true" /> Skill{" "}
+                    {skillToolsCount}
+                  </span>
+                )}
+                {nonSkillTools.length > 0 && (
                   <span>
                     <Wrench size={11} strokeWidth={1.75} aria-hidden="true" /> {doneTools}/
-                    {allTools.length}
+                    {nonSkillTools.length}
                     {runningToolsCount > 0 ? `（进行中 ${runningToolsCount}）` : ""}
                   </span>
                 )}

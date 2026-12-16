@@ -7,6 +7,7 @@ export * from "./search-mcp.js";
 export * from "./github-mcp.js";
 export * from "./web-fetch.js";
 export * from "./sandbox-exec.js";
+export * from "./host-workspace.js";
 export * from "./sandbox-topology.js";
 export * from "./sandbox-code-inspect.js";
 export * from "./sandbox-git-insights.js";

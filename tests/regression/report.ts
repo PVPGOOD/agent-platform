@@ -96,8 +96,16 @@ function checkResearchPlan(
   // Single-stage research.agent handles discovery + deep verification inside the subagent itself.
   const delegatedResearchMode =
     discoveries.length === 0 && children.some(({ agentId }) => agentId === "research.agent");
-  if (delegatedResearchMode && discoveryTurn < 0 && sources.size >= plan.minimumSources) {
-    discoveryTurn = firstDispatch ? mainTurn(firstDispatch) : 0;
+  if (delegatedResearchMode) {
+    for (const child of children) {
+      for (const node of child.results) {
+        for (const url of plan.discoverySources(unwrapArchivedOutput(node.output)))
+          sources.add(url);
+      }
+    }
+    if (discoveryTurn < 0 && sources.size >= plan.minimumSources) {
+      discoveryTurn = firstDispatch ? mainTurn(firstDispatch) : 0;
+    }
   }
   const verified = children.filter(({ verified }) => verified);
   const failures: string[] = [];

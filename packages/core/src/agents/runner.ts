@@ -92,6 +92,33 @@ function providerFailure(error: unknown): string {
   return "Provider stream failed; raw upstream errors are not exposed";
 }
 
+const TRANSIENT_MODEL_ERROR_RE =
+  /temporarily unavailable|rate limit|\b(?:429|500|502|503|504|529)\b|overloaded|Provider stream failed|fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|UND_ERR_|socket hang up|premature close|other side closed|terminated|timed?\s*out/i;
+const PERMANENT_MODEL_ERROR_RE =
+  /TLS certificate|SELF_SIGNED|CERT_|invalid api key|unauthorized|forbidden|\b(?:400|401|403|404)\b/i;
+
+function isTransientModelError(errorMessage?: string): boolean {
+  if (!errorMessage) return false;
+  if (PERMANENT_MODEL_ERROR_RE.test(errorMessage)) return false;
+  return TRANSIENT_MODEL_ERROR_RE.test(errorMessage);
+}
+
+async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0) return;
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason instanceof Error ? signal.reason : new Error("Aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export class AgentRunner {
   constructor(private readonly router: () => ModelRouter) {}
   async run(agent: AgentDefinition, input: AgentInput, trace: TraceSink): Promise<AgentResult> {
@@ -135,26 +162,34 @@ export class AgentRunner {
     ];
     const seenTools = new Set<string>();
     let duplicateCalls = 0;
-    let remainingToolCalls = agent.maxToolCalls ?? Number.POSITIVE_INFINITY;
+    const totalToolCalls = agent.maxToolCalls ?? Number.POSITIVE_INFINITY;
+    let remainingToolCalls = totalToolCalls;
     const remainingByTool = new Map(input.toolUseLimits);
     let phaseIndex = 0;
     let retriedPhase = false;
     let retriedToolMarkup = false;
+    let retriedSummarize = false;
     try {
       if (!candidates.length) throw new Error(`No available model configured for ${agent.id}`);
       const toolRounds = agent.maxToolRounds ?? Number.POSITIVE_INFINITY;
-      for (let turn = 0; turn < 16; turn++) {
+      const maxLoopTurns = Number.isFinite(toolRounds) ? Math.min(26, toolRounds + 3) : 20;
+      for (let turn = 0; turn < maxLoopTurns; turn++) {
         signal.throwIfAborted();
         const phase = input.toolPhases?.[phaseIndex];
         const remainingWorkflowCalls =
           (input.maxWorkflowToolCalls ?? Infinity) - (execution?.ledger.toolCalls ?? 0);
+        const remainingLedgerCalls = execution
+          ? Math.max(0, execution.ledger.maxToolCalls - execution.ledger.toolCalls)
+          : Infinity;
         const summarize =
           turn >= toolRounds ||
-          remainingToolCalls === 0 ||
+          remainingToolCalls <= 0 ||
           remainingWorkflowCalls <= 0 ||
+          remainingLedgerCalls <= 0 ||
           retriedToolMarkup ||
+          retriedSummarize ||
           (input.toolPhases !== undefined && phase === undefined) ||
-          turn === 15;
+          turn === maxLoopTurns - 1;
         let response:
           | {
               text: string;
@@ -165,183 +200,201 @@ export class AgentRunner {
             }
           | undefined;
         let lastRouteFailure: string | undefined;
-        const routeAttempts =
-          candidates.length === 1 ? [candidates[0]!, candidates[0]!] : candidates;
-        for (let routeIndex = 0; routeIndex < routeAttempts.length; routeIndex++) {
-          const { provider, model } = routeAttempts[routeIndex]!;
-          signal.throwIfAborted();
-          if (execution && ++execution.ledger.modelCalls > execution.ledger.maxModelCalls)
-            throw new ExecutionBudgetError("Run model-call budget exceeded");
-          trace(
-            "route",
-            `${agent.id}: ${agent.purpose} → ${model.modelId}; connection=${model.providerId}; remoteModel=${model.remoteModelId ?? model.modelId}`,
-          );
-          const tools = retriedToolMarkup
-            ? []
-            : (execution?.tools.filter(
-                (tool) =>
-                  agent.allowedTools.includes(tool.name) &&
-                  (!phase || phase.tools.includes(tool.name)) &&
-                  (summarize || remainingByTool.get(tool.name) !== 0),
-              ) ?? []);
-          const requestMessages = summarize
-            ? [
-                ...structuredClone(messages),
-                {
-                  role: "user" as const,
-                  content: agent.personaName
-                    ? `已到取证上限。不要再调用工具或输出工具调用语法。保持 ${agent.personaName} 自己的熟人聊天口吻，用已有证据写出核心结论、来源及未确认事项。`
-                    : "已到取证上限。不要再调用工具或输出工具调用语法。用已有证据写出核心结论、来源及未确认事项。",
-                },
-              ]
-            : structuredClone(messages);
-          const isLengthRetry =
-            candidates.length === 1 &&
-            routeIndex === 1 &&
-            Boolean(lastRouteFailure && /max_tokens length limit/i.test(lastRouteFailure));
-          const effectiveMessages = isLengthRetry
-            ? [
-                ...requestMessages,
-                {
-                  role: "user" as const,
-                  content:
-                    "上一次输出因触及长度上限被截断。请大幅精简思考过程并输出更简洁紧凑的内容（如精简版 SVG 代码或简短脚本），确保在单次输出上限内完整结束。",
-                },
-              ]
-            : requestMessages;
-          const request: ModelRequest = {
-            modelId: model.remoteModelId ?? model.modelId,
-            purpose: agent.purpose,
-            system: agent.instruction,
-            input: input.input,
-            context: input.context,
-            messages: effectiveMessages,
-            maxOutputTokens: agent.budget.maxOutputTokens,
-            ...(tools.length ? { tools } : {}),
-            ...(tools.length && summarize ? { toolChoice: "none" as const } : {}),
-            ...(tools.length && phase?.required && !summarize && agent.reasoningEffort === "none"
-              ? { toolChoice: "required" as const }
-              : {}),
-            ...(agent.temperature === undefined ? {} : { temperature: agent.temperature }),
-            ...(agent.reasoningEffort === undefined
-              ? {}
-              : { reasoningEffort: agent.reasoningEffort }),
-          };
-          const node: ExecutionNode = {
-            id: crypto.randomUUID(),
-            runId: root.runId,
-            parentId: root.id,
-            kind: "llm",
-            name: `${agent.purpose} · ${turn + 1}`,
-            agentId: agent.id,
-            state: "running",
-            startedAt: now(),
-            modelId: model.modelId,
-            providerId: model.providerId,
-            remoteModelId: request.modelId,
-            contextWindow: model.contextWindow,
-            purpose: agent.purpose,
-            simulated: provider.simulated ?? false,
-            request,
-          };
-          execution?.save(node);
-          let activeRequest = request;
-          const hasAttachments = activeRequest.messages?.some(
-            (m) => m.role === "user" && Boolean(m.attachments?.length),
-          );
-          try {
-            const result = await this.generate(
-              provider,
-              activeRequest,
-              node,
-              agent,
-              signal,
-              execution,
-              trace,
-              input.toolPhases ? undefined : input.onSegment,
-            );
-            response = { ...result, modelId: model.modelId, nodeId: node.id };
-            break;
-          } catch (error) {
+        for (let routeIndex = 0; routeIndex < candidates.length; routeIndex++) {
+          const { provider, model } = candidates[routeIndex]!;
+          const maxCandidateAttempts = 3; // 1 initial + up to 2 transient jitter retries (or 1 length retry)
+          let lengthRetried = false;
+          for (let attempt = 0; attempt < maxCandidateAttempts; attempt++) {
             signal.throwIfAborted();
-            if (error instanceof ExecutionBudgetError) throw error;
-            if (hasAttachments && !(error instanceof OutputStartedError)) {
-              trace(
-                "route.retry_text_only",
-                `Model ${model.modelId} rejected multimodal attachments; retrying without attachments`,
-              );
-              activeRequest = {
-                ...request,
-                ...(request.messages
-                  ? {
-                      messages: request.messages.map((m) =>
-                        m.role === "user" && m.attachments?.length
-                          ? {
-                              role: "user" as const,
-                              content: `${m.content}\n[系统提示：当前模型不支持直接解析图片/二进制附件，已按纯文本上下文继续处理]`,
-                            }
-                          : m,
-                      ),
-                    }
-                  : {}),
-              };
-              try {
-                const retryNode: ExecutionNode = {
-                  ...node,
-                  id: crypto.randomUUID(),
-                  state: "running",
-                  startedAt: now(),
-                  request: activeRequest,
-                };
-                delete retryNode.error;
-                delete retryNode.endedAt;
-                delete retryNode.durationMs;
-                execution?.save(retryNode);
-                const result = await this.generate(
-                  provider,
-                  activeRequest,
-                  retryNode,
-                  agent,
-                  signal,
-                  execution,
-                  trace,
-                  input.toolPhases ? undefined : input.onSegment,
-                );
-                response = { ...result, modelId: model.modelId, nodeId: retryNode.id };
-                break;
-              } catch (retryError) {
-                signal.throwIfAborted();
-                if (retryError instanceof ExecutionBudgetError) throw retryError;
-                if (retryError instanceof OutputStartedError)
-                  throw new Error(
-                    "Model stream failed after output started; no automatic fallback",
-                  );
-                error = retryError;
-              }
+            if (execution) {
+              // Reserve 2 grace calls for final synthesis so hitting modelCalls never discards collected evidence.
+              const modelCallCap = summarize
+                ? execution.ledger.maxModelCalls + 2
+                : execution.ledger.maxModelCalls;
+              if (++execution.ledger.modelCalls > modelCallCap)
+                throw new ExecutionBudgetError("Run model-call budget exceeded");
             }
-            lastRouteFailure = node.error;
-            if (error instanceof OutputStartedError)
-              throw new Error(
-                `Model stream failed after output started${lastRouteFailure ? ` (${lastRouteFailure})` : ""}; no automatic fallback`,
-              );
-            const retryableSingle =
-              candidates.length === 1 &&
-              routeIndex === 0 &&
-              Boolean(
-                node.error &&
-                /temporarily unavailable|rate limit|Provider stream failed|max_tokens length limit/i.test(
-                  node.error,
-                ),
-              );
-            if (candidates.length === 1 && !retryableSingle) break;
             trace(
-              "route.failed",
-              retryableSingle
-                ? `Model ${model.modelId} hit a transient stream error; retrying once`
-                : `Model ${model.modelId} failed; checking next configured candidate`,
+              "route",
+              `${agent.id}: ${agent.purpose} → ${model.modelId}; connection=${model.providerId}; remoteModel=${model.remoteModelId ?? model.modelId}${attempt > 0 ? ` (retry ${attempt})` : ""}`,
             );
-            if (retryableSingle) await new Promise((resolve) => setTimeout(resolve, 400));
+            const tools =
+              retriedToolMarkup || retriedSummarize
+                ? []
+                : (execution?.tools.filter(
+                    (tool) =>
+                      agent.allowedTools.includes(tool.name) &&
+                      (!phase || phase.tools.includes(tool.name)) &&
+                      (summarize || remainingByTool.get(tool.name) !== 0),
+                  ) ?? []);
+            const requestMessages = summarize
+              ? [
+                  ...structuredClone(messages),
+                  {
+                    role: "user" as const,
+                    content: agent.personaName
+                      ? `已到取证上限。不要再调用工具或输出工具调用语法。保持 ${agent.personaName} 自己的熟人聊天口吻，用已有证据写出核心结论、来源及未确认事项。`
+                      : "已到取证上限。不要再调用工具或输出工具调用语法。用已有证据写出核心结论、来源及未确认事项。",
+                  },
+                ]
+              : structuredClone(messages);
+            const effectiveMessages = lengthRetried
+              ? [
+                  ...requestMessages,
+                  {
+                    role: "user" as const,
+                    content:
+                      "上一次输出因触及长度上限被截断。请大幅精简思考过程并输出更简洁紧凑的内容（如精简版 SVG 代码或简短脚本），确保在单次输出上限内完整结束。",
+                  },
+                ]
+              : requestMessages;
+            const request: ModelRequest = {
+              modelId: model.remoteModelId ?? model.modelId,
+              purpose: agent.purpose,
+              system: agent.instruction,
+              input: input.input,
+              context: input.context,
+              messages: effectiveMessages,
+              maxOutputTokens: agent.budget.maxOutputTokens,
+              ...(tools.length ? { tools } : {}),
+              ...(tools.length && summarize ? { toolChoice: "none" as const } : {}),
+              ...(tools.length && phase?.required && !summarize && agent.reasoningEffort === "none"
+                ? { toolChoice: "required" as const }
+                : {}),
+              ...(agent.temperature === undefined ? {} : { temperature: agent.temperature }),
+              ...(agent.reasoningEffort === undefined
+                ? {}
+                : { reasoningEffort: agent.reasoningEffort }),
+            };
+            const node: ExecutionNode = {
+              id: crypto.randomUUID(),
+              runId: root.runId,
+              parentId: root.id,
+              kind: "llm",
+              name: `${agent.purpose} · ${turn + 1}`,
+              agentId: agent.id,
+              state: "running",
+              startedAt: now(),
+              modelId: model.modelId,
+              providerId: model.providerId,
+              remoteModelId: request.modelId,
+              contextWindow: model.contextWindow,
+              purpose: agent.purpose,
+              simulated: provider.simulated ?? false,
+              request,
+            };
+            execution?.save(node);
+            let activeRequest = request;
+            const hasAttachments = activeRequest.messages?.some(
+              (m) => m.role === "user" && Boolean(m.attachments?.length),
+            );
+            try {
+              const result = await this.generate(
+                provider,
+                activeRequest,
+                node,
+                agent,
+                signal,
+                execution,
+                trace,
+                input.toolPhases ? undefined : input.onSegment,
+              );
+              response = { ...result, modelId: model.modelId, nodeId: node.id };
+              break;
+            } catch (error) {
+              signal.throwIfAborted();
+              if (error instanceof ExecutionBudgetError) throw error;
+              if (hasAttachments && !(error instanceof OutputStartedError)) {
+                trace(
+                  "route.retry_text_only",
+                  `Model ${model.modelId} rejected multimodal attachments; retrying without attachments`,
+                );
+                activeRequest = {
+                  ...request,
+                  ...(request.messages
+                    ? {
+                        messages: request.messages.map((m) =>
+                          m.role === "user" && m.attachments?.length
+                            ? {
+                                role: "user" as const,
+                                content: `${m.content}\n[系统提示：当前模型不支持直接解析图片/二进制附件，已按纯文本上下文继续处理]`,
+                              }
+                            : m,
+                        ),
+                      }
+                    : {}),
+                };
+                try {
+                  const retryNode: ExecutionNode = {
+                    ...node,
+                    id: crypto.randomUUID(),
+                    state: "running",
+                    startedAt: now(),
+                    request: activeRequest,
+                  };
+                  delete retryNode.error;
+                  delete retryNode.endedAt;
+                  delete retryNode.durationMs;
+                  execution?.save(retryNode);
+                  const result = await this.generate(
+                    provider,
+                    activeRequest,
+                    retryNode,
+                    agent,
+                    signal,
+                    execution,
+                    trace,
+                    input.toolPhases ? undefined : input.onSegment,
+                  );
+                  response = { ...result, modelId: model.modelId, nodeId: retryNode.id };
+                  break;
+                } catch (retryError) {
+                  signal.throwIfAborted();
+                  if (retryError instanceof ExecutionBudgetError) throw retryError;
+                  if (retryError instanceof OutputStartedError)
+                    throw new Error(
+                      "Model stream failed after output started; no automatic fallback",
+                    );
+                  error = retryError;
+                }
+              }
+              lastRouteFailure = node.error;
+              if (error instanceof OutputStartedError)
+                throw new Error(
+                  `Model stream failed after output started${lastRouteFailure ? ` (${lastRouteFailure})` : ""}; no automatic fallback`,
+                );
+              const isLengthLimit = Boolean(
+                node.error && /max_tokens length limit/i.test(node.error),
+              );
+              if (isLengthLimit && !lengthRetried && attempt + 1 < maxCandidateAttempts) {
+                lengthRetried = true;
+                trace(
+                  "route.retry",
+                  `Model ${model.modelId} hit max_tokens length limit; retrying concisely`,
+                );
+                await sleepWithAbort(300, signal);
+                continue;
+              }
+              const transient = isTransientModelError(node.error);
+              if (transient && attempt + 1 < maxCandidateAttempts) {
+                const backoffMs = attempt === 0 ? 500 : 1_500;
+                trace(
+                  "route.retry",
+                  `Model ${model.modelId} hit transient error (${node.error ?? "unknown"}); retrying in ${backoffMs}ms (attempt ${attempt + 1}/${maxCandidateAttempts - 1})`,
+                );
+                await sleepWithAbort(backoffMs, signal);
+                continue;
+              }
+              trace(
+                "route.failed",
+                routeIndex + 1 < candidates.length
+                  ? `Model ${model.modelId} failed; checking next configured candidate`
+                  : `Model ${model.modelId} failed after ${attempt + 1} attempt(s)`,
+              );
+              break;
+            }
           }
+          if (response) break;
         }
         if (!response)
           throw new Error(
@@ -377,7 +430,17 @@ export class AgentRunner {
             deliveredSegments: response.deliveredSegments,
           };
         }
-        if (summarize) throw new ExecutionBudgetError("Agent tool round limit reached");
+        if (summarize) {
+          if (!retriedSummarize) {
+            retriedSummarize = true;
+            trace(
+              "budget.salvage",
+              `${agent.id} emitted tool call at budget limit; retrying once without tools to salvage collected evidence`,
+            );
+            continue;
+          }
+          throw new ExecutionBudgetError("Agent tool round limit reached");
+        }
         if (!execution) throw new Error("Tool execution is not configured");
         messages.push({ role: "assistant", content: response.text, toolCalls: response.calls });
         // Validate duplicate calls and ledger budget upfront, then execute concurrently (max 6 in flight).
@@ -386,6 +449,7 @@ export class AgentRunner {
         const batchLimit = Math.min(
           remainingToolCalls,
           remainingWorkflowCalls,
+          remainingLedgerCalls,
           agent.maxToolCallsPerRound ?? Infinity,
         );
         for (const [index, call] of response.calls.entries()) {
@@ -498,16 +562,22 @@ export class AgentRunner {
           (remainingRounds === null || remainingRounds > 0) &&
           (remainingCalls === null || remainingCalls > 0);
         if (hasNextToolTurn && (remainingRounds !== null || remainingCalls !== null)) {
+          const callLabel =
+            remainingCalls !== null
+              ? Number.isFinite(totalToolCalls)
+                ? `剩余 ${remainingCalls}/${totalToolCalls} 次工具调用`
+                : `剩余 ${remainingCalls} 次工具调用`
+              : null;
           const parts = [
             ...(remainingRounds !== null ? [`剩余 ${remainingRounds}/${toolRounds} 轮`] : []),
-            ...(remainingCalls !== null ? [`剩余 ${remainingCalls} 次工具调用`] : []),
+            ...(callLabel ? [callLabel] : []),
           ];
           const urgent =
             (remainingRounds !== null && remainingRounds <= 1) ||
             (remainingCalls !== null && remainingCalls <= 2);
           messages.push({
             role: "user",
-            content: `[系统预算状态：${parts.join("，")}${urgent ? "；即将达到上限，请立即收束并直接输出最终结论" : ""}]`,
+            content: `[系统预算状态：${parts.join("，")}${urgent ? "；接近上限，请直接收束并输出最终结论" : "；请按剩余预算规划节奏，避免无谓发散"}]`,
           });
         }
       }

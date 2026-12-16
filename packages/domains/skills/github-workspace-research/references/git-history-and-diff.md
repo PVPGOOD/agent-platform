@@ -1,24 +1,18 @@
 # 场景：Git 历史演进、近期 Diff 与提交时间分析
 
-先用 `sandbox_git_prepare(cwd, repo?)`（省略 `branch`）把 `/workspace/<cwd>` 克隆或同步到最新默认分支，再结合 `sandbox_git_insights(cwd, action)`（`overview` / `authors` / `activity` / `hotspots`）与 1 次合并 `sandbox_exec` 拿到完整精确数据：
+先用 `sandbox_git_prepare(cwd, repo?)`（省略 `branch`）将仓库克隆或同步到工作目录最新默认分支，再优先直接调用结构化的 **`sandbox_git_insights`**（无需 Docker、无需自由 Shell，所有角色均可用）：
 
-```bash
-# 1. 近期 commit 精确时间戳（含时区：AuthorDate %aI 与 CommitterDate %cI）、作者与文件改动统计
-git log -n 10 --format="%h | author=%aI | commit=%cI | %an | %s" --stat
+## 推荐调用节奏（结合本次动态预算，避免逐条发散）
 
-# 2. 最新 / 近期具体 diff 内容（先看 --stat，再对核心文件看真实代码 diff，禁止只背 commit 标题）
-git show HEAD --stat
-git diff HEAD~3..HEAD --stat
-git diff HEAD~1..HEAD -- . ':(exclude)*lock*' ':(exclude)*.min.*'
-
-# 3. 提交时间分布（按月、按星期/小时段）与核心贡献者
-git log --format="%ad" --date=format:"%Y-%m" | sort | uniq -c
-git log --format="%ad" --date=format:"%H" | sort | uniq -c
-git shortlog -sn --no-merges | head -n 15
-
-# 4. 最早提交（注意区分项目自研首笔 vs 上游 sync 导入）
-git log --reverse --date=iso-strict --pretty=format:"%h %ad %an | %s" | head -n 5
-```
+1. **同步/克隆仓库**：`sandbox_git_prepare(cwd, repo?)`（省略 `branch`）。
+2. **近期提交精确时间戳与时段分布**：
+   - `sandbox_git_insights(cwd, action="recent_commits", limit=8)`
+   - 直接获取每笔提交的 `sha`、`authorDate`（含时区 ISO-8601）、`committerDate`、`author`、`subject`、改动文件清单与增删行数，以及 `hourDistribution` / `weekdayDistribution` 时段分布。
+3. **近期真实代码 Diff**：
+   - `sandbox_git_insights(cwd, action="diff", ref="HEAD~3..HEAD")`（或单个 commit 如 `ref="HEAD"`；如需深看特定文件再按 `path` 聚焦，**避免对每笔 commit 逐一循环调 `diff`**）。
+   - 必须基于真实 `patch` 代码改动归纳模块与逻辑变化，**禁止只背 commit 标题**。
+4. **仅在明确问及最早提交/贡献者/热点时补充**：按需补充 `overview` / `authors` / `activity` / `hotspots` / `file_history`。
+5. **仅在需要自定义复杂命令且当前为 owner 时**：宿主机模式用 `sandbox_host_exec`，Docker 容器模式用 `sandbox_exec`（绝不混用）。
 
 汇报时务必给出：
 - 仓库同步状态（新克隆 / 已更新 N 条 commit / 已是最新）、分支名与 `HEAD` 短 SHA；

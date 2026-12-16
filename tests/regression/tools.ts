@@ -4,7 +4,13 @@ import { capabilities, type Capability } from "./scenarios.js";
 const builtinTools: Partial<Record<Capability, readonly string[]>> = {
   "web-search": ["web_search", "web_fetch"],
   "info-digest": ["info_digest"],
-  sandbox: ["sandbox_status", "sandbox_exec", "sandbox_git_insights"],
+  sandbox: [
+    "sandbox_status",
+    "sandbox_git_prepare",
+    "sandbox_git_insights",
+    "sandbox_host_exec",
+    "sandbox_exec",
+  ],
 };
 
 export type ToolTarget = { id: string; selector: string; alternatives?: string[] };

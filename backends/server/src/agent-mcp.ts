@@ -35,7 +35,14 @@ export class AgentMcp {
       if (sandboxToolIds.length) {
         return {
           revision: 1,
-          toolIds: [...new Set([...sandboxToolIds, "sandbox_git_prepare", "sandbox_git_pr"])],
+          toolIds: [
+            ...new Set([
+              ...sandboxToolIds,
+              "sandbox_git_prepare",
+              "sandbox_git_pr",
+              "sandbox_host_exec",
+            ]),
+          ],
         };
       }
     }

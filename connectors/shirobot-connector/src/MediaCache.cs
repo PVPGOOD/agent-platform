@@ -295,7 +295,10 @@ public sealed partial class MediaCache : IDisposable
             ".mp4" => "video/mp4",
             ".pdf" => "application/pdf",
             ".txt" => "text/plain",
+            ".md" or ".markdown" => "text/markdown",
             ".json" => "application/json",
+            ".yaml" or ".yml" => "application/yaml",
+            ".csv" => "text/csv",
             ".zip" => "application/zip",
             _ => GuessMimeByKind(kind),
         };
@@ -314,7 +317,9 @@ public sealed partial class MediaCache : IDisposable
             "video/mp4" => ".mp4",
             "application/pdf" => ".pdf",
             "text/plain" => ".txt",
+            "text/markdown" => ".md",
             "application/json" => ".json",
+            "text/csv" => ".csv",
             "application/zip" => ".zip",
             _ => kind switch
             {

@@ -2,9 +2,9 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const DEFAULT_OFFLOAD_THRESHOLD_CHARS = 16_000;
+export const DEFAULT_OFFLOAD_THRESHOLD_CHARS = 24_000;
 const MAX_OFFLOAD_BYTES = 4 * 1024 * 1024;
-const MAX_GREP_OUTPUT_CHARS = 8_000;
+const MAX_GREP_OUTPUT_CHARS = 12_000;
 const MAX_LINE_PREVIEW_CHARS = 320;
 const DEFAULT_RETENTION_MS = 24 * 60 * 60 * 1000;
 
@@ -498,10 +498,10 @@ export class ToolArtifactStore {
     const allLines = text.split(/\r?\n/);
     const totalLines = allLines.length;
     const startLine = Math.max(1, Math.min(totalLines, input.startLine ?? 1));
-    const requestedEnd = input.endLine ?? startLine + 79;
-    const maxLineEnd = Math.min(totalLines, startLine + 149);
+    const requestedEnd = input.endLine ?? startLine + 249;
+    const maxLineEnd = Math.min(totalLines, startLine + 499);
     const endLine = Math.max(startLine, Math.min(requestedEnd, maxLineEnd));
-    const maxChars = Math.max(500, Math.min(12_000, input.maxChars ?? 6_000));
+    const maxChars = Math.max(500, Math.min(32_000, input.maxChars ?? 16_000));
 
     const slice = allLines.slice(startLine - 1, endLine);
     let content = slice.map((line, idx) => `${startLine + idx}: ${line}`).join("\n");

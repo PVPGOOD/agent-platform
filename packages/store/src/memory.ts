@@ -97,8 +97,8 @@ export class MemoryRepository {
     }
     return [
       ...userItems,
-      ...byGroupKinds.all(message.conversationKey, 6),
-      ...byGroupLong.all(message.conversationKey, 6),
+      ...byGroupKinds.all(message.conversationKey, 8),
+      ...byGroupLong.all(message.conversationKey, 8),
     ] as Entry[];
   }
 
@@ -108,7 +108,14 @@ export class MemoryRepository {
     query?: string,
     limit = 12,
     excludePrivateOther = false,
-  ): Entry[] {
+    filters?: {
+      kind?: MemoryKind | undefined;
+      speaker?: string | undefined;
+      date?: string | undefined;
+      startDate?: string | undefined;
+      endDate?: string | undefined;
+    },
+  ): (Entry & { evidenceIds: string[] })[] {
     const convItems = this.list(conversation).filter(
       (item) => item.status === "active" && item.subject === "group",
     );
@@ -134,13 +141,51 @@ export class MemoryRepository {
       seen.add(key);
       all.push(item);
     }
-    const term = query?.trim().toLowerCase();
-    const matched = term
-      ? all.filter((item) =>
-          `${item.slot} ${item.content} ${item.kind}`.toLowerCase().includes(term),
-        )
-      : all;
-    return matched.slice(0, limit);
+    const toLocalDate = (iso: string) => {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return "";
+      return new Intl.DateTimeFormat("sv-SE", {
+        timeZone: "Asia/Shanghai",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(d);
+    };
+    const speakerTerm = filters?.speaker?.trim().toLowerCase();
+    const filtered = all.filter((item) => {
+      if (filters?.kind && item.kind !== filters.kind) return false;
+      if (filters?.date || filters?.startDate || filters?.endDate) {
+        const localDate = toLocalDate(item.validFrom);
+        if (!localDate) return false;
+        if (filters.date && localDate !== filters.date) return false;
+        if (filters.startDate && localDate < filters.startDate) return false;
+        if (filters.endDate && localDate > filters.endDate) return false;
+      }
+      if (speakerTerm) {
+        const hay =
+          `${item.subjectName ?? ""} ${item.subject} ${item.slot} ${item.content}`.toLowerCase();
+        if (!hay.includes(speakerTerm)) return false;
+      }
+      return true;
+    });
+    const terms = query?.trim()
+      ? query.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6)
+      : [];
+    const matchesTerms = (item: Entry, mode: "and" | "or") => {
+      const hay =
+        `${item.slot} ${item.content} ${item.kind} ${item.subjectName ?? ""}`.toLowerCase();
+      return mode === "and"
+        ? terms.every((term) => hay.includes(term))
+        : terms.some((term) => hay.includes(term));
+    };
+    let matched = terms.length ? filtered.filter((item) => matchesTerms(item, "and")) : filtered;
+    if (matched.length === 0 && terms.length > 1) {
+      matched = filtered.filter((item) => matchesTerms(item, "or"));
+    }
+    return matched.slice(0, limit).map((item) => ({
+      ...item,
+      evidenceIds: this.evidence(item.conversationId, item.id, item.revision),
+    }));
   }
 
   participants(conversation: string): { id: string; name: string; userId: string }[] {
@@ -170,13 +215,15 @@ export class MemoryRepository {
     first: ArchivedMessage,
     last: ArchivedMessage,
     previous: string | undefined,
-    summaries: { slot: string; content: string }[],
+    summaries: { slot: string; content: string; evidence?: readonly string[] }[],
   ): boolean {
     return this.db.transaction(() => {
       if (this.compactedThrough(last.conversationKey) !== previous) return false;
-      const evidence = [...new Set([first.id, last.id])];
       let wrote = false;
-      for (const { slot, content } of summaries) {
+      for (const { slot, content, evidence: extraEvidence } of summaries) {
+        const evidence = [
+          ...new Set([first.id, ...(extraEvidence ?? []), last.id].filter(Boolean)),
+        ];
         if (this.captureVersion(last, "summary", slot, content, evidence, true)) wrote = true;
       }
       if (wrote) this.settings.set(`memory.compactedThrough:${last.conversationKey}`, last.id);
