@@ -33,6 +33,23 @@ export { loadConversationMedia, type LoadedConversationMedia } from "./agents/me
 export { agentToolCatalog } from "./agents/tool-catalog.js";
 export type { AgentInput, AgentResult, TraceSink } from "./agents/runner.js";
 export { decideScene } from "./scene/decide.js";
+export {
+  buildOutboundSegments,
+  shouldAttachQuote,
+  type OutboundMentionResult,
+  type QuoteDecisionInput,
+} from "./delivery/mentions.js";
+export {
+  classifyBystanderJoin,
+  classifySameUserFollowUp,
+  formatMidRunUpdates,
+  type ActiveRunTopicSnapshot,
+  type BystanderJoinDecision,
+  type MidRunEvent,
+  type SameUserAppendIntent,
+  type SameUserFollowUpDecision,
+  type SameUserReplyAction,
+} from "./runs/midrun.js";
 export { AgentPlatform } from "./runs/platform.js";
 export type { Transport } from "./delivery/queue.js";
 export { TransportError } from "./delivery/queue.js";

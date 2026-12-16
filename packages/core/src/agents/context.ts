@@ -134,26 +134,37 @@ export function partitionGroupHistory(
 
     const quoteSeg = item.message.segments.find((seg) => seg.type === "quote");
     const quotedTarget = quoteSeg ? messageByExternalId.get(quoteSeg.messageId) : undefined;
+    const mentionUser = !quoteSeg
+      ? item.message.segments.flatMap((seg) =>
+          seg.type === "mention" && seg.user.userId !== botUserId ? [seg.user] : [],
+        )[0]
+      : undefined;
+    const mentionedTarget = mentionUser ? lastHumanByUserId.get(mentionUser.userId) : undefined;
     const sentAtMs = Date.parse(item.message.sentAt);
     const isContinuationBubble: boolean =
       !quoteSeg &&
+      !mentionUser &&
       lastSelfTarget.userId !== null &&
       Number.isFinite(sentAtMs) &&
       lastSelfSentAtMs > 0 &&
       Math.abs(sentAtMs - lastSelfSentAtMs) <= 60_000;
     const targetMsg = quotedTarget
       ? quotedTarget
-      : isContinuationBubble
-        ? lastHumanByUserId.get(lastSelfTarget.userId!)
-        : lastHuman;
+      : mentionedTarget
+        ? mentionedTarget
+        : isContinuationBubble
+          ? lastHumanByUserId.get(lastSelfTarget.userId!)
+          : lastHuman;
     const targetUserId = quotedTarget
       ? quotedTarget.message.sender.userId
-      : isContinuationBubble
-        ? lastSelfTarget.userId
-        : (lastHuman?.message.sender.userId ?? null);
+      : mentionUser
+        ? mentionUser.userId
+        : isContinuationBubble
+          ? lastSelfTarget.userId
+          : (lastHuman?.message.sender.userId ?? null);
     const targetName = targetMsg
       ? targetMsg.message.sender.nickname?.trim() || targetMsg.message.sender.userId
-      : lastSelfTarget.name;
+      : (mentionUser?.nickname?.trim() ?? mentionUser?.userId ?? lastSelfTarget.name);
     lastSelfTarget = { userId: targetUserId, name: targetName };
     if (Number.isFinite(sentAtMs)) lastSelfSentAtMs = sentAtMs;
     assistantTargetById.set(item.id, { userId: targetUserId, name: targetName });
