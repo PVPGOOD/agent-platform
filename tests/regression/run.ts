@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { ApiClient } from "@agent-platform/api-contracts";
-import { agentLegacyIds, configurableAgents } from "@agent-platform/domains";
+import { configurableAgents } from "@agent-platform/domains";
 import { conversationKey } from "@agent-platform/protocol";
 import { PlatformStore } from "@agent-platform/store";
 import { buildInfo } from "../../deploy/build-info.js";
@@ -99,10 +99,7 @@ async function main() {
               "builtin-sandbox:configuration",
               ...configurableAgents
                 .filter(({ kind }) => kind === "main" || kind === "subagent")
-                .flatMap(({ agent }) => [
-                  `agent-mcp:${agent.id}`,
-                  ...agentLegacyIds(agent.id).map((legacy) => `agent-mcp:${legacy}`),
-                ]),
+                .map(({ agent }) => `agent-mcp:${agent.id}`),
             ]
           : []),
       ];

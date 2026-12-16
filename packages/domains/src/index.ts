@@ -7,6 +7,8 @@ export {
   ATRI_MAMA_STYLE,
   DEFAULT_CHAT_PERSONA,
   composeChatInstruction,
+  isBuiltInDefaultPersona,
+  isDefaultResponseSegment,
   type AgentPersona,
   type ComposeChatInstructionOptions,
   type PersonaExample,
@@ -14,6 +16,7 @@ export {
 export {
   ONDEMAND_SKILLS,
   SYSTEM_SKILLS,
+  computePromptContractVersion,
   formatSkillsIndex,
   formatSkillsIndexForAgent,
   formatSystemSkillsForAgent,
@@ -37,7 +40,6 @@ export {
 export { researchAgent, codingAgent } from "./specialists.js";
 export {
   agentCatalog,
-  agentLegacyIds,
   chatAgentRegistration,
   configurableAgents,
   delegationTemplates,

@@ -173,6 +173,19 @@ export class GitHubMcpConfiguration implements BuiltinMcpPlugin {
     return this.builtinView();
   }
 
+  resetDefaults(): BuiltinMcpView {
+    const existing = this.store.settings.get<State>(setting);
+    if (!existing) return this.builtinView();
+    const next: State = {
+      ...existing,
+      revision: existing.revision + 1,
+      toolsets: [...githubToolsets],
+    };
+    this.store.settings.set(setting, next);
+    this.store.settings.audit("github.mcp.defaults_reset", { enabled: next.enabled });
+    return this.builtinView();
+  }
+
   async checkBuiltin(): Promise<BuiltinMcpView> {
     if (this.checking) throw new HttpError(409, "CHECK_IN_PROGRESS", "GitHub 连通检查正在进行");
     this.checking = true;

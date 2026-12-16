@@ -60,6 +60,20 @@ export class RunRepository {
     const row = this.db.sql.prepare("SELECT data FROM runs WHERE message_id=?").get(messageId);
     return row ? (JSON.parse(String(row.data)) as RunRecord) : undefined;
   }
+  hasCompletedForConversation(conversationKey: string, excludeRunId?: string): boolean {
+    const row = excludeRunId
+      ? this.db.sql
+          .prepare(
+            "SELECT 1 FROM runs WHERE json_extract(data,'$.conversationKey')=? AND json_extract(data,'$.state')='done' AND json_extract(data,'$.output') IS NOT NULL AND id!=? LIMIT 1",
+          )
+          .get(conversationKey, excludeRunId)
+      : this.db.sql
+          .prepare(
+            "SELECT 1 FROM runs WHERE json_extract(data,'$.conversationKey')=? AND json_extract(data,'$.state')='done' AND json_extract(data,'$.output') IS NOT NULL LIMIT 1",
+          )
+          .get(conversationKey);
+    return row !== undefined;
+  }
   list(limit = 200): RunRecord[] {
     return this.db.sql
       .prepare("SELECT data FROM runs ORDER BY rowid DESC LIMIT ?")

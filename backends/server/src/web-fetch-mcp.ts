@@ -144,6 +144,24 @@ export class WebFetchMcpConfiguration implements BuiltinMcpPlugin {
     return this.builtinView();
   }
 
+  resetDefaults(): BuiltinMcpView {
+    const existing = this.store.settings.get<State>(setting);
+    if (!existing) return this.builtinView();
+    const next: State = {
+      revision: existing.revision + 1,
+      enabled: existing.enabled,
+      browserPath: "",
+      enableBrowserFallback: true,
+      timeoutSeconds: 20,
+      status: "unchecked",
+      detectedBrowser: null,
+      checkedAt: null,
+    };
+    this.store.settings.set(setting, next);
+    this.store.settings.audit("webfetch.mcp.defaults_reset", { enabled: next.enabled });
+    return this.builtinView();
+  }
+
   async checkBuiltin(): Promise<BuiltinMcpView> {
     const state = this.read();
     const detected = detectHeadlessBrowser(state.browserPath);

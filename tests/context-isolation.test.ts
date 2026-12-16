@@ -745,3 +745,83 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
     store.close();
   }
 });
+
+test("upgrading persona or skills contract auto-compacts prior conversation before loading new contract", async () => {
+  const store = new PlatformStore(":memory:");
+  let activeInstruction = "旧版契约 v1：旧人设与旧规则";
+  const seenMainRequests: ModelRequest[] = [];
+  let compactCalls = 0;
+
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    async health() {
+      return { ok: true };
+    },
+    async *stream(request: ModelRequest) {
+      if (request.purpose === "memory" || request.system.includes("会话压缩")) {
+        compactCalls++;
+        const parsed = JSON.parse(request.input) as { messages: Array<{ id: string }> };
+        const ids = parsed.messages.map((m) => m.id);
+        yield {
+          type: "text_delta",
+          text: JSON.stringify({
+            items: [
+              {
+                kind: "summary",
+                slot: "话题：升级前对话",
+                content: "升级前用户聊了部署方案，准备用 SQLite WAL。",
+                evidence: [ids[0]!, ids.at(-1)!],
+              },
+            ],
+          }),
+        };
+      } else {
+        seenMainRequests.push(request);
+        yield { type: "text_delta", text: "收到，按新契约回复啦~" };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
+    "bot",
+    () => ({
+      id: "chat.main",
+      domain: "chat",
+      purpose: "synth",
+      instruction: activeInstruction,
+      allowedTools: [],
+      budget: { wallMs: 30_000, maxOutputTokens: 1024, maxOutputCharacters: 4000 },
+    }),
+  );
+
+  try {
+    // Turn 1 under contract v1.
+    platform.receive("mock", event(1, "先聊下部署方案，准备用 SQLite WAL", true));
+    await platform.idle();
+    assert.equal(compactCalls, 0);
+
+    // Upgrade contract (simulating skills/persona update in a new release).
+    activeInstruction = "新版契约 v2：全新第一人称与纯文本规范";
+    seenMainRequests.length = 0;
+
+    // Turn 2 under contract v2 must auto-compact Turn 1 BEFORE loading active history!
+    platform.receive("mock", event(2, "继续聊聊后面的计划", true));
+    await platform.idle();
+    assert.equal(compactCalls, 1);
+    assert.equal(seenMainRequests.length, 1);
+    const req = seenMainRequests[0]!;
+    assert.equal(req.system, activeInstruction);
+    assert.doesNotMatch(JSON.stringify(req.messages), /先聊下部署方案/);
+    assert.match(req.context!, /话题：升级前对话/);
+    const latestRun = store.runs.list()[0]!;
+    assert.ok(latestRun.trace.some((t) => t.stage === "contract.upgraded"));
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});

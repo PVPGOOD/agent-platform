@@ -121,6 +121,17 @@ export class SettingsRepository {
       )
       .run(key, JSON.stringify(value));
   }
+  delete(key: string): boolean {
+    return this.db.sql.prepare("DELETE FROM settings WHERE key=?").run(key).changes > 0;
+  }
+  keys(prefix?: string): string[] {
+    const rows = prefix
+      ? this.db.sql
+          .prepare("SELECT key FROM settings WHERE key LIKE ? ESCAPE '\\' ORDER BY key")
+          .all(`${prefix.replace(/[\\%_]/g, "\\$&")}%`)
+      : this.db.sql.prepare("SELECT key FROM settings ORDER BY key").all();
+    return rows.map((row) => String(row.key));
+  }
   audit(kind: string, data: unknown): void {
     this.db.sql
       .prepare("INSERT INTO audit_events(at,kind,data) VALUES (?,?,?)")

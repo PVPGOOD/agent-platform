@@ -203,6 +203,35 @@ export class InfoFeedsMcpConfiguration implements BuiltinMcpPlugin {
     return this.builtinView();
   }
 
+  resetDefaults(): BuiltinMcpView {
+    const existing = this.store.settings.get<State>(setting);
+    if (!existing) return this.builtinView();
+    const next: State = {
+      revision: existing.revision + 1,
+      enabled: existing.enabled,
+      toolsets: {
+        daily_digests: true,
+        community: true,
+        ai_blogs: true,
+        papers: true,
+        engineering_blogs: true,
+        security: true,
+        world_news: true,
+      },
+      customRssUrls: "",
+      cacheTtlSeconds: 600,
+      status: "unchecked",
+      statusSummary: null,
+      checkedAt: null,
+    };
+    this.store.settings.set(setting, next);
+    this.store.settings.audit("builtin_mcp.defaults_reset", {
+      id: this.id,
+      enabled: next.enabled,
+    });
+    return this.builtinView();
+  }
+
   async checkBuiltin(): Promise<BuiltinMcpView> {
     const state = this.read();
     const health = await this.client.checkHealth(this.options(state));

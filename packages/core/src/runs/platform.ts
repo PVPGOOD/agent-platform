@@ -7,6 +7,7 @@ import {
 } from "@agent-platform/protocol";
 import {
   chatAgent,
+  computePromptContractVersion,
   finalizeSegments,
   memoryAgent,
   wrapHistoryAssistantSegments,
@@ -745,9 +746,52 @@ export class AgentPlatform {
         await this.delivery.flush(archived.connectorId);
         return;
       }
+      const configured = this.agent();
       const contextBudget = this.contextBudgetTokens();
       const historyTokenBudget = Math.max(8_000, Math.floor(contextBudget * 0.8));
-      const compactedThroughId = this.store.memory.compactedThrough(archived.conversationKey);
+      let compactedThroughId = this.store.memory.compactedThrough(archived.conversationKey);
+      if (!recoveryReply) {
+        const contractKey = `prompt.contractVersion:${archived.conversationKey}`;
+        const currentContractVersion = computePromptContractVersion(configured.instruction);
+        const previousContractVersion = this.store.settings.get<string>(contractKey);
+        if (previousContractVersion !== currentContractVersion) {
+          const pendingStats = this.store.archive.uncompactedStats(
+            archived.conversationKey,
+            compactedThroughId,
+            archived.id,
+          );
+          const hasPriorRuns =
+            previousContractVersion !== undefined ||
+            this.store.runs.hasCompletedForConversation(archived.conversationKey, run.id);
+          if (pendingStats.count > 1 && hasPriorRuns) {
+            try {
+              const upgraded = await this.compactConversation(
+                archived.conversationKey,
+                archived.id,
+                this.abort.signal,
+                { keepRecent: 0, mode: "all" },
+              );
+              if (upgraded.compacted) {
+                compactedThroughId = this.store.memory.compactedThrough(archived.conversationKey);
+                this.trace(
+                  run,
+                  "contract.upgraded",
+                  `检测到人设/Skills/系统契约更新（${previousContractVersion ?? "legacy"} → ${currentContractVersion}），已自动压缩 ${upgraded.compactedMessages} 条旧对话并加载最新契约`,
+                );
+                this.store.settings.audit("prompt.contract_upgraded", {
+                  conversationKey: archived.conversationKey,
+                  previousVersion: previousContractVersion ?? "legacy",
+                  currentVersion: currentContractVersion,
+                  compactedMessages: upgraded.compactedMessages,
+                });
+              }
+            } catch {
+              // Fail-open: never block answering if upgrade compaction fails.
+            }
+          }
+          this.store.settings.set(contractKey, currentContractVersion);
+        }
+      }
       const compactedThroughMsg = compactedThroughId
         ? this.store.archive.messageById(archived.conversationKey, compactedThroughId)
         : undefined;
@@ -762,7 +806,6 @@ export class AgentPlatform {
         compactedThroughId,
         archived.id,
       );
-      const configured = this.agent();
       const guardEnabled = this.guardEnabled();
       this.trace(
         run,

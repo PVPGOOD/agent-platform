@@ -5,6 +5,7 @@ import { codingAgent, researchAgent } from "./specialists.js";
 export interface SubagentPolicy {
   readonly allowWriteTools?: readonly string[];
   readonly allowedToolCategories?: readonly ("research" | "sandbox" | "external")[];
+  readonly defaultToolCategories?: readonly ("research" | "sandbox")[];
   readonly requiredToolCategory?: "research" | "sandbox";
   readonly requiresAssignedMcp?: boolean;
   readonly unavailableGap?: string;
@@ -46,9 +47,9 @@ export const agentCatalog = [
     agent: researchAgent,
     template: "research",
     callers: [chatAgent.id],
-    legacyIds: ["research.dig", "research.web"] as readonly string[],
     policy: {
       allowedToolCategories: ["research", "sandbox", "external"],
+      defaultToolCategories: ["research"],
       requiresAssignedMcp: true,
       archiveAssignedResults: true,
       unavailableGap:
@@ -68,6 +69,7 @@ export const agentCatalog = [
     policy: {
       allowWriteTools: ["sandbox_git_pr", "sandbox_exec", "sandbox_host_exec"],
       allowedToolCategories: ["sandbox"],
+      defaultToolCategories: ["sandbox"],
       requiredToolCategory: "sandbox",
       unavailableGap: "工作区编程子 Agent（coding.specialist）尚未启用工作区/沙箱 MCP 工具",
     } as SubagentPolicy,
@@ -98,11 +100,6 @@ export function delegationTemplates(callerId: string) {
   return agentCatalog
     .filter((entry) => entry.kind === "subagent")
     .filter((entry) => entry.callers.includes(callerId));
-}
-
-export function agentLegacyIds(id: string): readonly string[] {
-  const entry = agentCatalog.find((item) => item.agent.id === id);
-  return entry && "legacyIds" in entry ? entry.legacyIds : [];
 }
 
 export function subagentPolicy(agentId: string): SubagentPolicy | undefined {
