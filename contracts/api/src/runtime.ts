@@ -17,16 +17,25 @@ export const identityPatchSchema = z
     revision: z.number().int().positive(),
     role: identityRoleSchema.optional(),
     nickname: z.string().trim().min(1).max(100).optional(),
+    linkedTo: z.string().min(1).nullable().optional(),
   })
-  .refine((value) => value.role !== undefined || value.nickname !== undefined, {
-    message: "至少需要修改角色或昵称",
-  });
+  .refine(
+    ({ linkedTo, role, nickname }) =>
+      linkedTo === undefined
+        ? role !== undefined || nickname !== undefined
+        : role === undefined && nickname === undefined,
+    { message: "请修改角色或昵称，或单独设置身份关联" },
+  );
 export const identityDeleteResultSchema = z.object({ deleted: z.literal(true) });
 export const identityViewSchema = identityRolePatchSchema.extend({
   id: z.string(),
   platform: z.string(),
   userId: z.string(),
   nickname: z.string(),
+  linkedTo: z.string().nullable().optional(),
+  groups: z
+    .array(z.object({ key: z.string(), connectorId: z.string(), id: z.string(), name: z.string() }))
+    .optional(),
 });
 export type IdentityView = z.infer<typeof identityViewSchema>;
 export type IdentityUpsert = z.input<typeof identityUpsertSchema>;

@@ -402,6 +402,8 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
   tools(): ToolCatalogEntry[] {
     const current = this.read();
     if (!current.enabled) return [];
+    const defaultCommand =
+      this.resolveMode(current) === "docker" ? sandboxExecName : sandboxHostExecName;
     const baseTimeoutMs = (Math.min(120, Math.max(5, current.timeoutSeconds)) + 15) * 1000;
     return toolSpecs.map((spec) => {
       const isPrTool = spec.name === sandboxGitPrName;
@@ -432,6 +434,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
         contract,
         inputSchema: spec.schema,
         assigned: true,
+        ...(spec.name === defaultCommand ? { defaultWorkspaceCommand: true as const } : {}),
         bind: () => ({
           contract,
           inputSchema: spec.schema,
@@ -448,7 +451,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
               const git = this.resolveGit?.();
               if (git) options.git = git;
             }
-            return callSandboxMcp(
+            const result = await callSandboxMcp(
               this.client,
               options,
               spec.name,
@@ -456,6 +459,19 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
               context.signal,
               context.conversationId,
             );
+            if (spec.name !== sandboxStatusName) return result;
+            if (!result || typeof result !== "object" || Array.isArray(result))
+              throw new ToolPolicyError("沙箱状态响应无效");
+            const tool = options.mode === "docker" ? sandboxExecName : sandboxHostExecName;
+            return {
+              ...result,
+              commandExecution: {
+                tool,
+                role: context.role,
+                requiredRole: "owner",
+                authorized: context.role === "owner" && context.allowedTools.includes(tool),
+              },
+            };
           },
         }),
       };

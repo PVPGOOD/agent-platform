@@ -10,6 +10,7 @@ import {
   AUTO_COMPACT_RATIO,
   actorContext,
   formatLocalTime,
+  messageSource,
   resolveContextBudget,
   type ManualCompactResult,
 } from "@agent-platform/core";
@@ -27,6 +28,10 @@ import type { UpdateControl } from "./updates.js";
 import { HttpError } from "./errors.js";
 
 const empty = z.strictObject({});
+const manageAdminInput = z.strictObject({
+  userId: z.string().trim().min(1).max(128).describe("本会话中已上报的目标用户精确 ID，不接受昵称"),
+  action: z.enum(["grant", "revoke"]).describe("grant 授予平台管理员；revoke 撤销平台管理员"),
+});
 const compactInput = z.strictObject({
   mode: z
     .enum(["all", "research_only"])
@@ -84,6 +89,7 @@ interface Proposal {
   code: string;
   runId: string;
   expires: number;
+  requiredRole: "admin" | "owner";
   apply(): string;
 }
 
@@ -128,13 +134,18 @@ export class PlatformControls {
     });
   }
 
-  private propose(ctx: ToolContext, summary: string, apply: () => string) {
+  private propose(
+    ctx: ToolContext,
+    summary: string,
+    apply: () => string,
+    requiredRole: Proposal["requiredRole"] = "admin",
+  ) {
     const now = Date.now();
     for (const [key, item] of this.pending) if (item.expires <= now) this.pending.delete(key);
     const key = JSON.stringify([ctx.conversationId, ctx.actorId]);
     if (this.pending.get(key)?.runId === ctx.runId) return { error: "每轮只允许一份提案" };
     const code = randomBytes(4).toString("hex").toUpperCase();
-    this.pending.set(key, { code, runId: ctx.runId, expires: now + 120_000, apply });
+    this.pending.set(key, { code, runId: ctx.runId, expires: now + 120_000, requiredRole, apply });
     this.store.settings.audit("platform.proposed", {
       runId: ctx.runId,
       actorId: ctx.actorId,
@@ -182,7 +193,7 @@ export class PlatformControls {
     this.pending.delete(key);
     if (proposal.expires <= Date.now())
       return finish("expired", "确认码过期啦，需要的话再跟我说一次吧。");
-    if (!hasRole(this.store.settings.role(archived.message), "admin"))
+    if (!hasRole(this.store.settings.role(archived.message), proposal.requiredRole))
       return finish("denied", "你现在没有管理权限，我先取消这次操作了。");
     if (match[1] === "取消") return finish("cancelled", "好呀，已经取消啦。");
     try {
@@ -195,9 +206,52 @@ export class PlatformControls {
           return finish("failed", "可用模型变了，我没改设置。我们重新选一下吧。");
         if (error.code === "UPDATE_UNAVAILABLE")
           return finish("failed", "我暂时连不上更新器，这次没能发起更新。");
+        if (error.code === "OWNER_REQUIRED")
+          return finish("denied", "只有平台所有者可以授予或撤销管理员角色，这次没有修改。");
       }
       return finish("failed", "这次我没能确认操作结果，先看看现在的状态吧。");
     }
+  }
+
+  private sourceMessage(ctx: ToolContext) {
+    const run = this.store.runs.get(ctx.runId);
+    const source = run && this.store.archive.messageById(ctx.conversationId, run.messageId);
+    if (!source || identityKey(source.message.sender) !== ctx.actorId)
+      throw new ToolPolicyError("无法核实本次发言人");
+    return source;
+  }
+
+  private manageAdmin({ userId, action }: z.infer<typeof manageAdminInput>, ctx: ToolContext) {
+    const { message } = this.sourceMessage(ctx);
+    const { platform } = message.sender;
+    const target = this.store.settings.identity(identityKey({ platform, userId }));
+    if (!target || !this.store.archive.hasSpeaker(ctx.conversationId, platform, userId))
+      return { changed: false, reason: "当前会话没有这个已识别的用户，请确认精确用户 ID。" };
+    if (target.role === "owner")
+      return { changed: false, reason: "此操作不能修改平台所有者的角色。" };
+    const role = action === "grant" ? "admin" : "member";
+    const roleLabel = role === "admin" ? "管理员" : "成员";
+    if (target.role === role)
+      return { changed: false, reason: `目标已是平台${roleLabel}，角色未修改。` };
+    const label = `${target.platform}:${target.userId}`;
+    return this.propose(
+      ctx,
+      `要将 ${label} 设为平台${roleLabel}吗？该用户的关联身份也会变为${roleLabel}。`,
+      () => {
+        if (!this.store.archive.hasSpeaker(ctx.conversationId, platform, userId))
+          throw new HttpError(409, "REVISION_CONFLICT", "目标已不在可核实的会话归档中");
+        const result = this.store.settings.changeAdmin(
+          ctx.actorId,
+          target.id,
+          target.revision,
+          action,
+        );
+        if (result === "denied") throw new HttpError(403, "OWNER_REQUIRED", "需要平台 owner");
+        if (result === "conflict") throw new HttpError(409, "REVISION_CONFLICT", "目标身份已变化");
+        return `已确认 ${label} 的平台角色为${roleLabel}（${role}），已生效。`;
+      },
+      "owner",
+    );
   }
 
   private configure(input: z.infer<typeof change>, ctx: ToolContext) {
@@ -571,17 +625,19 @@ export class PlatformControls {
       name: string,
       description: string,
       schema: S,
-      access: "public" | "admin" | "admin_write" | "proposal",
+      access: "public" | "admin" | "admin_write" | "proposal" | "owner_proposal",
       handler: (input: z.infer<S>, context: ToolContext) => unknown,
       timeoutMs = 22_000,
     ): ToolCatalogEntry => {
       const { $schema: _, ...inputSchema } = z.toJSONSchema(schema);
-      const write = access === "proposal" || access === "admin_write";
+      const write =
+        access === "proposal" || access === "admin_write" || access === "owner_proposal";
       const conversationScoped = access === "public" || access === "admin_write";
       const contract: ToolCatalogEntry["contract"] = {
         name,
         description,
-        requiredRole: access === "public" ? "member" : "admin",
+        requiredRole:
+          access === "public" ? "member" : access === "owner_proposal" ? "owner" : "admin",
         scope: conversationScoped ? "conversation" : "global",
         risk: write ? "write" : "read",
         sideEffects: write,
@@ -608,16 +664,23 @@ export class PlatformControls {
     return [
       define(
         "platform_whoami",
-        "仅需重新核实时调用。返回当前发言人身份和最新平台角色 role；groupRole 只是群内身份，不授予平台权限。不能查询他人。",
+        "仅需重新核实时调用。返回当前发言人的最新平台角色和消息来源（simulator 为 Mock 工作台）；groupRole 只是群内身份，不授予平台权限。不能查询他人。",
         empty,
         "public",
         (_, ctx) => {
-          const run = this.store.runs.get(ctx.runId);
-          const source = run && this.store.archive.messageById(ctx.conversationId, run.messageId);
-          if (!source || identityKey(source.message.sender) !== ctx.actorId)
-            throw new ToolPolicyError("无法核实本次发言人");
-          return actorContext(source.message.sender, this.store.settings.roleFor(ctx.actorId));
+          const source = this.sourceMessage(ctx);
+          return {
+            ...actorContext(source.message.sender, this.store.settings.roleFor(ctx.actorId)),
+            messageSource: messageSource(source),
+          };
         },
+      ),
+      define(
+        "platform_manage_admin",
+        "仅平台 owner 明确要求给当前会话中已识别的用户授予或撤销平台管理员时调用。用消息或观察成员中的精确用户 ID，不能猜，不能按同名用户匹配；只创建确认提案，需原发起人确认，服务端确认成功前不得说已修改。",
+        manageAdminInput,
+        "owner_proposal",
+        (input, ctx) => this.manageAdmin(input, ctx),
       ),
       define(
         "platform_version",

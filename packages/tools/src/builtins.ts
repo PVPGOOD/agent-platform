@@ -68,6 +68,7 @@ export interface BuiltinToolHandlers {
 
 export interface ToolCatalogEntry extends Pick<ToolDefinition, "contract" | "inputSchema"> {
   assigned?: true;
+  defaultWorkspaceCommand?: true;
   bind(handlers: BuiltinToolHandlers): ToolDefinition;
 }
 

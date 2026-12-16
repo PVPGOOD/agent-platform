@@ -262,6 +262,12 @@ export function actorContext({ platformRole, ...sender }: UserRef, role: Role) {
   return { ...sender, role, ...(platformRole ? { groupRole: platformRole } : {}) };
 }
 
+export function messageSource(archived: ArchivedMessage): "simulator" | "connector" {
+  return archived.connectorId.startsWith("mock-") && archived.message.sender.platform === "mock"
+    ? "simulator"
+    : "connector";
+}
+
 export interface ContextWindowSummary {
   uncompactedMessages: number;
   loadedHistoryMessages: number;
@@ -316,6 +322,7 @@ export function assembleContext(
   // Stable instructions stay in system; dynamic data is passed separately at the end.
   return JSON.stringify({
     conversation: current.message.conversation,
+    messageSource: messageSource(current),
     historyMessageCount: history.length,
     ...(contextWindow ? { contextWindow } : {}),
     actor: actorContext(current.message.sender, role),

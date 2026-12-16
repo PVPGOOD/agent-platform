@@ -4,6 +4,7 @@ export {
   assembleContext,
   extractLightMemoryCard,
   formatLocalTime,
+  messageSource,
   partitionGroupHistory,
   type ActiveThreadEntry,
   type ContextWindowSummary,

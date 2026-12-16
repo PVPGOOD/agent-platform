@@ -38,7 +38,7 @@
 
 `GET /api/v1/tools` 返回主 Agent 的工具目录，`requiredRole` 表示最低平台角色。实际每轮按发言人权限和工具组裁剪。平台管理工具只在主 Agent 中提供，群内确认不通过 HTTP 接收。
 
-`GET /identities` 列出已上报或预置的身份；`POST /identities` 支持手动添加/更新连接器用户身份（`platform`、`userId`、可选 `nickname` 与 `role`）；`PATCH /identities/{id}` 用 `revision` 更新 `role` 或 `nickname`；`PUT /identities/{id}/role` 兼容旧版仅更新 `role`；`DELETE /identities/{id}` 删除身份记录。`system.guard` 使用同一 Agent 模型配置接口，支持 `guardEnabled`。
+`GET /identities` 列出已上报或预置的身份、有效角色、关联目标 `linkedTo` 和从归档提取的 `groups`（含连接器、群 ID 和群名）；`POST /identities` 支持预置连接器用户身份；`PATCH /identities/{id}` 用 `revision` 更新 `role` 或 `nickname`，也可单独设置 `linkedTo`（目标身份 ID 或 `null` 解除）。同一平台内关联后共用目标角色，不支持链式关联。`PUT /identities/{id}/role` 兼容旧版仅更新 `role`；`DELETE /identities/{id}` 删除身份记录及其权限映射，保留消息归档。`system.guard` 使用同一 Agent 模型配置接口，支持 `guardEnabled`。
 
 在仓库根目录安装依赖后，可在本目录运行 `corepack pnpm build` 或 `corepack pnpm typecheck`。新增前端通过 `workspace:*` 依赖本包，不复制一份类型。
 生产发行包：`GET /api/v1/updates` 返回当前版本、目标版本、上次检查时间和更新状态。`POST /api/v1/updates/check` 接受一次异步检查请求，不接收版本、下载地址或安装参数；开发模式返回 `409 UPDATE_UNAVAILABLE`。`GET /api/v1/updates/notice-groups` 与 `PUT /api/v1/updates/notice-groups` 读取和配置更新预告/恢复通知发送的目标群列表。以上接口使用现有 API 鉴权。

@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Caching.Memory;
+using ShiroBot.Model.QQ;
 using ShiroBot.SDK.Abstractions;
 using ShiroBot.SDK.Core;
 using ShiroBot.SDK.Models;
@@ -19,6 +21,7 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
     private const string PlatformBotUserId = "bot";
 
     private readonly SemaphoreSlim _serverLock = new(1, 1);
+    private readonly MemoryCache _profiles = new(new MemoryCacheOptions { SizeLimit = 512 });
     private EventJournal? _journal;
     private MediaCache? _mediaCache;
     private ConnectorWebSocketServer? _server;
@@ -60,6 +63,7 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
         await StopServerAsync();
         _mediaCache?.Dispose();
         _mediaCache = null;
+        _profiles.Dispose();
         _serverLock.Dispose();
     }
 
@@ -278,7 +282,22 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
             MemberRole.Member => "member",
             _ => null,
         };
-        var nickname = message.Member?.DisplayName ?? message.Sender.Name ?? message.Sender.Id;
+        using var instance = string.IsNullOrEmpty(message.InstanceId) ? null : Context.UseInstance(message.InstanceId);
+        var adapter = Context.GetAdapterExtension<IQGroupApi>();
+        var groupTask = kind == "group" && adapter is not null &&
+                        adapter.Capabilities.HasFlag(QGroupCapabilities.GroupInfo)
+            ? ReadProfileAsync<QGroup>((platform, message.InstanceId, "group", message.Channel.Id, ""),
+                async ct => await adapter.GetGroupInfoAsync(message.Channel.Id, cancellationToken: ct))
+            : Task.FromResult<QGroup?>(null);
+        var avatarUrl = message.Sender.AvatarUrl ?? message.Member?.User.AvatarUrl;
+        var userTask = avatarUrl is null
+            ? ReadProfileAsync((platform, message.InstanceId, kind, message.Channel.Id, message.Sender.Id),
+                ct => Context.User.GetUserAsync(message.Sender.Id, ct))
+            : Task.FromResult<User?>(null);
+        await Task.WhenAll(groupTask, userTask);
+        var group = await groupTask;
+        var user = await userTask;
+        var nickname = message.Member?.DisplayName ?? message.Sender.Name ?? user?.Name ?? message.Sender.Id;
 
         var segments = new List<ProtocolSegment>(message.Segments.Count);
         foreach (var seg in message.Segments)
@@ -330,14 +349,39 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
                 Platform: platform,
                 ConversationId: message.Channel.Id,
                 Kind: kind,
-                Name: message.Channel.Name ?? message.Channel.Id),
+                Name: group?.GroupName ?? message.Channel.Name ?? message.Channel.Id,
+                MemberCount: group?.MemberCount is >= 0 ? group.MemberCount : null),
             Sender: new ProtocolUserRef(
                 Platform: platform,
                 UserId: message.Sender.Id,
                 Nickname: nickname,
-                PlatformRole: role),
+                PlatformRole: role,
+                AvatarUrl: avatarUrl ?? user?.AvatarUrl),
             Segments: segments,
             SentAt: message.Timestamp.ToUniversalTime().ToString("O"));
+    }
+
+    private async Task<T?> ReadProfileAsync<T>(object key, Func<CancellationToken, Task<T?>> load)
+        where T : class
+    {
+        if (_profiles.TryGetValue(key, out T? cached)) return cached;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(800));
+        T? value;
+        try
+        {
+            value = await load(timeout.Token).WaitAsync(timeout.Token);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Optional adapter lookups must not prevent the inbound message from being forwarded.
+            value = null;
+        }
+        _profiles.Set(key, value, new MemoryCacheEntryOptions
+        {
+            Size = 1,
+            AbsoluteExpirationRelativeToNow = value is null ? TimeSpan.FromMinutes(1) : TimeSpan.FromMinutes(5),
+        });
+        return value;
     }
 
     private async Task<ProtocolSegment> ResolveMediaSegmentAsync(

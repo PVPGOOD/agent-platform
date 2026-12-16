@@ -10,13 +10,13 @@ import {
   BarChart3,
   Bot,
   BookOpen,
-  KeyRound,
   MessageSquare,
   Moon,
   PanelLeft,
   Plug,
   Settings2,
   Sun,
+  Users,
   Wrench,
 } from "lucide-react";
 import { Providers } from "./pages/Providers.js";
@@ -30,11 +30,11 @@ import { BuildInfo } from "./components/BuildInfo.js";
 import { Button } from "./components/ui/Button.js";
 import { Dialog } from "./components/ui/Dialog.js";
 import { PasswordField, RadioGroup } from "./components/ui/Fields.js";
-import { ActionFeedback } from "./components/Layout.js";
+import { ActionFeedback, PageHeader, Section } from "./components/Layout.js";
 import { useResource } from "./hooks/useResource.js";
 import { useAction } from "./hooks/useAction.js";
 import { useAppearance } from "./hooks/useAppearance.js";
-import { IdentityManager } from "./pages/workbench/IdentityManager.js";
+import { Identities } from "./pages/Identities.js";
 
 const pages = [
   { id: "simulator", label: "调试工作台", icon: MessageSquare },
@@ -44,9 +44,12 @@ const pages = [
   { id: "providers", label: "供应商与模型", icon: Plug },
   { id: "agents", label: "Agent 配置", icon: Bot },
   { id: "tools", label: "工具与 MCP", icon: Wrench },
+  { id: "settings", label: "控制台设置", icon: Settings2 },
+  { id: "identities", label: "连接器用户与身份", icon: Users },
 ] as const;
 type Page = (typeof pages)[number]["id"];
-const pageId = (hash: string) => (hash.startsWith("tools/") ? "tools" : hash);
+const pageId = (hash: string) =>
+  hash.startsWith("tools/") || hash.startsWith("settings/") ? hash.split("/")[0] : hash;
 const validPage = (value: string): Page =>
   pages.find((page) => page.id === pageId(value))?.id ?? "simulator";
 
@@ -73,8 +76,6 @@ export function App() {
       return next;
     });
   };
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [identityOpen, setIdentityOpen] = useState(false);
   const [agentDirty, setAgentDirty] = useState(false);
   const [discard, setDiscard] = useState<{ proceed(): void; cancel?(): void } | null>(null);
   const confirmDiscard = useCallback(
@@ -173,16 +174,6 @@ export function App() {
         <div className="sidebar-footer">
           <Button
             variant="ghost"
-            iconOnly={sidebarCollapsed}
-            aria-label={sidebarCollapsed ? "控制台设置" : undefined}
-            title={sidebarCollapsed ? "控制台设置" : undefined}
-            onClick={() => setSettingsOpen(true)}
-          >
-            <Settings2 size={16} strokeWidth={1.75} aria-hidden="true" />
-            {!sidebarCollapsed && <span>设置</span>}
-          </Button>
-          <Button
-            variant="ghost"
             iconOnly
             aria-label={theme === "light" ? "切换深色主题" : "切换浅色主题"}
             title={theme === "light" ? "切换深色主题" : "切换浅色主题"}
@@ -222,14 +213,6 @@ export function App() {
                       ? "连接器在线"
                       : "连接器离线"}
             </span>
-            <Button
-              variant="ghost"
-              iconOnly
-              aria-label="打开控制台设置"
-              onClick={() => setSettingsOpen(true)}
-            >
-              <KeyRound size={16} strokeWidth={1.75} aria-hidden="true" />
-            </Button>
           </div>
         </header>
         <main
@@ -246,6 +229,19 @@ export function App() {
             <Agents api={api} onDirtyChange={setAgentDirty} confirmDiscard={confirmDiscard} />
           )}
           {page === "tools" && <Tools api={api} section={route.split("/")[1] ?? ""} />}
+          {page === "settings" && (
+            <ConsoleSettings
+              api={api}
+              section={route.split("/")[1]}
+              serverBuild={serverBuild}
+              theme={theme}
+              accent={accent}
+              setTheme={setTheme}
+              setAccent={setAccent}
+              setToken={setToken}
+            />
+          )}
+          {page === "identities" && <Identities api={api} />}
           {page !== "simulator" && (
             <footer className="page-footer">
               <span>数据来自当前平台服务</span>
@@ -287,128 +283,116 @@ export function App() {
           </Button>
         </div>
       </Dialog>
-      {settingsOpen && (
-        <ConsoleSettings
-          api={api}
-          serverBuild={serverBuild}
-          theme={theme}
-          accent={accent}
-          setTheme={setTheme}
-          setAccent={setAccent}
-          setToken={(value) => {
-            setToken(value);
-            health.refresh();
-          }}
-          onOpenIdentities={() => {
-            setSettingsOpen(false);
-            setIdentityOpen(true);
-          }}
-          onClose={() => setSettingsOpen(false)}
-        />
-      )}
-      {identityOpen && (
-        <IdentityManager api={api} mockUserId="tester" onClose={() => setIdentityOpen(false)} />
-      )}
     </div>
   );
 }
 
+const settingsSections = [
+  { id: "appearance", label: "外观" },
+  { id: "authentication", label: "API 认证" },
+  { id: "updates", label: "平台更新" },
+] as const;
+
 function ConsoleSettings({
   api,
+  section,
   serverBuild,
   theme,
   accent,
   setTheme,
   setAccent,
   setToken,
-  onOpenIdentities,
-  onClose,
 }: {
   api: ApiClient;
+  section: string | undefined;
   serverBuild: Build | undefined;
   theme: string;
   accent: string;
   setTheme(value: string): void;
   setAccent(value: string): void;
   setToken(value: string): void;
-  onOpenIdentities(): void;
-  onClose(): void;
 }) {
   const [credential, setCredential] = useState("");
   const action = useAction();
+  const active = settingsSections.find((item) => item.id === section) ?? settingsSections[0];
   return (
-    <Dialog
-      open
-      onClose={onClose}
-      title="控制台设置"
-      description="外观只影响当前浏览器。API token 仅保存在当前页面内存中。"
-      busy={action.pending}
-    >
-      <div className="compact-stack">
-        <RadioGroup
-          label="主题"
-          name="theme"
-          value={theme}
-          options={[
-            { value: "light", label: "浅色" },
-            { value: "dark", label: "深色" },
-          ]}
-          onChange={setTheme}
-        />
-        <RadioGroup
-          label="强调色"
-          name="accent"
-          value={accent}
-          options={[
-            { value: "neutral", label: "中性" },
-            { value: "blue", label: "蓝色" },
-            { value: "violet", label: "紫色" },
-          ]}
-          onChange={setAccent}
-        />
-        <PlatformUpdates api={api} serverBuild={serverBuild} />
-        <section className="settings-auth compact-stack" aria-label="连接器用户与身份">
-          <h2>连接器用户与身份</h2>
-          <p className="caption">
-            查看或修改通过连接器接入的用户昵称与平台角色（成员 / 管理员 / 所有者）。
-          </p>
-          <div>
-            <Button onClick={onOpenIdentities}>管理用户与身份</Button>
-          </div>
-        </section>
-        <form
-          className="settings-auth compact-stack"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void action.execute(async () => {
-              await new ApiClient("/api/v1", credential).health();
-              setToken(credential);
-              setCredential("");
-            }, "认证已应用，页面数据将重新加载。");
-          }}
-        >
-          <PasswordField
-            label="API token"
-            value={credential}
-            onChange={(event) => {
-              setCredential(event.target.value);
-              action.reset();
-            }}
-            autoComplete="off"
-            description="仅在服务端配置了 API_TOKEN 时填写。留空可以恢复无 token 请求。"
-          />
-          <ActionFeedback error={action.error} success={action.success} />
-          <div className="form-actions">
-            <Button onClick={onClose} disabled={action.pending}>
-              关闭设置
-            </Button>
-            <Button type="submit" variant="primary" loading={action.pending}>
-              {action.pending ? "验证认证中" : "应用认证"}
-            </Button>
-          </div>
-        </form>
+    <>
+      <PageHeader title="控制台设置" description="管理当前浏览器的外观、API 认证和平台更新。" />
+      <div className="console-settings-layout">
+        <nav className="surface console-settings-nav model-group-nav" aria-label="控制台设置分类">
+          {settingsSections.map(({ id, label }) => (
+            <a
+              key={id}
+              href={`#settings/${id}`}
+              className="ui-button ui-button--ghost ui-button--rounded"
+              aria-current={id === active.id ? "page" : undefined}
+            >
+              {label}
+            </a>
+          ))}
+        </nav>
+        {active.id === "appearance" && (
+          <Section title="外观" description="外观只影响当前浏览器。">
+            <div className="surface-body compact-stack">
+              <RadioGroup
+                label="主题"
+                name="theme"
+                value={theme}
+                options={[
+                  { value: "light", label: "浅色" },
+                  { value: "dark", label: "深色" },
+                ]}
+                onChange={setTheme}
+              />
+              <RadioGroup
+                label="强调色"
+                name="accent"
+                value={accent}
+                options={[
+                  { value: "neutral", label: "中性" },
+                  { value: "blue", label: "蓝色" },
+                  { value: "violet", label: "紫色" },
+                ]}
+                onChange={setAccent}
+              />
+            </div>
+          </Section>
+        )}
+        {active.id === "authentication" && (
+          <Section title="API 认证" description="API token 仅保存在当前页面内存中。">
+            <form
+              className="surface-body compact-stack"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void action.execute(async () => {
+                  await new ApiClient("/api/v1", credential).health();
+                  setToken(credential);
+                  setCredential("");
+                }, "认证已应用，页面数据将重新加载。");
+              }}
+            >
+              <PasswordField
+                label="API token"
+                value={credential}
+                onChange={(event) => {
+                  setCredential(event.target.value);
+                  action.reset();
+                }}
+                autoComplete="off"
+                description="仅在服务端配置了 API_TOKEN 时填写。留空可以恢复无 token 请求。"
+              />
+              <ActionFeedback error={action.error} success={action.success} />
+              <div className="form-actions">
+                <Button type="submit" variant="primary" loading={action.pending}>
+                  {action.pending ? "验证认证中" : "应用认证"}
+                </Button>
+              </div>
+            </form>
+          </Section>
+        )}
+        {active.id === "updates" && <PlatformUpdates api={api} serverBuild={serverBuild} />}
       </div>
-    </Dialog>
+    </>
   );
 }
 
@@ -479,91 +463,92 @@ function PlatformUpdates({ api, serverBuild }: { api: ApiClient; serverBuild: Bu
     groupAction.reset();
   };
   return (
-    <section className="settings-auth compact-stack" aria-label="平台更新">
-      <h2>平台更新</h2>
-      <BuildInfo server={serverBuild} detailed />
-      <div role="status">
-        {info ? (
-          <>
-            <p>{updateLabels[info.state]}</p>
-            {info.version && info.version !== serverBuild?.version && (
-              <p>服务端版本：{info.version}</p>
-            )}
-            {info.targetVersion && <p>目标版本：{info.targetVersion}</p>}
-            {info.checkedAt && <p>上次检查：{new Date(info.checkedAt).toLocaleString()}</p>}
-          </>
-        ) : status.loading ? (
-          <p>正在读取更新状态…</p>
-        ) : null}
-      </div>
-      <ActionFeedback error={action.error ?? status.error} success={action.success} />
-      <div>
-        <Button
-          disabled={disabled || status.loading}
-          loading={action.pending}
-          onClick={() =>
-            void action.execute(
-              async () => {
-                if (status.error && !info) {
-                  status.refresh();
-                  return;
-                }
-                await api.checkForUpdate();
-                status.refresh();
-              },
-              info ? "已请求检查更新" : "",
-            )
-          }
-        >
-          {status.error && !info ? "重试" : "检查更新"}
-        </Button>
-      </div>
-      <div className="compact-stack">
-        <h3>更新通知群</h3>
-        <p className="caption">
-          选择自动更新前预告离线、更新后恢复上线时要通知的群聊（支持所有已接入连接器的群）。
-        </p>
-        {allGroupOptions.length === 0 ? (
-          <p className="caption">暂无可选群聊。群聊收到消息后会自动出现在这里。</p>
-        ) : (
-          <div className="compact-stack" role="group" aria-label="更新通知群列表">
-            {allGroupOptions.map((option) => {
-              const key = noticeGroupKey(option);
-              return (
-                <label key={key} className="ui-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={selectedKeys.has(key)}
-                    disabled={groupAction.pending}
-                    onChange={() => toggleGroup(option)}
-                  />
-                  <span>{option.label}</span>
-                </label>
-              );
-            })}
-          </div>
-        )}
-        <ActionFeedback
-          error={groupAction.error ?? noticeGroups.error}
-          success={groupAction.success}
-        />
+    <Section title="平台更新">
+      <div className="surface-body compact-stack">
+        <BuildInfo server={serverBuild} detailed />
+        <div role="status">
+          {info ? (
+            <>
+              <p>{updateLabels[info.state]}</p>
+              {info.version && info.version !== serverBuild?.version && (
+                <p>服务端版本：{info.version}</p>
+              )}
+              {info.targetVersion && <p>目标版本：{info.targetVersion}</p>}
+              {info.checkedAt && <p>上次检查：{new Date(info.checkedAt).toLocaleString()}</p>}
+            </>
+          ) : status.loading ? (
+            <p>正在读取更新状态…</p>
+          ) : null}
+        </div>
+        <ActionFeedback error={action.error ?? status.error} success={action.success} />
         <div>
           <Button
-            variant="primary"
-            disabled={!groupsChanged || noticeGroups.loading}
-            loading={groupAction.pending}
+            disabled={disabled || status.loading}
+            loading={action.pending}
             onClick={() =>
-              void groupAction.execute(async () => {
-                const saved = await api.setUpdateNoticeGroups(activeGroups);
-                setDraftGroups(saved);
-                noticeGroups.refresh();
-              }, "更新通知群已保存。")
+              void action.execute(
+                async () => {
+                  if (status.error && !info) {
+                    status.refresh();
+                    return;
+                  }
+                  await api.checkForUpdate();
+                  status.refresh();
+                },
+                info ? "已请求检查更新" : "",
+              )
             }
           >
-            保存通知群
+            {status.error && !info ? "重试" : "检查更新"}
           </Button>
         </div>
+        <div className="compact-stack">
+          <h3>更新通知群</h3>
+          <p className="caption">
+            选择自动更新前预告离线、更新后恢复上线时要通知的群聊（支持所有已接入连接器的群）。
+          </p>
+          {allGroupOptions.length === 0 ? (
+            <p className="caption">暂无可选群聊。群聊收到消息后会自动出现在这里。</p>
+          ) : (
+            <div className="compact-stack" role="group" aria-label="更新通知群列表">
+              {allGroupOptions.map((option) => {
+                const key = noticeGroupKey(option);
+                return (
+                  <label key={key} className="ui-checkbox">
+                    <input
+                      type="checkbox"
+                      checked={selectedKeys.has(key)}
+                      disabled={groupAction.pending}
+                      onChange={() => toggleGroup(option)}
+                    />
+                    <span>{option.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          <ActionFeedback
+            error={groupAction.error ?? noticeGroups.error}
+            success={groupAction.success}
+          />
+          <div>
+            <Button
+              variant="primary"
+              disabled={!groupsChanged || noticeGroups.loading}
+              loading={groupAction.pending}
+              onClick={() =>
+                void groupAction.execute(async () => {
+                  const saved = await api.setUpdateNoticeGroups(activeGroups);
+                  setDraftGroups(saved);
+                  noticeGroups.refresh();
+                }, "更新通知群已保存。")
+              }
+            >
+              保存通知群
+            </Button>
+          </div>
+        </div>
       </div>
-    </section>
+    </Section>
   );
 }

@@ -314,10 +314,16 @@ export function registerRoutes(
     "/identities/:id",
     identityViewSchema,
     (request) => {
-      const { revision, role, nickname } = identityPatchSchema.parse(request.body);
-      const result = store.settings.updateIdentity(id(request), revision, { role, nickname });
+      const { revision, ...patch } = identityPatchSchema.parse(request.body);
+      const result = store.settings.updateIdentity(id(request), revision, patch);
       if (result === "missing") throw new HttpError(404, "NOT_FOUND", "连接器尚未上报这个用户");
       if (result === "conflict") throw new HttpError(409, "REVISION_CONFLICT", "身份信息已变化");
+      if (result === "invalid_link")
+        throw new HttpError(
+          400,
+          "INVALID_IDENTITY_LINK",
+          "请选择同平台的独立身份；若该记录已有其他身份关联，请先解除这些关联",
+        );
       return result;
     },
     identityPatchSchema,
@@ -336,6 +342,8 @@ export function registerRoutes(
       const result = store.settings.updateIdentityRole(id(request), revision, role);
       if (result === "missing") throw new HttpError(404, "NOT_FOUND", "连接器尚未上报这个用户");
       if (result === "conflict") throw new HttpError(409, "REVISION_CONFLICT", "身份角色已变化");
+      if (result === "invalid_link")
+        throw new HttpError(400, "INVALID_IDENTITY_LINK", "身份关联无效");
       return result;
     },
     identityRolePatchSchema,

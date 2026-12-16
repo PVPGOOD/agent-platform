@@ -25,6 +25,11 @@ export class StoreDatabase {
           "ALTER TABLE observed_identities ADD COLUMN nickname_locked INTEGER NOT NULL DEFAULT 0",
         );
       }
+      if (!cols.some((c) => c.name === "linked_to")) {
+        this.sql.exec(
+          "ALTER TABLE observed_identities ADD COLUMN linked_to TEXT REFERENCES observed_identities(id) ON DELETE SET NULL",
+        );
+      }
     });
     this.transaction(() => this.sql.exec(memorySchema));
     this.transaction(() => this.sql.exec(researchSchema));
