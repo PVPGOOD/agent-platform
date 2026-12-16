@@ -70,6 +70,25 @@ export class GitHubMcpConfiguration implements BuiltinMcpPlugin {
     return state.encryptedToken ? this.vault.decrypt(state.encryptedToken) : undefined;
   }
 
+  getToken(): string | undefined {
+    return this.token(this.read());
+  }
+
+  createPullRequest(
+    input: {
+      owner: string;
+      repo: string;
+      title: string;
+      body: string;
+      head: string;
+      base: string;
+      draft?: boolean | undefined;
+    },
+    signal?: AbortSignal,
+  ) {
+    return this.client.createPullRequest(input, this.getToken(), signal);
+  }
+
   builtinView(): BuiltinMcpView {
     const state = this.read();
     const activeToolsets = resolveToolsets(state.toolsets);
@@ -192,6 +211,8 @@ export class GitHubMcpConfiguration implements BuiltinMcpPlugin {
           idempotent: true,
           scope: "conversation" as const,
           timeoutMs: spec.timeoutMs,
+          category: "research" as const,
+          archiveResult: true,
         },
         inputSchema: spec.schema,
         assigned: true,
@@ -206,6 +227,8 @@ export class GitHubMcpConfiguration implements BuiltinMcpPlugin {
             idempotent: true,
             scope: "conversation" as const,
             timeoutMs: spec.timeoutMs,
+            category: "research" as const,
+            archiveResult: true,
           },
           inputSchema: spec.schema,
           parseInput: spec.validate,

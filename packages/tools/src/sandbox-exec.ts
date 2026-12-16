@@ -252,6 +252,81 @@ export const sandboxExportFileSchema = (() => {
   return rest;
 })();
 
+const safeBranchName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .refine(
+    (value) =>
+      /^[a-zA-Z0-9._/-]+$/.test(value) &&
+      !value.startsWith("/") &&
+      !value.endsWith("/") &&
+      !value.startsWith("-") &&
+      !value.includes("..") &&
+      !value.includes("//") &&
+      !["main", "master", "head"].includes(value.toLowerCase()),
+    "分支名只能包含字母、数字、._/-，且禁止使用 main、master 或 HEAD",
+  );
+
+export const sandboxGitPrepareName = "sandbox_git_prepare";
+export const sandboxGitPrepareDescription =
+  "在 Alpine 沙箱 /workspace/<cwd> 中准备待修改的 Git 仓库与特性分支：若目录尚不存在则从指定 GitHub 仓库（owner/repo 或 HTTPS URL）克隆；若已存在则 fetch 最新远端，随后从基准分支切出新的特性分支（禁止使用 main/master）。服务端加密 GitHub Token 仅瞬态注入，绝不写入 .git/config。";
+export const sandboxGitPrepareInput = z.strictObject({
+  cwd: relativeCwd.min(1).describe("必填：/workspace 下的相对项目目录，例如 'agent-platform'"),
+  repo: z
+    .string()
+    .trim()
+    .min(3)
+    .max(200)
+    .optional()
+    .describe(
+      "可选：GitHub 仓库标识（owner/repo 或 https://github.com/owner/repo）；目录尚未克隆时必填",
+    ),
+  baseBranch: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe("可选：基准分支名（留空则自动探测 origin 默认分支，如 main）"),
+  branch: safeBranchName.describe(
+    "必填：要创建或切换的特性分支名（如 feat/context-compact），禁止 main/master",
+  ),
+});
+export const sandboxGitPrepareSchema = (() => {
+  const { $schema: _, ...rest } = z.toJSONSchema(sandboxGitPrepareInput, { io: "input" });
+  return rest;
+})();
+
+export const sandboxGitPrName = "sandbox_git_pr";
+export const sandboxGitPrDescription =
+  "在 Alpine 沙箱 /workspace/<cwd> 中将当前特性分支的改动提交（若传入 commitMessage）、安全推送到 GitHub 远端并创建 Pull Request。仅 admin/owner 可用，强制拒绝 main/master 与强推，服务端加密 GitHub Token 仅瞬态注入不落盘不进日志。";
+export const sandboxGitPrInput = z.strictObject({
+  cwd: relativeCwd.min(1).describe("必填：/workspace 下的相对 Git 仓库目录"),
+  title: z.string().trim().min(1).max(200).describe("必填：PR 标题"),
+  body: z.string().trim().min(1).max(20_000).describe("必填：PR 说明（变更要点与验证结果）"),
+  baseBranch: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe("可选：目标基准分支名，留空自动使用 origin 默认分支"),
+  commitMessage: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .optional()
+    .describe("可选：若工作区有未提交改动，自动 git add -A 并使用此提交信息 commit"),
+  draft: z.boolean().default(false).describe("是否创建为 Draft PR，默认 false"),
+});
+export const sandboxGitPrSchema = (() => {
+  const { $schema: _, ...rest } = z.toJSONSchema(sandboxGitPrInput, { io: "input" });
+  return rest;
+})();
+
 export const sandboxToolNames = [
   sandboxExecName,
   sandboxStatusName,
@@ -263,6 +338,8 @@ export const sandboxToolNames = [
   sandboxRepoTopologyName,
   sandboxCodeInspectName,
   sandboxGitInsightsName,
+  sandboxGitPrepareName,
+  sandboxGitPrName,
 ] as const;
 export type SandboxToolName = (typeof sandboxToolNames)[number];
 
@@ -283,6 +360,28 @@ export interface SandboxMediaBridge {
   ) => Promise<{ sent: boolean; messageId?: string; error?: string }>;
 }
 
+export interface SandboxGitBridge {
+  token?: string | undefined;
+  createPullRequest?: (
+    input: {
+      owner: string;
+      repo: string;
+      title: string;
+      body: string;
+      head: string;
+      base: string;
+      draft?: boolean | undefined;
+    },
+    signal?: AbortSignal,
+  ) => Promise<{
+    number: number;
+    title: string;
+    htmlUrl: string;
+    draft: boolean;
+    state: string;
+  }>;
+}
+
 export interface SandboxOptions {
   image: string;
   containerName: string;
@@ -292,6 +391,7 @@ export interface SandboxOptions {
   proxyUrl?: string;
   timeoutSeconds: number;
   media?: SandboxMediaBridge;
+  git?: SandboxGitBridge;
 }
 
 export interface DockerRunResult {
@@ -1050,6 +1150,240 @@ export class DockerSandboxClient {
       downloadUrl: `${publicBase}/${uploaded.mediaId}`,
     };
   }
+
+  async gitPrepare(
+    rawInput: z.infer<typeof sandboxGitPrepareInput>,
+    options: SandboxOptions,
+    signal?: AbortSignal,
+  ) {
+    const input = sandboxGitPrepareInput.parse(rawInput);
+    await this.ensureRunning(options, signal);
+    const cleanCwd = input.cwd.replace(/^\/+|\/+$/g, "");
+    const targetDir = `/workspace/${cleanCwd}`;
+    const parsedRepo = input.repo ? parseGitHubRepoSpec(input.repo) : null;
+    if (input.repo && !parsedRepo) {
+      throw new Error(
+        "repo 必须是合法的 GitHub 仓库（owner/repo 或 https://github.com/owner/repo）",
+      );
+    }
+    const token = options.git?.token?.trim() || "";
+    const authB64 = token ? Buffer.from(`x-access-token:${token}`, "utf8").toString("base64") : "";
+    const script = [
+      'const fs = require("node:fs");',
+      'const path = require("node:path");',
+      'const { execFileSync } = require("node:child_process");',
+      'const payload = JSON.parse(fs.readFileSync(0, "utf8"));',
+      "const runGit = (args, cwd, withAuth = false) => {",
+      "  const full = withAuth && payload.authB64",
+      '    ? ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${payload.authB64}`, ...args]',
+      "    : args;",
+      '  return execFileSync("git", full, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();',
+      "};",
+      'const exists = fs.existsSync(path.join(payload.targetDir, ".git"));',
+      "if (!exists) {",
+      '  if (!payload.cloneUrl) throw new Error("目标目录尚未初始化 Git 仓库，请提供 repo 参数（owner/repo）");',
+      "  fs.mkdirSync(path.dirname(payload.targetDir), { recursive: true });",
+      '  runGit(["clone", payload.cloneUrl, payload.targetDir], "/workspace", true);',
+      "} else {",
+      '  const dirty = runGit(["status", "--porcelain"], payload.targetDir);',
+      '  if (dirty) throw new Error("沙箱工作区存在未提交改动，请先提交、清理或另选目录");',
+      '  runGit(["fetch", "origin", "--prune"], payload.targetDir, true);',
+      "}",
+      "let base = payload.baseBranch;",
+      "if (!base) {",
+      "  try {",
+      '    const ref = runGit(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], payload.targetDir);',
+      '    base = ref.replace(/^origin\\//, "");',
+      "  } catch {",
+      '    base = "main";',
+      "  }",
+      "}",
+      "let startPoint = `origin/${base}`;",
+      "try {",
+      '  runGit(["rev-parse", "--verify", startPoint], payload.targetDir);',
+      "} catch {",
+      "  startPoint = base;",
+      "}",
+      'runGit(["checkout", "-B", payload.branch, startPoint], payload.targetDir);',
+      'const headSha = runGit(["rev-parse", "HEAD"], payload.targetDir);',
+      'const remoteUrl = runGit(["remote", "get-url", "origin"], payload.targetDir);',
+      "console.log(JSON.stringify({ prepared: true, cloned: !exists, baseBranch: base, branch: payload.branch, headSha, remoteUrl }));",
+    ].join("\n");
+    const res = await this.runDocker(
+      ["exec", "-i", "-w", "/workspace", options.containerName, "node", "-e", script],
+      Math.max(60_000, options.timeoutSeconds * 1000),
+      signal,
+      Buffer.from(
+        JSON.stringify({
+          targetDir,
+          cloneUrl: parsedRepo
+            ? `https://github.com/${parsedRepo.owner}/${parsedRepo.repo}.git`
+            : null,
+          baseBranch: input.baseBranch ?? null,
+          branch: input.branch,
+          authB64,
+        }),
+        "utf8",
+      ),
+    );
+    if (res.exitCode !== 0) {
+      const detail = scrubSecrets(res.stderr.trim() || res.stdout.trim(), token, authB64);
+      throw new Error(`准备沙箱 Git 分支失败：${detail}`);
+    }
+    const parsed = JSON.parse(res.stdout) as {
+      prepared: true;
+      cloned: boolean;
+      baseBranch: string;
+      branch: string;
+      headSha: string;
+      remoteUrl: string;
+    };
+    const remoteRepo = parseGitHubRepoSpec(parsed.remoteUrl);
+    return {
+      prepared: true,
+      cloned: parsed.cloned,
+      cwd: cleanCwd,
+      ...(remoteRepo ? { repo: `${remoteRepo.owner}/${remoteRepo.repo}` } : {}),
+      baseBranch: parsed.baseBranch,
+      branch: parsed.branch,
+      headSha: parsed.headSha,
+    };
+  }
+
+  async gitPushAndPr(
+    rawInput: z.infer<typeof sandboxGitPrInput>,
+    options: SandboxOptions,
+    signal?: AbortSignal,
+  ) {
+    const input = sandboxGitPrInput.parse(rawInput);
+    const token = options.git?.token?.trim() || "";
+    if (!token || !options.git?.createPullRequest) {
+      throw new Error(
+        "推送分支并创建 PR 需要服务端已配置 GitHub Token（请在「工具与 MCP → GitHub」配置具有 Contents 与 Pull requests 写权限的 Token）",
+      );
+    }
+    await this.ensureRunning(options, signal);
+    const cleanCwd = input.cwd.replace(/^\/+|\/+$/g, "");
+    const targetDir = `/workspace/${cleanCwd}`;
+    const authB64 = Buffer.from(`x-access-token:${token}`, "utf8").toString("base64");
+    const script = [
+      'const fs = require("node:fs");',
+      'const path = require("node:path");',
+      'const { execFileSync } = require("node:child_process");',
+      'const payload = JSON.parse(fs.readFileSync(0, "utf8"));',
+      "const runGit = (args, withAuth = false) => {",
+      "  const full = withAuth",
+      '    ? ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${payload.authB64}`, ...args]',
+      "    : args;",
+      '  return execFileSync("git", full, { cwd: payload.targetDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();',
+      "};",
+      'if (!fs.existsSync(path.join(payload.targetDir, ".git"))) throw new Error("目标目录不是 Git 仓库");',
+      'const branch = runGit(["rev-parse", "--abbrev-ref", "HEAD"]);',
+      'if (!branch || branch === "HEAD" || ["main", "master"].includes(branch.toLowerCase())) {',
+      '  throw new Error(`禁止直接推送 ${branch || "HEAD"}，请先切出特性分支（如 feat/... 或 fix/...）`);',
+      "}",
+      'let dirty = runGit(["status", "--porcelain"]);',
+      "let committed = false;",
+      "if (dirty) {",
+      '  if (!payload.commitMessage) throw new Error("工作区存在未提交改动，请先 commit 或传入 commitMessage 参数");',
+      '  runGit(["add", "-A"]);',
+      '  runGit(["-c", "user.name=Agent Platform", "-c", "user.email=agent-platform@local", "commit", "-m", payload.commitMessage]);',
+      "  committed = true;",
+      "}",
+      "let base = payload.baseBranch;",
+      "if (!base) {",
+      "  try {",
+      '    const ref = runGit(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);',
+      '    base = ref.replace(/^origin\\//, "");',
+      "  } catch {",
+      '    base = "main";',
+      "  }",
+      "}",
+      "if (branch.toLowerCase() === base.toLowerCase()) throw new Error(`禁止直接向基准分支 ${base} 推送或开 PR`);",
+      'const ahead = Number(runGit(["rev-list", "--count", `origin/${base}..HEAD`]));',
+      "if (!Number.isFinite(ahead) || ahead <= 0) throw new Error(`当前分支 ${branch} 相对 origin/${base} 没有新的提交，无法创建 PR`);",
+      'const remoteUrl = runGit(["remote", "get-url", "origin"]);',
+      'runGit(["push", "-u", "origin", `HEAD:refs/heads/${branch}`], true);',
+      'const commitSha = runGit(["rev-parse", "HEAD"]);',
+      "console.log(JSON.stringify({ branch, baseBranch: base, commitSha, aheadCommits: ahead, committed, remoteUrl }));",
+    ].join("\n");
+    const res = await this.runDocker(
+      ["exec", "-i", "-w", "/workspace", options.containerName, "node", "-e", script],
+      Math.max(60_000, options.timeoutSeconds * 1000),
+      signal,
+      Buffer.from(
+        JSON.stringify({
+          targetDir,
+          baseBranch: input.baseBranch ?? null,
+          commitMessage: input.commitMessage ?? null,
+          authB64,
+        }),
+        "utf8",
+      ),
+    );
+    if (res.exitCode !== 0) {
+      const detail = scrubSecrets(res.stderr.trim() || res.stdout.trim(), token, authB64);
+      throw new Error(`推送沙箱分支失败：${detail}`);
+    }
+    const pushed = JSON.parse(res.stdout) as {
+      branch: string;
+      baseBranch: string;
+      commitSha: string;
+      aheadCommits: number;
+      committed: boolean;
+      remoteUrl: string;
+    };
+    const remoteRepo = parseGitHubRepoSpec(pushed.remoteUrl);
+    if (!remoteRepo) {
+      throw new Error("origin 远端不是 GitHub 仓库地址，无法自动创建 GitHub PR");
+    }
+    const pullRequest = await options.git.createPullRequest(
+      {
+        owner: remoteRepo.owner,
+        repo: remoteRepo.repo,
+        title: input.title,
+        body: input.body,
+        head: pushed.branch,
+        base: pushed.baseBranch,
+        draft: input.draft,
+      },
+      signal,
+    );
+    return {
+      pushed: true,
+      cwd: cleanCwd,
+      repo: `${remoteRepo.owner}/${remoteRepo.repo}`,
+      branch: pushed.branch,
+      baseBranch: pushed.baseBranch,
+      commitSha: pushed.commitSha,
+      aheadCommits: pushed.aheadCommits,
+      committed: pushed.committed,
+      pullRequest,
+    };
+  }
+}
+
+function parseGitHubRepoSpec(raw: string): { owner: string; repo: string } | null {
+  const cleaned = raw
+    .trim()
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
+  const short = /^([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)$/.exec(cleaned);
+  if (short) return { owner: short[1]!, repo: short[2]! };
+  const https =
+    /^https?:\/\/(?:[^@/\s]+@)?github\.com\/([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)$/i.exec(cleaned);
+  if (https) return { owner: https[1]!, repo: https[2]! };
+  const ssh = /^git@github\.com:([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)$/i.exec(cleaned);
+  if (ssh) return { owner: ssh[1]!, repo: ssh[2]! };
+  return null;
+}
+
+function scrubSecrets(text: string, ...secrets: string[]): string {
+  let out = text;
+  for (const secret of secrets) {
+    if (secret) out = out.split(secret).join("[REDACTED]");
+  }
+  return out;
 }
 
 function guessMimeFromFileName(fileName: string): string {
@@ -1170,6 +1504,24 @@ export async function callSandboxMcp(
     async (args) => ({
       content: [
         { type: "text", text: JSON.stringify(await client.gitInsights(args, options, signal)) },
+      ],
+    }),
+  );
+  server.registerTool(
+    sandboxGitPrepareName,
+    { description: sandboxGitPrepareDescription, inputSchema: sandboxGitPrepareInput },
+    async (args) => ({
+      content: [
+        { type: "text", text: JSON.stringify(await client.gitPrepare(args, options, signal)) },
+      ],
+    }),
+  );
+  server.registerTool(
+    sandboxGitPrName,
+    { description: sandboxGitPrDescription, inputSchema: sandboxGitPrInput },
+    async (args) => ({
+      content: [
+        { type: "text", text: JSON.stringify(await client.gitPushAndPr(args, options, signal)) },
       ],
     }),
   );

@@ -19,6 +19,14 @@ import {
   sandboxGitInsightsInput,
   sandboxGitInsightsName,
   sandboxGitInsightsSchema,
+  sandboxGitPrepareDescription,
+  sandboxGitPrepareInput,
+  sandboxGitPrepareName,
+  sandboxGitPrepareSchema,
+  sandboxGitPrDescription,
+  sandboxGitPrInput,
+  sandboxGitPrName,
+  sandboxGitPrSchema,
   sandboxImportFileDescription,
   sandboxImportFileInput,
   sandboxImportFileName,
@@ -44,6 +52,7 @@ import {
   sandboxWriteFileName,
   sandboxWriteFileSchema,
   ToolPolicyError,
+  type SandboxGitBridge,
   type SandboxMediaBridge,
   type SandboxOptions,
   type SandboxToolName,
@@ -135,6 +144,18 @@ const toolSpecs: readonly {
     schema: sandboxGitInsightsSchema,
     parse: (input) => sandboxGitInsightsInput.parse(input),
   },
+  {
+    name: sandboxGitPrepareName,
+    description: sandboxGitPrepareDescription,
+    schema: sandboxGitPrepareSchema,
+    parse: (input) => sandboxGitPrepareInput.parse(input),
+  },
+  {
+    name: sandboxGitPrName,
+    description: sandboxGitPrDescription,
+    schema: sandboxGitPrSchema,
+    parse: (input) => sandboxGitPrInput.parse(input),
+  },
 ];
 
 export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
@@ -144,6 +165,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
     private readonly store: PlatformStore,
     private readonly client = new DockerSandboxClient(),
     private readonly resolveMedia?: (conversationKey: string) => SandboxMediaBridge | undefined,
+    private readonly resolveGit?: () => SandboxGitBridge | undefined,
   ) {}
 
   private read(): State {
@@ -290,53 +312,53 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
   tools(): ToolCatalogEntry[] {
     const current = this.read();
     if (!current.enabled) return [];
-    const timeoutMs = (Math.min(120, Math.max(5, current.timeoutSeconds)) + 15) * 1000;
-    return toolSpecs.map((spec) => ({
-      contract: {
+    const baseTimeoutMs = (Math.min(120, Math.max(5, current.timeoutSeconds)) + 15) * 1000;
+    return toolSpecs.map((spec) => {
+      const isPrTool = spec.name === sandboxGitPrName;
+      const isGitNetTool = isPrTool || spec.name === sandboxGitPrepareName;
+      const contract = {
         name: spec.name,
         description: spec.description,
-        capability: "sandbox.exec",
-        risk: "read" as const,
-        requiredRole: "member" as const,
-        sideEffects: false,
+        capability: isPrTool ? "sandbox.git.pr" : "sandbox.exec",
+        risk: (isPrTool ? "write" : "read") as "read" | "write",
+        requiredRole: (isPrTool ? "admin" : "member") as "member" | "admin",
+        sideEffects: isPrTool,
         idempotent: spec.name === sandboxStatusName,
         scope: "conversation" as const,
-        timeoutMs,
-      },
-      inputSchema: spec.schema,
-      assigned: true,
-      bind: () => ({
-        contract: {
-          name: spec.name,
-          description: spec.description,
-          capability: "sandbox.exec",
-          risk: "read" as const,
-          requiredRole: "member" as const,
-          sideEffects: false,
-          idempotent: spec.name === sandboxStatusName,
-          scope: "conversation" as const,
-          timeoutMs,
-        },
+        timeoutMs: isGitNetTool ? Math.max(baseTimeoutMs, 90_000) : baseTimeoutMs,
+        category: "sandbox" as const,
+      };
+      return {
+        contract,
         inputSchema: spec.schema,
-        parseInput: spec.parse,
-        handler: async (input, context) => {
-          const state = this.read();
-          if (!state.enabled) throw new ToolPolicyError("容器沙箱已禁用");
-          const options = this.options(state);
-          if (spec.name === sandboxImportFileName || spec.name === sandboxExportFileName) {
-            const media = this.resolveMedia?.(context.conversationId);
-            if (media) options.media = media;
-          }
-          return callSandboxMcp(
-            this.client,
-            options,
-            spec.name,
-            input,
-            context.signal,
-            context.conversationId,
-          );
-        },
-      }),
-    }));
+        assigned: true,
+        bind: () => ({
+          contract,
+          inputSchema: spec.schema,
+          parseInput: spec.parse,
+          handler: async (input, context) => {
+            const state = this.read();
+            if (!state.enabled) throw new ToolPolicyError("容器沙箱已禁用");
+            const options = this.options(state);
+            if (spec.name === sandboxImportFileName || spec.name === sandboxExportFileName) {
+              const media = this.resolveMedia?.(context.conversationId);
+              if (media) options.media = media;
+            }
+            if (isGitNetTool) {
+              const git = this.resolveGit?.();
+              if (git) options.git = git;
+            }
+            return callSandboxMcp(
+              this.client,
+              options,
+              spec.name,
+              input,
+              context.signal,
+              context.conversationId,
+            );
+          },
+        }),
+      };
+    });
   }
 }

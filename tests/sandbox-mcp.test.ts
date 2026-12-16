@@ -80,7 +80,7 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
   try {
     const initial = registry.list().find((item) => item.id === "sandbox")!;
     assert.equal(initial.enabled, false);
-    assert.equal(initial.tools.length, 10);
+    assert.equal(initial.tools.length, 12);
     assert.equal(registry.tools().length, 0);
 
     const enabled = registry.patch("sandbox", {
@@ -89,7 +89,7 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
       values: { memoryMb: 1024, proxyUrl: "http://host.docker.internal:7897" },
     });
     assert.equal(enabled.enabled, true);
-    assert.equal(registry.tools().length, 10);
+    assert.equal(registry.tools().length, 12);
 
     const checked = await registry.check("sandbox");
     assert.equal(checked.status, "ok");
@@ -341,4 +341,122 @@ test("DockerSandboxClient importFile and exportFile bridge connector media clean
   assert.equal(exported.downloadUrl, "/api/v1/media/abcdef0123456789abcdef01");
   assert.equal(uploadedName, "fixed.txt");
   assert.equal(uploadedBody.toString("utf8"), "hello from qq attachment");
+});
+
+test("DockerSandboxClient gitPrepare and gitPushAndPr reject main branch, pass token via stdin only, and open PR", async () => {
+  const secretToken = "ghp_super_secret_fixture_token_123456";
+  const dockerArgvs: string[][] = [];
+  let createdPrInput: Record<string, unknown> | null = null;
+  const fakeRunner: DockerRunner = async (args, _timeout, _signal, input) => {
+    dockerArgvs.push(args);
+    if (args[0] === "inspect") return { exitCode: 0, stdout: "true\n", stderr: "" };
+    const payload = input ? (JSON.parse(input.toString("utf8")) as Record<string, unknown>) : {};
+    if ("cloneUrl" in payload) {
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          prepared: true,
+          cloned: true,
+          baseBranch: "main",
+          branch: payload.branch,
+          headSha: "abc1234567890",
+          remoteUrl: "https://github.com/PVPGOOD/agent-platform.git",
+        }),
+        stderr: "",
+      };
+    }
+    return {
+      exitCode: 0,
+      stdout: JSON.stringify({
+        branch: "feat/sandbox-pr",
+        baseBranch: "main",
+        commitSha: "def9876543210",
+        aheadCommits: 1,
+        committed: true,
+        remoteUrl: "https://github.com/PVPGOOD/agent-platform.git",
+      }),
+      stderr: "",
+    };
+  };
+
+  const client = new DockerSandboxClient(fakeRunner);
+  const opts: SandboxOptions = {
+    image: "agent-platform-sandbox:alpine",
+    containerName: "agent-platform-sandbox",
+    volumeName: "agent-platform-sandbox-workspace",
+    cpus: "1",
+    memoryMb: 1024,
+    timeoutSeconds: 30,
+    git: {
+      token: secretToken,
+      createPullRequest: async (input) => {
+        createdPrInput = input;
+        return {
+          number: 42,
+          title: input.title,
+          htmlUrl: `https://github.com/${input.owner}/${input.repo}/pull/42`,
+          draft: Boolean(input.draft),
+          state: "open",
+        };
+      },
+    },
+  };
+
+  // Reject main/master branch names at schema validation layer.
+  await assert.rejects(
+    client.gitPrepare(
+      { cwd: "agent-platform", repo: "PVPGOOD/agent-platform", branch: "main" },
+      opts,
+    ),
+    /main/,
+  );
+
+  const prepared = await client.gitPrepare(
+    { cwd: "agent-platform", repo: "PVPGOOD/agent-platform", branch: "feat/sandbox-pr" },
+    opts,
+  );
+  assert.equal(prepared.prepared, true);
+  assert.equal(prepared.repo, "PVPGOOD/agent-platform");
+  assert.equal(prepared.branch, "feat/sandbox-pr");
+
+  const pr = await client.gitPushAndPr(
+    {
+      cwd: "agent-platform",
+      title: "feat: sandbox PR support",
+      body: "Automated PR from sandbox",
+      commitMessage: "feat: add sandbox PR",
+      draft: false,
+    },
+    opts,
+  );
+  assert.equal(pr.pushed, true);
+  assert.equal(pr.pullRequest.number, 42);
+  assert.equal(pr.pullRequest.htmlUrl, "https://github.com/PVPGOOD/agent-platform/pull/42");
+  assert.deepEqual(createdPrInput, {
+    owner: "PVPGOOD",
+    repo: "agent-platform",
+    title: "feat: sandbox PR support",
+    body: "Automated PR from sandbox",
+    head: "feat/sandbox-pr",
+    base: "main",
+    draft: false,
+  });
+
+  // Token must NEVER appear in any docker CLI argv.
+  assert.ok(!JSON.stringify(dockerArgvs).includes(secretToken));
+
+  // Verify SandboxMcpConfiguration exposes sandbox_git_pr strictly as admin write tool.
+  const store = new PlatformStore(":memory:");
+  try {
+    const cfg = new SandboxMcpConfiguration(store, client);
+    cfg.patchBuiltin({ revision: 1, enabled: true });
+    const tools = cfg.tools();
+    const prTool = tools.find((t) => t.contract.name === "sandbox_git_pr");
+    assert.ok(prTool);
+    assert.equal(prTool.contract.requiredRole, "admin");
+    assert.equal(prTool.contract.risk, "write");
+    assert.equal(prTool.contract.sideEffects, true);
+  } finally {
+    store.close();
+  }
 });
