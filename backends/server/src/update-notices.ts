@@ -1,5 +1,5 @@
 import { AgentRunner, TransportError, type Transport } from "@agent-platform/core";
-import { composeVoiceInstruction } from "@agent-platform/domains";
+import { composeChatInstruction } from "@agent-platform/domains";
 import { now } from "@agent-platform/protocol";
 import type { PlatformStore } from "@agent-platform/store";
 import type { ConfigurationService } from "./configuration.js";
@@ -85,7 +85,10 @@ export class UpdateNotices {
       const result = await new AgentRunner(() => router).run(
         {
           ...agent,
-          instruction: composeVoiceInstruction(agent.persona),
+          instruction: composeChatInstruction(
+            "用自己的口吻直接跟群友说话，保留准确版本号，不编造背景。",
+            agent.persona,
+          ),
           responseSegment: undefined,
           allowedTools: [],
           reasoningEffort: "none",

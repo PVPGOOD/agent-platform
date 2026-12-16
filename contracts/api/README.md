@@ -23,7 +23,7 @@
 
 `PATCH /conversations/{id}` 使用 `{ "name": "..." }` 重命名会话，返回更新后的会话视图；不存在返回 404。
 
-`DELETE /conversations/{id}` 删除指定 Mock 会话的平台归档、关联执行记录和记忆，返回 `{ "deleted": true }`。非 Mock 会话返回 403，不存在返回 404，尚在处理或等待回显返回 409。连接器续传日志不受影响。
+`DELETE /conversations/{id}` 删除指定会话（支持本地 Mock 与外部连接器）的平台本地归档、关联执行记录、研究落盘索引和记忆，返回 `{ "deleted": true }`；不存在返回 404，尚在处理或等待回显返回 409。连接器上游历史和续传水位不受影响。`POST /conversations/batch-delete` 接收 `{ "ids": [...] }` 批量删除多个会话，返回 `{ "deletedIds", "skippedIds" }`。
 
 - `GET /conversations/{id}/memory` 列出会话的当前记忆版本，包括有争议但不用于回忆的条目。
 - `GET /conversations/{id}/memory/participants` 列出当前会话中已归档的非机器人发言人。
@@ -31,6 +31,8 @@
 - `GET /conversations/{id}/memory/{memoryId}` 列出版本和同会话的证据节选；条目不存在或不属于当前会话返回 404。
 - `PATCH /conversations/{id}/memory/{memoryId}` 使用 `revision`、`content` 和 `status` 追加修订；旧版本不覆盖，冲突返回 409。
 - `DELETE /conversations/{id}/memory/{memoryId}` 删除指定记忆及其历史版本与证据关联，返回 `{ "deleted": true }`；不存在返回 404。
+- `POST /conversations/{id}/memory/batch-delete` 接收 `{ "ids": [...] }` 批量删除选中的记忆条目，返回 `{ "deletedCount": N }`。
+- `DELETE /conversations/{id}/memory` 清空指定会话范围内的全部记忆条目（含历史版本与压缩游标），返回 `{ "deletedCount": N }`。
 
 `system.memory` 是独立的记忆整理员。为它保存模型绑定后，才会在新消息归档后异步整理；不回填历史，不继承主模型，也不调用工具。
 
@@ -40,3 +42,5 @@
 
 在仓库根目录安装依赖后，可在本目录运行 `corepack pnpm build` 或 `corepack pnpm typecheck`。新增前端通过 `workspace:*` 依赖本包，不复制一份类型。
 生产发行包：`GET /api/v1/updates` 返回当前版本、目标版本、上次检查时间和更新状态。`POST /api/v1/updates/check` 接受一次异步检查请求，不接收版本、下载地址或安装参数；开发模式返回 `409 UPDATE_UNAVAILABLE`。两个接口使用现有 API 鉴权。
+
+Token 用量统计：`GET /api/v1/usage/summary?range=all|24h|7d|30d` 聚合全部实测模型用量与缓存命中率，拆分正式会话、Mock 调试会话与本地回归测试报告（`.data/regression/*.json`），并按 Agent 与按会话列出输入/输出/缓存与主/子 Agent 消耗。`GET /api/v1/conversations/{id}/usage` 同时返回主/子 Agent 拆分、未压缩消息数及待压缩联网研究轮次。

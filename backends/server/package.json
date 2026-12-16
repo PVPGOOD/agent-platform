@@ -7,7 +7,7 @@
     "dist"
   ],
   "scripts": {
-    "dev": "node --conditions=development --import tsx --watch src/main.ts",
+    "dev": "node --conditions=development --import tsx --watch-path=src --watch-path=../../contracts/api/src --watch-path=../../packages/protocol/src --watch-path=../../packages/models/src --watch-path=../../packages/domains/src --watch-path=../../packages/store/src --watch-path=../../packages/tools/src --watch-path=../../packages/core/src src/main.ts",
     "start": "node dist/main.js",
     "build": "tsc -p tsconfig.json && node ../../deploy/build-info.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"

@@ -1,22 +1,29 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import test from "node:test";
 import { AgentPlatform, agentToolCatalog } from "@agent-platform/core";
-import { defaultModelConfiguration, ModelRouter, type ModelProvider } from "@agent-platform/models";
+import {
+  defaultModelConfiguration,
+  ModelRouter,
+  type ModelProvider,
+  type ModelRequest,
+} from "@agent-platform/models";
 import { PlatformStore } from "@agent-platform/store";
 import type { ToolCatalogEntry } from "@agent-platform/tools";
 import { event, waitFor } from "./helpers.js";
 
-test("research uses its own model and guarded evidence, then resumes the original Run once", async () => {
+test("research uses its own model, persists full results to disk for secondary retrieval, and compacts polluted turns selectively", async () => {
   const store = new PlatformStore(":memory:");
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const tool: ToolCatalogEntry = {
+  let webCalls = 0;
+  const searchTool: ToolCatalogEntry = {
     assigned: true,
     contract: {
-      name: "mcp_prices",
-      description: "Read sample prices",
+      name: "web_search",
+      description: "Search public web",
       requiredRole: "member",
       risk: "read",
       scope: "conversation",
@@ -28,14 +35,27 @@ test("research uses its own model and guarded evidence, then resumes the origina
       return {
         contract: this.contract,
         parseInput: (input) => input,
-        handler: async () => {
+        handler: async (input) => {
+          webCalls++;
           await gate;
-          return { text: ["Sample price 100, https://example.org/prices"] };
+          return {
+            query: (input as { query?: string })?.query ?? "nvidia",
+            results: [
+              {
+                title: "NVIDIA Blackwell Ultra Launch",
+                url: "https://nvidianews.nvidia.com/blackwell-ultra",
+                snippet: "Blackwell Ultra ships with 288GB HBM3e and 15 PFLOPS FP4.",
+              },
+            ],
+          };
         },
       };
     },
   };
-  let n = 0;
+
+  let mainResumed = 0;
+  let capturedRecordId = "";
+  const seenRequests: ModelRequest[] = [];
   const provider: ModelProvider = {
     id: "mock",
     simulated: true,
@@ -43,7 +63,8 @@ test("research uses its own model and guarded evidence, then resumes the origina
       return { ok: true };
     },
     async *stream(request) {
-      const result = request.messages?.find(({ role }) => role === "tool")?.content;
+      seenRequests.push(request);
+      const toolMsg = request.messages?.filter(({ role }) => role === "tool").at(-1)?.content;
       if (request.purpose === "guard") {
         assert.equal(request.modelId, "mock-chat");
         yield { type: "text_delta", text: '{"allow":true}' };
@@ -52,45 +73,77 @@ test("research uses its own model and guarded evidence, then resumes the origina
         assert.equal(request.context, "");
         assert.deepEqual(
           request.tools?.map(({ name }) => name),
-          ["artifact_grep", "artifact_read", "mcp_prices"],
+          ["research_search", "research_read", "artifact_grep", "artifact_read", "web_search"],
         );
-        if (!result) {
-          yield { type: "tool_call", call: { id: "price", name: "mcp_prices", args: {} } };
+        if (!toolMsg) {
+          yield {
+            type: "tool_call",
+            call: { id: "search-1", name: "web_search", args: { query: "NVIDIA Blackwell Ultra" } },
+          };
         } else {
-          const { evidenceId } = JSON.parse(result) as { evidenceId: string };
+          const parsed = JSON.parse(toolMsg) as { recordId: string; archivedLocally: boolean };
+          assert.equal(parsed.archivedLocally, true);
+          assert.match(parsed.recordId, /^res_/);
+          capturedRecordId = parsed.recordId;
           yield {
             type: "text_delta",
-            text: JSON.stringify({
-              findings: "Sample price 100",
-              evidenceIds: [request.input.includes("unfounded") ? "fake" : evidenceId],
-              gaps: [],
-            }),
+            text: `NVIDIA Blackwell Ultra 配备 288GB HBM3e（https://nvidianews.nvidia.com/blackwell-ultra，recordId=${parsed.recordId}）`,
           };
         }
       } else {
         assert.equal(request.modelId, "mock-chat");
-        if (result) {
-          n++;
-          assert.match(result, /Sample price 100/);
-          assert.match(result, /"status":"failed"/);
+        // Main agent must NEVER receive raw web_search directly.
+        assert.ok(!request.tools?.some(({ name }) => name === "web_search"));
+        if (request.input.includes("二次检索")) {
+          if (!toolMsg) {
+            yield {
+              type: "tool_call",
+              call: {
+                id: "local-search",
+                name: "research_search",
+                args: { query: "Blackwell 288GB" },
+              },
+            };
+          } else if (toolMsg.includes('"records"')) {
+            const { records } = JSON.parse(toolMsg) as { records: { recordId: string }[] };
+            assert.ok(records.length >= 1);
+            yield {
+              type: "tool_call",
+              call: {
+                id: "local-read",
+                name: "research_read",
+                args: { recordId: records[0]!.recordId, jsonPath: "results[0].snippet" },
+              },
+            };
+          } else {
+            assert.match(toolMsg, /15 PFLOPS FP4/);
+            yield { type: "text_delta", text: "从本地落盘记录查到了：15 PFLOPS FP4。" };
+          }
+        } else if (toolMsg) {
+          mainResumed++;
+          assert.match(toolMsg, /288GB HBM3e/);
           yield {
             type: "text_delta",
-            text: "One source reported 100; the other task was incomplete.",
+            text: `刚刚查完 NVIDIA 最新资讯：Blackwell Ultra 配备 288GB HBM3e 与 15 PFLOPS FP4。${"详细新闻参数背景".repeat(40)} TAIL_LONG_NEWS_DUMP`,
           };
-        } else if (request.input.includes("research")) {
+        } else if (request.input.includes("查一下 NVIDIA")) {
           yield {
             type: "tool_call",
             call: {
               id: "delegate",
               name: "agent_delegate",
-              args: { template: "web_research", tasks: ["price", "unfounded"] },
+              args: { template: "research", tasks: ["查 NVIDIA 最新 Blackwell Ultra 资讯"] },
             },
           };
-        } else yield { type: "text_delta", text: "Independent answer." };
+        } else {
+          yield { type: "text_delta", text: "Independent answer." };
+        }
       }
       yield { type: "end", reason: "stop" };
     },
   };
+
+  let echoSeq = 100;
   const platform = new AgentPlatform(
     store,
     () =>
@@ -102,58 +155,97 @@ test("research uses its own model and guarded evidence, then resumes the origina
             modelId: "worker",
             providerId: "mock",
             description: "worker fixture",
-            contextWindow: 4096,
+            contextWindow: 128_000,
           },
         ],
-        agentRoutes: { "research.web": ["worker"] },
+        agentRoutes: { "research.agent": ["worker"] },
       }),
-    { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
+    {
+      ready: () => true,
+      send: async (_connectorId, action) => {
+        const messageId = `bot-${++echoSeq}`;
+        const echo = event(
+          store.archive.ack("mock") + 1,
+          action.payload.segments.map((s) => (s.type === "text" ? s.text : "")).join(""),
+          false,
+        );
+        echo.payload.self = true;
+        echo.payload.message.messageId = messageId;
+        echo.payload.message.sender.userId = "bot";
+        echo.payload.message.conversation = action.payload.conversation;
+        echo.payload.message.segments = action.payload.segments;
+        store.archive.ingest("mock", echo);
+        return { messageId };
+      },
+    },
     "bot",
     undefined,
-    (id) => [...agentToolCatalog(id), ...(id === "research.web" ? [tool] : [])],
+    (id) => [
+      ...agentToolCatalog(id),
+      ...(id === "chat.main" || id === "research.agent" ? [searchTool] : []),
+    ],
   );
+
   try {
-    platform.receive("mock", event(1, "research"));
+    // 1. Dispatch research while another independent turn runs concurrently.
+    platform.receive("mock", event(1, "查一下 NVIDIA 最新资讯"));
     await waitFor(() =>
       store.runs
         .list()
         .some((run) =>
           store.executions
             .list(run.id)
-            .some((node) => node.name === "mcp_prices" && node.state === "running"),
+            .some((node) => node.name === "web_search" && node.state === "running"),
         ),
     );
-    const research = store.runs.list()[0]!;
-    const next = event(2, "quick question");
-    next.payload.message.sender.userId = "bob";
-    platform.receive("mock", next);
+    const researchRun = store.runs.list()[0]!;
+    const other = event(2, "quick question");
+    other.payload.message.sender.userId = "bob";
+    platform.receive("mock", other);
     await waitFor(() => store.runs.list().some((run) => run.output === "Independent answer."));
-    assert.equal(store.runs.get(research.id)?.state, "running");
+    assert.equal(store.runs.get(researchRun.id)?.state, "running");
+
     release();
     await platform.idle();
-    assert.equal(n, 1);
-    assert.equal(store.runs.get(research.id)?.state, "done");
-    const nodes = store.executions.list(research.id);
-    assert.equal(nodes.filter((node) => node.kind === "dispatch").length, 1);
-    assert.equal(
-      nodes.filter((node) => node.name === "mcp_prices" && node.state === "done").length,
-      2,
-    );
-    assert.equal(
-      nodes.filter(
-        (node) =>
-          node.kind === "agent" && node.agentId === "research.web" && node.state === "failed",
-      ).length,
-      1,
-    );
-    assert.equal(
-      store.deliveries.list().filter((delivery) => delivery.runId === research.id).length,
-      1,
-    );
-    assert.equal(
-      store.runs.get(research.id)?.trace.filter(({ stage }) => stage === "subagent.resumed").length,
-      1,
-    );
+    assert.equal(mainResumed, 1);
+    assert.equal(webCalls, 1);
+    assert.equal(store.runs.get(researchRun.id)?.state, "done");
+
+    // Verify full local disk persistence + SQLite index + tainted turn tracking.
+    assert.ok(capturedRecordId);
+    const meta = store.research.get(capturedRecordId);
+    assert.ok(meta);
+    assert.ok(existsSync(meta.filePath));
+    assert.deepEqual(meta.urls, ["https://nvidianews.nvidia.com/blackwell-ultra"]);
+    const convKey = meta.conversationKey;
+    const taintedBefore = store.research.listTaintedTurns(convKey, true);
+    assert.equal(taintedBefore.length, 1);
+    assert.deepEqual(taintedBefore[0]!.recordIds, [capturedRecordId]);
+
+    // 2. Follow-up secondary retrieval hits local .data/research/ with ZERO additional web_search calls!
+    const followUp = event(store.archive.ack("mock") + 1, "二次检索一下刚才那个 FP4 参数");
+    platform.receive("mock", followUp);
+    await platform.idle();
+    assert.equal(webCalls, 1);
+    assert.match(store.runs.list()[0]!.output!, /15 PFLOPS FP4/);
+
+    // 3. After >=2 newer user turns, the polluted NVIDIA research turn is automatically compacted
+    //    into a 1-line pointer with recordId while normal chat turns remain intact!
+    const turnAfter = event(store.archive.ack("mock") + 1, "聊聊别的正常话题");
+    platform.receive("mock", turnAfter);
+    await platform.idle();
+    assert.equal(store.research.listTaintedTurns(convKey, true).length, 0);
+
+    // Next turn sees the compacted 1-line research pointer (not the bulky news dump), while normal messages remain raw.
+    seenRequests.length = 0;
+    platform.receive("mock", event(store.archive.ack("mock") + 1, "确认下现在上下文"));
+    await platform.idle();
+    const mainReq = seenRequests.find((r) => r.purpose === "synth")!;
+    const serializedHistory = JSON.stringify(mainReq.messages);
+    assert.match(serializedHistory, /已压缩联网调研回复/);
+    assert.match(serializedHistory, new RegExp(capturedRecordId));
+    assert.doesNotMatch(serializedHistory, /TAIL_LONG_NEWS_DUMP/);
+    assert.match(serializedHistory, /聊聊别的正常话题/);
   } finally {
     release();
     await platform.stop();

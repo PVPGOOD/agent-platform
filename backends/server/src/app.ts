@@ -1,7 +1,7 @@
 import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { AgentPlatform, agentToolCatalog } from "@agent-platform/core";
@@ -46,45 +46,54 @@ export async function createApplication(
       notices?.online(id);
     },
   });
+  const githubMcp = new GitHubMcpConfiguration(store, vault);
   const builtinMcps = new BuiltinMcpRegistry()
-    .register(new GitHubMcpConfiguration(store, vault))
+    .register(githubMcp)
     .register(new WebFetchMcpConfiguration(store))
     .register(
-      new SandboxMcpConfiguration(store, undefined, (conversationKey) => {
-        const sample = store.archive.messages(conversationKey).at(-1);
-        if (!sample) return undefined;
-        const endpoint = connector.endpoint(sample.connectorId);
-        if (!endpoint) return undefined;
-        return {
-          baseUrl: connectorHttpUrl(endpoint).href,
-          token: endpoint.token,
-          publicBasePath: `/api/v1/media/${encodeURIComponent(sample.connectorId)}/`,
-          sendMedia: async (_, media) => {
-            const res = await connector.send(sample.connectorId, {
-              v: 1,
-              kind: "action",
-              id: crypto.randomUUID(),
-              ts: new Date().toISOString(),
-              payload: {
-                type: "message.send",
-                conversation: sample.message.conversation,
-                segments: [
-                  {
-                    type: "media",
-                    kind: media.kind,
-                    mediaId: media.mediaId,
-                    ...(media.url ? { url: media.url } : {}),
-                    fileName: media.fileName,
-                    mimeType: media.mimeType,
-                    size: media.size,
-                  },
-                ],
-              },
-            });
-            return { sent: true, messageId: res.messageId };
-          },
-        };
-      }),
+      new SandboxMcpConfiguration(
+        store,
+        undefined,
+        (conversationKey) => {
+          const sample = store.archive.messages(conversationKey).at(-1);
+          if (!sample) return undefined;
+          const endpoint = connector.endpoint(sample.connectorId);
+          if (!endpoint) return undefined;
+          return {
+            baseUrl: connectorHttpUrl(endpoint).href,
+            token: endpoint.token,
+            publicBasePath: `/api/v1/media/${encodeURIComponent(sample.connectorId)}/`,
+            sendMedia: async (_, media) => {
+              const res = await connector.send(sample.connectorId, {
+                v: 1,
+                kind: "action",
+                id: crypto.randomUUID(),
+                ts: new Date().toISOString(),
+                payload: {
+                  type: "message.send",
+                  conversation: sample.message.conversation,
+                  segments: [
+                    {
+                      type: "media",
+                      kind: media.kind,
+                      mediaId: media.mediaId,
+                      ...(media.url ? { url: media.url } : {}),
+                      fileName: media.fileName,
+                      mimeType: media.mimeType,
+                      size: media.size,
+                    },
+                  ],
+                },
+              });
+              return { sent: true, messageId: res.messageId };
+            },
+          };
+        },
+        () => ({
+          token: githubMcp.getToken(),
+          createPullRequest: (input, signal) => githubMcp.createPullRequest(input, signal),
+        }),
+      ),
     )
     .register(infoFeedsMcp);
   const mcp = new McpExtensions(store, config.mcpEndpoints ?? {});
@@ -95,6 +104,11 @@ export async function createApplication(
     () => connector.statuses(),
     config.build,
     deployment?.updates,
+    {
+      isCompacting: (conversationKey) => platform.isCompacting(conversationKey),
+      compact: (conversationKey, currentMessageId, signal, options) =>
+        platform.compactConversation(conversationKey, currentMessageId, signal, options),
+    },
   );
   const notices =
     deployment && config.updateNoticeGroups?.length
@@ -196,6 +210,10 @@ export async function createApplication(
     infoFeedsMcp,
     agentMcp,
     updates: deployment?.updates,
+    regressionDir:
+      config.databasePath && config.databasePath !== ":memory:"
+        ? resolve(dirname(config.databasePath), "regression")
+        : undefined,
   });
   const consoleDist = resolve(projectRoot, "frontends/console/dist");
   if (existsSync(consoleDist)) await app.register(fastifyStatic, { root: consoleDist });

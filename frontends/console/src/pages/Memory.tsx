@@ -1,6 +1,16 @@
 import { useCallback, useState } from "react";
 import type { ApiClient, MemoryView } from "@agent-platform/api-contracts";
-import { BookOpen, ChevronDown, Pencil, Plus, RefreshCw, Search, Trash2, User } from "lucide-react";
+import {
+  BookOpen,
+  CheckSquare,
+  ChevronDown,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  User,
+} from "lucide-react";
 import { ActionFeedback, PageHeader, Section } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
 import { Dialog } from "../components/ui/Dialog.js";
@@ -45,12 +55,33 @@ export function Memory({ api }: { api: ApiClient }) {
   );
   const [selection, setSelection] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
+  const [clearScopeTarget, setClearScopeTarget] = useState<{ id: string; name: string } | null>(
+    null,
+  );
+  const [scopeNotice, setScopeNotice] = useState("");
+  const clearingScope = useAction();
   const items = conversations.data ?? [];
   const current = items.find((item) => item.id === selection) ?? items[0];
   const refresh = () => {
     conversations.refresh();
     setRefreshTick((value) => value + 1);
   };
+  async function confirmClearScope() {
+    if (!clearScopeTarget) return;
+    const target = clearScopeTarget;
+    const result = await clearingScope.execute(async () => {
+      const res = await api.clearMemories(target.id);
+      return res.deletedCount;
+    }, `已清空会话「${target.name}」的记忆`);
+    if (!result.ok) return;
+    setClearScopeTarget(null);
+    setScopeNotice(
+      result.value > 0
+        ? `已清空会话「${target.name}」的全部 ${number(result.value)} 条记忆`
+        : `会话「${target.name}」当前没有记忆可清空`,
+    );
+    setRefreshTick((value) => value + 1);
+  }
   return (
     <>
       <PageHeader
@@ -63,6 +94,7 @@ export function Memory({ api }: { api: ApiClient }) {
         }
       />
       <div className="stack" aria-busy={conversations.loading}>
+        <ActionFeedback error={null} success={scopeNotice || null} />
         {conversations.error && (
           <LoadError message={conversations.error} retry={conversations.refresh} />
         )}
@@ -83,27 +115,54 @@ export function Memory({ api }: { api: ApiClient }) {
                     items.filter((other) => other.name === item.name).length > 1;
                   const shortId = item.id.slice(-6);
                   return (
-                    <Button
-                      key={item.id}
-                      variant="ghost"
-                      shape="rounded"
-                      aria-pressed={item.id === current.id}
-                      onClick={() => setSelection(item.id)}
-                    >
-                      <span className="agent-nav-identity word-wrap">
-                        <span>{item.name}</span>
-                        <span className="caption">
-                          {item.platform}
-                          {hasDuplicateName ? ` · #${shortId}` : ""}
+                    <div className="memory-nav-row" key={item.id}>
+                      <Button
+                        variant="ghost"
+                        shape="rounded"
+                        aria-pressed={item.id === current.id}
+                        onClick={() => {
+                          setSelection(item.id);
+                          setScopeNotice("");
+                        }}
+                      >
+                        <span className="agent-nav-identity word-wrap">
+                          <span>{item.name}</span>
+                          <span className="caption">
+                            {item.platform}
+                            {hasDuplicateName ? ` · #${shortId}` : ""}
+                          </span>
                         </span>
-                      </span>
-                    </Button>
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        shape="rounded"
+                        iconOnly
+                        className="memory-nav-clear workbench-directory-delete"
+                        aria-label={`清空会话记忆：${item.name}`}
+                        title="清空该会话全部记忆"
+                        onClick={() => {
+                          clearingScope.reset();
+                          setClearScopeTarget({ id: item.id, name: item.name });
+                        }}
+                      >
+                        <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                    </div>
                   );
                 })}
               </div>
             </nav>
             <div className="memory-content stack">
-              <MemoryPanel key={`${current.id}:${refreshTick}`} api={api} id={current.id} />
+              <MemoryPanel
+                key={`${current.id}:${refreshTick}`}
+                api={api}
+                id={current.id}
+                conversationName={current.name}
+                onRequestClearConversation={() => {
+                  clearingScope.reset();
+                  setClearScopeTarget({ id: current.id, name: current.name });
+                }}
+              />
             </div>
           </div>
         ) : (
@@ -123,11 +182,50 @@ export function Memory({ api }: { api: ApiClient }) {
           )
         )}
       </div>
+      {clearScopeTarget && (
+        <Dialog
+          open
+          busy={clearingScope.pending}
+          onClose={() => setClearScopeTarget(null)}
+          title={`清空会话「${clearScopeTarget.name}」的全部记忆？`}
+          description="将永久删除该会话范围内的全部用户长记忆、群短记忆、群长记忆及其历史版本，同时重置压缩游标，无法撤销。"
+        >
+          <div className="compact-stack">
+            <ActionFeedback error={clearingScope.error} success={null} />
+            <div className="form-actions">
+              <Button
+                data-dialog-initial-focus
+                disabled={clearingScope.pending}
+                onClick={() => setClearScopeTarget(null)}
+              >
+                取消
+              </Button>
+              <Button
+                variant="danger"
+                loading={clearingScope.pending}
+                onClick={() => void confirmClearScope()}
+              >
+                确认清空
+              </Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
     </>
   );
 }
 
-function MemoryPanel({ api, id }: { api: ApiClient; id: string }) {
+function MemoryPanel({
+  api,
+  id,
+  conversationName,
+  onRequestClearConversation,
+}: {
+  api: ApiClient;
+  id: string;
+  conversationName: string;
+  onRequestClearConversation(): void;
+}) {
   const resource = useResource(
     useCallback(() => api.memories(id), [api, id]),
     undefined,
@@ -137,10 +235,13 @@ function MemoryPanel({ api, id }: { api: ApiClient; id: string }) {
   const [selectedMember, setSelectedMember] = useState<string>("all");
   const [collapsedMembers, setCollapsedMembers] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editor, setEditor] = useState<
     MemoryView | MemoryTier | { tier: "member"; subject: string } | null
   >(null);
   const [deleteTarget, setDeleteTarget] = useState<MemoryView | null>(null);
+  const [batchDeleteTargets, setBatchDeleteTargets] = useState<MemoryView[] | null>(null);
   const [notice, setNotice] = useState("");
   const deletion = useAction();
 
@@ -160,6 +261,21 @@ function MemoryPanel({ api, id }: { api: ApiClient; id: string }) {
       .includes(term);
   });
 
+  const allIdSet = new Set(all.map((item) => item.id));
+  const validSelectedIds = selectedIds.filter((itemId) => allIdSet.has(itemId));
+  const selectedIdSet = new Set(validSelectedIds);
+
+  const toggleSelectId = (itemId: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(itemId) ? prev.filter((existing) => existing !== itemId) : [...prev, itemId],
+    );
+  };
+
+  const exitSelecting = () => {
+    setSelecting(false);
+    setSelectedIds([]);
+  };
+
   const openEditor = (next: NonNullable<typeof editor>) => {
     setNotice("");
     setEditor(next);
@@ -176,46 +292,81 @@ function MemoryPanel({ api, id }: { api: ApiClient; id: string }) {
     if (!result.ok) return;
     setDeleteTarget(null);
     setEditor(null);
+    setSelectedIds((prev) => prev.filter((itemId) => itemId !== target.id));
     setNotice(`已删除记忆「${target.slot}」`);
+    resource.refresh();
+  }
+
+  async function confirmBatchDelete() {
+    if (!batchDeleteTargets || !batchDeleteTargets.length) return;
+    const targets = batchDeleteTargets;
+    const result = await deletion.execute(async () => {
+      const res = await api.deleteMemories(
+        id,
+        targets.map((item) => item.id),
+      );
+      return res.deletedCount;
+    }, "已批量删除记忆");
+    if (!result.ok) return;
+    setBatchDeleteTargets(null);
+    exitSelecting();
+    setNotice(`已删除 ${number(result.value)} 条记忆`);
     resource.refresh();
   }
 
   const renderRow = (item: MemoryView, hideSubject = false) => {
     const tier = tierOf(item);
+    const checked = selectedIdSet.has(item.id);
     return (
-      <article className="memory-card" key={item.id}>
+      <article
+        className={`memory-card ${checked ? "memory-card--selected" : ""}`}
+        key={item.id}
+        onClick={selecting ? () => toggleSelectId(item.id) : undefined}
+      >
         <div className="memory-row-head">
           <div className="inline-heading">
+            {selecting && (
+              <input
+                type="checkbox"
+                className="memory-card-check"
+                aria-label={`选择记忆：${item.slot}`}
+                checked={checked}
+                onClick={(event) => event.stopPropagation()}
+                onChange={() => toggleSelectId(item.id)}
+              />
+            )}
             <h3 className="word-wrap">{item.slot}</h3>
             <Badge tone="neutral">{kinds[item.kind]}</Badge>
             {item.status === "disputed" && <Badge tone="warning">有争议</Badge>}
           </div>
-          <div className="memory-row-actions">
-            <Button
-              variant="ghost"
-              shape="rounded"
-              iconOnly
-              aria-label={`编辑记忆：${item.slot}`}
-              title="编辑与版本历史"
-              onClick={() => openEditor(item)}
-            >
-              <Pencil size={14} strokeWidth={1.75} aria-hidden="true" />
-            </Button>
-            <Button
-              variant="ghost"
-              shape="rounded"
-              iconOnly
-              className="workbench-directory-delete"
-              aria-label={`删除记忆：${item.slot}`}
-              title="删除记忆"
-              onClick={() => {
-                deletion.reset();
-                setDeleteTarget(item);
-              }}
-            >
-              <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
-            </Button>
-          </div>
+          {!selecting && (
+            <div className="memory-row-actions">
+              <Button
+                variant="ghost"
+                shape="rounded"
+                iconOnly
+                aria-label={`编辑记忆：${item.slot}`}
+                title="编辑与版本历史"
+                onClick={() => openEditor(item)}
+              >
+                <Pencil size={14} strokeWidth={1.75} aria-hidden="true" />
+              </Button>
+              <Button
+                variant="ghost"
+                shape="rounded"
+                iconOnly
+                className="workbench-directory-delete"
+                aria-label={`删除记忆：${item.slot}`}
+                title="删除记忆"
+                onClick={() => {
+                  deletion.reset();
+                  setDeleteTarget(item);
+                }}
+              >
+                <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+              </Button>
+            </div>
+          )}
         </div>
         <p className="memory-row-content word-wrap">{item.content}</p>
         <p className="caption memory-row-meta word-wrap">
@@ -291,6 +442,27 @@ function MemoryPanel({ api, id }: { api: ApiClient; id: string }) {
                 onChange={(event) => setQuery(event.target.value)}
               />
             </div>
+            {all.length > 0 && (
+              <>
+                <Button
+                  variant="ghost"
+                  aria-pressed={selecting}
+                  onClick={() => (selecting ? exitSelecting() : setSelecting(true))}
+                >
+                  <CheckSquare size={15} strokeWidth={1.75} aria-hidden="true" />
+                  {selecting ? "完成多选" : "多选"}
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="workbench-directory-delete"
+                  title={`清空「${conversationName}」的全部记忆`}
+                  onClick={onRequestClearConversation}
+                >
+                  <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" />
+                  清空会话记忆
+                </Button>
+              </>
+            )}
             <Button variant="primary" onClick={() => openEditor(createTier)}>
               <Plus size={15} strokeWidth={1.75} aria-hidden="true" />
               {tab === "group_short"
@@ -301,6 +473,47 @@ function MemoryPanel({ api, id }: { api: ApiClient; id: string }) {
             </Button>
           </div>
         </div>
+        {selecting && (
+          <div className="memory-bulk-bar">
+            <span className="caption numeric">
+              已选 {number(validSelectedIds.length)} / {number(visible.length)} 条
+            </span>
+            <div className="memory-bulk-actions">
+              <Button
+                variant="ghost"
+                shape="rounded"
+                onClick={() => {
+                  const visibleIds = visible.map((item) => item.id);
+                  const allVisibleSelected =
+                    visibleIds.length > 0 &&
+                    visibleIds.every((itemId) => selectedIdSet.has(itemId));
+                  if (allVisibleSelected) {
+                    const visibleSet = new Set(visibleIds);
+                    setSelectedIds((prev) => prev.filter((itemId) => !visibleSet.has(itemId)));
+                  } else {
+                    setSelectedIds((prev) => [...new Set([...prev, ...visibleIds])]);
+                  }
+                }}
+              >
+                {visible.length > 0 && visible.every((item) => selectedIdSet.has(item.id))
+                  ? "取消全选当前"
+                  : "全选当前列表"}
+              </Button>
+              <Button
+                variant="danger"
+                shape="rounded"
+                disabled={validSelectedIds.length === 0}
+                onClick={() => {
+                  deletion.reset();
+                  setBatchDeleteTargets(all.filter((item) => selectedIdSet.has(item.id)));
+                }}
+              >
+                <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                删除所选 ({number(validSelectedIds.length)})
+              </Button>
+            </div>
+          </div>
+        )}
         {!resource.data && resource.loading ? (
           <div className="surface-body" aria-busy="true">
             <Skeleton rows={3} />
@@ -445,6 +658,35 @@ function MemoryPanel({ api, id }: { api: ApiClient; id: string }) {
                 onClick={() => void confirmDelete()}
               >
                 确认删除
+              </Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+      {batchDeleteTargets && (
+        <Dialog
+          open
+          busy={deletion.pending}
+          onClose={() => setBatchDeleteTargets(null)}
+          title={`批量删除 ${number(batchDeleteTargets.length)} 条记忆？`}
+          description="将永久删除所选记忆条目及其全部历史版本，无法撤销。"
+        >
+          <div className="compact-stack">
+            <ActionFeedback error={deletion.error} success={null} />
+            <div className="form-actions">
+              <Button
+                data-dialog-initial-focus
+                disabled={deletion.pending}
+                onClick={() => setBatchDeleteTargets(null)}
+              >
+                取消
+              </Button>
+              <Button
+                variant="danger"
+                loading={deletion.pending}
+                onClick={() => void confirmBatchDelete()}
+              >
+                确认批量删除
               </Button>
             </div>
           </div>

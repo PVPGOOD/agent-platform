@@ -334,6 +334,14 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
       contextEstimated: true,
       contextBudget: Math.min(model.json().contextWindow, 256_000),
       contextWindow: model.json().contextWindow,
+      llmCallCount: 1,
+      mainInputTokens: llm.usage.input,
+      mainOutputTokens: llm.usage.output,
+      subagentInputTokens: null,
+      subagentOutputTokens: null,
+      subagentCallCount: 0,
+      uncompactedMessages: 2,
+      pollutedResearchTurns: 0,
     });
     assert.equal((await call("GET", "/conversations/missing/usage")).statusCode, 404);
     const tools = (await call("GET", "/tools")).json();
@@ -358,16 +366,7 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     );
     assert.deepEqual(
       (await call("GET", "/agents")).json().map((item: { id: string }) => item.id),
-      [
-        "chat.main",
-        "research.summarizer",
-        "research.web",
-        "research.dig",
-        "research.math",
-        "coding.specialist",
-        "system.guard",
-        "system.memory",
-      ],
+      ["chat.main", "research.agent", "coding.specialist", "system.guard", "system.memory"],
     );
     const guard = (await call("GET", "/agents"))
       .json()
@@ -517,11 +516,6 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     instance.store.runs.save({ ...running, state: "running" });
     assert.equal((await call("DELETE", path)).json().error.code, "CONVERSATION_BUSY");
     instance.store.runs.save(running);
-    assert.equal(
-      (await call("DELETE", `/conversations/${encodeURIComponent(outside.conversationKey)}`))
-        .statusCode,
-      403,
-    );
     assert.deepEqual((await call("DELETE", path)).json(), { deleted: true });
     assert.equal((await call("DELETE", path)).statusCode, 404);
     assert.deepEqual((await call("GET", `${path}/messages`)).json().items, []);
@@ -566,10 +560,23 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
       "admin",
     );
     assert.equal(restarted.configuration.guardEnabled(), false);
+    const remainingExternal = restarted.store.archive.conversations();
     assert.deepEqual(
-      restarted.store.archive.conversations().map((entry) => entry.platform),
+      remainingExternal.map((entry) => entry.platform),
       ["qq"],
     );
+    // External connector conversations can also be deleted locally
+    assert.equal(
+      (
+        await restarted.app.inject({
+          method: "DELETE",
+          url: `/api/v1/conversations/${encodeURIComponent(remainingExternal[0]!.id)}`,
+          headers: { authorization: "Bearer test-api-token" },
+        })
+      ).statusCode,
+      200,
+    );
+    assert.deepEqual(restarted.store.archive.conversations(), []);
     const fresh = await restarted.app.inject({
       method: "POST",
       url: "/api/v1/simulator/messages",

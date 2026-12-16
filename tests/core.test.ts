@@ -4,8 +4,6 @@ import {
   AgentPlatform,
   AgentRunner,
   decideScene,
-  parseSamplingTier,
-  parseTurnPlan,
   TransportError,
   type Transport,
 } from "@agent-platform/core";
@@ -79,7 +77,7 @@ test("conversation usage includes older runs and child calls but uses the latest
     };
     let key = "";
     for (let seq = 1; seq <= 51; seq++) key = save(seq, "chat.main", true);
-    save(52, "research.web", true);
+    save(52, "research.agent", true);
     save(53, "system.guard", false);
     assert.deepEqual(store.executions.conversationUsage(key, "chat.main"), {
       totalTokens: (52 * 53) / 2 + 52 * 2,
@@ -89,12 +87,18 @@ test("conversation usage includes older runs and child calls but uses the latest
       estimated: false,
       cachedInputTokens: 13,
       cacheReportedInputTokens: 52,
-      missingCacheCalls: 52,
+      missingCacheCalls: 51,
       contextTokens: 51,
       latestOutputTokens: 2,
       contextEstimated: false,
       modelId: null,
       contextWindow: 8192,
+      llmCallCount: 53,
+      mainInputTokens: (51 * 52) / 2,
+      mainOutputTokens: 51 * 2,
+      subagentInputTokens: 52,
+      subagentOutputTokens: 2,
+      subagentCallCount: 2,
     });
   } finally {
     store.close();
@@ -492,32 +496,4 @@ test("tools fail closed for external actions and missing guard", async () => {
 });
 test("mock executor never claims LSP verification", async () => {
   assert.equal((await new MockExecutor().diagnose()).verified, false);
-});
-test("parseSamplingTier extracts casual/lookup/deep labels cleanly", () => {
-  assert.equal(parseSamplingTier("casual"), "casual");
-  assert.equal(parseSamplingTier("  LOOKUP\n"), "lookup");
-  assert.equal(parseSamplingTier("标签：deep"), "deep");
-  assert.equal(parseSamplingTier("unknown"), null);
-});
-test("parseTurnPlan normalizes multi-group selection and falls back to direct when no groups match", () => {
-  const exec = parseTurnPlan(
-    '```json\n{"mode":"execute","groups":["github","web","sandbox"],"reasoning":"high","parallelDig":true}\n```',
-    ["web", "github"],
-  );
-  assert.deepEqual(exec, {
-    mode: "execute",
-    toolGroups: ["web", "github"],
-    reasoning: "high",
-    parallelDig: true,
-  });
-  const direct = parseTurnPlan(
-    '{"mode":"execute","groups":["sandbox"],"reasoning":"low","parallelDig":true}',
-    ["web"],
-  );
-  assert.deepEqual(direct, {
-    mode: "direct",
-    toolGroups: [],
-    reasoning: "low",
-    parallelDig: false,
-  });
 });

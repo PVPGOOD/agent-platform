@@ -5,6 +5,7 @@ import { initialSchema } from "./migrations/001-initial.js";
 import { executionSchema } from "./migrations/002-execution-nodes.js";
 import { identitySchema } from "./migrations/003-observed-identities.js";
 import { memorySchema } from "./migrations/004-memory.js";
+import { researchSchema } from "./migrations/005-research.js";
 
 export class StoreDatabase {
   readonly sql: DatabaseSync;
@@ -16,6 +17,7 @@ export class StoreDatabase {
     this.transaction(() => this.sql.exec(executionSchema));
     this.transaction(() => this.sql.exec(identitySchema));
     this.transaction(() => this.sql.exec(memorySchema));
+    this.transaction(() => this.sql.exec(researchSchema));
   }
   transaction<T>(operation: () => T): T {
     this.sql.exec("BEGIN IMMEDIATE");

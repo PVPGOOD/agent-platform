@@ -1,13 +1,18 @@
 export { AgentRunner } from "./agents/runner.js";
 export {
-  parseSamplingTier,
-  parseTurnPlan,
-  routeTurnPlan,
-  type SamplingTier,
-  type TurnMode,
-  type TurnPlan,
-} from "./agents/sampling.js";
-export { actorContext, extractLightMemoryCard, partitionGroupHistory } from "./agents/context.js";
+  actorContext,
+  extractLightMemoryCard,
+  formatLocalTime,
+  partitionGroupHistory,
+  type ContextWindowSummary,
+} from "./agents/context.js";
+export {
+  AUTO_COMPACT_RATIO,
+  COMPACT_BATCH_SIZE,
+  DEFAULT_CONTEXT_BUDGET_TOKENS,
+  resolveContextBudget,
+  type ManualCompactResult,
+} from "./agents/memory.js";
 export { agentToolCatalog } from "./agents/tool-catalog.js";
 export type { AgentInput, AgentResult, TraceSink } from "./agents/runner.js";
 export { decideScene } from "./scene/decide.js";

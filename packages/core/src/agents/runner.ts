@@ -134,6 +134,7 @@ export class AgentRunner {
       },
     ];
     const seenTools = new Set<string>();
+    let duplicateCalls = 0;
     let remainingToolCalls = agent.maxToolCalls ?? Number.POSITIVE_INFINITY;
     const remainingByTool = new Map(input.toolUseLimits);
     let phaseIndex = 0;
@@ -381,6 +382,7 @@ export class AgentRunner {
         messages.push({ role: "assistant", content: response.text, toolCalls: response.calls });
         // Validate duplicate calls and ledger budget upfront, then execute concurrently (max 6 in flight).
         const callsToExecute: { call: ModelToolCall; index: number }[] = [];
+        const contents: string[] = new Array(response.calls.length);
         const batchLimit = Math.min(
           remainingToolCalls,
           remainingWorkflowCalls,
@@ -390,6 +392,18 @@ export class AgentRunner {
           if (callsToExecute.length >= batchLimit) break;
           const remaining = remainingByTool.get(call.name);
           if (remaining === 0 || (phase && !phase.tools.includes(call.name))) continue;
+          const signature = `${call.name}:${JSON.stringify(call.args)}`;
+          if (seenTools.has(signature)) {
+            if (++duplicateCalls >= 3)
+              throw new ExecutionBudgetError("Repeated identical tool call detected");
+            contents[index] = JSON.stringify({
+              status: "skipped",
+              error:
+                "已跳过与此前完全相同的重复工具调用，请更换参数/工具或直接基于已有结果总结作答",
+            });
+            continue;
+          }
+          seenTools.add(signature);
           if (remaining !== undefined) remainingByTool.set(call.name, remaining - 1);
           callsToExecute.push({ call, index });
         }
@@ -402,16 +416,11 @@ export class AgentRunner {
           }
         }
         remainingToolCalls -= callsToExecute.length;
-        for (const { call } of callsToExecute) {
-          const signature = `${call.name}:${JSON.stringify(call.args)}`;
-          if (seenTools.has(signature))
-            throw new ExecutionBudgetError("Repeated identical tool call detected");
-          seenTools.add(signature);
+        for (let i = 0; i < callsToExecute.length; i++) {
           if (++execution.ledger.toolCalls > execution.ledger.maxToolCalls)
             throw new ExecutionBudgetError("Run tool-call budget exceeded");
         }
         const concurrency = Math.min(6, callsToExecute.length);
-        const contents: string[] = new Array(response.calls.length);
         let reply: ToolReply | undefined;
         const toolAttachments: ModelAttachment[] = [];
         let nextIndex = 0;

@@ -272,6 +272,8 @@ export class InfoFeedsMcpConfiguration implements BuiltinMcpPlugin {
         idempotent: true,
         scope: "conversation" as const,
         timeoutMs: 25_000,
+        category: "research" as const,
+        archiveResult: true,
       };
       return {
         assigned: true as const,

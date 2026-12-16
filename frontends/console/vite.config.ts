@@ -9,6 +9,9 @@ export default defineConfig(({ mode, command }) => ({
   plugins: [react()],
   define: { __CONSOLE_BUILD__: JSON.stringify(buildInfo(root, command === "serve")) },
   envDir: root,
+  optimizeDeps: {
+    exclude: ["@agent-platform/api-contracts"],
+  },
   server: {
     port: 5173,
     strictPort: true,

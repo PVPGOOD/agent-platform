@@ -149,6 +149,92 @@ export class GitHubClient {
     return { ok: true, data: (await response.json()) as T };
   }
 
+  async createPullRequest(
+    input: {
+      owner: string;
+      repo: string;
+      title: string;
+      body: string;
+      head: string;
+      base: string;
+      draft?: boolean | undefined;
+    },
+    token?: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    number: number;
+    title: string;
+    htmlUrl: string;
+    draft: boolean;
+    state: string;
+  }> {
+    if (!token?.trim()) {
+      throw new Error(
+        "创建 GitHub PR 需要配置带 Contents/Pull requests 写权限的 GitHub Token（请在「工具与 MCP → GitHub」填写）",
+      );
+    }
+    const owner = encodeURIComponent(input.owner);
+    const repo = encodeURIComponent(input.repo);
+    const deadline = AbortSignal.timeout(20_000);
+    const merged = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const response = await this.request(`${API_BASE}/repos/${owner}/${repo}/pulls`, {
+      method: "POST",
+      headers: {
+        ...this.headers(token),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        title: input.title,
+        body: input.body,
+        head: input.head,
+        base: input.base,
+        draft: input.draft ?? false,
+      }),
+      signal: merged,
+    });
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const err = (await response.json()) as {
+          message?: string;
+          errors?: { message?: string }[];
+        };
+        detail = [err.message, ...(err.errors ?? []).map((e) => e.message)]
+          .filter(Boolean)
+          .join("; ");
+      } catch {
+        // Ignore body parse errors.
+      }
+      if (response.status === 401 || response.status === 403) {
+        throw new Error(
+          `GitHub Token 认证或权限不足（HTTP ${response.status}）：请确认 Token 拥有目标仓库的 Contents 与 Pull requests 写权限`,
+        );
+      }
+      if (response.status === 422) {
+        throw new Error(
+          `GitHub 拒绝创建 PR（HTTP 422）：${detail || "可能已存在同分支 PR 或与目标分支无差异提交"}`,
+        );
+      }
+      throw new Error(
+        `创建 GitHub PR 失败（HTTP ${response.status}）${detail ? `：${detail}` : ""}`,
+      );
+    }
+    const data = (await response.json()) as {
+      number: number;
+      title: string;
+      html_url: string;
+      draft?: boolean;
+      state: string;
+    };
+    return {
+      number: data.number,
+      title: data.title,
+      htmlUrl: data.html_url,
+      draft: Boolean(data.draft),
+      state: data.state,
+    };
+  }
+
   async checkRateLimit(token?: string, signal?: AbortSignal): Promise<GitHubRateStatus> {
     try {
       const res = await this.getJson<{

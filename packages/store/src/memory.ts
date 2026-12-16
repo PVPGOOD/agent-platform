@@ -63,10 +63,19 @@ export class MemoryRepository {
 
   recall(message: ArchivedMessage): Entry[] {
     // Speaker long-term memory (profile/preference) is shared across conversations for the same
-    // speaker (deduplicated by kind+slot, keeping latest). Group memory stays strictly per-chat.
+    // speaker (deduplicated by kind+slot, keeping latest), EXCEPT memories captured inside private
+    // DMs are NEVER leaked into group chats. Group memory stays strictly per-chat.
+    const isPrivate = message.message.conversation.kind === "private";
+    const privateFilter = isPrivate
+      ? ""
+      : ` AND NOT EXISTS (
+            SELECT 1 FROM messages pm
+            WHERE pm.conversation_key = m.conversation_key
+              AND json_extract(pm.data, '$.message.conversation.kind') = 'private'
+          )`;
     const bySubject = this.db.sql.prepare(
       `${entries} WHERE m.subject=? AND m.kind IN ('profile','preference')
-       AND v.valid_to IS NULL AND v.status='active' ORDER BY v.valid_from DESC,m.id LIMIT ?`,
+       AND v.valid_to IS NULL AND v.status='active'${privateFilter} ORDER BY v.valid_from DESC,m.id LIMIT ?`,
     );
     const byGroupKinds = this.db.sql.prepare(
       `${entries} WHERE m.conversation_key=? AND m.subject='group' AND m.kind IN ('summary')
@@ -93,16 +102,30 @@ export class MemoryRepository {
     ] as Entry[];
   }
 
-  search(conversation: string, actorSubject: string, query?: string, limit = 12): Entry[] {
+  search(
+    conversation: string,
+    actorSubject: string,
+    query?: string,
+    limit = 12,
+    excludePrivateOther = false,
+  ): Entry[] {
     const convItems = this.list(conversation).filter(
       (item) => item.status === "active" && item.subject === "group",
     );
-    const userItems = this.db.sql
-      .prepare(
-        `${entries} WHERE m.subject=? AND m.kind IN ('profile','preference')
-         AND v.valid_to IS NULL AND v.status='active' ORDER BY v.valid_from DESC,m.id`,
-      )
-      .all(actorSubject) as Entry[];
+    const privateFilter = excludePrivateOther
+      ? ` AND (m.conversation_key = ? OR NOT EXISTS (
+            SELECT 1 FROM messages pm
+            WHERE pm.conversation_key = m.conversation_key
+              AND json_extract(pm.data, '$.message.conversation.kind') = 'private'
+          ))`
+      : "";
+    const userStmt = this.db.sql.prepare(
+      `${entries} WHERE m.subject=? AND m.kind IN ('profile','preference')
+       AND v.valid_to IS NULL AND v.status='active'${privateFilter} ORDER BY v.valid_from DESC,m.id`,
+    );
+    const userItems = (
+      excludePrivateOther ? userStmt.all(actorSubject, conversation) : userStmt.all(actorSubject)
+    ) as Entry[];
     const seen = new Set<string>();
     const all: Entry[] = [];
     for (const item of [...userItems, ...convItems]) {
@@ -246,6 +269,40 @@ export class MemoryRepository {
       if (result.changes === 0) return false;
       this.settings.audit("memory.delete", { conversation, id });
       return true;
+    });
+  }
+
+  removeMany(conversation: string, ids: string[]): number {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (!unique.length) return 0;
+    return this.db.transaction(() => {
+      const stmt = this.db.sql.prepare(
+        "DELETE FROM memory_items WHERE conversation_key=? AND id=?",
+      );
+      let deleted = 0;
+      for (const id of unique) {
+        deleted += Number(stmt.run(conversation, id).changes);
+      }
+      if (deleted > 0) {
+        this.settings.audit("memory.batch_delete", { conversation, count: deleted });
+      }
+      return deleted;
+    });
+  }
+
+  removeAll(conversation: string): number {
+    return this.db.transaction(() => {
+      const result = this.db.sql
+        .prepare("DELETE FROM memory_items WHERE conversation_key=?")
+        .run(conversation);
+      this.db.sql
+        .prepare("DELETE FROM settings WHERE key=?")
+        .run(`memory.compactedThrough:${conversation}`);
+      const deleted = Number(result.changes);
+      if (deleted > 0) {
+        this.settings.audit("memory.clear_conversation", { conversation, count: deleted });
+      }
+      return deleted;
     });
   }
 

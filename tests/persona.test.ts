@@ -142,12 +142,12 @@ test("ConfigurationService persists chat.main persona & responseSegment and reje
     assert.ok(runtimeAgent.instruction.includes("<<<"));
     assert.equal(runtimeAgent.responseSegment?.endDelimiter, ">>>");
 
-    const summarizer = config.agents().find((item) => item.id === "research.summarizer");
-    assert.ok(summarizer);
+    const researcher = config.agents().find((item) => item.id === "research.agent");
+    assert.ok(researcher);
     assert.throws(
       () =>
-        config.bind("research.summarizer", {
-          ...summarizer.binding,
+        config.bind("research.agent", {
+          ...researcher.binding,
           persona: DEFAULT_CHAT_PERSONA,
         }),
       /仅对话主 Agent 支持人设与流式片段配置/,

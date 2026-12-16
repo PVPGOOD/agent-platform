@@ -3,6 +3,7 @@ import { ApiClient, type BuildInfo as Build } from "@agent-platform/api-contract
 import {
   Activity,
   ArrowUpRight,
+  BarChart3,
   Bot,
   BookOpen,
   KeyRound,
@@ -18,6 +19,7 @@ import { Providers } from "./pages/Providers.js";
 import { Agents } from "./pages/Agents.js";
 import { Workbench } from "./pages/Workbench.js";
 import { Runs } from "./pages/Runs.js";
+import { Usage } from "./pages/Usage.js";
 import { Memory } from "./pages/Memory.js";
 import { Tools } from "./pages/Tools.js";
 import { BuildInfo } from "./components/BuildInfo.js";
@@ -32,6 +34,7 @@ import { useAppearance } from "./hooks/useAppearance.js";
 const pages = [
   { id: "simulator", label: "调试工作台", icon: MessageSquare },
   { id: "runs", label: "执行记录", icon: Activity },
+  { id: "usage", label: "Token 统计", icon: BarChart3 },
   { id: "memory", label: "记忆", icon: BookOpen },
   { id: "providers", label: "供应商与模型", icon: Plug },
   { id: "agents", label: "Agent 配置", icon: Bot },
@@ -230,6 +233,7 @@ export function App() {
         >
           {page === "simulator" && <Workbench api={api} connectors={connectors} />}
           {page === "runs" && <Runs api={api} />}
+          {page === "usage" && <Usage api={api} />}
           {page === "memory" && <Memory api={api} />}
           {page === "providers" && <Providers api={api} />}
           {page === "agents" && (

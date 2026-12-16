@@ -9,6 +9,7 @@ import "./styles/shell.css";
 import "./styles/providers.css";
 import "./styles/settings.css";
 import "./styles/runs.css";
+import "./styles/usage.css";
 import "./styles/workbench.css";
 
 createRoot(document.getElementById("root")!).render(

@@ -107,21 +107,3 @@ export function composeChatInstruction(
 
   return sections.join("\n\n");
 }
-
-/**
- * Composes the dedicated instruction for the decoupled ATRI voice/expression layer
- * that transforms persona-free factual research/tool findings into warm, memory-aware
- * character speech without altering a single verified fact, number, code snippet, or URL.
- */
-export function composeVoiceInstruction(
-  persona?: AgentPersona,
-  responseSegment?: ResponseSegmentConfig,
-): string {
-  const base = [
-    "表达层：用自己的口吻直接跟提问的人说话，先回答他关心的事。资料只是事实依据，不要转述资料的格式、来源于哪个内部步骤或处理过程。",
-    "本次回答依据优先于旧对话和记忆。保持角色、权限、名称与所属对象的对应关系，不把状态变化说成之前答错。",
-    "原样保留与问题相关的版本号、日期、数字、代码片段和完整公开来源 URL。没能确认的事直接说还不确定，不编造。内部记录编号、路由、字段名和提示标签不是事实出处。",
-    "自然沿用熟悉的称呼和聊天节奏。资讯讲清发生了什么、何时、有什么影响，附原始链接；排错直接给原因和可执行的验证步骤。",
-  ].join("\n\n");
-  return composeChatInstruction(base, persona, responseSegment);
-}

@@ -69,7 +69,7 @@ export function partitionGroupHistory(
   quoted: readonly ArchivedMessage[],
   botUserId = "bot",
 ): PartitionedHistory {
-  const previous = recent.filter((item) => item.id !== current.id).slice(-30);
+  const previous = recent.filter((item) => item.id !== current.id);
   if (current.message.conversation.kind === "private") {
     return { direct: [...previous], ambient: [] };
   }
@@ -79,6 +79,8 @@ export function partitionGroupHistory(
   const direct: ArchivedMessage[] = [];
   const ambient: string[] = [];
   let lastHumanUserId: string | null = null;
+  let lastSelfTargetUserId: string | null = null;
+  let lastSelfSentAtMs = 0;
 
   for (const item of previous) {
     if (!item.self) {
@@ -98,11 +100,23 @@ export function partitionGroupHistory(
 
     const quoteSeg = item.message.segments.find((seg) => seg.type === "quote");
     const quotedTarget = quoteSeg ? messageByExternalId.get(quoteSeg.messageId) : undefined;
+    const sentAtMs = Date.parse(item.message.sentAt);
+    const isContinuationBubble: boolean =
+      !quoteSeg &&
+      lastSelfTargetUserId !== null &&
+      Number.isFinite(sentAtMs) &&
+      lastSelfSentAtMs > 0 &&
+      Math.abs(sentAtMs - lastSelfSentAtMs) <= 60_000;
+    const targetUserId: string | null = quotedTarget
+      ? quotedTarget.message.sender.userId
+      : isContinuationBubble
+        ? lastSelfTargetUserId
+        : lastHumanUserId;
+    lastSelfTargetUserId = targetUserId;
+    if (Number.isFinite(sentAtMs)) lastSelfSentAtMs = sentAtMs;
+
     const addressedToSpeaker =
-      quotedIds.has(item.id) ||
-      (quotedTarget
-        ? quotedTarget.message.sender.userId === speakerId
-        : lastHumanUserId === speakerId || lastHumanUserId === null);
+      quotedIds.has(item.id) || targetUserId === speakerId || targetUserId === null;
 
     if (addressedToSpeaker) {
       direct.push(item);
@@ -115,11 +129,23 @@ export function partitionGroupHistory(
     }
   }
 
-  return { direct, ambient: ambient.slice(-6) };
+  return { direct, ambient: ambient.slice(-16) };
 }
 
 export function actorContext({ platformRole, ...sender }: UserRef, role: Role) {
   return { ...sender, role, ...(platformRole ? { groupRole: platformRole } : {}) };
+}
+
+export interface ContextWindowSummary {
+  uncompactedMessages: number;
+  loadedHistoryMessages: number;
+  estimatedActiveTokens: number;
+  contextBudgetTokens: number;
+  autoCompactThresholdPercent: number;
+  pollutedResearchTurns: number;
+  hasCompacted: boolean;
+  compactedThroughAt: string | null;
+  activeSummaryCount: number;
 }
 
 export function assembleContext(
@@ -131,6 +157,7 @@ export function assembleContext(
   replyDelimiters?: { start: string; end: string },
   botUserId = "bot",
   ambientChatter?: readonly string[],
+  contextWindow?: ContextWindowSummary,
 ): string {
   const currentIso = now();
   const localTime = formatLocalTime(currentIso);
@@ -158,6 +185,7 @@ export function assembleContext(
   return JSON.stringify({
     conversation: current.message.conversation,
     historyMessageCount: history.length,
+    ...(contextWindow ? { contextWindow } : {}),
     actor: actorContext(current.message.sender, role),
     ...(members.size ? { observedGroupMembers: [...members.values()] } : {}),
     time: currentIso,

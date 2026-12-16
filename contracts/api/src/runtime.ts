@@ -59,7 +59,77 @@ export const conversationPatchSchema = z.strictObject({
   name: z.string().trim().min(1).max(100),
 });
 export const conversationDeleteResultSchema = z.object({ deleted: z.literal(true) });
+export const conversationBatchDeleteSchema = z.strictObject({
+  ids: z.array(z.string().min(1)).min(1).max(200),
+});
+export const conversationBatchDeleteResultSchema = z.object({
+  deletedIds: z.array(z.string()),
+  skippedIds: z.array(
+    z.object({
+      id: z.string(),
+      reason: z.enum(["missing", "busy"]),
+    }),
+  ),
+});
 const tokenCount = z.number().int().nonnegative();
+export const usageRangeSchema = z.enum(["all", "24h", "7d", "30d"]);
+export type UsageRange = z.infer<typeof usageRangeSchema>;
+export const usageMetricsSchema = z.object({
+  callCount: tokenCount,
+  totalTokens: tokenCount.nullable(),
+  inputTokens: tokenCount.nullable(),
+  outputTokens: tokenCount.nullable(),
+  cachedInputTokens: tokenCount.nullable(),
+  cacheReportedInputTokens: tokenCount.nullable(),
+  missingCalls: tokenCount,
+  missingCacheCalls: tokenCount,
+  estimated: z.boolean(),
+});
+export type UsageMetrics = z.infer<typeof usageMetricsSchema>;
+export const usageAgentItemSchema = usageMetricsSchema.extend({
+  agentId: z.string(),
+  isSubagent: z.boolean(),
+  simulatedCalls: tokenCount,
+  productionTokens: tokenCount.nullable(),
+  testTokens: tokenCount.nullable(),
+});
+export type UsageAgentItem = z.infer<typeof usageAgentItemSchema>;
+export const usageConversationItemSchema = usageMetricsSchema.extend({
+  id: z.string(),
+  name: z.string(),
+  platform: z.string(),
+  connectorId: z.string(),
+  isTest: z.boolean(),
+  mainTokens: tokenCount.nullable(),
+  subagentTokens: tokenCount.nullable(),
+  latestAt: z.string().nullable(),
+});
+export type UsageConversationItem = z.infer<typeof usageConversationItemSchema>;
+export const usageRegressionReportSchema = usageMetricsSchema.extend({
+  fileName: z.string(),
+  createdAt: z.string().nullable(),
+  scenarioCount: tokenCount,
+  passedCount: tokenCount,
+  modelLabel: z.string().nullable(),
+});
+export type UsageRegressionReport = z.infer<typeof usageRegressionReportSchema>;
+export const usageSummarySchema = z.object({
+  range: usageRangeSchema,
+  generatedAt: z.string(),
+  overall: usageMetricsSchema,
+  runtime: usageMetricsSchema,
+  production: usageMetricsSchema,
+  mockConversations: usageMetricsSchema,
+  regression: usageMetricsSchema.extend({
+    reportCount: tokenCount,
+    scenarioCount: tokenCount,
+    passedCount: tokenCount,
+    reports: z.array(usageRegressionReportSchema),
+  }),
+  byAgent: z.array(usageAgentItemSchema),
+  byConversation: z.array(usageConversationItemSchema),
+});
+export type UsageSummaryView = z.infer<typeof usageSummarySchema>;
 export const conversationUsageSchema = z.object({
   totalTokens: tokenCount.nullable(),
   totalInputTokens: tokenCount.nullable(),
@@ -74,7 +144,16 @@ export const conversationUsageSchema = z.object({
   contextEstimated: z.boolean(),
   contextBudget: tokenCount.positive().nullable(),
   contextWindow: tokenCount.positive().nullable(),
+  llmCallCount: tokenCount.optional(),
+  mainInputTokens: tokenCount.nullable().optional(),
+  mainOutputTokens: tokenCount.nullable().optional(),
+  subagentInputTokens: tokenCount.nullable().optional(),
+  subagentOutputTokens: tokenCount.nullable().optional(),
+  subagentCallCount: tokenCount.optional(),
+  uncompactedMessages: tokenCount.optional(),
+  pollutedResearchTurns: tokenCount.optional(),
 });
+export type ConversationUsageView = z.infer<typeof conversationUsageSchema>;
 export const traceSchema = z.object({ stage: z.string(), at: z.string(), detail: z.string() });
 export const runViewSchema = z.object({
   id: z.string(),

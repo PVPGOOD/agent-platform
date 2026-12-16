@@ -14,6 +14,7 @@ import { modelViewSchema, modelPatchSchema, type ModelView } from "./models.js";
 import { agentViewSchema, type AgentBinding } from "./agents.js";
 import { executionViewSchema, toolViewSchema } from "./execution.js";
 import {
+  memoryBatchDeleteResultSchema,
   memoryDeleteResultSchema,
   memoryParticipantSchema,
   memoryVersionSchema,
@@ -38,6 +39,9 @@ import {
   conversationPatchSchema,
   conversationUsageSchema,
   conversationDeleteResultSchema,
+  conversationBatchDeleteResultSchema,
+  usageSummarySchema,
+  type UsageRange,
   identityRolePatchSchema,
   identityViewSchema,
   deliveryViewSchema,
@@ -216,8 +220,27 @@ export class ApiClient {
       "DELETE",
     );
   }
+  deleteMemories(conversation: string, ids: string[]) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversation)}/memory/batch-delete`,
+      memoryBatchDeleteResultSchema,
+      "POST",
+      { ids },
+    );
+  }
+  clearMemories(conversation: string) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversation)}/memory`,
+      memoryBatchDeleteResultSchema,
+      "DELETE",
+    );
+  }
   conversationUsage(id: string) {
     return this.request(`/conversations/${encodeURIComponent(id)}/usage`, conversationUsageSchema);
+  }
+  usageSummary(range?: UsageRange) {
+    const query = range && range !== "all" ? `?range=${encodeURIComponent(range)}` : "";
+    return this.request(`/usage/summary${query}`, usageSummarySchema);
   }
   identities() {
     return this.request("/identities", z.array(identityViewSchema));
@@ -235,6 +258,14 @@ export class ApiClient {
       `/conversations/${encodeURIComponent(id)}`,
       conversationDeleteResultSchema,
       "DELETE",
+    );
+  }
+  deleteConversations(ids: string[]) {
+    return this.request(
+      "/conversations/batch-delete",
+      conversationBatchDeleteResultSchema,
+      "POST",
+      { ids },
     );
   }
   messages(id: string, cursor?: string) {

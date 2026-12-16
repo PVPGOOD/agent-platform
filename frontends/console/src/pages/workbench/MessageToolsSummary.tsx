@@ -1,8 +1,16 @@
-import { useState } from "react";
-import { ChevronRight, GitBranch, Wrench } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Archive, ChevronRight, Layers, Wrench } from "lucide-react";
 import type { ApiClient, ExecutionNodeView } from "@agent-platform/api-contracts";
-import { formatDuration } from "../../lib/format.js";
-import { summarizeToolRequest, ToolCallTraceItem } from "./ToolCallTraceItem.js";
+import { Badge } from "../../components/ui/Feedback.js";
+import { formatDuration, formatPercent, formatTokens } from "../../lib/format.js";
+import { buildRunHierarchy, fetchExecutionCached, getCachedExecution } from "./execution-tree.js";
+import { ToolCallTraceItem } from "./ToolCallTraceItem.js";
+
+const STATE_META = {
+  done: { label: "已完成", tone: "success" as const },
+  running: { label: "执行中", tone: "accent" as const },
+  failed: { label: "失败", tone: "danger" as const },
+};
 
 export function MessageToolsSummary({
   api,
@@ -13,25 +21,64 @@ export function MessageToolsSummary({
   runId?: string | undefined;
   fallback: { detail: string }[];
 }) {
-  const [nodes, setNodes] = useState<ExecutionNodeView[] | null>(null);
+  const [nodes, setNodes] = useState<ExecutionNodeView[] | null>(() =>
+    runId ? (getCachedExecution(runId)?.nodes ?? null) : null,
+  );
   const [loading, setLoading] = useState(false);
 
-  const handleToggle = (open: boolean) => {
-    if (!open || !runId || nodes !== null || loading) return;
+  useEffect(() => {
+    if (!runId) return;
+    const cached = getCachedExecution(runId);
+    if (cached) {
+      setNodes(cached.nodes);
+      return;
+    }
+    let cancelled = false;
     setLoading(true);
-    void api
-      .execution(runId)
-      .then((res) => setNodes(res.nodes))
-      .catch(() => setNodes([]))
-      .finally(() => setLoading(false));
-  };
+    void fetchExecutionCached(api, runId)
+      .then((res) => {
+        if (!cancelled) setNodes(res.nodes);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, runId]);
 
-  const toolNodes = nodes?.filter((n) => n.kind === "tool") ?? [];
-  const dispatches = nodes?.filter((n) => n.kind === "dispatch") ?? [];
-  const totalTools = toolNodes.length || fallback.length;
+  const hierarchy = useMemo(() => (nodes ? buildRunHierarchy(nodes) : null), [nodes]);
+
+  const hasSubagents = (hierarchy?.subagents.length ?? 0) > 0;
+  const hasMainTools = (hierarchy?.mainTools.length ?? 0) > 0;
+  const hasAny = hasSubagents || hasMainTools || fallback.length > 0;
+
+  if (!loading && nodes !== null && !hasAny) return null;
+  if (!hasAny && !runId) return null;
+
+  const summaryParts: string[] = [];
+  if (hierarchy) {
+    if (hierarchy.subagents.length > 0) {
+      summaryParts.push(
+        `子 Agent ${hierarchy.subagents.length}${hierarchy.totalSubagentTools > 0 ? `（工具 ${hierarchy.totalSubagentTools}）` : ""}`,
+      );
+    }
+    if (hierarchy.mainTools.length > 0) {
+      summaryParts.push(`主工具 ${hierarchy.mainTools.length}`);
+    }
+    if (hierarchy.allRecordIds.length > 0) {
+      summaryParts.push(`落盘 ${hierarchy.allRecordIds.length}`);
+    }
+  }
+  const summaryLabel =
+    summaryParts.length > 0
+      ? summaryParts.join(" · ")
+      : fallback.length > 0
+        ? `工具调用 · ${fallback.length}`
+        : "加载工具记录…";
 
   return (
-    <details className="message-tools" onToggle={(event) => handleToggle(event.currentTarget.open)}>
+    <details className="message-tools">
       <summary>
         <ChevronRight
           size={12}
@@ -39,40 +86,103 @@ export function MessageToolsSummary({
           className="message-tools-chevron"
           aria-hidden="true"
         />
-        <Wrench size={12} strokeWidth={1.75} aria-hidden="true" />
-        <span>
-          工具调用 · {totalTools}
-          {dispatches.length > 0 ? ` · 子任务 ${dispatches.length}` : ""}
-        </span>
-      </summary>
-      <ul className="live-trace-list">
-        {loading && (
-          <li className="live-trace-row">
-            <span className="caption">加载详情…</span>
-          </li>
+        {hasSubagents ? (
+          <Layers size={12} strokeWidth={1.75} aria-hidden="true" />
+        ) : (
+          <Wrench size={12} strokeWidth={1.75} aria-hidden="true" />
         )}
-        {!loading &&
-          dispatches.map((node) => (
-            <li key={node.id} className="live-trace-row">
-              <GitBranch size={11} strokeWidth={1.75} aria-hidden="true" />
-              <code>{node.agentId}</code>
-              <span className="live-trace-arg">
-                {summarizeToolRequest(node.request) || node.name}
-              </span>
-              <span className="caption">
-                {node.durationMs != null ? formatDuration(node.durationMs) : ""}
-              </span>
-            </li>
-          ))}
-        {!loading && toolNodes.length > 0
-          ? toolNodes.map((node) => <ToolCallTraceItem key={node.id} node={node} />)
-          : !loading &&
-            fallback.map((entry, index) => (
+        <span>{summaryLabel}</span>
+      </summary>
+      <div className="tools-panel">
+        {loading && !hierarchy && <p className="caption">加载执行详情…</p>}
+
+        {hierarchy && hierarchy.subagents.length > 0 && (
+          <div className="tools-group">
+            {hierarchy.subagents.map((sub) => {
+              const state = STATE_META[sub.state];
+              const subCacheRate =
+                sub.cacheReportedInputTokens > 0
+                  ? formatPercent(sub.cachedInputTokens / sub.cacheReportedInputTokens)
+                  : null;
+              return (
+                <div key={sub.id} className="subagent-card">
+                  <div className="subagent-card-head">
+                    <span className="subagent-card-title">
+                      <Layers size={12} strokeWidth={1.75} aria-hidden="true" />
+                      <strong>{sub.label}</strong>
+                      <code>{sub.agentId}</code>
+                    </span>
+                    <span className="subagent-card-meta numeric">
+                      <Badge tone={state.tone}>{state.label}</Badge>
+                      {sub.durationMs != null && <span>{formatDuration(sub.durationMs)}</span>}
+                      {(sub.inputTokens > 0 || sub.outputTokens > 0) && (
+                        <span>
+                          入 {formatTokens(sub.inputTokens)} · 出 {formatTokens(sub.outputTokens)}
+                        </span>
+                      )}
+                      {subCacheRate && <span>缓存 {subCacheRate}</span>}
+                    </span>
+                  </div>
+                  {sub.task && <p className="subagent-card-task">{sub.task}</p>}
+                  {sub.error && <p className="subagent-card-error">{sub.error}</p>}
+                  {sub.recordIds.length > 0 && (
+                    <div className="subagent-card-records">
+                      <Archive size={11} strokeWidth={1.75} aria-hidden="true" />
+                      <span className="caption">本地研究落盘：</span>
+                      {sub.recordIds.slice(0, 6).map((rid) => (
+                        <code key={rid}>{rid}</code>
+                      ))}
+                      {sub.recordIds.length > 6 && (
+                        <span className="caption">+{sub.recordIds.length - 6}</span>
+                      )}
+                    </div>
+                  )}
+                  {sub.tools.length > 0 ? (
+                    <div className="subagent-card-tools">
+                      <div className="subagent-card-tools-label">
+                        子 Agent 工具调用（{sub.tools.length}）
+                      </div>
+                      <ul className="live-trace-list">
+                        {sub.tools.map((tool) => (
+                          <ToolCallTraceItem key={tool.id} node={tool} />
+                        ))}
+                      </ul>
+                    </div>
+                  ) : (
+                    <p className="caption subagent-card-empty">本次子任务未调用外部工具</p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {hierarchy && hierarchy.mainTools.length > 0 && (
+          <div className="tools-group">
+            {hierarchy.subagents.length > 0 && (
+              <div className="tools-group-heading">
+                <Wrench size={11} strokeWidth={1.75} aria-hidden="true" />
+                <span>主 Agent 工具（{hierarchy.mainTools.length}）</span>
+              </div>
+            )}
+            <ul className="live-trace-list">
+              {hierarchy.mainTools.map((tool) => (
+                <ToolCallTraceItem key={tool.id} node={tool} />
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {!loading && (!hierarchy || (!hasSubagents && !hasMainTools)) && fallback.length > 0 && (
+          <ul className="live-trace-list">
+            {fallback.map((entry, index) => (
               <li key={`fallback-${index}`} className="live-trace-row">
                 <code>{entry.detail}</code>
               </li>
             ))}
-      </ul>
+          </ul>
+        )}
+      </div>
     </details>
   );
 }

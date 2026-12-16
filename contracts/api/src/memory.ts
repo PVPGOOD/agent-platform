@@ -47,6 +47,12 @@ export const memoryPatchSchema = z.object({
   status,
 });
 export const memoryDeleteResultSchema = z.object({ deleted: z.literal(true) });
+export const memoryBatchDeleteSchema = z.strictObject({
+  ids: z.array(z.string().min(1)).min(1).max(500),
+});
+export const memoryBatchDeleteResultSchema = z.object({
+  deletedCount: z.number().int().nonnegative(),
+});
 export type MemoryView = z.infer<typeof memoryViewSchema>;
 export type MemoryCreate = z.infer<typeof memoryCreateSchema>;
 export type MemoryPatch = z.infer<typeof memoryPatchSchema>;
