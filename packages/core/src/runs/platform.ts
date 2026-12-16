@@ -610,9 +610,13 @@ export class AgentPlatform {
         this.botUserId,
         partitioned.ambient,
         contextWindowSummary,
+        partitioned.activeThread,
       );
+      const activeThreadHint = partitioned.activeThread.length
+        ? "；若对方明显是在加入或接续 activeGroupThread 中你刚和群友聊着的话题，自然无缝接上，但绝不回应或插嘴 ambientGroupContext 里的旁路闲聊"
+        : "";
       const currentUserMessage = isGroup
-        ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n（仅专注回应「${currentName}」本条消息${personaAnchor ? `，${personaAnchor}` : ""}）\n${contextualInput}`
+        ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n（专注回应「${currentName}」本条消息${activeThreadHint}${personaAnchor ? `，${personaAnchor}` : ""}）\n${contextualInput}`
         : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}${personaAnchor ? `\n（${personaAnchor}）\n` : " "}${contextualInput}`;
 
       const result = await this.runner.run(

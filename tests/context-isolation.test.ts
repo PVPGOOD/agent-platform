@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AgentPlatform, agentToolCatalog, partitionGroupHistory } from "@agent-platform/core";
+import {
+  AgentPlatform,
+  agentToolCatalog,
+  assembleContext,
+  buildConversationDecay,
+  computeDecay,
+  partitionGroupHistory,
+  scoreAndSortMemory,
+} from "@agent-platform/core";
 import {
   defaultModelConfiguration,
   ModelRouter,
@@ -194,6 +202,357 @@ test("partitionGroupHistory keeps unquoted multi-bubble continuation replies wit
   // Neither bubble 1 nor unquoted bubble 2 addressed to Alice should pollute Bob's direct history.
   assert.ok(!partitionedForBob.direct.some((m) => m.id === "2" || m.id === "4"));
   assert.ok(partitionedForBob.direct.some((m) => m.id === "3"));
+  // Alice's recent active dialogue with the bot is preserved in Zone 2 (activeThread) so Bob can join seamlessly.
+  assert.ok(
+    partitionedForBob.activeThread.some(
+      (e) => e.speaker === "alice" && e.text.includes("问个问题"),
+    ),
+  );
+  assert.ok(
+    partitionedForBob.activeThread.some(
+      (e) =>
+        e.role === "assistant" && e.replyTo === "alice" && e.text.includes("第二段续发给 Alice"),
+    ),
+  );
+});
+
+test("three-zone partitionGroupHistory preserves full active bot thread for joining newcomer while isolating side chatter", () => {
+  const conv = { platform: "mock", conversationId: "g2", kind: "group" as const, name: "g2" };
+  const makeMsg = (
+    id: string,
+    extId: string,
+    self: boolean,
+    userId: string,
+    nickname: string,
+    text: string,
+    sentAt: string,
+    mentionBot = false,
+    quoteId?: string,
+  ): ArchivedMessage => ({
+    id,
+    connectorId: "mock",
+    conversationKey: "mock:g2",
+    self,
+    receivedAt: sentAt,
+    message: {
+      messageId: extId,
+      conversation: conv,
+      sender: { platform: "mock", userId, nickname },
+      segments: [
+        ...(quoteId ? [{ type: "quote" as const, messageId: quoteId }] : []),
+        ...(mentionBot
+          ? [
+              {
+                type: "mention" as const,
+                user: { platform: "mock", userId: "bot", nickname: "Bot" },
+              },
+            ]
+          : []),
+        { type: "text" as const, text },
+      ],
+      sentAt,
+    },
+  });
+
+  const longReply =
+    "单机部署建议直接上 SQLite WAL 模式，因为零额外进程且读写并发够用；但如果你未来计划多实例共享同一份数据库文件，就需要提前切到 PostgreSQL 避免跨主机文件锁冲突。".repeat(
+      2,
+    );
+  const oldMsg = makeMsg(
+    "0",
+    "e0",
+    false,
+    "alice",
+    "小明",
+    "半小时前的旧话题",
+    "2026-12-16T01:00:00.000Z",
+    true,
+  );
+  const oldReply = makeMsg(
+    "0r",
+    "e0r",
+    true,
+    "bot",
+    "Bot",
+    "半小时前的回复",
+    "2026-12-16T01:00:05.000Z",
+    false,
+    "e0",
+  );
+  const m1 = makeMsg(
+    "1",
+    "e1",
+    false,
+    "alice",
+    "小明",
+    "SQLite WAL 和 Postgres 怎么选？",
+    "2026-12-16T01:40:00.000Z",
+    true,
+  );
+  const m2 = makeMsg(
+    "2",
+    "e2",
+    true,
+    "bot",
+    "Bot",
+    longReply,
+    "2026-12-16T01:40:10.000Z",
+    false,
+    "e1",
+  );
+  const side1 = makeMsg(
+    "3",
+    "e3",
+    false,
+    "carol",
+    "阿花",
+    "晚上吃火锅还是烧烤？",
+    "2026-12-16T01:41:00.000Z",
+  );
+  const side2 = makeMsg(
+    "4",
+    "e4",
+    false,
+    "bob",
+    "阿强",
+    "走呀去吃潮汕牛肉火锅",
+    "2026-12-16T01:41:20.000Z",
+  );
+  const join = makeMsg(
+    "5",
+    "e5",
+    false,
+    "bob",
+    "阿强",
+    "你俩刚才聊的那个方案，多实例是不是扛不住？",
+    "2026-12-16T01:42:00.000Z",
+    true,
+  );
+
+  const part = partitionGroupHistory(
+    [oldMsg, oldReply, m1, m2, side1, side2, join],
+    join,
+    [],
+    "bot",
+  );
+  // Zone 1: Bob's own direct history (does not contain Alice's turns).
+  assert.deepEqual(
+    part.direct.map((m) => m.id),
+    ["4"],
+  );
+  // Zone 2: Recent active thread between Alice and Bot is preserved UNTRUNCATED (>100 chars), while >15m old thread is excluded.
+  assert.equal(part.activeThread.length, 2);
+  assert.equal(part.activeThread[0]!.speaker, "小明");
+  assert.ok(part.activeThread[1]!.text.length > 150);
+  assert.equal(part.activeThread[1]!.replyTo, "小明");
+  assert.ok(!part.activeThread.some((e) => e.text.includes("半小时前")));
+  // Zone 3: Carol's bystander side chatter stays in ambient, separated from activeThread.
+  assert.ok(part.ambient.some((line) => line.includes("阿花") && line.includes("火锅")));
+  assert.ok(!part.ambient.some((line) => line.includes("SQLite WAL")));
+});
+
+test("topic/question decay weights cool aged threads, suppress nagging, and rank memories by recency", () => {
+  const hot = computeDecay({ elapsedMinutes: 1, messagesSince: 1, mentionCount: 1 });
+  assert.equal(hot.heat, "hot");
+  assert.equal(hot.doNotChase, false);
+
+  const cold = computeDecay({ elapsedMinutes: 45, messagesSince: 20, mentionCount: 2 });
+  assert.equal(cold.heat, "cold");
+  assert.equal(cold.doNotChase, true);
+
+  const unansweredNag = computeDecay({
+    elapsedMinutes: 10,
+    messagesSince: 5,
+    followUpCount: 1,
+    timeHalfLifeMinutes: 10,
+    messageHalfLife: 5,
+  });
+  assert.equal(unansweredNag.doNotChase, true);
+  assert.ok(unansweredNag.weight < 0.35);
+
+  // Re-raising a previously discussed topic right now reheats it back to hot.
+  const reheated = computeDecay({
+    elapsedMinutes: 1,
+    messagesSince: 1,
+    mentionCount: 4,
+    followUpCount: 1,
+  });
+  assert.equal(reheated.heat, "hot");
+  assert.equal(reheated.doNotChase, false);
+
+  const conv = { platform: "mock", conversationId: "g-decay", kind: "group" as const, name: "g" };
+  const makeMsg = (
+    id: string,
+    self: boolean,
+    userId: string,
+    text: string,
+    sentAt: string,
+  ): ArchivedMessage => ({
+    id,
+    connectorId: "mock",
+    conversationKey: "mock:g-decay",
+    self,
+    receivedAt: sentAt,
+    message: {
+      messageId: id,
+      conversation: conv,
+      sender: { platform: "mock", userId, nickname: userId },
+      segments: [{ type: "text", text }],
+      sentAt,
+    },
+  });
+
+  const history = [
+    makeMsg("u1", false, "alice", "刚才 Rust 编译报错了", "2026-12-16T01:00:00.000Z"),
+    makeMsg("b1", true, "bot", "把报错日志贴我看看呀？", "2026-12-16T01:00:10.000Z"),
+    makeMsg("u2", false, "bob", "中午吃啥", "2026-12-16T01:05:00.000Z"),
+    makeMsg("u3", false, "carol", "吃拉面吧", "2026-12-16T01:10:00.000Z"),
+    makeMsg("u4", false, "bob", "行，走起", "2026-12-16T01:15:00.000Z"),
+    makeMsg("u5", false, "carol", "吃饱回来摸鱼", "2026-12-16T01:25:00.000Z"),
+    makeMsg("u6", false, "bob", "下午继续写代码", "2026-12-16T01:30:00.000Z"),
+    makeMsg("u7", false, "alice", "晚上好，推荐个下饭番", "2026-12-16T01:40:00.000Z"),
+  ];
+  const decay = buildConversationDecay(
+    history.at(-1)!,
+    history,
+    [],
+    "2026-12-16T01:40:00.000Z",
+    "bot",
+  );
+  assert.ok(decay);
+  assert.equal(decay.pendingQuestions.length, 1);
+  assert.equal(decay.pendingQuestions[0]!.askedTo, "alice");
+  assert.equal(decay.pendingQuestions[0]!.doNotChase, true);
+  assert.ok(decay.pendingQuestions[0]!.elapsedMinutes >= 39);
+  assert.ok(decay.pendingQuestions[0]!.messagesSince >= 5);
+
+  const store = new PlatformStore(":memory:");
+  try {
+    const olderEvt = event(1, "我喜欢写 Go", true);
+    olderEvt.payload.message.sentAt = "2026-06-01T00:00:00.000Z";
+    const newerEvt = event(2, "我最近主力写 TypeScript", true);
+    newerEvt.payload.message.sentAt = "2026-12-16T01:00:00.000Z";
+    const mOld = store.archive.ingest("mock", olderEvt)!;
+    const mNew = store.archive.ingest("mock", newerEvt)!;
+    store.memory.capture(mOld, "profile", "旧语言", "写 Go", [mOld.id]);
+    store.memory.capture(mNew, "profile", "主力语言", "写 TypeScript", [mNew.id]);
+    const recalled = store.memory
+      .recall(mNew)
+      .map((item) =>
+        item.slot === "旧语言" ? { ...item, validFrom: "2026-06-01T00:00:00.000Z" } : item,
+      );
+    const ranked = scoreAndSortMemory(recalled, "2026-12-16T01:40:00.000Z", [mOld, mNew]);
+    assert.equal(ranked[0]!.slot, "主力语言");
+    assert.ok(ranked[0]!.weight > ranked[1]!.weight);
+    assert.ok(ranked[1]!.weight >= 0.15);
+
+    const assembled = JSON.parse(
+      assembleContext(
+        mNew,
+        [mOld, mNew],
+        "member",
+        [],
+        recalled,
+        undefined,
+        "bot",
+        [],
+        undefined,
+        [],
+      ),
+    ) as { memory?: Array<{ slot: string; weight: number; heat: string }> };
+    assert.equal(assembled.memory?.[0]?.slot, "主力语言");
+    assert.equal(typeof assembled.memory?.[0]?.weight, "number");
+  } finally {
+    store.close();
+  }
+});
+
+test("structured compact preserves speaker viewpoints and memory_recall re-reads linked compacted archive messages", async () => {
+  const store = new PlatformStore(":memory:");
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    async health() {
+      return { ok: true };
+    },
+    async *stream(request: ModelRequest) {
+      if (request.purpose === "memory" || request.system.includes("会话压缩")) {
+        const parsed = JSON.parse(request.input) as { messages: Array<{ id: string }> };
+        const ids = parsed.messages.map((m) => m.id);
+        yield {
+          type: "text_delta",
+          text: JSON.stringify({
+            items: [
+              {
+                kind: "summary",
+                slot: "话题：缓存与存储选型",
+                content:
+                  "阿梨提议上 Redis 便于扩展；老陈主张单机先用 SQLite WAL 省运维；小周赞成 SQLite WAL 但提醒冷备方案未定。",
+                evidence: [ids[0]!, ids.at(-1)!],
+              },
+            ],
+          }),
+        };
+      } else {
+        yield { type: "text_delta", text: "收到" };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
+  );
+  try {
+    const e1 = event(1, "阿梨：要不要直接上 Redis 做缓存？", false);
+    e1.payload.message.sender = { platform: "mock", userId: "alice", nickname: "阿梨" };
+    const e2 = event(2, "老陈：单机先用 SQLite WAL 就够了", false);
+    e2.payload.message.sender = { platform: "mock", userId: "bob", nickname: "老陈" };
+    const e3 = event(3, "小周：同意 SQLite WAL，冷备策略之后再定", false);
+    e3.payload.message.sender = { platform: "mock", userId: "charlie", nickname: "小周" };
+    const e4 = event(4, "最新一条触发压缩的消息", false);
+    e4.payload.message.sender = { platform: "mock", userId: "alice", nickname: "阿梨" };
+    const m1 = store.archive.ingest("mock", e1)!;
+    store.archive.ingest("mock", e2);
+    const m3 = store.archive.ingest("mock", e3)!;
+    const m4 = store.archive.ingest("mock", e4)!;
+
+    const result = await platform.compactConversation(
+      m4.conversationKey,
+      m4.id,
+      new AbortController().signal,
+      { keepRecent: 0 },
+    );
+    assert.equal(result.compacted, true);
+    assert.equal(result.compactedMessages, 3);
+    assert.equal(result.summaries.length, 1);
+    // Deterministic span header preserves message count & speaker list.
+    assert.match(result.summaries[0]!.content, /3条/);
+    assert.match(result.summaries[0]!.content, /阿梨/);
+    assert.match(result.summaries[0]!.content, /老陈/);
+
+    // memory.search returns evidenceIds and archive.messagesBetween retrieves original compacted messages.
+    const hits = store.memory.search(m4.conversationKey, "mock:alice", "SQLite 备份", 10, true);
+    assert.equal(hits.length, 1);
+    assert.ok(hits[0]!.evidenceIds.includes(m1.id));
+    assert.ok(hits[0]!.evidenceIds.includes(m3.id));
+
+    const linked = store.archive.messagesBetween(
+      m4.conversationKey,
+      hits[0]!.evidenceIds[0]!,
+      hits[0]!.evidenceIds.at(-1)!,
+      20,
+    );
+    assert.equal(linked.length, 3);
+    assert.match(
+      linked[1]!.message.segments[0]!.type === "text" ? linked[1]!.message.segments[0]!.text : "",
+      /SQLite WAL/,
+    );
+  } finally {
+    await platform.stop();
+    store.close();
+  }
 });
 
 test("specialist tool category boundary, non-offloaded delegate output, and graceful duplicate/error handling", async () => {

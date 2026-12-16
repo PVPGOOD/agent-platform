@@ -241,6 +241,35 @@ export class ArchiveRepository {
       .get(key, id);
     return row ? (JSON.parse(String(row.data)) as ArchivedMessage) : undefined;
   }
+  messagesByIds(key: string, ids: readonly string[]): ArchivedMessage[] {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (!unique.length) return [];
+    return this.db.sql
+      .prepare(
+        `SELECT m.data FROM messages m JOIN json_each(?) AS target ON m.id=target.value
+         WHERE m.conversation_key=? ORDER BY m.rowid ASC`,
+      )
+      .all(JSON.stringify(unique), key)
+      .map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
+  }
+  messagesBetween(key: string, startId: string, endId: string, limit = 30): ArchivedMessage[] {
+    const startRow = this.db.sql
+      .prepare("SELECT rowid FROM messages WHERE conversation_key=? AND id=?")
+      .get(key, startId);
+    const endRow = this.db.sql
+      .prepare("SELECT rowid FROM messages WHERE conversation_key=? AND id=?")
+      .get(key, endId);
+    if (!startRow || !endRow) return [];
+    const low = Math.min(Number(startRow.rowid), Number(endRow.rowid));
+    const high = Math.max(Number(startRow.rowid), Number(endRow.rowid));
+    const cap = Math.max(1, Math.min(50, limit));
+    return this.db.sql
+      .prepare(
+        "SELECT data FROM messages WHERE conversation_key=? AND rowid>=? AND rowid<=? ORDER BY rowid ASC LIMIT ?",
+      )
+      .all(key, low, high, cap)
+      .map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
+  }
   deferUnprocessed(): void {
     this.db.sql
       .prepare(
