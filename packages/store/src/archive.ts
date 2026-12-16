@@ -1,6 +1,33 @@
-import { conversationKey, identityKey, now, type MessageEvent } from "@agent-platform/protocol";
+import {
+  conversationKey,
+  identityKey,
+  messageText,
+  now,
+  type MessageEvent,
+} from "@agent-platform/protocol";
 import type { StoreDatabase } from "./database.js";
 import type { ArchivedMessage } from "./records.js";
+
+export function estimateTextTokens(text: string): number {
+  if (!text) return 0;
+  let cjk = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0x3000 && code <= 0x30ff) ||
+      (code >= 0xff00 && code <= 0xffef)
+    ) {
+      cjk++;
+    }
+  }
+  const other = text.length - cjk;
+  return Math.max(1, Math.ceil(cjk * 0.9 + other * 0.3));
+}
+
+function estimateMessageTokens(archived: ArchivedMessage): number {
+  return estimateTextTokens(messageText(archived.message)) + 24;
+}
 
 export class ArchiveRepository {
   constructor(private readonly db: StoreDatabase) {}
@@ -71,16 +98,26 @@ export class ArchiveRepository {
           .all();
     return rows.map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
   }
-  historyThrough(id: string, key: string, after?: string): ArchivedMessage[] {
-    return this.db.sql
+  historyThrough(id: string, key: string, after?: string, maxTokens = 200_000): ArchivedMessage[] {
+    const rows = this.db.sql
       .prepare(
-        `SELECT data FROM (SELECT rowid,data FROM messages WHERE conversation_key=?
+        `SELECT data FROM messages WHERE conversation_key=?
           AND rowid<=(SELECT rowid FROM messages WHERE id=?)
           AND rowid>COALESCE((SELECT rowid FROM messages WHERE id=? AND conversation_key=?),0)
-          ORDER BY rowid DESC LIMIT 30) ORDER BY rowid`,
+          ORDER BY rowid DESC LIMIT 2000`,
       )
-      .all(key, id, after ?? null, key)
-      .map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
+      .all(key, id, after ?? null, key);
+    const budget = Math.max(1_000, maxTokens);
+    const selected: ArchivedMessage[] = [];
+    let usedTokens = 0;
+    for (const row of rows) {
+      const archived = JSON.parse(String(row.data)) as ArchivedMessage;
+      const cost = estimateMessageTokens(archived);
+      if (selected.length > 0 && usedTokens + cost > budget) break;
+      selected.push(archived);
+      usedTokens += cost;
+    }
+    return selected.reverse();
   }
   compactWindow(
     current: ArchivedMessage,
@@ -96,6 +133,90 @@ export class ArchiveRepository {
       )
       .all(current.conversationKey, current.id, after ?? null, current.conversationKey, limit)
       .map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
+  }
+  compactWindowBefore(
+    current: ArchivedMessage,
+    after: string | undefined,
+    limit: number,
+  ): ArchivedMessage[] {
+    return this.db.sql
+      .prepare(
+        `SELECT data FROM messages WHERE conversation_key=?
+         AND rowid<(SELECT rowid FROM messages WHERE id=? AND conversation_key=?)
+         AND rowid>COALESCE((SELECT rowid FROM messages WHERE id=? AND conversation_key=?),0)
+         ORDER BY rowid LIMIT ?`,
+      )
+      .all(
+        current.conversationKey,
+        current.id,
+        current.conversationKey,
+        after ?? null,
+        current.conversationKey,
+        limit,
+      )
+      .map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
+  }
+  uncompactedStats(
+    key: string,
+    after?: string,
+    throughId?: string,
+  ): {
+    count: number;
+    estimatedTokens: number;
+    oldestSentAt: string | null;
+    newestSentAt: string | null;
+    previousSentAt: string | null;
+  } {
+    const afterRow = after
+      ? this.db.sql
+          .prepare("SELECT rowid FROM messages WHERE id=? AND conversation_key=?")
+          .get(after, key)
+      : undefined;
+    const afterRowid = afterRow ? Number(afterRow.rowid) : 0;
+    const throughRow = throughId
+      ? this.db.sql
+          .prepare("SELECT rowid FROM messages WHERE id=? AND conversation_key=?")
+          .get(throughId, key)
+      : undefined;
+    const maxRowid = throughRow ? Number(throughRow.rowid) : Number.MAX_SAFE_INTEGER;
+    const rows = this.db.sql
+      .prepare(
+        "SELECT data FROM messages WHERE conversation_key=? AND rowid>? AND rowid<=? ORDER BY rowid ASC LIMIT 2000",
+      )
+      .all(key, afterRowid, maxRowid);
+    const countRow = this.db.sql
+      .prepare(
+        "SELECT count(*) AS total FROM messages WHERE conversation_key=? AND rowid>? AND rowid<=?",
+      )
+      .get(key, afterRowid, maxRowid);
+    const count = Number(countRow?.total ?? 0);
+    if (count === 0) {
+      return {
+        count: 0,
+        estimatedTokens: 0,
+        oldestSentAt: null,
+        newestSentAt: null,
+        previousSentAt: null,
+      };
+    }
+    let estimatedTokens = 0;
+    let oldest: ArchivedMessage | null = null;
+    let newest: ArchivedMessage | null = null;
+    let previous: ArchivedMessage | null = null;
+    for (const row of rows) {
+      const msg = JSON.parse(String(row.data)) as ArchivedMessage;
+      estimatedTokens += estimateMessageTokens(msg);
+      if (!oldest) oldest = msg;
+      previous = newest;
+      newest = msg;
+    }
+    return {
+      count,
+      estimatedTokens,
+      oldestSentAt: oldest?.message.sentAt ?? null,
+      newestSentAt: newest?.message.sentAt ?? null,
+      previousSentAt: previous?.message.sentAt ?? null,
+    };
   }
   quotedBefore(current: ArchivedMessage, externalIds: string[]): ArchivedMessage[] {
     if (!externalIds.length) return [];
@@ -232,7 +353,7 @@ export class ArchiveRepository {
       };
     });
   }
-  deleteMockConversation(key: string): "deleted" | "missing" | "forbidden" | "busy" {
+  deleteConversation(key: string): "deleted" | "missing" | "busy" {
     return this.db.transaction(() => {
       const sql = this.db.sql;
       const row = sql
@@ -241,8 +362,6 @@ export class ArchiveRepository {
       if (!row) return "missing";
       const sample = JSON.parse(String(row.data)) as ArchivedMessage;
       const conversation = sample.message.conversation;
-      if (conversation.platform !== "mock" || !sample.connectorId.startsWith("mock-"))
-        return "forbidden";
 
       const busy = sql
         .prepare(
@@ -281,7 +400,11 @@ export class ArchiveRepository {
         )
         .run(key);
       sql.prepare(`DELETE FROM runs WHERE id IN (${runs})`).run(key);
+      sql.prepare("DELETE FROM research_records WHERE conversation_key=?").run(key);
+      sql.prepare("DELETE FROM research_tainted_turns WHERE conversation_key=?").run(key);
       sql.prepare("DELETE FROM memory_items WHERE conversation_key=?").run(key);
+      sql.prepare("DELETE FROM settings WHERE key=?").run(`memory.compactedThrough:${key}`);
+      sql.prepare("DELETE FROM settings WHERE key=?").run(`conversation.name:${key}`);
       sql.prepare("DELETE FROM messages WHERE conversation_key=?").run(key);
       // Leave the connector's ACK watermark intact so acknowledged events cannot repopulate history.
       sql

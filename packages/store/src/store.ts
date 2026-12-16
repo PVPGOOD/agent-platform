@@ -5,6 +5,7 @@ import { DeliveryRepository } from "./deliveries.js";
 import { SettingsRepository } from "./settings.js";
 import { ExecutionRepository } from "./executions.js";
 import { MemoryRepository } from "./memory.js";
+import { ResearchRepository } from "./research.js";
 import type { DeliveryRecord, RunRecord } from "./records.js";
 
 export class PlatformStore {
@@ -15,6 +16,7 @@ export class PlatformStore {
   readonly settings: SettingsRepository;
   readonly executions: ExecutionRepository;
   readonly memory: MemoryRepository;
+  readonly research: ResearchRepository;
   constructor(path: string) {
     this.database = new StoreDatabase(path);
     this.archive = new ArchiveRepository(this.database);
@@ -23,6 +25,7 @@ export class PlatformStore {
     this.settings = new SettingsRepository(this.database);
     this.executions = new ExecutionRepository(this.database);
     this.memory = new MemoryRepository(this.database, this.settings);
+    this.research = new ResearchRepository(this.database, path);
   }
   commitOutput(run: RunRecord, delivery: DeliveryRecord | DeliveryRecord[]): void {
     const list = Array.isArray(delivery) ? delivery : [delivery];
@@ -32,6 +35,7 @@ export class PlatformStore {
     });
   }
   close(): void {
+    this.research.close();
     this.database.close();
   }
 }
