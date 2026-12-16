@@ -39,9 +39,9 @@ jobs:
       max-parallel: 3
       matrix:
         include:
-          - platform: macos-arm64
-            os: macos-26
-            extra: --also-platform=macos-x64
+          - platform: macos-x64
+            os: macos-15-intel
+            extra: --also-platform=macos-arm64
           - platform: windows-x64
             os: windows-latest
             extra: ""

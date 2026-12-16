@@ -2,6 +2,10 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [Unreleased]
+
+- macOS 发行包改用 Intel runner 构建，继续提供 Intel 和 Apple Silicon 两种下载。
+
 ## [v0.6.0] - 2026-12-17
 
 - 设置页支持按平台和群 ID 筛选历史用户、关联同一人的账号、调整角色和移除用户。
