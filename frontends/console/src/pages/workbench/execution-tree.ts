@@ -44,9 +44,6 @@ const AGENT_LABELS: Record<string, string> = {
   "chat.main": "对话主 Agent",
   "research.agent": "深度调研",
   "coding.specialist": "沙箱编程",
-  "research.dig": "深度调研（旧）",
-  "research.web": "网页检索（旧）",
-  "research.summarizer": "摘要整理（旧）",
   "system.guard": "工具守卫",
   "system.memory": "记忆整理",
 };
@@ -284,7 +281,11 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
         outputTokens += out;
         if (node.usage.estimated) estimated = true;
         if (out > 0 && typeof node.durationMs === "number" && node.durationMs > 0) {
-          totalLlmDurationMs += node.durationMs;
+          const decodeMs =
+            typeof node.ttftMs === "number" && node.durationMs > node.ttftMs + 50
+              ? node.durationMs - node.ttftMs
+              : node.durationMs;
+          totalLlmDurationMs += decodeMs;
         }
         if (typeof node.usage.cachedInput === "number") {
           cachedInputTokens += node.usage.cachedInput;
