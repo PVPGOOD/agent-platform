@@ -33,20 +33,81 @@ export class SettingsRepository {
       .prepare(`${identityQuery} ORDER BY o.platform,o.nickname,o.user_id`)
       .all() as ObservedIdentity[];
   }
-  updateIdentityRole(
+  upsertIdentity(
+    platform: string,
+    userId: string,
+    nickname: string | undefined,
+    role: Role,
+  ): ObservedIdentity {
+    return this.db.transaction(() => {
+      const id = identityKey({ platform, userId });
+      const resolvedNickname = nickname?.trim() || userId;
+      const lock = nickname?.trim() ? 1 : 0;
+      this.db.sql
+        .prepare(
+          `INSERT INTO observed_identities (id,platform,user_id,nickname,nickname_locked,revision)
+           VALUES (?,?,?,?,?,1)
+           ON CONFLICT(id) DO UPDATE SET
+             nickname=CASE WHEN ?=1 THEN excluded.nickname ELSE observed_identities.nickname END,
+             nickname_locked=CASE WHEN ?=1 THEN 1 ELSE observed_identities.nickname_locked END,
+             revision=observed_identities.revision+1`,
+        )
+        .run(id, platform, userId, resolvedNickname, lock, lock, lock);
+      this.setRole(platform, userId, role);
+      const saved = this.db.sql
+        .prepare(`${identityQuery} WHERE o.id=?`)
+        .get(id) as ObservedIdentity;
+      this.audit("identity.upserted", { id, platform, userId, nickname: saved.nickname, role });
+      return saved;
+    });
+  }
+  updateIdentity(
     id: string,
     revision: number,
-    role: Role,
+    patch: { role?: Role | undefined; nickname?: string | undefined },
   ): ObservedIdentity | "missing" | "conflict" {
     return this.db.transaction(() => {
       const current = this.db.sql.prepare(`${identityQuery} WHERE o.id=?`).get(id) as
         ObservedIdentity | undefined;
       if (!current) return "missing";
       if (current.revision !== revision) return "conflict";
-      this.setRole(current.platform, current.userId, role);
-      this.db.sql.prepare("UPDATE observed_identities SET revision=revision+1 WHERE id=?").run(id);
-      this.audit("identity.role.updated", { id, previousRole: current.role, role });
-      return { ...current, role, revision: revision + 1 };
+      const nextRole = patch.role ?? current.role;
+      const nextNickname = patch.nickname !== undefined ? patch.nickname.trim() : current.nickname;
+      if (patch.role !== undefined) this.setRole(current.platform, current.userId, nextRole);
+      if (patch.nickname !== undefined) {
+        this.db.sql
+          .prepare(
+            "UPDATE observed_identities SET nickname=?,nickname_locked=1,revision=revision+1 WHERE id=?",
+          )
+          .run(nextNickname, id);
+      } else {
+        this.db.sql
+          .prepare("UPDATE observed_identities SET revision=revision+1 WHERE id=?")
+          .run(id);
+      }
+      this.audit("identity.updated", {
+        id,
+        previousRole: current.role,
+        role: nextRole,
+        previousNickname: current.nickname,
+        nickname: nextNickname,
+      });
+      return { ...current, role: nextRole, nickname: nextNickname, revision: revision + 1 };
+    });
+  }
+  updateIdentityRole(
+    id: string,
+    revision: number,
+    role: Role,
+  ): ObservedIdentity | "missing" | "conflict" {
+    return this.updateIdentity(id, revision, { role });
+  }
+  deleteIdentity(id: string): boolean {
+    return this.db.transaction(() => {
+      this.db.sql.prepare("DELETE FROM identities WHERE id=?").run(id);
+      const res = this.db.sql.prepare("DELETE FROM observed_identities WHERE id=?").run(id);
+      if (res.changes > 0) this.audit("identity.deleted", { id });
+      return res.changes > 0;
     });
   }
   get<T>(key: string): T | undefined {
