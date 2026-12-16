@@ -197,7 +197,8 @@ export function evaluate(
   }
   if (scenario.forbidOtherTools) {
     for (const tool of tools)
-      if (!evidenceTools.includes(tool.name)) failures.push(`调用了非预期工具：${tool.name}`);
+      if (!evidenceTools.includes(tool.name) && tool.name !== "skills_read")
+        failures.push(`调用了非预期工具：${tool.name}`);
   }
   const maxCalls = scenario.toolPolicy?.maxCalls ?? scenario.maxToolCalls;
   if (maxCalls !== undefined && tools.length > maxCalls)

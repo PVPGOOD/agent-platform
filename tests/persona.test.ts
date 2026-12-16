@@ -10,6 +10,8 @@ import {
   composeChatInstruction,
   finalizeSegments,
   parseStreamingSegments,
+  readSkills,
+  resolvePersonaTier,
 } from "@agent-platform/domains";
 import { PlatformStore } from "@agent-platform/store";
 import { ConfigurationService } from "../backends/server/src/configuration.js";
@@ -156,4 +158,51 @@ test("ConfigurationService persists chat.main persona & responseSegment and reje
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("system_skills tiering and on-demand skills_read catalog work across models", () => {
+  assert.equal(resolvePersonaTier("deepseek-flash"), "full");
+  assert.equal(resolvePersonaTier("mock-chat"), "full");
+  assert.equal(resolvePersonaTier("gemini-4-hydrogen"), "compact");
+  assert.equal(resolvePersonaTier("deepseek-v4-pro"), "compact");
+
+  const compact = composeChatInstruction("基础约束", DEFAULT_CHAT_PERSONA, undefined, {
+    personaTier: "compact",
+    includeSkillsIndex: true,
+  });
+  assert.ok(compact.includes("按需 Skills 目录"));
+  assert.ok(compact.includes("github-workspace-research"));
+  assert.ok(compact.includes("emotional-support"));
+  assert.ok(compact.includes("guessing-game"));
+  assert.ok(!compact.includes("[参考语感片段"));
+
+  const full = composeChatInstruction("基础约束", DEFAULT_CHAT_PERSONA, undefined, {
+    personaTier: "full",
+    includeSkillsIndex: true,
+  });
+  assert.ok(full.includes("[参考语感片段"));
+  assert.ok(full.length > compact.length);
+
+  const loaded = readSkills(["github-workspace-research", "emotional-support", "missing-skill"]);
+  assert.deepEqual(
+    loaded.skills.map((s) => s.name),
+    ["github-workspace-research", "emotional-support"],
+  );
+  assert.ok(loaded.skills[0]?.references?.includes("git-history-and-diff.md"));
+  assert.deepEqual(loaded.missing, ["missing-skill"]);
+
+  const refLoaded = readSkills([
+    "github-workspace-research/git-history-and-diff.md",
+    "github-workspace-research/../secret.md",
+    "code-review-audit",
+  ]);
+  assert.deepEqual(
+    refLoaded.skills.map((s) => s.name),
+    ["code-review-audit"],
+  );
+  assert.equal(refLoaded.references.length, 1);
+  assert.equal(refLoaded.references[0]?.skill, "github-workspace-research");
+  assert.equal(refLoaded.references[0]?.reference, "git-history-and-diff.md");
+  assert.ok(refLoaded.references[0]?.content.includes("git shortlog"));
+  assert.deepEqual(refLoaded.missing, ["github-workspace-research/../secret.md"]);
 });

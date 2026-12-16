@@ -198,6 +198,28 @@ test("partitionGroupHistory keeps unquoted multi-bubble continuation replies wit
 
 test("specialist tool category boundary, non-offloaded delegate output, and graceful duplicate/error handling", async () => {
   const store = new PlatformStore(":memory:");
+  const fakeSandboxWriteTool: ToolCatalogEntry = {
+    assigned: true,
+    contract: {
+      name: "sandbox_git_pr",
+      description: "fake sandbox write tool",
+      requiredRole: "admin",
+      risk: "write",
+      scope: "conversation",
+      idempotent: false,
+      sideEffects: true,
+      timeoutMs: 5_000,
+      category: "sandbox",
+    },
+    bind() {
+      return {
+        contract: this.contract,
+        parseInput: (input) => input,
+        handler: async () => ({}),
+      };
+    },
+  };
+
   let researchSawTools: string[] = [];
   let delegateResultSeen = "";
   let duplicateErrorSeen = "";
@@ -335,7 +357,7 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
     (id) => [
       ...agentToolCatalog(id),
       ...(id === "research.agent" || id === "coding.specialist"
-        ? [fakeSearchTool, fakeSandboxTool]
+        ? [fakeSearchTool, fakeSandboxTool, fakeSandboxWriteTool]
         : []),
     ],
   );
@@ -343,9 +365,10 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
   try {
     platform.receive("mock", event(1, "帮我深度调研一下"));
     await platform.idle();
-    // 1. research.agent must NOT receive sandbox_exec even if assigned in DB.
+    // 1. research.agent can use read-only sandbox tools when assigned, but write tools remain blocked.
     assert.ok(researchSawTools.includes("web_search"));
-    assert.ok(!researchSawTools.includes("sandbox_exec"));
+    assert.ok(researchSawTools.includes("sandbox_exec"));
+    assert.ok(!researchSawTools.includes("sandbox_git_pr"));
     // 2. Duplicate tool call was skipped cleanly rather than crashing.
     assert.match(duplicateErrorSeen, /已跳过与此前完全相同的重复工具调用/);
     // 3. Large >16KB agent_delegate output was NOT offloaded into an unreadable artifact for chat.main.
