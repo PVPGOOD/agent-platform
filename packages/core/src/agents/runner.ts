@@ -42,6 +42,8 @@ export interface AgentInput {
   toolUseLimits?: ReadonlyMap<string, number>;
   maxWorkflowToolCalls?: number;
   onSegment?: (segment: string) => void;
+  hasPendingMidRunUpdates?: () => boolean;
+  drainMidRunUpdates?: () => Promise<{ content: string } | null>;
 }
 export interface AgentResult {
   output: string;
@@ -169,20 +171,27 @@ export class AgentRunner {
     let retriedPhase = false;
     let retriedToolMarkup = false;
     let retriedSummarize = false;
+    let midRunResyntheses = 0;
     try {
       if (!candidates.length) throw new Error(`No available model configured for ${agent.id}`);
       const toolRounds = agent.maxToolRounds ?? Number.POSITIVE_INFINITY;
-      const maxLoopTurns = Number.isFinite(toolRounds) ? Math.min(26, toolRounds + 3) : 20;
+      const maxLoopTurns = Number.isFinite(toolRounds) ? Math.min(28, toolRounds + 5) : 22;
       for (let turn = 0; turn < maxLoopTurns; turn++) {
         signal.throwIfAborted();
+        const preUpdate = await input.drainMidRunUpdates?.();
+        if (preUpdate) {
+          messages.push({ role: "user", content: preUpdate.content });
+          trace("midrun.injected", "已将运行中群聊动态/追加消息注入本轮上下文");
+        }
         const phase = input.toolPhases?.[phaseIndex];
         const remainingWorkflowCalls =
           (input.maxWorkflowToolCalls ?? Infinity) - (execution?.ledger.toolCalls ?? 0);
         const remainingLedgerCalls = execution
           ? Math.max(0, execution.ledger.maxToolCalls - execution.ledger.toolCalls)
           : Infinity;
+        const effectiveTurn = Math.max(0, turn - midRunResyntheses);
         const summarize =
-          turn >= toolRounds ||
+          effectiveTurn >= toolRounds ||
           remainingToolCalls <= 0 ||
           remainingWorkflowCalls <= 0 ||
           remainingLedgerCalls <= 0 ||
@@ -298,6 +307,7 @@ export class AgentRunner {
                 execution,
                 trace,
                 input.toolPhases ? undefined : input.onSegment,
+                input.toolPhases ? undefined : input.hasPendingMidRunUpdates,
               );
               response = { ...result, modelId: model.modelId, nodeId: node.id };
               break;
@@ -345,6 +355,7 @@ export class AgentRunner {
                     execution,
                     trace,
                     input.toolPhases ? undefined : input.onSegment,
+                    input.toolPhases ? undefined : input.hasPendingMidRunUpdates,
                   );
                   response = { ...result, modelId: model.modelId, nodeId: retryNode.id };
                   break;
@@ -420,6 +431,22 @@ export class AgentRunner {
             continue;
           }
           if (!response.text.trim()) throw new Error("Model did not produce a complete answer");
+          if (
+            response.deliveredSegments === 0 &&
+            midRunResyntheses < 2 &&
+            input.drainMidRunUpdates
+          ) {
+            const postUpdate = await input.drainMidRunUpdates();
+            if (postUpdate) {
+              midRunResyntheses++;
+              messages.push({ role: "user", content: postUpdate.content });
+              trace(
+                "midrun.resynthesize",
+                "回复发出前收到运行中追加/群友插话，按最新上下文重新收束",
+              );
+              continue;
+            }
+          }
           const output = execution?.validateOutput?.(response.text) ?? response.text;
           root.state = "done";
           root.output = output;
@@ -606,6 +633,7 @@ export class AgentRunner {
     execution: ExecutionEnvironment | undefined,
     trace: TraceSink,
     onSegment?: (segment: string) => void,
+    hasPendingMidRunUpdates?: () => boolean,
   ): Promise<{ text: string; calls: ModelToolCall[]; deliveredSegments: number }> {
     const started = performance.now();
     let text = "";
@@ -643,6 +671,9 @@ export class AgentRunner {
           if (segmentConfig && onSegment) {
             const parsed = parseStreamingSegments(text, segmentConfig);
             while (parsed.completed.length > deliveredSegments) {
+              if (deliveredSegments === 0 && hasPendingMidRunUpdates?.()) {
+                break;
+              }
               const segment = parsed.completed[deliveredSegments]!;
               deliveredSegments++;
               segmentClosedNow = true;

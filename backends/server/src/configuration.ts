@@ -365,6 +365,7 @@ export class ConfigurationService {
     return new ModelRouter(providers, {
       mockDelayMs: 30,
       routes: {
+        scene: config.binding.models,
         synth: config.binding.models,
         extract: config.binding.models,
         guard: config.binding.models,

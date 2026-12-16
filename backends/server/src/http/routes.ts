@@ -510,7 +510,16 @@ export function registerRoutes(
         externalId: item.message.messageId,
         conversationId: item.conversationKey,
         sender: item.message.sender.nickname ?? item.message.sender.userId,
-        text: messageText(item.message),
+        text: item.self
+          ? item.message.segments
+              .flatMap((seg) => {
+                if (seg.type === "text") return [seg.text];
+                if (seg.type === "mention")
+                  return [`@${seg.user.nickname?.trim() || seg.user.userId}`];
+                return [];
+              })
+              .join("") || messageText(item.message)
+          : messageText(item.message),
         self: item.self,
         sentAt: item.message.sentAt,
         ...(() => {

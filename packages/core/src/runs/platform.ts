@@ -1,4 +1,10 @@
-import { messageText, now, type MessageEvent } from "@agent-platform/protocol";
+import {
+  identityKey,
+  messageText,
+  now,
+  type MessageEvent,
+  type UserRef,
+} from "@agent-platform/protocol";
 import {
   chatAgent,
   finalizeSegments,
@@ -34,12 +40,52 @@ import {
 } from "../agents/memory.js";
 import { agentToolCatalog } from "../agents/tool-catalog.js";
 import { decideScene } from "../scene/decide.js";
+import { buildOutboundSegments, shouldAttachQuote } from "../delivery/mentions.js";
 import { DeliveryQueue, type Transport } from "../delivery/queue.js";
+import {
+  classifyBystanderJoin,
+  classifySameUserFollowUp,
+  formatMidRunUpdates,
+  type ActiveRunTopicSnapshot,
+  type MidRunEvent,
+} from "./midrun.js";
+
+interface ActiveRunState {
+  run: RunRecord;
+  conversationKey: string;
+  actorId: string;
+  speakerName: string;
+  triggerMessage: ArchivedMessage;
+  latestTargetMessage: ArchivedMessage;
+  isGroup: boolean;
+  originalText: string;
+  appendedTexts: string[];
+  absorbedCount: number;
+  pendingEvents: MidRunEvent[];
+  pendingClassifications: Set<Promise<void>>;
+  joinedMembers: UserRef[];
+  outputDelivered: boolean;
+  forceQuote: boolean;
+  finished: boolean;
+  startedAtMs: number;
+}
+
+interface ExecuteOptions {
+  forceQuote?: boolean;
+  followUpHint?: string;
+}
 
 export class AgentPlatform {
   private readonly active = new Set<Promise<void>>();
   private readonly backgroundTasks = new Set<Promise<void>>();
   private readonly compactJobs = new Map<string, Promise<void>>();
+  private readonly activeRuns = new Map<string, ActiveRunState>();
+  private readonly deferredByActor = new Map<
+    string,
+    { message: ArchivedMessage; options: ExecuteOptions }[]
+  >();
+  private readonly executeOptions = new Map<string, ExecuteOptions>();
+  private readonly latestHumanMessageByConv = new Map<string, string>();
   private readonly waiting = new Set<string>();
   private readonly ready = new Map<string, () => void>();
   private readonly queued = new Map<string, ArchivedMessage>();
@@ -69,10 +115,214 @@ export class AgentPlatform {
   receive(connectorId: string, event: MessageEvent, replay = false): number {
     const message = this.store.archive.ingest(connectorId, event, replay);
     if (message && !message.self && !replay) {
-      this.queued.set(message.id, message);
-      this.pump();
+      this.latestHumanMessageByConv.set(message.conversationKey, message.id);
+      const activeInConv = [...this.activeRuns.values()].filter(
+        (entry) => entry.conversationKey === message.conversationKey && !entry.finished,
+      );
+      if (activeInConv.length > 0) {
+        const task = this.coordinateWithActiveRuns(message, activeInConv)
+          .catch((error) =>
+            this.store.settings.audit("runtime.error", {
+              messageId: message.id,
+              error: String(error),
+            }),
+          )
+          .finally(() => {
+            this.active.delete(task);
+            this.pump();
+          });
+        this.active.add(task);
+      } else {
+        this.queued.set(message.id, message);
+        this.pump();
+      }
     }
     return this.store.archive.ack(connectorId);
+  }
+  private snapshotOf(active: ActiveRunState): ActiveRunTopicSnapshot {
+    return {
+      runId: active.run.id,
+      speakerName: active.speakerName,
+      actorId: active.actorId,
+      originalText: active.originalText,
+      appendedTexts: [...active.appendedTexts],
+      outputDelivered: active.outputDelivered,
+    };
+  }
+  private actorQueueKey(conversationKey: string, actorId: string): string {
+    return `${conversationKey}::${actorId}`;
+  }
+  private enqueueDeferred(
+    conversationKey: string,
+    actorId: string,
+    message: ArchivedMessage,
+    options: ExecuteOptions,
+  ): void {
+    const key = this.actorQueueKey(conversationKey, actorId);
+    const list = this.deferredByActor.get(key) ?? [];
+    list.push({ message, options });
+    this.deferredByActor.set(key, list);
+  }
+  private async coordinateWithActiveRuns(
+    archived: ArchivedMessage,
+    activeInConv: ActiveRunState[],
+  ): Promise<void> {
+    const quoted = this.quotesFor(archived);
+    const scene = decideScene(
+      archived.message,
+      this.botUserId,
+      quoted.some((m) => m.self),
+    );
+    const actorId = identityKey(archived.message.sender);
+    const sameActorRun = activeInConv.find((entry) => entry.actorId === actorId && !entry.finished);
+
+    // Case 2: Same user sent an additional @bot / reply-to-bot follow-up while their run is active.
+    if (sameActorRun && scene.respond) {
+      let resolveDone!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+      sameActorRun.pendingClassifications.add(pending);
+      try {
+        const decision = await classifySameUserFollowUp(
+          this.router(),
+          this.snapshotOf(sameActorRun),
+          archived,
+          this.botUserId,
+          this.abort.signal,
+        );
+        if (
+          !sameActorRun.finished &&
+          !sameActorRun.outputDelivered &&
+          decision.action === "merge_latest"
+        ) {
+          const absorbedRun = this.store.runs.create(archived);
+          absorbedRun.state = "done";
+          absorbedRun.trace.push({
+            stage: "coalesce.absorbed",
+            at: now(),
+            detail: `已并入进行中的 Run ${sameActorRun.run.id}（${decision.intent} -> merge_latest）：${decision.reason}`,
+          });
+          this.store.runs.save(absorbedRun);
+          sameActorRun.latestTargetMessage = archived;
+          sameActorRun.absorbedCount++;
+          sameActorRun.appendedTexts.push(
+            contextualMessageText(archived.message, this.botUserId).trim(),
+          );
+          sameActorRun.pendingEvents.push({
+            kind: "same_user_append",
+            message: archived,
+            intent: decision.intent,
+            action: decision.action,
+            reason: decision.reason,
+          });
+          this.trace(
+            sameActorRun.run,
+            "midrun.append_merged",
+            `吸收同用户追加消息（${decision.intent} -> merge_latest）：${decision.reason}`,
+          );
+          return;
+        }
+        if (!sameActorRun.finished) {
+          if (decision.action === "reply_each" && !sameActorRun.outputDelivered) {
+            sameActorRun.forceQuote = true;
+            this.trace(
+              sameActorRun.run,
+              "midrun.append_separate",
+              `同用户发出独立新提问（${decision.reason}），将逐条对应回复`,
+            );
+          }
+          const followUpHint =
+            sameActorRun.outputDelivered && decision.action === "merge_latest"
+              ? `这是同用户在你刚发出的上一条回复基础上追加的补充要求（${decision.reason}），请直接聚焦回应新补充的重点，不要重复刚刚已经说过的内容。`
+              : undefined;
+          this.enqueueDeferred(archived.conversationKey, actorId, archived, {
+            forceQuote: true,
+            ...(followUpHint ? { followUpHint } : {}),
+          });
+          return;
+        }
+        this.executeOptions.set(archived.id, { forceQuote: true });
+        this.queued.set(archived.id, archived);
+        this.pump();
+        return;
+      } finally {
+        sameActorRun.pendingClassifications.delete(pending);
+        resolveDone();
+      }
+    }
+
+    // Case 1: Another group member spoke without @bot (and without @other-human) during an active run.
+    const mentions = archived.message.segments.filter((s) => s.type === "mention");
+    const mentionsOtherHuman = mentions.some((s) => s.user.userId !== this.botUserId);
+    const targetRun = activeInConv.filter((entry) => !entry.finished).at(-1);
+    if (
+      archived.message.conversation.kind !== "private" &&
+      !scene.respond &&
+      !mentionsOtherHuman &&
+      targetRun &&
+      targetRun.actorId !== actorId
+    ) {
+      let resolveDone!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+      targetRun.pendingClassifications.add(pending);
+      try {
+        const decision = await classifyBystanderJoin(
+          this.router(),
+          this.snapshotOf(targetRun),
+          archived,
+          this.botUserId,
+          this.abort.signal,
+        );
+        const bystanderName =
+          archived.message.sender.nickname?.trim() || archived.message.sender.userId;
+        if (
+          decision.relevant &&
+          decision.wantsToJoin &&
+          !targetRun.finished &&
+          !targetRun.outputDelivered
+        ) {
+          const bystanderRole = this.store.settings.role(archived.message);
+          const joinRun = this.store.runs.create(archived);
+          joinRun.state = "done";
+          joinRun.trace.push({
+            stage: "midrun.bystander_join",
+            at: now(),
+            detail: `与进行中的 Run ${targetRun.run.id} 话题相关且有加入意向（${decision.reason}），已并入一并回应`,
+          });
+          this.store.runs.save(joinRun);
+          targetRun.joinedMembers.push(archived.message.sender);
+          targetRun.pendingEvents.push({
+            kind: "bystander_join",
+            message: archived,
+            role: bystanderRole,
+            reason: decision.reason,
+          });
+          this.trace(
+            targetRun.run,
+            "midrun.bystander_join",
+            `群友 ${bystanderName} 加入当前话题：${decision.reason}`,
+          );
+          return;
+        }
+        if (!targetRun.finished && decision.usedModel) {
+          this.trace(
+            targetRun.run,
+            "midrun.bystander_ignored",
+            `群友 ${bystanderName} 发言与当前话题无关，保持专注：${decision.reason}`,
+          );
+        }
+      } finally {
+        targetRun.pendingClassifications.delete(pending);
+        resolveDone();
+      }
+    }
+
+    // Different user explicitly @bot (concurrent run) or unrelated bystander (normal silent archive).
+    this.queued.set(archived.id, archived);
+    this.pump();
   }
   completeReplay(connectorId: string): void {
     const { replies, latest } = this.store.archive.completeReplay(
@@ -385,9 +635,13 @@ export class AgentPlatform {
     return this.store.archive.quotedBefore(archived, quoteIds);
   }
   private async execute(archived: ArchivedMessage): Promise<void> {
+    const execOptions = this.executeOptions.get(archived.id);
+    this.executeOptions.delete(archived.id);
     const run = this.store.runs.create(archived);
+    const runStartedAtMs = Date.now();
     const recoveryReply = archived.replay === "reply";
     let controlTurn = false;
+    let activeRun: ActiveRunState | undefined;
     try {
       run.state = "running";
       const role = this.store.settings.role(archived.message);
@@ -408,8 +662,60 @@ export class AgentPlatform {
       }
       if (recoveryReply)
         this.trace(run, "connector.replay", "合并离线消息，只发送一次恢复在线回复");
-      const makeDelivery = (text: string, withQuote: boolean): DeliveryRecord => {
+      const isGroup = archived.message.conversation.kind !== "private";
+      if (!command && !recoveryReply) {
+        activeRun = {
+          run,
+          conversationKey: archived.conversationKey,
+          actorId: run.actorId,
+          speakerName: archived.message.sender.nickname?.trim() || archived.message.sender.userId,
+          triggerMessage: archived,
+          latestTargetMessage: archived,
+          isGroup,
+          originalText: contextualMessageText(archived.message, this.botUserId).trim(),
+          appendedTexts: [],
+          absorbedCount: 0,
+          pendingEvents: [],
+          pendingClassifications: new Set(),
+          joinedMembers: [],
+          outputDelivered: false,
+          forceQuote: Boolean(execOptions?.forceQuote),
+          finished: false,
+          startedAtMs: runStartedAtMs,
+        };
+        this.activeRuns.set(run.id, activeRun);
+      }
+      let knownParticipants: UserRef[] = [archived.message.sender];
+      let switchedSpeaker = false;
+      const makeDelivery = (text: string, bubbleIndex: number): DeliveryRecord => {
         const id = crypto.randomUUID();
+        const targetMsg = activeRun?.latestTargetMessage ?? archived;
+        const participants = activeRun?.joinedMembers.length
+          ? [...knownParticipants, ...activeRun.joinedMembers]
+          : knownParticipants;
+        const built = buildOutboundSegments(text, participants, {
+          isGroup,
+          botUserId: this.botUserId,
+        });
+        const latestHumanId = this.latestHumanMessageByConv.get(archived.conversationKey);
+        const hasInterveningMessages = Boolean(latestHumanId && latestHumanId !== targetMsg.id);
+        const hadToolCalls = this.store.executions
+          .list(run.id)
+          .some((node) => node.kind === "tool" || node.kind === "dispatch");
+        const withQuote = shouldAttachQuote({
+          isGroup,
+          bubbleIndex,
+          recoveryReply,
+          controlTurn,
+          forceQuote: execOptions?.forceQuote || activeRun?.forceQuote,
+          mergedAppendCount: activeRun?.absorbedCount ?? 0,
+          hasInterveningMessages,
+          hadToolCalls,
+          elapsedMs: Date.now() - runStartedAtMs,
+          switchedSpeaker,
+          startsWithMentionOfTarget: built.startsWithMentionOf(targetMsg.message.sender.userId),
+        });
+        if (activeRun) activeRun.outputDelivered = true;
         return {
           id,
           connectorId: archived.connectorId,
@@ -425,9 +731,9 @@ export class AgentPlatform {
               conversation: archived.message.conversation,
               segments: [
                 ...(withQuote
-                  ? [{ type: "quote" as const, messageId: archived.message.messageId }]
+                  ? [{ type: "quote" as const, messageId: targetMsg.message.messageId }]
                   : []),
-                { type: "text" as const, text },
+                ...built.segments,
               ],
             },
           },
@@ -435,7 +741,7 @@ export class AgentPlatform {
       };
       if (command) {
         run.output = command;
-        this.store.commitOutput(run, makeDelivery(command, true));
+        this.store.commitOutput(run, makeDelivery(command, 0));
         await this.delivery.flush(archived.connectorId);
         return;
       }
@@ -497,7 +803,7 @@ export class AgentPlatform {
       let deliveryChain = Promise.resolve();
       const onSegment = splitDeliveries
         ? (segment: string) => {
-            const delivery = makeDelivery(segment, totalDelivered === 0);
+            const delivery = makeDelivery(segment, totalDelivered);
             totalDelivered++;
             this.store.deliveries.save(delivery);
             this.trace(run, "delivery.segment", `已实时投递第 ${totalDelivered} 段`);
@@ -516,7 +822,6 @@ export class AgentPlatform {
         if (!name || name === uid) return uid;
         return `${name} (uid:${uid.slice(0, 8)})`;
       };
-      const isGroup = archived.message.conversation.kind !== "private";
       const formatHistoryTag = (msg: ArchivedMessage["message"]) => {
         if (!isGroup) return "";
         const mentions = msg.segments.flatMap((seg) => (seg.type === "mention" ? [seg.user] : []));
@@ -545,6 +850,18 @@ export class AgentPlatform {
         : "";
       const recalledMemory = recoveryReply ? [] : this.store.memory.recall(archived);
       const partitioned = partitionGroupHistory(recent, archived, quoted, this.botUserId);
+      knownParticipants = [
+        ...recent.filter((item) => !item.self).map((item) => item.message.sender),
+        archived.message.sender,
+      ];
+      const previousBeforeCurrent = recent.length >= 2 ? recent[recent.length - 2] : undefined;
+      switchedSpeaker = Boolean(
+        isGroup &&
+        previousBeforeCurrent &&
+        (previousBeforeCurrent.self
+          ? partitioned.direct.at(-1)?.id !== previousBeforeCurrent.id
+          : previousBeforeCurrent.message.sender.userId !== archived.message.sender.userId),
+      );
       const compactedReplies = this.store.research.compactedReplyMap(archived.conversationKey);
       const historyMessages: { role: "user" | "assistant"; content: string }[] = [];
       for (const item of partitioned.direct) {
@@ -615,9 +932,24 @@ export class AgentPlatform {
       const activeThreadHint = partitioned.activeThread.length
         ? "；若对方明显是在加入或接续 activeGroupThread 中你刚和群友聊着的话题，自然无缝接上，但绝不回应或插嘴 ambientGroupContext 里的旁路闲聊"
         : "";
+      const followUpDirective = execOptions?.followUpHint ? `；${execOptions.followUpHint}` : "";
       const currentUserMessage = isGroup
-        ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n（专注回应「${currentName}」本条消息${activeThreadHint}${personaAnchor ? `，${personaAnchor}` : ""}）\n${contextualInput}`
-        : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}${personaAnchor ? `\n（${personaAnchor}）\n` : " "}${contextualInput}`;
+        ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n（专注回应「${currentName}」本条消息${activeThreadHint}${followUpDirective}${personaAnchor ? `，${personaAnchor}` : ""}）\n${contextualInput}`
+        : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}${personaAnchor || followUpDirective ? `\n（${[personaAnchor, execOptions?.followUpHint].filter(Boolean).join("；")}）\n` : " "}${contextualInput}`;
+
+      const hasPendingMidRunUpdates = activeRun
+        ? () => activeRun!.pendingEvents.length > 0 || activeRun!.pendingClassifications.size > 0
+        : undefined;
+      const drainMidRunUpdates = activeRun
+        ? async () => {
+            while (activeRun!.pendingClassifications.size > 0) {
+              await Promise.all([...activeRun!.pendingClassifications]);
+            }
+            if (!activeRun!.pendingEvents.length) return null;
+            const drained = activeRun!.pendingEvents.splice(0, activeRun!.pendingEvents.length);
+            return { content: formatMidRunUpdates(drained, this.botUserId) };
+          }
+        : undefined;
 
       const result = await this.runner.run(
         agent,
@@ -631,6 +963,8 @@ export class AgentPlatform {
           signal: this.abort.signal,
           toolUseLimits: new Map([["agent_delegate", 2]]),
           ...(onSegment ? { onSegment } : {}),
+          ...(hasPendingMidRunUpdates ? { hasPendingMidRunUpdates } : {}),
+          ...(drainMidRunUpdates ? { drainMidRunUpdates } : {}),
           messages: historyMessages,
           execution: createExecution(
             this.store,
@@ -670,11 +1004,11 @@ export class AgentPlatform {
       if (splitDeliveries) {
         const remaining = finalized.slice(deliveredInFinalTurn);
         for (const segment of remaining) {
-          remainingDeliveries.push(makeDelivery(segment, totalDelivered === 0));
+          remainingDeliveries.push(makeDelivery(segment, totalDelivered));
           totalDelivered++;
         }
       } else {
-        remainingDeliveries.push(makeDelivery(cleanOutput, true));
+        remainingDeliveries.push(makeDelivery(cleanOutput, 0));
       }
       if (remainingDeliveries.length === 0) {
         const failed = this.store.deliveries
@@ -705,6 +1039,19 @@ export class AgentPlatform {
       this.store.runs.save(run);
       this.store.settings.audit("run.failed", { runId: run.id, error: run.error });
     } finally {
+      if (activeRun) {
+        activeRun.finished = true;
+        this.activeRuns.delete(run.id);
+        const queueKey = this.actorQueueKey(archived.conversationKey, run.actorId);
+        const deferred = this.deferredByActor.get(queueKey);
+        if (deferred?.length) {
+          const next = deferred.shift()!;
+          if (!deferred.length) this.deferredByActor.delete(queueKey);
+          this.executeOptions.set(next.message.id, next.options);
+          this.queued.set(next.message.id, next.message);
+          this.pump();
+        }
+      }
       if (!recoveryReply && !controlTurn) {
         this.scheduleMemoryJob(archived, run.output);
         this.scheduleCompact(archived);

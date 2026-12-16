@@ -452,13 +452,14 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
             var merged = string.Concat(pendingText);
             pendingText.Clear();
             if (string.IsNullOrEmpty(merged)) return;
+            var plain = MarkdownSanitizer.ToPlainText(merged);
             if (useMarkdown && !string.IsNullOrWhiteSpace(merged))
             {
-                result.Add(new MarkdownSegment(merged) { PlainTextFallback = merged });
+                result.Add(new MarkdownSegment(merged) { PlainTextFallback = string.IsNullOrEmpty(plain) ? merged : plain });
             }
             else
             {
-                result.Add(new TextSegment(merged));
+                result.Add(new TextSegment(string.IsNullOrEmpty(plain) ? merged : plain));
             }
         }
 
