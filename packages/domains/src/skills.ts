@@ -10,6 +10,8 @@ export interface SkillDefinition {
   title: string;
   whenToUse: string;
   content: string;
+  /** Optional agent ID allowlist (e.g. ["chat.main", "research.agent"]). Empty/omitted means all agents. */
+  agents?: readonly string[];
   references?: readonly string[];
 }
 
@@ -19,19 +21,60 @@ export interface LoadedReference {
   content: string;
 }
 
+export interface ReadSkillsOptions {
+  /** Calling agent ID; enforces skill agent-scope isolation when provided. */
+  agentId?: string | undefined;
+}
+
 const SKILLS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../skills");
 
+function stripQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function parseListField(raw?: string): string[] {
+  if (!raw) return [];
+  const trimmed = raw.trim();
+  const inner = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  return inner
+    .split(",")
+    .map((item) => stripQuotes(item))
+    .filter(Boolean);
+}
+
 function parseFrontmatter(raw: string): { meta: Record<string, string>; body: string } {
-  const normalized = raw.replace(/\r\n/g, "\n");
+  const normalized = raw.replace(/\r\n/g, "\n").replace(/^\uFEFF/, "");
   const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(normalized);
   if (!match) return { meta: {}, body: normalized.trim() };
   const meta: Record<string, string> = {};
+  let activeListKey: string | null = null;
   for (const line of match[1]!.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (activeListKey && /^-\s+/.test(trimmed)) {
+      const item = stripQuotes(trimmed.replace(/^-\s+/, ""));
+      if (item)
+        meta[activeListKey] = meta[activeListKey] ? `${meta[activeListKey]}, ${item}` : item;
+      continue;
+    }
     const colon = line.indexOf(":");
-    if (colon <= 0) continue;
+    if (colon <= 0) {
+      activeListKey = null;
+      continue;
+    }
     const key = line.slice(0, colon).trim();
-    const value = line.slice(colon + 1).trim();
-    if (key) meta[key] = value;
+    const value = stripQuotes(line.slice(colon + 1));
+    if (key) {
+      meta[key] = value;
+      activeListKey = value === "" ? key : null;
+    }
   }
   return { meta, body: match[2]!.trim() };
 }
@@ -55,7 +98,9 @@ function loadSkills(): {
 
   const scanDir = (dir: string) => {
     if (!fs.existsSync(dir)) return;
-    const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    const entries = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
@@ -68,6 +113,7 @@ function loadSkills(): {
           const kind = meta.kind === "system" ? "system" : "ondemand";
           const title = meta.title || name;
           const whenToUse = meta.description || meta.whenToUse || "";
+          const agents = parseListField(meta.agents);
           const references = listReferenceFiles(full);
           loaded.push({
             name,
@@ -75,6 +121,7 @@ function loadSkills(): {
             title,
             whenToUse,
             content: body,
+            ...(agents.length ? { agents } : {}),
             ...(references.length ? { references } : {}),
           });
           skillDirs.set(name, full);
@@ -89,7 +136,15 @@ function loadSkills(): {
         const kind = meta.kind === "system" ? "system" : "ondemand";
         const title = meta.title || name;
         const whenToUse = meta.description || meta.whenToUse || "";
-        loaded.push({ name, kind, title, whenToUse, content: body });
+        const agents = parseListField(meta.agents);
+        loaded.push({
+          name,
+          kind,
+          title,
+          whenToUse,
+          content: body,
+          ...(agents.length ? { agents } : {}),
+        });
       }
     }
   };
@@ -108,6 +163,15 @@ export const ONDEMAND_SKILLS: readonly SkillDefinition[] = ALL_SKILLS.filter(
   (skill) => skill.kind === "ondemand",
 );
 
+export function skillAllowedForAgent(skill: SkillDefinition, agentId?: string): boolean {
+  if (!agentId || !skill.agents?.length) return true;
+  return skill.agents.includes(agentId);
+}
+
+export function skillsForAgent(agentId: string): readonly SkillDefinition[] {
+  return ONDEMAND_SKILLS.filter((skill) => skillAllowedForAgent(skill, agentId));
+}
+
 export function resolvePersonaTier(modelNameOrId?: string | null): PersonaTier {
   if (!modelNameOrId) return "full";
   const normalized = modelNameOrId.toLowerCase();
@@ -117,44 +181,60 @@ export function resolvePersonaTier(modelNameOrId?: string | null): PersonaTier {
 
 export function formatSkillsIndex(skills: readonly SkillDefinition[] = ONDEMAND_SKILLS): string {
   if (!skills.length) return "";
+  // Level 1 progressive disclosure: keep the base system prompt compact by exposing only
+  // name/title/trigger description. References are disclosed inside each SKILL.md (Level 2).
   const lines = [
-    "[按需 Skills 目录（遇到对应场景时调用 skills_read 按名称加载；若 Skill 返回了 references，可用 `<skill>/<ref>` 按需深读）]",
-    ...skills.map((skill) => {
-      const refHint = skill.references?.length
-        ? ` [references: ${skill.references.join(", ")}]`
-        : "";
-      return `- ${skill.name}（${skill.title}）：${skill.whenToUse}${refHint}`;
-    }),
+    "[按需 Skills 目录（仅遇到对应场景时调用 skills_read 加载主文档；主文档内列出的参考手册按需用 `<skill>/<file.md>` 深读，已在上下文中则直接沿用，勿重复读取）]",
+    ...skills.map((skill) => `- ${skill.name}（${skill.title}）：${skill.whenToUse}`),
   ];
   return lines.join("\n");
 }
 
-function resolveReference(spec: string): LoadedReference | null {
+export function formatSkillsIndexForAgent(agentId: string): string {
+  return formatSkillsIndex(skillsForAgent(agentId));
+}
+
+function resolveReference(
+  spec: string,
+  allowedSkills: ReadonlyMap<string, SkillDefinition>,
+): LoadedReference | null {
   const parts = spec.split("/").filter(Boolean);
-  if (parts.length < 2 || parts.includes("..")) return null;
+  if (parts.length < 2 || parts.includes("..") || parts.includes(".")) return null;
   const skillName = parts[0]!;
-  const refFile = parts[1] === "references" ? parts.slice(2).join("/") : parts.slice(1).join("/");
-  if (!refFile || refFile.includes("/") || refFile.includes("\\") || !refFile.endsWith(".md")) {
-    return null;
-  }
+  if (!allowedSkills.has(skillName)) return null;
+  const rawRefFile =
+    parts[1] === "references" ? parts.slice(2).join("/") : parts.slice(1).join("/");
+  if (!rawRefFile || rawRefFile.includes("/") || rawRefFile.includes("\\")) return null;
+  const refFile = rawRefFile.endsWith(".md") ? rawRefFile : `${rawRefFile}.md`;
   const skillDir = SKILL_DIRS.get(skillName);
   if (!skillDir) return null;
-  const target = path.resolve(skillDir, "references", refFile);
-  const expectedBase = path.resolve(skillDir, "references") + path.sep;
-  if (!target.startsWith(expectedBase) || !fs.existsSync(target)) return null;
+  const refRoot = path.resolve(skillDir, "references");
+  if (!fs.existsSync(refRoot)) return null;
+  const target = path.resolve(refRoot, refFile);
+  const expectedPrefix = refRoot + path.sep;
+  if (!target.startsWith(expectedPrefix) || !fs.existsSync(target)) return null;
+  // Harden against symlink escapes outside references/.
+  const realRoot = fs.realpathSync(refRoot);
+  const realTarget = fs.realpathSync(target);
+  if (!realTarget.startsWith(realRoot + path.sep)) return null;
   return {
     skill: skillName,
     reference: refFile,
-    content: fs.readFileSync(target, "utf8").trim(),
+    content: fs.readFileSync(realTarget, "utf8").trim(),
   };
 }
 
-export function readSkills(names: readonly string[]): {
+export function readSkills(
+  names: readonly string[],
+  options?: ReadSkillsOptions,
+): {
   skills: SkillDefinition[];
   references: LoadedReference[];
   missing: string[];
 } {
-  const index = new Map(ALL_SKILLS.map((skill) => [skill.name, skill]));
+  // Never expose system-tier skills through the tool surface; enforce optional per-agent scoping.
+  const visible = ONDEMAND_SKILLS.filter((skill) => skillAllowedForAgent(skill, options?.agentId));
+  const index = new Map(visible.map((skill) => [skill.name, skill]));
   const skills: SkillDefinition[] = [];
   const references: LoadedReference[] = [];
   const missing: string[] = [];
@@ -164,7 +244,7 @@ export function readSkills(names: readonly string[]): {
     if (!name || seen.has(name)) continue;
     seen.add(name);
     if (name.includes("/")) {
-      const ref = resolveReference(name);
+      const ref = resolveReference(name, index);
       if (ref) references.push(ref);
       else missing.push(name);
       continue;
