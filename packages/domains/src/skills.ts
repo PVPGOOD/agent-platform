@@ -7,6 +7,8 @@ export type PersonaTier = "compact" | "full";
 export interface SkillDefinition {
   name: string;
   kind: "system" | "ondemand";
+  /** Optional system-skill category (e.g. "persona" loaded via persona.ts instead of global policy). */
+  category?: string;
   title: string;
   whenToUse: string;
   content: string;
@@ -111,6 +113,7 @@ function loadSkills(): {
           if (!body) continue;
           const name = meta.name || entry.name;
           const kind = meta.kind === "system" ? "system" : "ondemand";
+          const category = meta.category?.trim() || undefined;
           const title = meta.title || name;
           const whenToUse = meta.description || meta.whenToUse || "";
           const agents = parseListField(meta.agents);
@@ -118,6 +121,7 @@ function loadSkills(): {
           loaded.push({
             name,
             kind,
+            ...(category ? { category } : {}),
             title,
             whenToUse,
             content: body,
@@ -134,12 +138,14 @@ function loadSkills(): {
         if (!body) continue;
         const name = meta.name || path.basename(entry.name, ".md");
         const kind = meta.kind === "system" ? "system" : "ondemand";
+        const category = meta.category?.trim() || undefined;
         const title = meta.title || name;
         const whenToUse = meta.description || meta.whenToUse || "";
         const agents = parseListField(meta.agents);
         loaded.push({
           name,
           kind,
+          ...(category ? { category } : {}),
           title,
           whenToUse,
           content: body,
@@ -192,6 +198,16 @@ export function formatSkillsIndex(skills: readonly SkillDefinition[] = ONDEMAND_
 
 export function formatSkillsIndexForAgent(agentId: string): string {
   return formatSkillsIndex(skillsForAgent(agentId));
+}
+
+export function formatSystemSkillsForAgent(agentId: string): string {
+  const matched = SYSTEM_SKILLS.filter(
+    (skill) => skill.category !== "persona" && skillAllowedForAgent(skill, agentId),
+  );
+  return matched
+    .map((skill) => skill.content.trim())
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 function resolveReference(

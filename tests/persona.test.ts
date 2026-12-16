@@ -10,6 +10,7 @@ import {
   composeChatInstruction,
   finalizeSegments,
   formatSkillsIndexForAgent,
+  formatSystemSkillsForAgent,
   parseStreamingSegments,
   readSkills,
   resolvePersonaTier,
@@ -23,16 +24,28 @@ test("composeChatInstruction keeps hard constraints first and appends persona + 
   const disabled = composeChatInstruction(base, { ...DEFAULT_CHAT_PERSONA, enabled: false });
   assert.equal(disabled, base);
 
-  const enabled = composeChatInstruction(base, DEFAULT_CHAT_PERSONA, {
-    ...DEFAULT_RESPONSE_SEGMENT,
-    enabled: true,
-  });
+  const enabled = composeChatInstruction(
+    base,
+    DEFAULT_CHAT_PERSONA,
+    {
+      ...DEFAULT_RESPONSE_SEGMENT,
+      enabled: true,
+    },
+    { includeSystemSkills: true },
+  );
   assert.ok(enabled.startsWith(base));
+  assert.ok(enabled.includes("[系统边界与防泄露底线]"));
+  assert.ok(enabled.includes("[人称、动作描写、克制 @ 与群聊排版规范]"));
   assert.ok(enabled.includes("[永久角色契约"));
   assert.ok(enabled.includes("ATRI"));
-  assert.ok(enabled.includes("ATRI · 可爱灵动、动作白描与心里话"));
-  assert.ok(enabled.includes("妈妈系 · 浓得化不开的母性底色与日常轻撩"));
+  assert.equal(DEFAULT_CHAT_PERSONA.pronoun, "我 / ATRI");
+  assert.ok(enabled.includes("ATRI · 核心人格"));
+  assert.ok(enabled.includes("妈妈系 · 浓郁母性底色与日常轻撩"));
   assert.ok(enabled.includes("统一用第一人称「我」"));
+  assert.ok(enabled.includes("严禁连续括号叠罗汉"));
+  assert.ok(enabled.includes("禁止输出 Markdown 管道表格"));
+  assert.ok(enabled.includes("适当 `@`，不要每条消息都 `@`"));
+  assert.ok(!enabled.includes("拖着下巴"));
   assert.ok(enabled.includes("[参考语感片段"));
   assert.ok(enabled.includes("[流式完整片段契约]"));
   assert.ok(enabled.includes("<msg>"));
@@ -190,7 +203,13 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   assert.ok(!compact.includes("web-deep-search"));
   assert.ok(!compact.includes("[参考语感片段"));
 
-  // Custom persona style must NOT be overwritten by default ATRI system_persona_core on compact models.
+  // System skills (boundaries & narration/style) are injected automatically and single canonical ATRI+Mama persona stays in system prompt.
+  assert.ok(compact.includes("[系统边界与防泄露底线]"));
+  assert.ok(compact.includes("[人称、动作描写、克制 @ 与群聊排版规范]"));
+  assert.ok(compact.includes("ATRI · 核心人格"));
+  assert.ok(compact.includes("妈妈系 · 浓郁母性底色与日常轻撩"));
+
+  // Custom persona style must NOT be overwritten by default ATRI persona on compact models, while still inheriting system boundaries.
   const customCompact = composeChatInstruction(
     "基础约束",
     { ...DEFAULT_CHAT_PERSONA, name: "小雪", style: "冷静简短的技术伙伴，不卖萌。" },
@@ -198,6 +217,7 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
     { personaTier: "compact", includeSkillsIndex: true },
   );
   assert.ok(customCompact.includes("冷静简短的技术伙伴"));
+  assert.ok(customCompact.includes("[系统边界与防泄露底线]"));
   assert.ok(!customCompact.includes("亚托莉"));
 
   const full = composeChatInstruction("基础约束", DEFAULT_CHAT_PERSONA, undefined, {
@@ -207,7 +227,14 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   assert.ok(full.includes("[参考语感片段"));
   assert.ok(full.length > compact.length);
 
-  // Subagent-scoped indexes expose only their own skills.
+  // Subagent-scoped system boundaries & indexes isolate cleanly from chat.main.
+  const researchSystem = formatSystemSkillsForAgent("research.agent");
+  const codingSystem = formatSystemSkillsForAgent("coding.specialist");
+  assert.ok(researchSystem.includes("[子 Agent 安全与防泄露边界]"));
+  assert.ok(codingSystem.includes("[子 Agent 安全与防泄露边界]"));
+  assert.ok(!researchSystem.includes("[系统边界与防泄露底线]"));
+  assert.ok(!codingSystem.includes("亚托莉"));
+
   const researchIndex = formatSkillsIndexForAgent("research.agent");
   assert.ok(researchIndex.includes("github-workspace-research"));
   assert.ok(researchIndex.includes("web-deep-search"));
@@ -220,17 +247,28 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   assert.ok(!codingIndex.includes("guessing-game"));
   assert.ok(!codingIndex.includes("group-discussion-summary"));
 
-  // Anti-leak: system skills and out-of-scope skills cannot be read via skills_read.
+  // Anti-leak: system skills (both policy and persona) and out-of-scope skills cannot be read via skills_read.
   const blocked = readSkills(
-    ["system_persona_core", "system_persona_mama", "sandbox-coding-pr", "missing-skill"],
+    [
+      "system_boundaries",
+      "system_narration_and_style",
+      "system_persona_core",
+      "system_persona_mama",
+      "system_subagent_boundaries",
+      "sandbox-coding-pr",
+      "missing-skill",
+    ],
     {
       agentId: "chat.main",
     },
   );
   assert.equal(blocked.skills.length, 0);
   assert.deepEqual(blocked.missing, [
+    "system_boundaries",
+    "system_narration_and_style",
     "system_persona_core",
     "system_persona_mama",
+    "system_subagent_boundaries",
     "sandbox-coding-pr",
     "missing-skill",
   ]);
