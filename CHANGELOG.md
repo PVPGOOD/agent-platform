@@ -2,8 +2,9 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
-## [Unreleased]
+## [v0.6.1] - 2026-12-17
 
+- 修复长摘要导致记忆列表和版本历史加载失败的问题，保留已有摘要原文。
 - macOS 发行包改用 Intel runner 构建，继续提供 Intel 和 Apple Silicon 两种下载。
 
 ## [v0.6.0] - 2026-12-17

@@ -2,7 +2,10 @@ import { z } from "zod";
 
 const status = z.enum(["active", "disputed"]);
 const slot = z.string().trim().min(1).max(48);
-const content = z.string().trim().min(1).max(500);
+export const MEMORY_CREATE_CONTENT_LIMIT = 500;
+export const MEMORY_EDIT_CONTENT_LIMIT = 1200;
+const content = z.string().trim().min(1).max(MEMORY_EDIT_CONTENT_LIMIT);
+const createContent = content.max(MEMORY_CREATE_CONTENT_LIMIT);
 const memberKind = z.enum(["profile", "preference"]);
 const groupKind = z.enum(["summary", "consensus", "background", "decision"]);
 
@@ -27,9 +30,9 @@ export const memoryCreateSchema = z.discriminatedUnion("scope", [
     subject: z.string().min(1).max(1024),
     kind: memberKind,
     slot,
-    content,
+    content: createContent,
   }),
-  z.object({ scope: z.literal("group"), kind: groupKind, slot, content }),
+  z.object({ scope: z.literal("group"), kind: groupKind, slot, content: createContent }),
 ]);
 export const memoryParticipantSchema = z.object({
   id: z.string(),

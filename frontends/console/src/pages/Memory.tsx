@@ -1,5 +1,10 @@
 import { useCallback, useState } from "react";
-import type { ApiClient, MemoryView } from "@agent-platform/api-contracts";
+import {
+  MEMORY_CREATE_CONTENT_LIMIT,
+  MEMORY_EDIT_CONTENT_LIMIT,
+  type ApiClient,
+  type MemoryView,
+} from "@agent-platform/api-contracts";
 import {
   BookOpen,
   CheckSquare,
@@ -856,7 +861,7 @@ function MemoryEditor({
           value={content}
           onChange={(event) => setContent(event.target.value)}
           required
-          maxLength={500}
+          maxLength={entry ? MEMORY_EDIT_CONTENT_LIMIT : MEMORY_CREATE_CONTENT_LIMIT}
         />
         {entry && (
           <Checkbox

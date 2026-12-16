@@ -30,6 +30,7 @@
 - `POST /conversations/{id}/memory` 用 `scope`、`kind`、`slot`、`content` 新增群友或群记忆；群友记忆还需 `subject`，且该成员必须在当前会话发过言。同范围、同成员和同类别下的同名条目返回 409。
 - `GET /conversations/{id}/memory/{memoryId}` 列出版本和同会话的证据节选；条目不存在或不属于当前会话返回 404。
 - `PATCH /conversations/{id}/memory/{memoryId}` 使用 `revision`、`content` 和 `status` 追加修订；旧版本不覆盖，冲突返回 409。
+- 记忆列表、版本历史和修订支持最多 1200 字符的正文，以兼容自动摘要。手动新增的正文上限为 500 字符。
 - `DELETE /conversations/{id}/memory/{memoryId}` 删除指定记忆及其历史版本与证据关联，返回 `{ "deleted": true }`；不存在返回 404。
 - `POST /conversations/{id}/memory/batch-delete` 接收 `{ "ids": [...] }` 批量删除选中的记忆条目，返回 `{ "deletedCount": N }`。
 - `DELETE /conversations/{id}/memory` 清空指定会话范围内的全部记忆条目（含历史版本与压缩游标），返回 `{ "deletedCount": N }`。

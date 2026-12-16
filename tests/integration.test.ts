@@ -499,6 +499,33 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
       409,
     );
     const messagesInArchive = instance.store.archive.messages(key);
+    const lastIncoming = messagesInArchive.findLast((message) => !message.self)!;
+    const summaryContent = "摘要".repeat(600);
+    assert.equal(
+      instance.store.memory.commitCompact(lastIncoming, lastIncoming, undefined, [
+        { slot: "历史讨论", content: summaryContent },
+      ]),
+      true,
+    );
+    const memories = await call("GET", memoryPath);
+    assert.equal(memories.statusCode, 200);
+    const summary = memories.json().find((item: { kind: string }) => item.kind === "summary");
+    assert.equal(summary.content, summaryContent);
+    const summaryPath = `${memoryPath}/${summary.id}`;
+    const editedContent = `修订${summaryContent.slice(2)}`;
+    const revision = await call("PATCH", summaryPath, {
+      revision: summary.revision,
+      content: editedContent,
+      status: "active",
+    });
+    assert.equal(revision.statusCode, 200);
+    assert.equal(revision.json().content, editedContent);
+    const history = await call("GET", summaryPath);
+    assert.equal(history.statusCode, 200);
+    assert.deepEqual(
+      history.json().map((version: { content: string }) => version.content),
+      [editedContent, summaryContent],
+    );
     const mockAck = instance.store.archive.ack(connectorId);
     const sample = messagesInArchive[0]!.message;
     const outside = instance.store.archive.ingest("fixture-external", {
