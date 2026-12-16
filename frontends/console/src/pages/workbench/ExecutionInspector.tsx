@@ -5,8 +5,9 @@ import { Button } from "../../components/ui/Button.js";
 import { RadioGroup } from "../../components/ui/Fields.js";
 import { Alert, Badge, EmptyState, LoadError, Skeleton } from "../../components/ui/Feedback.js";
 import { useResource } from "../../hooks/useResource.js";
-import { formatDuration, number } from "../../lib/format.js";
+import { formatDuration, formatPercent, number } from "../../lib/format.js";
 import { useCompact } from "../../hooks/useCompact.js";
+import { agentDisplayName } from "./execution-tree.js";
 
 const kinds = {
   agent: { label: "Agent", icon: Bot },
@@ -181,11 +182,36 @@ export function ExecutionInspector({
                           {selected.usage ? number(selected.usage.output) : "未返回"}
                         </dd>
                       </div>
+                      {selected.kind === "llm" && (
+                        <>
+                          <div>
+                            <dt>缓存读取 token</dt>
+                            <dd className="numeric">
+                              {selected.usage?.cachedInput != null
+                                ? number(selected.usage.cachedInput)
+                                : "未记录"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>缓存命中率</dt>
+                            <dd className="numeric">
+                              {selected.usage?.cachedInput != null && selected.usage.input > 0
+                                ? formatPercent(selected.usage.cachedInput / selected.usage.input)
+                                : "未记录"}
+                            </dd>
+                          </div>
+                        </>
+                      )}
                     </dl>
                     <dl className="inspector-facts">
                       <div>
                         <dt>Agent</dt>
-                        <dd>{selected.agentId}</dd>
+                        <dd>
+                          {agentDisplayName(selected.agentId)}{" "}
+                          {agentDisplayName(selected.agentId) !== selected.agentId && (
+                            <code>{selected.agentId}</code>
+                          )}
+                        </dd>
                       </div>
                       {selected.kind === "llm" &&
                         Boolean(selected.output) &&

@@ -216,6 +216,49 @@
 .memory-card:hover {
   border-color: var(--border);
 }
+.memory-card--selected {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+.memory-card-check {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.memory-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5);
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.memory-bulk-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.memory-nav-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1);
+}
+.memory-nav-clear {
+  width: 28px;
+  min-height: 28px;
+  opacity: 0.55;
+  transition: opacity var(--motion-fast) ease;
+}
+.memory-nav-row:hover .memory-nav-clear,
+.memory-nav-row:focus-within .memory-nav-clear {
+  opacity: 1;
+}
 .memory-row {
   display: grid;
   gap: var(--space-2);

@@ -7,6 +7,10 @@ import {
   conversationPatchSchema,
   conversationUsageSchema,
   conversationDeleteResultSchema,
+  conversationBatchDeleteSchema,
+  conversationBatchDeleteResultSchema,
+  usageRangeSchema,
+  usageSummarySchema,
   identityRolePatchSchema,
   identityViewSchema,
   deliveryViewSchema,
@@ -17,6 +21,8 @@ import {
   updateStatusSchema,
   messageViewSchema,
   memoryCreateSchema,
+  memoryBatchDeleteResultSchema,
+  memoryBatchDeleteSchema,
   memoryDeleteResultSchema,
   memoryParticipantSchema,
   memoryPatchSchema,
@@ -55,7 +61,7 @@ import {
   mcpReviewSchema,
 } from "@agent-platform/api-contracts";
 import { messageText } from "@agent-platform/protocol";
-import type { agentToolCatalog } from "@agent-platform/core";
+import { resolveContextBudget, type agentToolCatalog } from "@agent-platform/core";
 import type { PlatformStore } from "@agent-platform/store";
 import type { ConfigurationService } from "../configuration.js";
 import {
@@ -70,6 +76,7 @@ import type { BuiltinMcpRegistry } from "../builtin-mcp.js";
 import type { InfoFeedsMcpConfiguration } from "../info-feeds-mcp.js";
 import type { AgentMcp } from "../agent-mcp.js";
 import type { UpdateControl } from "../updates.js";
+import { buildUsageSummary } from "../usage-analytics.js";
 
 export function registerRoutes(
   app: FastifyInstance,
@@ -85,6 +92,7 @@ export function registerRoutes(
     infoFeedsMcp: InfoFeedsMcpConfiguration;
     agentMcp: AgentMcp;
     updates: UpdateControl | undefined;
+    regressionDir?: string | undefined;
   },
 ): void {
   const {
@@ -351,21 +359,44 @@ export function registerRoutes(
       throw new HttpError(404, "NOT_FOUND", "找不到记忆");
     return { deleted: true };
   });
+  route(
+    "POST",
+    "/conversations/:id/memory/batch-delete",
+    memoryBatchDeleteResultSchema,
+    (request) => {
+      const { ids } = memoryBatchDeleteSchema.parse(request.body);
+      return { deletedCount: store.memory.removeMany(id(request), ids) };
+    },
+    memoryBatchDeleteSchema,
+  );
+  route("DELETE", "/conversations/:id/memory", memoryBatchDeleteResultSchema, (request) => ({
+    deletedCount: store.memory.removeAll(id(request)),
+  }));
   route("GET", "/conversations/:id/usage", conversationUsageSchema, (request) => {
     const main = configuration.agent();
-    const usage = store.executions.conversationUsage(id(request), main.id);
+    const conversationId = id(request);
+    const usage = store.executions.conversationUsage(conversationId, main.id);
     if (!usage) throw new HttpError(404, "NOT_FOUND", "会话不存在");
     const { modelId, contextWindow, ...counts } = usage;
     const nativeWindow =
       contextWindow ??
       configuration.models().find((model) => model.id === modelId)?.contextWindow ??
       null;
-    const configuredCap = main.budget.maxContextTokens ?? 256_000;
+    const compactedThroughId = store.memory.compactedThrough(conversationId);
+    const active = store.archive.uncompactedStats(conversationId, compactedThroughId);
+    const tainted = store.research.listTaintedTurns(conversationId, true);
     return {
       ...counts,
       contextWindow: nativeWindow,
-      contextBudget: nativeWindow != null ? Math.min(nativeWindow, configuredCap) : configuredCap,
+      contextBudget: resolveContextBudget(nativeWindow, main.budget.maxContextTokens),
+      uncompactedMessages: active.count,
+      pollutedResearchTurns: tainted.length,
     };
+  });
+  route("GET", "/usage/summary", usageSummarySchema, (request) => {
+    const query = z.object({ range: usageRangeSchema.optional() }).parse(request.query);
+    const main = configuration.agent();
+    return buildUsageSummary(store, main.id, dependencies.regressionDir, query.range ?? "all");
   });
   route(
     "PATCH",
@@ -379,12 +410,27 @@ export function registerRoutes(
     },
     conversationPatchSchema,
   );
+  route(
+    "POST",
+    "/conversations/batch-delete",
+    conversationBatchDeleteResultSchema,
+    (request) => {
+      const { ids } = conversationBatchDeleteSchema.parse(request.body);
+      const deletedIds: string[] = [];
+      const skippedIds: { id: string; reason: "missing" | "busy" }[] = [];
+      for (const targetId of [...new Set(ids)]) {
+        const result = store.archive.deleteConversation(targetId);
+        if (result === "deleted") deletedIds.push(targetId);
+        else skippedIds.push({ id: targetId, reason: result });
+      }
+      return { deletedIds, skippedIds };
+    },
+    conversationBatchDeleteSchema,
+  );
   route("DELETE", "/conversations/:id", conversationDeleteResultSchema, (request) => {
-    switch (store.archive.deleteMockConversation(id(request))) {
+    switch (store.archive.deleteConversation(id(request))) {
       case "missing":
         throw new HttpError(404, "NOT_FOUND", "会话不存在");
-      case "forbidden":
-        throw new HttpError(403, "NOT_MOCK_CONVERSATION", "仅支持删除 Mock 测试会话");
       case "busy":
         throw new HttpError(409, "CONVERSATION_BUSY", "会话仍在处理或等待回显，请稍后再删除。");
       case "deleted":

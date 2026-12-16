@@ -37,6 +37,7 @@ import { PendingRunBubble } from "./workbench/PendingRunBubble.js";
 import {
   ConversationDirectory,
   draftKey,
+  type ConversationTarget,
   type LocalConversation,
 } from "./workbench/ConversationDirectory.js";
 import { IdentityManager } from "./workbench/IdentityManager.js";
@@ -61,13 +62,13 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
   const [creating, setCreating] = useState(false);
   const [newGroup, setNewGroup] = useState("");
   const [newConnectorId, setNewConnectorId] = useState("");
-  const [renameTarget, setRenameTarget] = useState<ConversationView | LocalConversation | null>(
-    null,
-  );
+  const [renameTarget, setRenameTarget] = useState<ConversationTarget | null>(null);
   const [renameValue, setRenameValue] = useState("");
-  const [deleteTarget, setDeleteTarget] = useState<ConversationView | LocalConversation | null>(
-    null,
-  );
+  const [deleteTarget, setDeleteTarget] = useState<ConversationTarget | null>(null);
+  const [batchDeleteTarget, setBatchDeleteTarget] = useState<{
+    items: ConversationTarget[];
+    label: string;
+  } | null>(null);
   const [removed, setRemoved] = useState<string[]>([]);
   const composer = useRef<HTMLTextAreaElement | null>(null);
   const log = useRef<HTMLDivElement>(null);
@@ -112,12 +113,28 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
     currentId ? 2000 : undefined,
   );
   const counts = usage.data;
-  const metricStatus = usage.error ? "读取失败" : currentId && usage.loading ? "读取中" : null;
+  const metricStatus = usage.error
+    ? "读取失败"
+    : currentId && !counts && usage.loading
+      ? "读取中"
+      : null;
   const cachedInput = counts?.cachedInputTokens;
   const measuredInput = counts?.cacheReportedInputTokens;
   const cacheRate =
     cachedInput != null && measuredInput != null && measuredInput > 0
       ? formatPercent(cachedInput / measuredInput)
+      : null;
+  const contextRatio =
+    counts?.contextTokens != null && counts.contextBudget != null && counts.contextBudget > 0
+      ? formatPercent(counts.contextTokens / counts.contextBudget)
+      : null;
+  const mainTotalTokens =
+    counts?.mainInputTokens != null || counts?.mainOutputTokens != null
+      ? (counts.mainInputTokens ?? 0) + (counts.mainOutputTokens ?? 0)
+      : null;
+  const subagentTotalTokens =
+    counts?.subagentInputTokens != null || counts?.subagentOutputTokens != null
+      ? (counts.subagentInputTokens ?? 0) + (counts.subagentOutputTokens ?? 0)
       : null;
   const missingCacheCalls = counts?.missingCacheCalls ?? 0;
   const mockOptions = connectors.flatMap(({ connected, connectorId, name }) =>
@@ -260,6 +277,48 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
       (panel?.querySelector<HTMLButtonElement>('[aria-pressed="true"]') ?? panel)?.focus();
     });
   }
+  async function deleteBatchConversations() {
+    if (!batchDeleteTarget || !batchDeleteTarget.items.length) return;
+    const targets = batchDeleteTarget.items;
+    const persisted = targets.filter((item): item is ConversationView => "id" in item);
+    const localDrafts = targets.filter((item): item is LocalConversation => !("id" in item));
+    const localDraftKeys = new Set(localDrafts.map(draftKey));
+
+    let deletedIds: string[] = [];
+    let skippedCount = 0;
+
+    const result = await deletion.execute(async () => {
+      if (persisted.length > 0) {
+        const res = await api.deleteConversations(persisted.map((item) => item.id));
+        deletedIds = res.deletedIds;
+        skippedCount = res.skippedIds.length;
+      }
+      const totalDeleted = deletedIds.length + localDrafts.length;
+      if (skippedCount > 0) {
+        return `已删除 ${totalDeleted} 个会话，另有 ${skippedCount} 个正在处理已跳过。`;
+      }
+      return `已删除 ${totalDeleted} 个会话。`;
+    }, "批量删除完成。");
+
+    if (!result.ok) return;
+    const deletedSet = new Set(deletedIds);
+    if (deletedIds.length > 0) {
+      setRemoved((ids) => [...ids, ...deletedIds]);
+      directory.refresh();
+    }
+    if (localDraftKeys.size > 0) {
+      setDrafts((items) => items.filter((item) => !localDraftKeys.has(draftKey(item))));
+    }
+    if (selectionKey && (deletedSet.has(selectionKey) || localDraftKeys.has(selectionKey))) {
+      const remaining = conversations.find((item) => !deletedSet.has(item.id));
+      switchConversation(remaining?.id ?? "", null);
+    }
+    setBatchDeleteTarget(null);
+    requestAnimationFrame(() => {
+      const panel = directoryPanel.current;
+      (panel?.querySelector<HTMLButtonElement>('[aria-pressed="true"]') ?? panel)?.focus();
+    });
+  }
   useEffect(() => {
     if (!deletion.success) return;
     const timer = window.setTimeout(() => deletion.reset(), 3000);
@@ -353,6 +412,10 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
             deletion.reset();
             setDeleteTarget(target);
           }}
+          onBatchDelete={(items, label) => {
+            deletion.reset();
+            setBatchDeleteTarget({ items, label });
+          }}
           retry={directory.refresh}
         />
         <section className="surface conversation-panel" aria-label="连接器会话">
@@ -383,39 +446,72 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
             {targetGroup && (
               <dl className="workbench-token-usage">
                 <div
-                  title={`最近一次主 Agent 输入 token / 工作上下文上限。${counts ? `原值：${counts.contextTokens == null ? "未记录" : number(counts.contextTokens)} / ${counts.contextBudget == null ? "未记录" : number(counts.contextBudget)}${counts.contextWindow != null ? `（模型原生窗口 ${formatTokens(counts.contextWindow)}）` : ""}。` : ""}`}
+                  title={`最近一次主 Agent 输入 token / 工作上下文上限。${counts ? `原值：${counts.contextTokens == null ? "未记录" : number(counts.contextTokens)} / ${counts.contextBudget == null ? "未记录" : number(counts.contextBudget)}${counts.contextWindow != null ? `（模型原生窗口 ${formatTokens(counts.contextWindow)}）` : ""}${counts.uncompactedMessages != null ? `；活跃未压缩消息 ${number(counts.uncompactedMessages)} 条` : ""}${counts.pollutedResearchTurns ? `；待压缩联网研究 ${number(counts.pollutedResearchTurns)} 轮` : ""}。` : ""}`}
                 >
                   <dt>上下文</dt>
                   <dd className="numeric">
-                    {metricStatus ??
-                      `${counts?.contextTokens == null ? "未记录" : `${counts.contextEstimated ? "约 " : ""}${formatTokens(counts.contextTokens)}`} / ${counts?.contextBudget == null ? "未记录" : formatTokens(counts.contextBudget)}`}
+                    {metricStatus ?? (
+                      <>
+                        {counts?.contextTokens == null
+                          ? "未记录"
+                          : `${counts.contextEstimated ? "约 " : ""}${formatTokens(counts.contextTokens)}`}{" "}
+                        /{" "}
+                        {counts?.contextBudget == null
+                          ? "未记录"
+                          : formatTokens(counts.contextBudget)}
+                        {contextRatio && (
+                          <span className="usage-sub-inline"> ({contextRatio})</span>
+                        )}
+                      </>
+                    )}
                   </dd>
+                  {!metricStatus &&
+                    counts &&
+                    (counts.uncompactedMessages != null || counts.pollutedResearchTurns) && (
+                      <dd className="usage-sub numeric">
+                        {counts.uncompactedMessages != null
+                          ? `活跃 ${number(counts.uncompactedMessages)} 条`
+                          : ""}
+                        {counts.pollutedResearchTurns
+                          ? `${counts.uncompactedMessages != null ? " · " : ""}待压调研 ${number(counts.pollutedResearchTurns)} 轮`
+                          : ""}
+                      </dd>
+                    )}
                 </div>
                 <div
-                  title={`模型实际消耗累计（含守卫与子 Agent）。${counts?.totalTokens == null ? "" : `总计 ${number(counts.totalTokens)} = 输入 ${number(counts.totalInputTokens ?? 0)} + 输出 ${number(counts.totalOutputTokens ?? 0)}${counts.latestOutputTokens != null ? `；最近一次输出 ${number(counts.latestOutputTokens)}` : ""}。`}`}
+                  title={`模型实际消耗累计（含主 Agent、守卫与子 Agent）。${counts?.totalTokens == null ? "" : `总计 ${number(counts.totalTokens)} = 输入 ${number(counts.totalInputTokens ?? 0)} + 输出 ${number(counts.totalOutputTokens ?? 0)}${mainTotalTokens != null ? `；主 Agent ${number(mainTotalTokens)}` : ""}${subagentTotalTokens ? `；子 Agent ${number(subagentTotalTokens)}（${number(counts.subagentCallCount ?? 0)} 次）` : ""}${counts.latestOutputTokens != null ? `；最近输出 ${number(counts.latestOutputTokens)}` : ""}。`}`}
                 >
                   <dt>模型实际用量</dt>
                   <dd className="numeric">
                     {metricStatus ??
                       (counts?.totalInputTokens != null && counts?.totalOutputTokens != null
-                        ? `${counts.estimated ? "约 " : ""}入 ${formatTokens(counts.totalInputTokens)} · 出 ${formatTokens(counts.totalOutputTokens)}${counts.missingCalls ? "（部分）" : ""}`
+                        ? `${counts.estimated ? "约 " : ""}入 ${formatTokens(counts.totalInputTokens)} · 出 ${formatTokens(counts.totalOutputTokens)}`
                         : "未记录")}
                   </dd>
+                  {!metricStatus && counts && counts.llmCallCount ? (
+                    <dd className="usage-sub numeric">
+                      {subagentTotalTokens
+                        ? `主 ${formatTokens(mainTotalTokens ?? 0)} · 子 ${formatTokens(subagentTotalTokens)}`
+                        : `${number(counts.llmCallCount)} 次调用`}
+                    </dd>
+                  ) : null}
                 </div>
                 <div
                   title={
                     cacheRate && cachedInput != null && measuredInput != null
-                      ? `缓存读取 ${number(cachedInput)} / 输入 ${number(measuredInput)} token。${missingCacheCalls ? `另有 ${number(missingCacheCalls)} 次调用未记录缓存数据，不计入。` : ""}`
+                      ? `缓存读取 ${number(cachedInput)} / 有效输入 ${number(measuredInput)} token。${missingCacheCalls ? `另有 ${number(missingCacheCalls)} 次调用未记录缓存数据，不计入。` : ""}`
                       : missingCacheCalls
                         ? `${number(missingCacheCalls)} 次调用未记录缓存数据；这不代表未命中。`
                         : "只有记录了缓存读取和有效输入 token，才会计算命中率。"
                   }
                 >
                   <dt>缓存命中率</dt>
-                  <dd className="numeric">
-                    {metricStatus ??
-                      (cacheRate ? `${cacheRate}${missingCacheCalls ? "（部分）" : ""}` : "未记录")}
-                  </dd>
+                  <dd className="numeric">{metricStatus ?? cacheRate ?? "未记录"}</dd>
+                  {!metricStatus && cacheRate && cachedInput != null && measuredInput != null && (
+                    <dd className="usage-sub numeric">
+                      命中 {formatTokens(cachedInput)} / {formatTokens(measuredInput)}
+                    </dd>
+                  )}
                 </div>
               </dl>
             )}
@@ -471,7 +567,11 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
                   const run = runById(message.runId);
                   const toolCalls =
                     run?.trace.filter((entry) => entry.stage === "tool.start") ?? [];
-                  const showTools = message.self && !sameRunAsPrev && toolCalls.length > 0;
+                  const showTools =
+                    message.self &&
+                    !sameRunAsPrev &&
+                    !runIsPending &&
+                    (Boolean(message.runId) || toolCalls.length > 0);
                   const showInspect =
                     message.self && Boolean(message.runId) && !sameRunAsNext && !runIsPending;
                   return (
@@ -892,10 +992,16 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
           open
           busy={deletion.pending}
           onClose={() => setDeleteTarget(null)}
-          title="删除测试会话？"
+          title={
+            "id" in deleteTarget && deleteTarget.platform !== "mock"
+              ? "删除外部会话本地数据？"
+              : "删除会话？"
+          }
           description={
             "id" in deleteTarget
-              ? `将永久删除「${deleteTarget.name}」在平台中的消息、执行记录和记忆，无法撤销。`
+              ? deleteTarget.platform !== "mock"
+                ? `将永久删除「${deleteTarget.name}」在本平台的本地归档消息、执行记录、研究落盘索引和记忆，无法撤销；外部连接器上游历史不受影响。`
+                : `将永久删除「${deleteTarget.name}」在本平台的消息、执行记录、研究落盘索引和记忆，无法撤销。`
               : `将移除尚未发送消息的草稿「${deleteTarget.externalId}」。`
           }
         >
@@ -915,6 +1021,35 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
                 onClick={() => void deleteConversation()}
               >
                 确认删除
+              </Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+      {batchDeleteTarget && (
+        <Dialog
+          open
+          busy={deletion.pending}
+          onClose={() => setBatchDeleteTarget(null)}
+          title={`删除${batchDeleteTarget.label}？`}
+          description="将永久删除所选会话在本平台的本地归档消息、执行记录、研究落盘索引和记忆（外部连接器上游历史不受影响；正在处理中的会话会自动跳过）。"
+        >
+          <div className="compact-stack">
+            <ActionFeedback error={deletion.error} success={null} />
+            <div className="form-actions">
+              <Button
+                data-dialog-initial-focus
+                disabled={deletion.pending}
+                onClick={() => setBatchDeleteTarget(null)}
+              >
+                取消
+              </Button>
+              <Button
+                variant="danger"
+                loading={deletion.pending}
+                onClick={() => void deleteBatchConversations()}
+              >
+                确认批量删除
               </Button>
             </div>
           </div>

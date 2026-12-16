@@ -1,0 +1,358 @@
+import type { ApiClient, ExecutionNodeView } from "@agent-platform/api-contracts";
+
+export interface CachedExecution {
+  nodes: ExecutionNodeView[];
+  samplingTier?: "casual" | "lookup" | "deep" | undefined;
+}
+
+const executionCache = new Map<string, CachedExecution>();
+const inFlight = new Map<string, Promise<CachedExecution>>();
+const MAX_CACHE = 150;
+
+export function getCachedExecution(runId: string): CachedExecution | null {
+  return executionCache.get(runId) ?? null;
+}
+
+export function fetchExecutionCached(api: ApiClient, runId: string): Promise<CachedExecution> {
+  const cached = executionCache.get(runId);
+  if (cached) return Promise.resolve(cached);
+  const existing = inFlight.get(runId);
+  if (existing) return existing;
+  const promise = api
+    .execution(runId)
+    .then((res) => {
+      const entry: CachedExecution = { nodes: res.nodes, samplingTier: res.samplingTier };
+      const stillRunning = res.nodes.some((n) => n.state === "running");
+      if (!stillRunning) {
+        if (executionCache.size >= MAX_CACHE) {
+          const oldest = executionCache.keys().next().value;
+          if (oldest) executionCache.delete(oldest);
+        }
+        executionCache.set(runId, entry);
+      }
+      return entry;
+    })
+    .catch(() => ({ nodes: [] }))
+    .finally(() => {
+      inFlight.delete(runId);
+    });
+  inFlight.set(runId, promise);
+  return promise;
+}
+
+const AGENT_LABELS: Record<string, string> = {
+  "chat.main": "对话主 Agent",
+  "research.agent": "深度调研",
+  "coding.specialist": "沙箱编程",
+  "research.dig": "深度调研（旧）",
+  "research.web": "网页检索（旧）",
+  "research.summarizer": "摘要整理（旧）",
+  "system.guard": "工具守卫",
+  "system.memory": "记忆整理",
+};
+
+export function agentDisplayName(agentId: string): string {
+  return AGENT_LABELS[agentId] ?? agentId;
+}
+
+export function extractTaskSummary(request: unknown): string {
+  if (typeof request === "string") return request.trim();
+  if (!request || typeof request !== "object") return "";
+  const rec = request as Record<string, unknown>;
+  for (const key of ["task", "input", "prompt", "query", "goal"]) {
+    if (typeof rec[key] === "string" && rec[key].trim()) return rec[key].trim();
+  }
+  return "";
+}
+
+function collectRecordIds(value: unknown, out: Set<string>, depth = 0): void {
+  if (depth > 4 || value === null || value === undefined) return;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (
+      trimmed.length >= 2 &&
+      ((trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+        (trimmed.startsWith("[") && trimmed.endsWith("]")))
+    ) {
+      try {
+        collectRecordIds(JSON.parse(trimmed), out, depth + 1);
+      } catch {
+        // ignore non-json
+      }
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value.slice(0, 30)) collectRecordIds(item, out, depth + 1);
+    return;
+  }
+  if (typeof value === "object") {
+    const rec = value as Record<string, unknown>;
+    if (typeof rec.recordId === "string" && rec.recordId.trim()) {
+      out.add(rec.recordId.trim());
+    }
+    if (Array.isArray(rec.recordIds)) {
+      for (const id of rec.recordIds) {
+        if (typeof id === "string" && id.trim()) out.add(id.trim());
+      }
+    }
+    for (const val of Object.values(rec)) collectRecordIds(val, out, depth + 1);
+  }
+}
+
+export interface SubagentGroup {
+  id: string;
+  agentId: string;
+  label: string;
+  task: string;
+  state: ExecutionNodeView["state"];
+  startedAt: string;
+  durationMs?: number | undefined;
+  error?: string | undefined;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  cacheReportedInputTokens: number;
+  llmCalls: number;
+  tools: ExecutionNodeView[];
+  recordIds: string[];
+  node: ExecutionNodeView;
+}
+
+export interface RunHierarchy {
+  mainAgentId: string;
+  mainTools: ExecutionNodeView[];
+  subagents: SubagentGroup[];
+  totalSubagentTools: number;
+  allRecordIds: string[];
+  stats: {
+    inputTokens: number;
+    outputTokens: number;
+    mainInputTokens: number;
+    mainOutputTokens: number;
+    subagentInputTokens: number;
+    subagentOutputTokens: number;
+    cachedInputTokens: number;
+    cacheReportedInputTokens: number;
+    cacheHitRate: number | null;
+    ttftMs: number | null;
+    tokensPerSec: number | null;
+    llmCalls: number;
+    estimated: boolean;
+  };
+}
+
+export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
+  const byId = new Map<string, ExecutionNodeView>(nodes.map((n) => [n.id, n]));
+  const root = nodes.find((n) => n.kind === "agent" && n.parentId === null);
+  const mainAgentId = root?.agentId ?? "chat.main";
+
+  // Identify subagent anchor nodes: prefer `dispatch` nodes; also include any subagent `agent`
+  // node that does not have a `dispatch` ancestor.
+  const subagentAnchors: ExecutionNodeView[] = [];
+  const anchorById = new Map<string, ExecutionNodeView>();
+
+  const findAncestor = (
+    node: ExecutionNodeView,
+    predicate: (candidate: ExecutionNodeView) => boolean,
+  ): ExecutionNodeView | undefined => {
+    let cursor = node.parentId ? byId.get(node.parentId) : undefined;
+    let hops = 0;
+    while (cursor && hops < 24) {
+      if (predicate(cursor)) return cursor;
+      cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+      hops += 1;
+    }
+    return undefined;
+  };
+
+  for (const node of nodes) {
+    if (node.kind === "dispatch") {
+      subagentAnchors.push(node);
+      anchorById.set(node.id, node);
+    }
+  }
+  for (const node of nodes) {
+    if (
+      node.kind === "agent" &&
+      node.parentId !== null &&
+      node.agentId !== mainAgentId &&
+      node.agentId !== "system.guard"
+    ) {
+      const dispatchParent = findAncestor(node, (c) => c.kind === "dispatch");
+      if (!dispatchParent) {
+        subagentAnchors.push(node);
+        anchorById.set(node.id, node);
+      }
+    }
+  }
+
+  const groupMap = new Map<string, SubagentGroup>();
+  const groupRecordSets = new Map<string, Set<string>>();
+
+  for (const anchor of subagentAnchors) {
+    // If anchor is a dispatch node, look for its direct child agent node for accurate target agentId/state/duration
+    const childAgent =
+      anchor.kind === "dispatch"
+        ? nodes.find((n) => n.parentId === anchor.id && n.kind === "agent")
+        : anchor;
+    const effectiveAgentId =
+      childAgent?.agentId ?? (anchor.agentId !== mainAgentId ? anchor.agentId : anchor.name);
+    const task =
+      extractTaskSummary(anchor.request) ||
+      extractTaskSummary(childAgent?.request) ||
+      (anchor.name !== effectiveAgentId ? anchor.name : "");
+
+    const recordSet = new Set<string>();
+    collectRecordIds(anchor.output, recordSet);
+    collectRecordIds(childAgent?.output, recordSet);
+    groupRecordSets.set(anchor.id, recordSet);
+
+    groupMap.set(anchor.id, {
+      id: anchor.id,
+      agentId: effectiveAgentId,
+      label: agentDisplayName(effectiveAgentId),
+      task,
+      state: childAgent?.state ?? anchor.state,
+      startedAt: anchor.startedAt,
+      durationMs: childAgent?.durationMs ?? anchor.durationMs,
+      error: childAgent?.error ?? anchor.error,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedInputTokens: 0,
+      cacheReportedInputTokens: 0,
+      llmCalls: 0,
+      tools: [],
+      recordIds: [],
+      node: childAgent ?? anchor,
+    });
+  }
+
+  const mainTools: ExecutionNodeView[] = [];
+  const allRecordSet = new Set<string>();
+
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let mainInputTokens = 0;
+  let mainOutputTokens = 0;
+  let subagentInputTokens = 0;
+  let subagentOutputTokens = 0;
+  let cachedInputTokens = 0;
+  let cacheReportedInputTokens = 0;
+  let totalLlmDurationMs = 0;
+  let llmCalls = 0;
+  let estimated = false;
+  let mainFirstTtft: number | null = null;
+
+  for (const node of nodes) {
+    const ownerAnchor = anchorById.has(node.id)
+      ? node
+      : findAncestor(node, (candidate) => anchorById.has(candidate.id));
+
+    if (node.kind === "tool") {
+      if (ownerAnchor) {
+        const group = groupMap.get(ownerAnchor.id);
+        if (group) {
+          group.tools.push(node);
+          const recSet = groupRecordSets.get(ownerAnchor.id);
+          if (recSet) collectRecordIds(node.output, recSet);
+        }
+      } else {
+        // Hide wrapper `agent_delegate` tool when we already have dispatch/subagent cards representing it
+        if (node.name === "agent_delegate" && subagentAnchors.length > 0) {
+          continue;
+        }
+        mainTools.push(node);
+        collectRecordIds(node.output, allRecordSet);
+      }
+      continue;
+    }
+
+    if (node.kind === "llm") {
+      llmCalls += 1;
+      if (
+        node.agentId === mainAgentId &&
+        mainFirstTtft === null &&
+        typeof node.ttftMs === "number"
+      ) {
+        mainFirstTtft = node.ttftMs;
+      }
+      if (node.usage) {
+        const inp = node.usage.input;
+        const out = node.usage.output;
+        inputTokens += inp;
+        outputTokens += out;
+        if (node.usage.estimated) estimated = true;
+        if (out > 0 && typeof node.durationMs === "number" && node.durationMs > 0) {
+          totalLlmDurationMs += node.durationMs;
+        }
+        if (typeof node.usage.cachedInput === "number") {
+          cachedInputTokens += node.usage.cachedInput;
+          cacheReportedInputTokens += inp;
+        }
+
+        if (ownerAnchor) {
+          subagentInputTokens += inp;
+          subagentOutputTokens += out;
+          const group = groupMap.get(ownerAnchor.id);
+          if (group) {
+            group.llmCalls += 1;
+            group.inputTokens += inp;
+            group.outputTokens += out;
+            if (typeof node.usage.cachedInput === "number") {
+              group.cachedInputTokens += node.usage.cachedInput;
+              group.cacheReportedInputTokens += inp;
+            }
+          }
+        } else if (node.agentId === mainAgentId) {
+          mainInputTokens += inp;
+          mainOutputTokens += out;
+        } else {
+          subagentInputTokens += inp;
+          subagentOutputTokens += out;
+        }
+      }
+    }
+  }
+
+  const subagents: SubagentGroup[] = [];
+  let totalSubagentTools = 0;
+  for (const anchor of subagentAnchors) {
+    const group = groupMap.get(anchor.id);
+    if (!group) continue;
+    const recSet = groupRecordSets.get(anchor.id);
+    if (recSet) {
+      group.recordIds = [...recSet];
+      for (const id of recSet) allRecordSet.add(id);
+    }
+    totalSubagentTools += group.tools.length;
+    subagents.push(group);
+  }
+
+  return {
+    mainAgentId,
+    mainTools,
+    subagents,
+    totalSubagentTools,
+    allRecordIds: [...allRecordSet],
+    stats: {
+      inputTokens,
+      outputTokens,
+      mainInputTokens,
+      mainOutputTokens,
+      subagentInputTokens,
+      subagentOutputTokens,
+      cachedInputTokens,
+      cacheReportedInputTokens,
+      cacheHitRate:
+        cacheReportedInputTokens > 0 ? cachedInputTokens / cacheReportedInputTokens : null,
+      ttftMs: mainFirstTtft,
+      tokensPerSec:
+        outputTokens > 0 && totalLlmDurationMs > 0
+          ? Number((outputTokens / (totalLlmDurationMs / 1000)).toFixed(1))
+          : null,
+      llmCalls,
+      estimated,
+    },
+  };
+}
