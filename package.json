@@ -17,8 +17,8 @@
     "typecheck": "pnpm -r --workspace-concurrency=8 typecheck && tsc -p tsconfig.tests.json",
     "test": "node --conditions=development --import tsx --test tests/*.test.ts",
     "test:regression": "node --use-system-ca --conditions=development --import tsx tests/regression/run.ts",
-    "format": "prettier --write \"frontends/**/*.{ts,tsx,css,html,json,md}\" \"backends/**/*.{ts,json,md}\" \"contracts/**/*.{ts,json,md}\" \"packages/**/*.{ts,json}\" \"tests/**/*.ts\" \"*.json\" \"*.yaml\" README.md",
-    "format:check": "prettier --check \"frontends/**/*.{ts,tsx,css,html,json,md}\" \"backends/**/*.{ts,json,md}\" \"contracts/**/*.{ts,json,md}\" \"packages/**/*.{ts,json}\" \"tests/**/*.ts\" \"*.json\" \"*.yaml\" README.md",
+    "format": "prettier --write \"frontends/**/*.{ts,tsx,css,html,json,md}\" \"backends/**/*.{ts,json,md}\" \"contracts/**/*.{ts,json,md}\" \"packages/**/*.{ts,json}\" \"tests/**/*.ts\" \"*.json\" \"*.yaml\" README.md CHANGELOG.md",
+    "format:check": "prettier --check \"frontends/**/*.{ts,tsx,css,html,json,md}\" \"backends/**/*.{ts,json,md}\" \"contracts/**/*.{ts,json,md}\" \"packages/**/*.{ts,json}\" \"tests/**/*.ts\" \"*.json\" \"*.yaml\" README.md CHANGELOG.md",
     "check": "concurrently --kill-others-on-fail -n build,test \"pnpm build && tsc -p tsconfig.tests.json\" \"pnpm test\""
   },
   "devDependencies": {

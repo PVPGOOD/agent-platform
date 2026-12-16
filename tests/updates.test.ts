@@ -295,3 +295,79 @@ test("a partial mirror download resumes on GitHub and verifies the entire archiv
   assert.ok(resumed);
   assert.deepEqual(await readFile(file), data);
 });
+
+test("multi-platform manifest selects matching OS/arch and assemble-release builds unified manifest and notes", async () => {
+  const { parseManifest, signManifest } = await runtime("manifest");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pubBase64 = publicKey.export({ format: "der", type: "spki" }).toString("base64");
+  const privBase64 = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+
+  const dir = await temporaryDirectory("assemble-release");
+  try {
+    const version = "v0.5.0";
+    const repo = "PVPGOOD/agent-platform";
+    const commit = "a".repeat(40);
+    const buildTime = new Date().toISOString();
+    for (const platform of ["macos-arm64", "macos-x64", "windows-x64", "linux-x64"] as const) {
+      const content = Buffer.from(`archive-${platform}`);
+      const file = `agent-platform-${version}-${platform}.tar.gz`;
+      const hash = createHash("sha256").update(content).digest("hex");
+      await writeFile(join(dir, file), content);
+      await writeFile(
+        join(dir, `meta-${platform}.json`),
+        JSON.stringify({
+          repository: repo,
+          version,
+          commit,
+          buildTime,
+          platform,
+          asset: { file, sha256: hash, size: content.length },
+        }),
+      );
+    }
+
+    const script = fileURLToPath(new URL("../deploy/assemble-release.mjs", import.meta.url));
+    execFileSync(process.execPath, [script, version, repo, dir], {
+      env: { ...process.env, AGENT_RELEASE_SIGNING_KEY: privBase64 },
+      stdio: "pipe",
+    });
+
+    const latestJson = await readFile(join(dir, "latest.json"), "utf8");
+    const macArm = parseManifest(latestJson, repo, pubBase64, "macos-arm64");
+    const winX64 = parseManifest(latestJson, repo, pubBase64, "windows-x64");
+    const linuxX64 = parseManifest(latestJson, repo, pubBase64, "linux-x64");
+    assert.equal(macArm.file, "agent-platform-v0.5.0-macos-arm64.tar.gz");
+    assert.equal(winX64.file, "agent-platform-v0.5.0-windows-x64.tar.gz");
+    assert.equal(linuxX64.file, "agent-platform-v0.5.0-linux-x64.tar.gz");
+
+    const notes = await readFile(join(dir, "release-notes.md"), "utf8");
+    assert.ok(notes.includes("Apple M 芯片（推荐）"));
+    assert.ok(notes.includes("agent-platform-v0.5.0-windows-x64.tar.gz"));
+    assert.ok(notes.includes("agent-platform-v0.5.0-linux-x64.tar.gz"));
+    assert.ok(notes.includes("默认配置分离与一键重置"));
+
+    // Verify single-platform manifest still parses cleanly with fallback
+    const single = signManifest(
+      {
+        repository: repo,
+        version,
+        commit,
+        buildTime,
+        platforms: {
+          "macos-x64": {
+            file: "agent-platform-v0.5.0-macos-x64.tar.gz",
+            sha256: createHash("sha256").update("archive-macos-x64").digest("hex"),
+            size: "archive-macos-x64".length,
+          },
+        },
+      },
+      privBase64,
+    );
+    assert.equal(
+      parseManifest(JSON.stringify(single), repo, pubBase64, "windows-x64").platform,
+      "macos-x64",
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
