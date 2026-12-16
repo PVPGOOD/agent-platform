@@ -442,6 +442,9 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
                   <Pencil size={14} strokeWidth={1.75} aria-hidden="true" />
                 </Button>
               )}
+              <Button variant="ghost" shape="rounded" onClick={() => setManagingIdentities(true)}>
+                身份与角色
+              </Button>
             </div>
             {targetGroup && (
               <dl className="workbench-token-usage">

@@ -45,18 +45,29 @@
 }
 .workbench-header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-3) var(--space-4);
   padding: var(--space-5) var(--space-6);
   border-bottom: 1px solid var(--border-subtle);
 }
 .workbench-conversation {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 220px;
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
+}
+.workbench-conversation > h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workbench-conversation > .ui-button {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .workbench-conversation > .ui-button--icon {
   width: var(--control-height-sm);
