@@ -55,7 +55,7 @@ test("usage summary separates production, mock, regression, agent and conversati
     })!;
     const prodRun = instance.store.runs.create(prodMsg);
 
-    // Main call WITH API-reported cachedInput
+    // Main call WITH API-reported cachedInput + TTFT
     instance.store.executions.save({
       id: "node-prod-main-1",
       runId: prodRun.id,
@@ -63,12 +63,14 @@ test("usage summary separates production, mock, regression, agent and conversati
       kind: "llm",
       name: "deepseek-flash",
       agentId: "chat.main",
+      providerId: "mock",
       modelId: "m1",
       remoteModelId: "deepseek-flash",
       state: "done",
       startedAt: nowIso,
       endedAt: nowIso,
-      durationMs: 420,
+      ttftMs: 220,
+      durationMs: 1220,
       usage: { input: 1000, output: 200, cachedInput: 800 },
       simulated: false,
     });
@@ -80,11 +82,13 @@ test("usage summary separates production, mock, regression, agent and conversati
       kind: "llm",
       name: "deepseek-flash",
       agentId: "research.agent",
+      providerId: "mock",
       modelId: "m1",
       remoteModelId: "deepseek-flash",
       state: "done",
       startedAt: nowIso,
       endedAt: nowIso,
+      ttftMs: 150,
       durationMs: 650,
       usage: { input: 500, output: 100 },
       simulated: false,
@@ -260,6 +264,28 @@ test("usage summary separates production, mock, regression, agent and conversati
     assert.equal(prodConv.mainTokens, 1200);
     assert.equal(prodConv.subagentTokens, 600);
 
+    // By Model (with provider name, TTFT and decode tok/s)
+    const deepseekModel = all.byModel.find(
+      (m: { remoteModelId: string; providerId: string }) =>
+        m.remoteModelId === "deepseek-flash" && m.providerId === "mock",
+    );
+    assert.ok(deepseekModel);
+    assert.equal(deepseekModel.providerName, "本地 Mock");
+    assert.equal(deepseekModel.avgTtftMs, 185);
+    assert.equal(deepseekModel.tokensPerSec, 200);
+
+    // Enriched GET /runs includes connector, message excerpt, TTFT and tok/s
+    const runsRes = await instance.app.inject({ method: "GET", url: "/api/v1/runs" });
+    assert.equal(runsRes.statusCode, 200);
+    const enrichedProdRun = runsRes.json().items.find((r: { id: string }) => r.id === prodRun.id);
+    assert.equal(enrichedProdRun.connectorId, "qq-conn");
+    assert.equal(enrichedProdRun.conversationName, "正式交流群");
+    assert.equal(enrichedProdRun.senderName, "Alice");
+    assert.equal(enrichedProdRun.messageExcerpt, "帮我调研一下");
+    assert.equal(enrichedProdRun.ttftMs, 220);
+    assert.equal(enrichedProdRun.tokensPerSec, 200);
+    assert.equal(enrichedProdRun.providerName, "本地 Mock");
+
     // 7. Verify range=24h excludes the 10-day-old regression report
     const dayRes = await instance.app.inject({
       method: "GET",
@@ -367,6 +393,180 @@ test("batch conversation deletion (mock + external) and batch/scope memory delet
     assert.deepEqual(batchConv.deletedIds, [mockMsg.conversationKey, extMsg.conversationKey]);
     assert.deepEqual(batchConv.skippedIds, [{ id: "nonexistent", reason: "missing" }]);
     assert.equal(instance.store.archive.conversations().length, 0);
+  } finally {
+    await instance.app.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("legacy maintenance scans and cleans removed agent executions/regression calls and diagnostics endpoint exposes raw failed runs and recent conversations", async () => {
+  const directory = await temporaryDirectory("legacy-and-diagnostics");
+  const config = {
+    host: "127.0.0.1",
+    port: 3100,
+    connectorUrl: "ws://127.0.0.1:1/ws",
+    connectorToken: "",
+    databasePath: join(directory, "platform.sqlite"),
+    keyPath: join(directory, "master.key"),
+    apiToken: "",
+  };
+  const instance = await createApplication(config);
+  try {
+    const nowIso = new Date().toISOString();
+    const msg = instance.store.archive.ingest("qq-conn", {
+      v: 1,
+      kind: "event",
+      seq: 1,
+      ts: nowIso,
+      payload: {
+        type: "message.created",
+        self: false,
+        message: {
+          messageId: "m-diag-1",
+          conversation: {
+            platform: "qq-official",
+            kind: "group",
+            conversationId: "grp-diag",
+            name: "调试排查群",
+          },
+          sender: { platform: "qq-official", userId: "u1", nickname: "Bob" },
+          segments: [{ type: "text", text: "帮我查一下最近提交" }],
+          sentAt: nowIso,
+        },
+      },
+    })!;
+    const run = instance.store.runs.create(msg);
+    instance.store.runs.save({
+      ...run,
+      state: "failed",
+      error: "上游工具调用超时",
+    });
+    // Seed a legacy agent execution node (research.dig) and a failed tool node with raw request/output
+    instance.store.executions.save({
+      id: "legacy-dig-node",
+      runId: run.id,
+      parentId: null,
+      kind: "llm",
+      name: "deepseek-flash",
+      agentId: "research.dig",
+      remoteModelId: "deepseek-flash",
+      state: "done",
+      startedAt: nowIso,
+      endedAt: nowIso,
+      durationMs: 500,
+      usage: { input: 200, output: 50 },
+      simulated: false,
+    });
+    instance.store.executions.save({
+      id: "failed-tool-node",
+      runId: run.id,
+      parentId: null,
+      kind: "tool",
+      name: "github_get_commit",
+      agentId: "research.agent",
+      state: "failed",
+      startedAt: nowIso,
+      endedAt: nowIso,
+      durationMs: 320,
+      request: { owner: "demo", repo: "app", sha: "nonexistent" },
+      output: { status: 422 },
+      error: "HTTP 422",
+    });
+    // Orphan contract version key + legacy regression report
+    instance.store.settings.set("prompt.contractVersion:deleted-conv", "oldhash");
+    const regDir = join(directory, "regression");
+    await mkdir(regDir, { recursive: true });
+    await writeFile(
+      join(regDir, "legacy-reg.json"),
+      JSON.stringify({
+        version: 1,
+        createdAt: nowIso,
+        results: [
+          {
+            id: "s1",
+            passed: true,
+            metrics: {
+              modelCalls: [
+                {
+                  agentId: "research.dig",
+                  remoteModelId: "deepseek-flash",
+                  usage: { input: 100, output: 20 },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+
+    // 1. Diagnostics API returns failed runs + raw tool request/output + recent conversations
+    const diagRes = await instance.app.inject({
+      method: "GET",
+      url: "/api/v1/diagnostics/recent?connectorId=qq-conn",
+    });
+    assert.equal(diagRes.statusCode, 200);
+    const diag = diagRes.json();
+    assert.equal(diag.failedRuns.length, 1);
+    assert.equal(diag.failedRuns[0].run.id, run.id);
+    assert.equal(diag.failedRuns[0].failedNodes.length, 1);
+    assert.deepEqual(diag.failedRuns[0].failedNodes[0].request, {
+      owner: "demo",
+      repo: "app",
+      sha: "nonexistent",
+    });
+    assert.equal(diag.recentConversations.length, 1);
+    assert.equal(diag.recentConversations[0].name, "调试排查群");
+    assert.equal(diag.recentConversations[0].messages[0].text, "帮我查一下最近提交");
+
+    // includeRaw=0 strips request/output payloads
+    const compactDiag = (
+      await instance.app.inject({
+        method: "GET",
+        url: "/api/v1/diagnostics/recent?includeRaw=0",
+      })
+    ).json();
+    assert.equal(compactDiag.failedRuns[0].failedNodes[0].request, undefined);
+
+    // 2. Legacy scan detects research.dig in SQLite, regression report, and orphan contract version
+    const scan = (
+      await instance.app.inject({ method: "GET", url: "/api/v1/maintenance/legacy" })
+    ).json();
+    assert.ok(
+      scan.items.some((item: { id: string }) => item.id === "agent_executions:research.dig"),
+    );
+    assert.ok(
+      scan.items.some((item: { id: string }) => item.id === "regression_agents:research.dig"),
+    );
+    assert.ok(scan.items.some((item: { id: string }) => item.id === "contract_versions:orphans"));
+
+    // Usage summary flags research.dig as isLegacy=true
+    const beforeUsage = (
+      await instance.app.inject({ method: "GET", url: "/api/v1/usage/summary" })
+    ).json();
+    assert.equal(
+      beforeUsage.byAgent.find((a: { agentId: string }) => a.agentId === "research.dig")?.isLegacy,
+      true,
+    );
+
+    // 3. One-click cleanup removes all legacy data cleanly
+    const cleanRes = await instance.app.inject({
+      method: "POST",
+      url: "/api/v1/maintenance/legacy/cleanup",
+      payload: {},
+    });
+    assert.equal(cleanRes.statusCode, 200);
+    const cleaned = cleanRes.json();
+    assert.ok(cleaned.cleanedCount >= 3);
+    assert.equal(cleaned.remaining.items.length, 0);
+
+    // research.dig is gone from Usage summary
+    const afterUsage = (
+      await instance.app.inject({ method: "GET", url: "/api/v1/usage/summary" })
+    ).json();
+    assert.equal(
+      afterUsage.byAgent.find((a: { agentId: string }) => a.agentId === "research.dig"),
+      undefined,
+    );
   } finally {
     await instance.app.close();
     await rm(directory, { recursive: true, force: true });

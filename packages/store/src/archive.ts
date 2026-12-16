@@ -84,6 +84,19 @@ export class ArchiveRepository {
       return inserted.changes ? archived : undefined;
     });
   }
+  messagesByRawIds(ids: readonly string[]): Map<string, ArchivedMessage> {
+    const result = new Map<string, ArchivedMessage>();
+    if (!ids.length) return result;
+    const unique = [...new Set(ids)];
+    const placeholders = unique.map(() => "?").join(",");
+    const rows = this.db.sql
+      .prepare(`SELECT id, data FROM messages WHERE id IN (${placeholders})`)
+      .all(...unique);
+    for (const row of rows) {
+      result.set(String(row.id), JSON.parse(String(row.data)) as ArchivedMessage);
+    }
+    return result;
+  }
   messages(key?: string): ArchivedMessage[] {
     const rows = key
       ? this.db.sql

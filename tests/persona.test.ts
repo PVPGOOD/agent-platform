@@ -18,6 +18,7 @@ import {
 import { PlatformStore } from "@agent-platform/store";
 import { ConfigurationService } from "../backends/server/src/configuration.js";
 import { CredentialVault } from "../backends/server/src/credentials.js";
+import { createApplication } from "../backends/server/src/app.js";
 
 test("composeChatInstruction keeps hard constraints first and appends persona + examples", () => {
   const base = chatAgent.instruction;
@@ -160,6 +161,49 @@ test("ConfigurationService persists chat.main persona & responseSegment and reje
     assert.ok(runtimeAgent.instruction.includes("小薇"));
     assert.ok(runtimeAgent.instruction.includes("<<<"));
     assert.equal(runtimeAgent.responseSegment?.endDelimiter, ">>>");
+
+    // Reopening ConfigurationService preserves explicitly customized persona,
+    // while resetting back to default ATRI decouples stored snapshot so future upgrades auto-apply.
+    const reopened = new ConfigurationService(store, vault);
+    assert.equal(
+      reopened.agents().find((item) => item.id === "chat.main")?.binding.persona?.name,
+      "小薇",
+    );
+
+    reopened.bind("chat.main", {
+      ...updated.binding,
+      persona: DEFAULT_CHAT_PERSONA,
+      responseSegment: DEFAULT_RESPONSE_SEGMENT,
+    });
+    const storedAfterReset = store.settings.get<{
+      binding: { persona?: unknown; responseSegment?: unknown };
+      personaCustom?: boolean;
+    }>("configuration");
+    assert.equal(storedAfterReset?.binding.persona, undefined);
+    assert.equal(storedAfterReset?.binding.responseSegment, undefined);
+    assert.equal(storedAfterReset?.personaCustom, undefined);
+
+    // Simulate an older production DB with a frozen stale ATRI snapshot (no personaCustom flag).
+    store.settings.set("configuration", {
+      ...storedAfterReset,
+      binding: {
+        ...storedAfterReset!.binding,
+        persona: {
+          ...DEFAULT_CHAT_PERSONA,
+          pronoun: "ATRI / 我",
+          style: "旧版本冻结人设快照",
+        },
+      },
+    });
+    const upgraded = new ConfigurationService(store, vault);
+    assert.equal(
+      upgraded.agents().find((item) => item.id === "chat.main")?.binding.persona?.style,
+      DEFAULT_CHAT_PERSONA.style,
+    );
+    assert.equal(
+      store.settings.get<{ binding: { persona?: unknown } }>("configuration")?.binding.persona,
+      undefined,
+    );
 
     const researcher = config.agents().find((item) => item.id === "research.agent");
     assert.ok(researcher);
@@ -323,4 +367,211 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   assert.equal(refLoaded.references.length, 1);
   assert.ok(refLoaded.references[0]?.content.includes("recent_commits"));
   assert.deepEqual(refLoaded.missing, ["github-workspace-research/../secret.md"]);
+});
+
+test("POST /api/v1/configuration/reset-defaults resets persona, subagents, agent MCP and builtin MCP defaults while preserving providers and secrets", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-platform-reset-defaults-"));
+  const dbPath = path.join(dir, "platform.sqlite");
+  const keyPath = path.join(dir, "master.key");
+  const application = await createApplication({
+    host: "127.0.0.1",
+    port: 0,
+    apiToken: "test-reset-token",
+    databasePath: dbPath,
+    keyPath,
+    connectorUrl: "ws://127.0.0.1:1/ws",
+    connectorToken: "",
+  });
+  const headers = { authorization: "Bearer test-reset-token" };
+  const inject = (method: "GET" | "POST" | "PUT" | "PATCH", url: string, payload?: object) =>
+    application.app.inject({
+      method,
+      url: `/api/v1${url}`,
+      headers,
+      ...(payload !== undefined ? { payload } : {}),
+    });
+
+  try {
+    // Seed legacy agent-mcp keys + custom subagent + custom persona + builtin MCP settings (with secret).
+    application.store.settings.set("agent-mcp:research.dig", {
+      revision: 3,
+      toolIds: ["web_fetch"],
+    });
+    const initialAgents = (await inject("GET", "/agents")).json() as {
+      id: string;
+      inheritsModels?: boolean;
+      binding: {
+        revision: number;
+        models: string[];
+        temperature: number | null;
+        reasoningEffort: "none" | "low" | "medium" | "high" | null;
+        guardEnabled?: boolean;
+        persona?: typeof DEFAULT_CHAT_PERSONA;
+        responseSegment?: typeof DEFAULT_RESPONSE_SEGMENT;
+        budget: { wallMs: number; maxOutputTokens: number; maxOutputCharacters: number };
+      };
+    }[];
+    const main = initialAgents.find((a) => a.id === "chat.main")!;
+    const research = initialAgents.find((a) => a.id === "research.agent")!;
+    const guard = initialAgents.find((a) => a.id === "system.guard")!;
+
+    assert.equal(
+      (
+        await inject("PUT", "/agents/chat.main/model-binding", {
+          ...main.binding,
+          temperature: 0.9,
+          persona: { ...DEFAULT_CHAT_PERSONA, name: "临时测试角色", style: "自定义风格" },
+          budget: { ...main.binding.budget, wallMs: 99_000 },
+        })
+      ).statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        await inject("PUT", "/agents/research.agent/model-binding", {
+          ...research.binding,
+          temperature: 0.2,
+          budget: { ...research.binding.budget, wallMs: 45_000 },
+        })
+      ).statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        await inject("PUT", "/agents/system.guard/model-binding", {
+          ...guard.binding,
+          guardEnabled: true,
+        })
+      ).statusCode,
+      200,
+    );
+
+    // Enable GitHub + Sandbox built-in MCPs with custom toolsets / proxy / secret.
+    const builtins = (await inject("GET", "/mcp/builtins")).json() as {
+      id: string;
+      revision: number;
+    }[];
+    const gh = builtins.find((b) => b.id === "github")!;
+    const sb = builtins.find((b) => b.id === "sandbox")!;
+    assert.equal(
+      (
+        await inject("PATCH", "/mcp/builtins/github", {
+          revision: gh.revision,
+          enabled: true,
+          toolsets: ["repos"],
+          secrets: { token: "ghp_preserve_me_12345" },
+        })
+      ).statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        await inject("PATCH", "/mcp/builtins/sandbox", {
+          revision: sb.revision,
+          enabled: true,
+          values: { proxyUrl: "http://127.0.0.1:9999", timeoutSeconds: 88 },
+        })
+      ).statusCode,
+      200,
+    );
+
+    // Before reset, research.agent defaults automatically track enabled github repos tools,
+    // and coding.specialist automatically tracks enabled sandbox tools.
+    const researchMcp = (await inject("GET", "/agents/research.agent/mcp")).json() as {
+      revision: number;
+      usesDefault?: boolean;
+      toolIds: string[];
+    };
+    assert.equal(researchMcp.usesDefault, true);
+    assert.ok(researchMcp.toolIds.includes("github_repo_info"));
+    assert.ok(!researchMcp.toolIds.includes("github_list_issues"));
+
+    // Manually customize research.agent MCP to empty list.
+    assert.equal(
+      (
+        await inject("PUT", "/agents/research.agent/mcp", {
+          revision: researchMcp.revision,
+          toolIds: [],
+        })
+      ).statusCode,
+      200,
+    );
+    const customizedMcp = (await inject("GET", "/agents/research.agent/mcp")).json() as {
+      usesDefault?: boolean;
+      toolIds: string[];
+    };
+    assert.equal(customizedMcp.usesDefault, false);
+    assert.deepEqual(customizedMcp.toolIds, []);
+
+    // One-click reset all default configurations!
+    const resetRes = await inject("POST", "/configuration/reset-defaults", { scope: "all" });
+    assert.equal(resetRes.statusCode, 200, resetRes.body);
+    const resetBody = resetRes.json() as {
+      scope: string;
+      agents: typeof initialAgents;
+    };
+    assert.equal(resetBody.scope, "all");
+
+    const resetMain = resetBody.agents.find((a) => a.id === "chat.main")!;
+    assert.deepEqual(resetMain.binding.models, main.binding.models);
+    assert.equal(resetMain.binding.temperature, null);
+    assert.equal(resetMain.binding.persona?.name, DEFAULT_CHAT_PERSONA.name);
+    assert.equal(resetMain.binding.budget.wallMs, main.binding.budget.wallMs);
+
+    const resetResearch = resetBody.agents.find((a) => a.id === "research.agent")!;
+    assert.equal(resetResearch.inheritsModels, true);
+    assert.equal(resetResearch.binding.temperature, null);
+    assert.equal(resetResearch.binding.budget.wallMs, research.binding.budget.wallMs);
+
+    const resetGuard = resetBody.agents.find((a) => a.id === "system.guard")!;
+    assert.equal(resetGuard.inheritsModels, true);
+    assert.equal(resetGuard.binding.guardEnabled, false);
+
+    // Builtin MCPs: enabled flags & encrypted token preserved; toolsets & non-secret values reset to defaults.
+    const builtinsAfter = (await inject("GET", "/mcp/builtins")).json() as {
+      id: string;
+      enabled: boolean;
+      fields: { key: string; kind: string; hasValue?: boolean; value?: unknown }[];
+      toolsets: { id: string; enabled: boolean }[];
+    }[];
+    const ghAfter = builtinsAfter.find((b) => b.id === "github")!;
+    assert.equal(ghAfter.enabled, true);
+    assert.equal(
+      ghAfter.fields.find((f) => f.key === "token")?.hasValue,
+      true,
+      "GitHub token must be preserved on reset",
+    );
+    assert.ok(
+      ghAfter.toolsets.every((t) => t.enabled),
+      "All GitHub toolsets must be restored to default enabled",
+    );
+    const sbAfter = builtinsAfter.find((b) => b.id === "sandbox")!;
+    assert.equal(sbAfter.enabled, true);
+    assert.equal(sbAfter.fields.find((f) => f.key === "proxyUrl")?.value, "");
+    assert.equal(sbAfter.fields.find((f) => f.key === "timeoutSeconds")?.value, 30);
+
+    // Agent MCPs: restored to live dynamic defaults & legacy keys cleaned.
+    assert.equal(application.store.settings.get("agent-mcp:research.dig"), undefined);
+    const researchMcpAfter = (await inject("GET", "/agents/research.agent/mcp")).json() as {
+      usesDefault?: boolean;
+      toolIds: string[];
+    };
+    assert.equal(researchMcpAfter.usesDefault, true);
+    assert.ok(researchMcpAfter.toolIds.includes("github_list_issues"));
+    const codingMcpAfter = (await inject("GET", "/agents/coding.specialist/mcp")).json() as {
+      usesDefault?: boolean;
+      toolIds: string[];
+    };
+    assert.equal(codingMcpAfter.usesDefault, true);
+    assert.ok(codingMcpAfter.toolIds.includes("sandbox_git_prepare"));
+    const mainMcpAfter = (await inject("GET", "/agents/chat.main/mcp")).json() as {
+      usesDefault?: boolean;
+      toolIds: string[];
+    };
+    assert.equal(mainMcpAfter.usesDefault, true);
+    assert.deepEqual(mainMcpAfter.toolIds, []);
+  } finally {
+    await application.app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

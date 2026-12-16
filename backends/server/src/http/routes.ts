@@ -3,6 +3,8 @@ import type { FastifyInstance, FastifyRequest, HTTPMethods } from "fastify";
 import {
   agentBindingSchema,
   agentViewSchema,
+  resetDefaultsRequestSchema,
+  resetDefaultsResultSchema,
   conversationViewSchema,
   conversationPatchSchema,
   conversationUsageSchema,
@@ -11,6 +13,10 @@ import {
   conversationBatchDeleteResultSchema,
   usageRangeSchema,
   usageSummarySchema,
+  legacyScanResultSchema,
+  legacyCleanupRequestSchema,
+  legacyCleanupResultSchema,
+  recentDiagnosticsSchema,
   identityRolePatchSchema,
   identityUpsertSchema,
   identityPatchSchema,
@@ -82,6 +88,7 @@ import type { InfoFeedsMcpConfiguration } from "../info-feeds-mcp.js";
 import type { AgentMcp } from "../agent-mcp.js";
 import type { UpdateControl } from "../updates.js";
 import { buildUsageSummary } from "../usage-analytics.js";
+import { LegacyMaintenanceService } from "../maintenance.js";
 
 export function registerRoutes(
   app: FastifyInstance,
@@ -114,6 +121,69 @@ export function registerRoutes(
     updates,
     defaultUpdateNoticeGroups,
   } = dependencies;
+  const maintenance = new LegacyMaintenanceService(
+    store,
+    configuration,
+    agentMcp,
+    dependencies.regressionDir,
+  );
+  const enrichRuns = <T extends ReturnType<typeof store.runs.page>["items"][number]>(
+    runs: readonly T[],
+  ) => {
+    if (!runs.length) return [];
+    const mainAgentId = configuration.agent().id;
+    const summaries = store.executions.runSummaries(
+      runs.map((r) => r.id),
+      mainAgentId,
+    );
+    const messages = store.archive.messagesByRawIds(runs.map((r) => r.messageId));
+    const conversations = new Map(store.archive.conversations().map((c) => [c.id, c] as const));
+    const providers = new Map(configuration.providers().map((p) => [p.id, p] as const));
+    const models = new Map(configuration.models().map((m) => [m.id, m] as const));
+    return runs.map((run) => {
+      const msg = messages.get(run.messageId);
+      const conv = conversations.get(run.conversationKey);
+      const summary = summaries.get(run.id);
+      const modelId = summary?.modelId ?? run.modelId;
+      const model = modelId ? models.get(modelId) : undefined;
+      const providerId = summary?.providerId ?? model?.connectionId;
+      const provider = providerId ? providers.get(providerId) : undefined;
+      const rawText = msg ? messageText(msg.message).replace(/\s+/g, " ").trim() : "";
+      const excerpt = rawText.length > 160 ? `${rawText.slice(0, 160)}…` : rawText;
+      const connectorId = msg?.connectorId ?? conv?.connectorId;
+      const platform = msg?.message.conversation.platform ?? conv?.platform;
+      const conversationName = conv?.name ?? msg?.message.conversation.name;
+      const senderName = msg
+        ? msg.message.sender.nickname?.trim() || msg.message.sender.userId
+        : undefined;
+      const modelName = model?.name ?? summary?.remoteModelId ?? run.modelId;
+      const providerName =
+        provider?.name ??
+        (providerId === "mock" ? "本地 Mock" : providerId ? providerId : undefined);
+      const wallSpanMs = Math.max(
+        0,
+        new Date(run.updatedAt).getTime() - new Date(run.createdAt).getTime(),
+      );
+      return {
+        ...run,
+        ...(connectorId ? { connectorId } : {}),
+        ...(platform ? { platform } : {}),
+        ...(conversationName ? { conversationName } : {}),
+        ...(senderName ? { senderName } : {}),
+        ...(excerpt ? { messageExcerpt: excerpt } : {}),
+        ...(providerName ? { providerName } : {}),
+        ...(modelName ? { modelName } : {}),
+        ttftMs: summary?.ttftMs ?? null,
+        durationMs: summary?.durationMs ?? wallSpanMs,
+        tokensPerSec: summary?.tokensPerSec ?? null,
+        inputTokens: summary?.inputTokens ?? null,
+        outputTokens: summary?.outputTokens ?? null,
+        cachedInputTokens: summary?.cachedInputTokens ?? null,
+        llmCalls: summary?.llmCalls ?? 0,
+        toolCalls: summary?.toolCalls ?? 0,
+      };
+    });
+  };
   const paths: Record<string, Record<string, unknown>> = {};
   const schemaJson = (schema: z.ZodType) =>
     z.toJSONSchema(schema, { target: "draft-7", unrepresentable: "any" });
@@ -344,6 +414,30 @@ export function registerRoutes(
     (request) => configuration.bind(id(request), request.body),
     agentBindingSchema,
   );
+  route(
+    "POST",
+    "/configuration/reset-defaults",
+    resetDefaultsResultSchema,
+    (request) => {
+      const { scope } = resetDefaultsRequestSchema.parse(request.body);
+      if (scope === "persona") {
+        return { scope, agents: configuration.resetDefaults("persona") };
+      }
+      if (scope === "agents") {
+        return { scope, agents: configuration.resetDefaults("agents") };
+      }
+      if (scope === "mcp") {
+        agentMcp.resetDefaults();
+        builtinMcps.resetDefaults();
+        return { scope, agents: configuration.agents() };
+      }
+      const agents = configuration.resetDefaults("all");
+      agentMcp.resetDefaults();
+      builtinMcps.resetDefaults();
+      return { scope, agents };
+    },
+    resetDefaultsRequestSchema,
+  );
   route("GET", "/conversations", z.array(conversationViewSchema), () =>
     store.archive.conversations(),
   );
@@ -460,7 +554,118 @@ export function registerRoutes(
   route("GET", "/usage/summary", usageSummarySchema, (request) => {
     const query = z.object({ range: usageRangeSchema.optional() }).parse(request.query);
     const main = configuration.agent();
-    return buildUsageSummary(store, main.id, dependencies.regressionDir, query.range ?? "all");
+    return buildUsageSummary(store, main.id, dependencies.regressionDir, query.range ?? "all", {
+      providers: configuration.providers(),
+      models: configuration.models(),
+    });
+  });
+  route("GET", "/maintenance/legacy", legacyScanResultSchema, () => maintenance.scan());
+  route(
+    "POST",
+    "/maintenance/legacy/cleanup",
+    legacyCleanupResultSchema,
+    (request) => maintenance.cleanup(legacyCleanupRequestSchema.parse(request.body)),
+    legacyCleanupRequestSchema,
+  );
+  route("GET", "/diagnostics/recent", recentDiagnosticsSchema, (request) => {
+    const q = z
+      .object({
+        limit: z.coerce.number().int().min(1).max(50).optional(),
+        connectorId: z.string().trim().min(1).optional(),
+        conversationId: z.string().trim().min(1).optional(),
+        includeRaw: z.string().optional(),
+      })
+      .parse(request.query);
+    const limit = q.limit ?? 15;
+    const includeRaw = q.includeRaw !== "0" && q.includeRaw !== "false";
+
+    const rawRuns = store.runs.list(200);
+    const enrichedRuns = enrichRuns(rawRuns).filter((run) => {
+      if (q.connectorId && run.connectorId !== q.connectorId) return false;
+      if (q.conversationId && run.conversationKey !== q.conversationId) return false;
+      return true;
+    });
+
+    const projectNode = (node: ReturnType<typeof store.executions.list>[number]) =>
+      includeRaw
+        ? node
+        : (() => {
+            const { request: _req, output: _out, ...rest } = node;
+            return rest;
+          })();
+
+    const buildDiagRun = (run: (typeof enrichedRuns)[number]) => {
+      const nodes = store.executions.list(run.id).map(projectNode);
+      const failedNodes = nodes.filter((node) => node.state === "failed");
+      return { run, failedNodes, nodes };
+    };
+
+    const failedRuns = enrichedRuns
+      .map(buildDiagRun)
+      .filter((entry) => entry.run.state === "failed" || entry.failedNodes.length > 0)
+      .slice(0, limit);
+
+    // Recent conversations ordered by latest run or archive activity
+    const convById = new Map(store.archive.conversations().map((c) => [c.id, c] as const));
+    const orderedConvIds: string[] = [];
+    const seenConv = new Set<string>();
+    for (const run of enrichedRuns) {
+      if (seenConv.has(run.conversationKey)) continue;
+      if (!convById.has(run.conversationKey)) continue;
+      seenConv.add(run.conversationKey);
+      orderedConvIds.push(run.conversationKey);
+      if (orderedConvIds.length >= Math.min(limit, 10)) break;
+    }
+    if (q.conversationId && convById.has(q.conversationId) && !seenConv.has(q.conversationId)) {
+      orderedConvIds.unshift(q.conversationId);
+    }
+
+    const recentConversations = orderedConvIds.map((convId) => {
+      const conv = convById.get(convId)!;
+      const msgs = store.archive
+        .messages(convId)
+        .slice(-20)
+        .map((item) => {
+          const runId = item.self
+            ? store.deliveries.runForMessage(
+                item.connectorId,
+                item.message.conversation.platform,
+                item.message.conversation.conversationId,
+                item.message.messageId,
+              )
+            : store.runs.forMessage(item.id)?.id;
+          return {
+            id: item.id,
+            sender: item.message.sender.nickname ?? item.message.sender.userId,
+            self: item.self,
+            sentAt: item.message.sentAt,
+            text: messageText(item.message),
+            ...(runId ? { runId } : {}),
+          };
+        });
+      const convRuns = enrichedRuns
+        .filter(
+          (run) =>
+            run.conversationKey === convId &&
+            ((run.llmCalls ?? 0) > 0 || run.state === "failed" || Boolean(run.output)),
+        )
+        .slice(0, 6)
+        .map(buildDiagRun);
+      return {
+        id: conv.id,
+        name: conv.name,
+        platform: conv.platform,
+        connectorId: conv.connectorId,
+        messages: msgs,
+        runs: convRuns,
+      };
+    });
+
+    return {
+      generatedAt: new Date().toISOString(),
+      failedRuns,
+      recentConversations,
+    };
   });
   route(
     "PATCH",
@@ -557,7 +762,13 @@ export function registerRoutes(
       })),
     };
   });
-  route("GET", "/runs", pageSchema(runViewSchema), (request) => store.runs.page(cursor(request)));
+  route("GET", "/runs", pageSchema(runViewSchema), (request) => {
+    const page = store.runs.page(cursor(request));
+    return {
+      ...page,
+      items: enrichRuns(page.items),
+    };
+  });
   for (const path of ["/api/v1/media/:mediaId", "/api/v1/media/:connectorId/:mediaId"]) {
     app.get(path, async (request, reply) => {
       const { connectorId, mediaId } = z
@@ -592,7 +803,7 @@ export function registerRoutes(
   route("GET", "/runs/:id", runViewSchema, (request) => {
     const run = store.runs.get(id(request));
     if (!run) throw new HttpError(404, "NOT_FOUND", "Run 不存在");
-    return run;
+    return enrichRuns([run])[0]!;
   });
   route("GET", "/runs/:id/execution", executionViewSchema, (request) => {
     const runId = id(request);
