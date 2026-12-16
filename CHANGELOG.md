@@ -1,0 +1,107 @@
+# Changelog
+
+本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
+
+## [v0.5.1] - 2026-12-17
+
+### 新增
+
+- **多平台并发构建与发布**：GitHub Actions 切换 macOS 构建机为 Apple Silicon（`macos-26`），并发打包 `macos-arm64`、`macos-x64`、`windows-x64` 与 `linux-x64` 发行包。
+- **多平台自动更新清单**：`latest.json` 与 `SHA256SUMS` 支持多平台汇总签名，托管更新器按宿主机 OS/架构自动匹配安装包。
+- **自动化 Release 说明与 `CHANGELOG.md`**：发布时自动提取对应版本更新日志并附带分平台推荐下载地址；同步完善 `README.md` 下载与部署指引。
+
+### 移除
+
+- 移除发布流程对慢速 `macos-15-intel` 构建机的依赖。
+
+## [v0.5.0] - 2026-12-17
+
+### 新增
+
+- **默认配置分离与一键重置**：主 Agent（人设、流式分段、预算）、Subagent 绑定及 Agent MCP 工具分配与 SQLite 解耦，未自定义时随升级自动同步最新默认值；新增 `POST /api/v1/configuration/reset-defaults` 与前端「恢复默认配置」确认弹窗。
+- **供应商 / 模型速率统计与遗留扫描清理**：Token 统计新增「按供应商 / 模型」维度、平均首字延迟（TTFT）与解码速率（`tok/s`）；新增 `GET /api/v1/maintenance/legacy` 与 `POST /api/v1/maintenance/legacy/cleanup`，支持一键扫描并清理/迁移遗留 Agent 记录、旧 MCP/Skills 键与失效引用。
+- **调试诊断接口**：新增 `GET /api/v1/diagnostics/recent`，一次获取最近失败 Run、失败工具/模型节点脱敏原始数据与最近对话明细。
+
+### 修复与优化
+
+- **工具未授权优雅跳过**：调用未授权或不可用工具时不再熔断整轮 Run，改为记为工具节点失败并返回不可用状态由模型跳过继续作答（安全守卫、越权与确认门禁维持 fail-closed）。
+- **契约升级自动 Compact**：检测到系统 Skills 或人设契约变更时，自动先压缩旧未压缩会话再按新契约加载上下文。
+- **调试台收束与复用**：统一「执行记录」与「回答请求详情」为单一 `ExecutionInspector` 组件；优化「工具与 MCP」工具集折叠网格、参数双列布局与导航状态点。
+
+### 移除
+
+- 移除代码中的 `legacyIds` / `agentLegacyIds` 旧子 Agent 别名回退与前端硬编码旧 ATRI 人设副本。
+
+## [v0.4.2] - 2026-12-17
+
+### 新增
+
+- **多人群聊并发协调**：回复过程中支持判断新发言群友是否加入话题，以及同一用户多次 `@` 追问的合并回复 / 分条回复（含未发送草稿抑制）。
+- **智能提及与引用**：自动将回复中的 `@昵称` 转为连接器协议 `mention`，按语境决定是否附带引用回复。
+- **ShiroBot 连接器纯文本清理**：在连接器侧新增 Markdown 纯文本清理器，避免聊天端透出原始标记。
+
+### 修复与优化
+
+- **提示词与系统 Skills 收束**：将 ATRI / 妈妈系核心人设、动作白描、群聊边界与防泄露规范统一收束至 `packages/domains/skills/system/*.md` 单一来源。
+- **构建与校验提速**：启用增量编译与并行 `build` / `test`，加快 `corepack pnpm check` 执行速度；开发态监听 `packages/domains/skills` 热更新。
+
+### 移除
+
+- 移除代码中与 `skills/system/*.md` 重复的人设与边界文案。
+
+## [v0.4.0] - 2026-12-16
+
+> `v0.4.1` 与 `v0.4.0` 指向同一提交。
+
+### 新增
+
+- **宿主机受控 Git 工作区与代码分析**：免 Docker 直接在宿主机受控目录拉取/同步 GitHub 仓库，支持结构化拓扑、AST 符号检索、近期 diff 与提交频率分析，并按动态工具预算收敛执行。
+- **渐进式按需 Skills 库**：新增多场景按需 Skills 与分层 `references/`，按 Agent 作用域严格隔离加载并防止内部文件名泄露。
+- **群聊连续性与衰减压缩**：增强群聊主线/旁白分区、话题衰减权重与结构化摘要压缩，支持 `memory_recall` 联查被压缩归档原文。
+- **平台管理能力**：新增更新通知群定向配置、上下文上限调整工具、身份管理与无版本别名模型目录映射。
+
+### 修复与优化
+
+- 精炼 ATRI 与妈妈系模块化人设、第一人称自述与轻巧动作白描，修正多处 IM Markdown 格式问题。
+
+## [v0.3.0] - 2026-12-16
+
+### 新增
+
+- **256k 连续主循环与正交子 Agent**：重构主 Agent 256k 上下文与 Token 阈值自动压缩；拆分 `research.agent`（深度并发调研）与 `coding.specialist`（沙箱阅读/改代码/开 PR）正交职责。
+- **本地研究库与按会话隔离**：联网工具结果全量持久化到本地研究库，支持 `research_search` / `research_read` 跨轮二次检索，避免重复联网。
+- **沙箱 Git PR 工作流**：新增 `sandbox_git_prepare` 与 `sandbox_git_pr` 特性分支推送与 GitHub PR 创建能力。
+- **控制台用量与追踪增强**：新增 Token 用量统计页、分层子 Agent 追踪视图、批量删除会话与记忆，以及全仓热重载开发体验。
+
+### 移除
+
+- 移除旧版 24/30 条硬消息窗口、1 小时空闲自动压缩及旧双阶段路由改写；合并旧 `research.dig` / `research.web` 为统一 `research.agent`。
+
+## [v0.2.1] - 2026-12-16
+
+### 新增
+
+- 新增平台控制工具（上下文状态查询、手动压缩等）与自动更新群聊预告/升级成功报到通知。
+
+## [v0.2.0] - 2026-12-16
+
+### 新增
+
+- **公开仓库免 Token 托管更新**：发布签名清单 `latest.json`，支持镜像加速、SHA-256 校验与断点续传自动更新。
+- **内置本地 Mock 连接器**：支持外部连接器与内置 Mock 连接器并行调试，调试台展示前后端构建版本信息。
+- **资讯与新闻检索增强**：新增 Google News RSS、深度检索、国际资讯源与按日期过滤的归档检索。
+
+### 修复与优化
+
+- 修复本地 Mock 连接器重启后按持久化 ack 水位续接消息的问题。
+- 收紧后台记忆整理员信号过滤，减少低价值碎片记忆写入。
+
+## [v0.1.0] - 2026-12-15
+
+### 新增
+
+- **核心多人群聊智能体平台**：提供连接器 WebSocket 协议、ShiroBot QQ 连接器插件、Fastify 后端、React 调试台、SQLite WAL 持久化与身份角色权限控制。
+- **多供应商模型路由**：支持 OpenAI、Anthropic、Google、DeepSeek 与兼容网关，支持流式回答、推理强度（`reasoningEffort`）、Prompt Cache 统计与模型回退。
+- **内置 MCP 与安全沙箱**：内置混合联网搜索（Exa + Tavily）、GitHub 只读 MCP、`web_fetch`（含 CloakBrowser 无头浏览器回退）、资讯与 CVE 安全情报源、1C1G Alpine Docker 沙箱及工具大结果落盘检索。
+- **分层记忆与语义路由**：支持跨会话个人长期记忆与群聊短期记忆、LLM 语义档位路由与多场景真实模型回归测试套件。
+- **生产发行包**：提供首批 Intel Mac 生产发行包与标准化 Release 资产命名。
