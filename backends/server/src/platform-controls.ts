@@ -4,6 +4,7 @@ import {
   agentBindingSchema,
   type BuildInfo,
   type ConnectorView,
+  type UpdateNoticeGroup,
 } from "@agent-platform/api-contracts";
 import {
   AUTO_COMPACT_RATIO,
@@ -41,6 +42,27 @@ const compactInput = z.strictObject({
     .optional()
     .describe("可选（mode=all 时生效）：压缩后在活跃窗口中保留最近几条历史消息（0–10，默认 0）。"),
 });
+const adjustContextInput = z.strictObject({
+  revision: agentBindingSchema.shape.revision
+    .optional()
+    .describe("可选配置 revision；不传时使用当前主 Agent 配置 revision。"),
+  maxContextTokens: z
+    .number()
+    .int()
+    .min(1024)
+    .max(10_000_000)
+    .nullable()
+    .describe(
+      "目标工作上下文上限（token 数，1024–10,000,000），传 null 恢复默认 256k / 模型原生窗口。",
+    ),
+});
+const noticeSubscriptionInput = z.strictObject({
+  action: z
+    .enum(["status", "subscribe", "unsubscribe"])
+    .describe(
+      "status 查询当前群是否已订阅更新通知；subscribe 订阅当前群；unsubscribe 取消当前群订阅。",
+    ),
+});
 const change = z.strictObject({
   revision: agentBindingSchema.shape.revision,
   models: agentBindingSchema.shape.models
@@ -48,6 +70,14 @@ const change = z.strictObject({
     .describe("有序模型 ID，首项主用，其余回退。只在用户要求切换时传入。"),
   temperature: agentBindingSchema.shape.temperature.optional().describe("0–2，null 恢复自动"),
   reasoningEffort: agentBindingSchema.shape.reasoningEffort.describe("null 恢复自动"),
+  maxContextTokens: z
+    .number()
+    .int()
+    .min(1024)
+    .max(10_000_000)
+    .nullable()
+    .optional()
+    .describe("可选工作上下文上限（token 数，null 恢复默认）"),
 });
 
 interface Proposal {
@@ -78,6 +108,7 @@ export class PlatformControls {
     private readonly build?: BuildInfo,
     private readonly updates?: UpdateControl,
     private readonly contextControl?: ContextControl,
+    private readonly defaultNoticeGroups: UpdateNoticeGroup[] = [],
   ) {}
 
   private binding() {
@@ -172,7 +203,17 @@ export class PlatformControls {
   private configure(input: z.infer<typeof change>, ctx: ToolContext) {
     const current = this.binding();
     if (input.revision !== current.revision) return { error: "配置已变化，请重新读取后再提议" };
-    const next = agentBindingSchema.safeParse({ ...current, ...input });
+    const { maxContextTokens, ...rest } = input;
+    const nextBudget = { ...current.budget };
+    if (maxContextTokens !== undefined) {
+      if (maxContextTokens === null) delete nextBudget.maxContextTokens;
+      else nextBudget.maxContextTokens = maxContextTokens;
+    }
+    const next = agentBindingSchema.safeParse({
+      ...current,
+      ...rest,
+      budget: nextBudget,
+    });
     if (!next.success) return { error: "模型列表无效，请选择 1–5 个不重复的可用模型" };
     const available = this.models();
     const selected = next.data.models.flatMap((id) => available.filter((m) => m.id === id));
@@ -195,6 +236,11 @@ export class PlatformControls {
       );
     if (current.temperature !== next.data.temperature)
       changes.push(`温度：${current.temperature ?? "自动"} → ${next.data.temperature ?? "自动"}`);
+    if (current.budget.maxContextTokens !== next.data.budget.maxContextTokens) {
+      const prevCap = current.budget.maxContextTokens ?? "默认";
+      const nextCap = next.data.budget.maxContextTokens ?? "默认";
+      changes.push(`工作上下文上限：${prevCap} → ${nextCap}`);
+    }
     if (!changes.length) return { changed: false, reason: "配置已经是目标值" };
     return this.propose(ctx, `要我这样改吗？所有会话都会生效哦：\n${changes.join("\n")}`, () => {
       const models = this.models();
@@ -207,6 +253,47 @@ export class PlatformControls {
       this.config.bind(chatAgent.id, next.data);
       return `我改好啦，下一轮就会生效～\n${changes.join("\n")}`;
     });
+  }
+
+  private adjustContext(input: z.infer<typeof adjustContextInput>, ctx: ToolContext) {
+    const current = this.binding();
+    if (input.revision !== undefined && input.revision !== current.revision)
+      return { error: "配置已变化，请重新读取后再提议" };
+    const nextBudget = { ...current.budget };
+    if (input.maxContextTokens === null) delete nextBudget.maxContextTokens;
+    else nextBudget.maxContextTokens = input.maxContextTokens;
+    const next = agentBindingSchema.safeParse({ ...current, budget: nextBudget });
+    if (!next.success) return { error: "上下文预算参数无效，需为 1024–10,000,000 的整数或 null" };
+    if (current.budget.maxContextTokens === next.data.budget.maxContextTokens) {
+      return {
+        changed: false,
+        reason: "工作上下文上限已经是目标值",
+        maxContextTokens: current.budget.maxContextTokens ?? null,
+      };
+    }
+    const primaryId = current.models[0];
+    const nativeWindow = primaryId
+      ? (this.config.models().find((m) => m.id === primaryId)?.contextWindow ?? null)
+      : null;
+    const prevEffective = resolveContextBudget(nativeWindow, current.budget.maxContextTokens);
+    const nextEffective = resolveContextBudget(nativeWindow, next.data.budget.maxContextTokens);
+    const prevLabel = current.budget.maxContextTokens?.toLocaleString("en-US") ?? "默认 (256,000)";
+    const nextLabel =
+      next.data.budget.maxContextTokens?.toLocaleString("en-US") ?? "默认 (256,000)";
+    const capNote =
+      nativeWindow != null &&
+      next.data.budget.maxContextTokens != null &&
+      next.data.budget.maxContextTokens > nativeWindow
+        ? `\n注意：当前主模型原生窗口为 ${nativeWindow.toLocaleString("en-US")} tokens，实际生效预算将受限于 ${nextEffective.toLocaleString("en-US")} tokens。`
+        : `\n实际生效预算：${prevEffective.toLocaleString("en-US")} → ${nextEffective.toLocaleString("en-US")} tokens`;
+    return this.propose(
+      ctx,
+      `要调整主 Agent 的工作上下文上限吗？所有会话都会生效哦：\n工作上下文上限：${prevLabel} → ${nextLabel}${capNote}`,
+      () => {
+        this.config.bind(chatAgent.id, next.data);
+        return `我已经把工作上下文上限调整好啦，下一轮就会生效～\n工作上下文上限：${prevLabel} → ${nextLabel}`;
+      },
+    );
   }
 
   private async checkUpdate(ctx: ToolContext, propose: boolean) {
@@ -311,10 +398,12 @@ export class PlatformControls {
     const pollutedResearchTurns = taintedTurns.filter((t) => !t.compactedAt).length;
     const compactedResearchTurns = taintedTurns.length - pollutedResearchTurns;
     return {
+      revision: this.binding().revision,
       modelName: this.modelLabel(primaryModelId),
       contextTokens,
       contextEstimated: usage?.contextEstimated ?? false,
       contextWindow: nativeWindow,
+      maxContextTokens: main.budget.maxContextTokens ?? null,
       contextBudget,
       usagePercent,
       totalTokens: usage?.totalTokens ?? null,
@@ -376,6 +465,95 @@ export class PlatformControls {
       ...result,
       summaryCount,
       ...(modelName ? { modelName } : {}),
+    };
+  }
+
+  private updateNoticeSubscription(
+    input: z.infer<typeof noticeSubscriptionInput>,
+    ctx: ToolContext,
+  ) {
+    const run = this.store.runs.get(ctx.runId);
+    const source = run && this.store.archive.messageById(ctx.conversationId, run.messageId);
+    if (!source) throw new ToolPolicyError("无法定位本次会话运行记录");
+    if (source.message.conversation.kind === "private") {
+      return {
+        ok: false,
+        subscribed: false,
+        reason: "仅支持群聊订阅更新通知，私聊不支持订阅。",
+      };
+    }
+    const target: UpdateNoticeGroup = {
+      connectorId: source.connectorId,
+      platform: source.message.conversation.platform,
+      conversationId: source.message.conversation.conversationId,
+    };
+    const keyOf = (group: UpdateNoticeGroup) =>
+      JSON.stringify([group.connectorId, group.platform, group.conversationId]);
+    const targetKey = keyOf(target);
+    const current =
+      this.store.settings.get<UpdateNoticeGroup[]>("update_notice_groups") ??
+      this.defaultNoticeGroups;
+    const exists = current.some((group) => keyOf(group) === targetKey);
+    if (input.action === "status") {
+      return {
+        ok: true,
+        action: "status",
+        subscribed: exists,
+        group: target,
+        totalSubscribedGroups: current.length,
+      };
+    }
+    if (input.action === "subscribe") {
+      if (exists) {
+        return {
+          ok: true,
+          action: "subscribe",
+          changed: false,
+          subscribed: true,
+          group: target,
+          totalSubscribedGroups: current.length,
+        };
+      }
+      const next = [...current, target];
+      this.store.settings.set("update_notice_groups", next);
+      this.store.settings.audit("update.notice_groups.updated", {
+        count: next.length,
+        actorId: ctx.actorId,
+        action: "subscribe",
+      });
+      return {
+        ok: true,
+        action: "subscribe",
+        changed: true,
+        subscribed: true,
+        group: target,
+        totalSubscribedGroups: next.length,
+      };
+    }
+    if (!exists) {
+      return {
+        ok: true,
+        action: "unsubscribe",
+        changed: false,
+        subscribed: false,
+        group: target,
+        totalSubscribedGroups: current.length,
+      };
+    }
+    const next = current.filter((group) => keyOf(group) !== targetKey);
+    this.store.settings.set("update_notice_groups", next);
+    this.store.settings.audit("update.notice_groups.updated", {
+      count: next.length,
+      actorId: ctx.actorId,
+      action: "unsubscribe",
+    });
+    return {
+      ok: true,
+      action: "unsubscribe",
+      changed: true,
+      subscribed: false,
+      group: target,
+      totalSubscribedGroups: next.length,
     };
   }
 
@@ -470,6 +648,13 @@ export class PlatformControls {
         60_000,
       ),
       define(
+        "platform_adjust_context",
+        "提议调整主 Agent 的全局工作上下文窗口上限（maxContextTokens，1024–10,000,000 或 null 恢复默认 256k/模型原生窗口）。仅 admin/owner 可用，需发起人确认。",
+        adjustContextInput,
+        "proposal",
+        (input, ctx) => this.adjustContext(input, ctx),
+      ),
+      define(
         "platform_status",
         "查看服务运行时长、连接器在线情况与更新状态。",
         empty,
@@ -485,17 +670,33 @@ export class PlatformControls {
       ),
       define(
         "agent_get_settings",
-        "查看主 Agent 当前模型顺序、温度、思考强度和配置 revision。modelNames 与 models 中的 ID 顺序对应。null 表示自动。",
+        "查看主 Agent 当前模型顺序、温度、思考强度、工作上下文上限和配置 revision。modelNames 与 models 中的 ID 顺序对应。null 表示自动或默认。",
         empty,
         "admin",
         () => {
-          const { revision, models, temperature, reasoningEffort } = this.binding();
+          const { revision, models, temperature, reasoningEffort, budget } = this.binding();
           const available = this.models();
           const modelNames = models.map((id) => {
             const model = available.find((item) => item.id === id);
             return model ? `${model.name}${model.simulated ? " (Mock)" : ""}` : "不可用";
           });
-          return { revision, models, modelNames, temperature, reasoningEffort };
+          const primaryId = models[0];
+          const primaryModelContextWindow = primaryId
+            ? (this.config.models().find((item) => item.id === primaryId)?.contextWindow ?? null)
+            : null;
+          return {
+            revision,
+            models,
+            modelNames,
+            temperature,
+            reasoningEffort,
+            maxContextTokens: budget.maxContextTokens ?? null,
+            primaryModelContextWindow,
+            effectiveContextBudget: resolveContextBudget(
+              primaryModelContextWindow,
+              budget.maxContextTokens,
+            ),
+          };
         },
       ),
       define(
@@ -518,6 +719,13 @@ export class PlatformControls {
         empty,
         "proposal",
         (_, ctx) => this.checkUpdate(ctx, true),
+      ),
+      define(
+        "platform_update_notices",
+        "查询、订阅或取消当前群聊的平台自动更新通知（更新前预告离线、更新后恢复上线）。仅 admin/owner 在群聊内可用，免确认码。",
+        noticeSubscriptionInput,
+        "admin_write",
+        (input, ctx) => this.updateNoticeSubscription(input, ctx),
       ),
     ];
   }

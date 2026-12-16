@@ -67,7 +67,7 @@ export class ArchiveRepository {
         this.db.sql
           .prepare(
             `INSERT INTO observed_identities (id,platform,user_id,nickname) VALUES (?,?,?,?)
-             ON CONFLICT(id) DO UPDATE SET nickname=excluded.nickname`,
+             ON CONFLICT(id) DO UPDATE SET nickname=CASE WHEN nickname_locked=1 THEN nickname ELSE excluded.nickname END`,
           )
           .run(
             identityKey(sender),
@@ -303,6 +303,7 @@ export class ArchiveRepository {
     platform: string;
     connectorId: string;
     externalId: string;
+    kind: "group" | "private" | "channel";
   }[] {
     const names = this.customNames();
     return this.db.sql
@@ -322,6 +323,7 @@ export class ArchiveRepository {
           platform: archived.message.conversation.platform,
           connectorId: archived.connectorId,
           externalId: archived.message.conversation.conversationId,
+          kind: archived.message.conversation.kind,
         };
       });
   }

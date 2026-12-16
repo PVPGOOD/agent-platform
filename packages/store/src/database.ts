@@ -16,6 +16,16 @@ export class StoreDatabase {
     this.transaction(() => this.sql.exec(initialSchema));
     this.transaction(() => this.sql.exec(executionSchema));
     this.transaction(() => this.sql.exec(identitySchema));
+    this.transaction(() => {
+      const cols = this.sql.prepare("PRAGMA table_info(observed_identities)").all() as {
+        name: string;
+      }[];
+      if (!cols.some((c) => c.name === "nickname_locked")) {
+        this.sql.exec(
+          "ALTER TABLE observed_identities ADD COLUMN nickname_locked INTEGER NOT NULL DEFAULT 0",
+        );
+      }
+    });
     this.transaction(() => this.sql.exec(memorySchema));
     this.transaction(() => this.sql.exec(researchSchema));
   }

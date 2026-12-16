@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ApiClient, type BuildInfo as Build } from "@agent-platform/api-contracts";
+import {
+  ApiClient,
+  type BuildInfo as Build,
+  type UpdateNoticeGroup,
+} from "@agent-platform/api-contracts";
 import {
   Activity,
   ArrowUpRight,
@@ -30,6 +34,7 @@ import { ActionFeedback } from "./components/Layout.js";
 import { useResource } from "./hooks/useResource.js";
 import { useAction } from "./hooks/useAction.js";
 import { useAppearance } from "./hooks/useAppearance.js";
+import { IdentityManager } from "./pages/workbench/IdentityManager.js";
 
 const pages = [
   { id: "simulator", label: "调试工作台", icon: MessageSquare },
@@ -69,6 +74,7 @@ export function App() {
     });
   };
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [identityOpen, setIdentityOpen] = useState(false);
   const [agentDirty, setAgentDirty] = useState(false);
   const [discard, setDiscard] = useState<{ proceed(): void; cancel?(): void } | null>(null);
   const confirmDiscard = useCallback(
@@ -293,8 +299,15 @@ export function App() {
             setToken(value);
             health.refresh();
           }}
+          onOpenIdentities={() => {
+            setSettingsOpen(false);
+            setIdentityOpen(true);
+          }}
           onClose={() => setSettingsOpen(false)}
         />
+      )}
+      {identityOpen && (
+        <IdentityManager api={api} mockUserId="tester" onClose={() => setIdentityOpen(false)} />
       )}
     </div>
   );
@@ -308,6 +321,7 @@ function ConsoleSettings({
   setTheme,
   setAccent,
   setToken,
+  onOpenIdentities,
   onClose,
 }: {
   api: ApiClient;
@@ -317,6 +331,7 @@ function ConsoleSettings({
   setTheme(value: string): void;
   setAccent(value: string): void;
   setToken(value: string): void;
+  onOpenIdentities(): void;
   onClose(): void;
 }) {
   const [credential, setCredential] = useState("");
@@ -352,6 +367,15 @@ function ConsoleSettings({
           onChange={setAccent}
         />
         <PlatformUpdates api={api} serverBuild={serverBuild} />
+        <section className="settings-auth compact-stack" aria-label="连接器用户与身份">
+          <h2>连接器用户与身份</h2>
+          <p className="caption">
+            查看或修改通过连接器接入的用户昵称与平台角色（成员 / 管理员 / 所有者）。
+          </p>
+          <div>
+            <Button onClick={onOpenIdentities}>管理用户与身份</Button>
+          </div>
+        </section>
         <form
           className="settings-auth compact-stack"
           onSubmit={(event) => {
@@ -401,14 +425,59 @@ const updateLabels = {
   rolled_back: "更新失败，已回滚",
 };
 
+function noticeGroupKey(group: UpdateNoticeGroup) {
+  return `${group.connectorId}\u0000${group.platform}\u0000${group.conversationId}`;
+}
+
 function PlatformUpdates({ api, serverBuild }: { api: ApiClient; serverBuild: Build | undefined }) {
   const status = useResource(
     useCallback(() => api.updateStatus(), [api]),
     3000,
   );
+  const noticeGroups = useResource(useCallback(() => api.updateNoticeGroups(), [api]));
+  const conversations = useResource(useCallback(() => api.conversations(), [api]));
+  const [draftGroups, setDraftGroups] = useState<UpdateNoticeGroup[] | null>(null);
   const action = useAction();
+  const groupAction = useAction();
   const info = status.data;
   const disabled = info?.state === "unmanaged" || info?.state === "checking";
+  const savedGroups = noticeGroups.data ?? [];
+  const activeGroups = draftGroups ?? savedGroups;
+  const selectedKeys = new Set(activeGroups.map(noticeGroupKey));
+  const savedKeys = new Set(savedGroups.map(noticeGroupKey));
+  const groupsChanged =
+    selectedKeys.size !== savedKeys.size || [...selectedKeys].some((key) => !savedKeys.has(key));
+  const groupCandidates = (conversations.data ?? [])
+    .filter((item) => item.kind !== "private")
+    .map((item) => ({
+      connectorId: item.connectorId,
+      platform: item.platform,
+      conversationId: item.externalId,
+      label: `${item.name}（${item.platform} · ${item.connectorId}）`,
+    }));
+  const candidateKeys = new Set(groupCandidates.map(noticeGroupKey));
+  const extraConfigured = activeGroups
+    .filter((item) => !candidateKeys.has(noticeGroupKey(item)))
+    .map((item) => ({
+      ...item,
+      label: `${item.conversationId}（${item.platform} · ${item.connectorId}）`,
+    }));
+  const allGroupOptions = [...groupCandidates, ...extraConfigured];
+  const toggleGroup = (group: UpdateNoticeGroup) => {
+    const key = noticeGroupKey(group);
+    const next = selectedKeys.has(key)
+      ? activeGroups.filter((item) => noticeGroupKey(item) !== key)
+      : [
+          ...activeGroups,
+          {
+            connectorId: group.connectorId,
+            platform: group.platform,
+            conversationId: group.conversationId,
+          },
+        ];
+    setDraftGroups(next);
+    groupAction.reset();
+  };
   return (
     <section className="settings-auth compact-stack" aria-label="平台更新">
       <h2>平台更新</h2>
@@ -448,6 +517,52 @@ function PlatformUpdates({ api, serverBuild }: { api: ApiClient; serverBuild: Bu
         >
           {status.error && !info ? "重试" : "检查更新"}
         </Button>
+      </div>
+      <div className="compact-stack">
+        <h3>更新通知群</h3>
+        <p className="caption">
+          选择自动更新前预告离线、更新后恢复上线时要通知的群聊（支持所有已接入连接器的群）。
+        </p>
+        {allGroupOptions.length === 0 ? (
+          <p className="caption">暂无可选群聊。群聊收到消息后会自动出现在这里。</p>
+        ) : (
+          <div className="compact-stack" role="group" aria-label="更新通知群列表">
+            {allGroupOptions.map((option) => {
+              const key = noticeGroupKey(option);
+              return (
+                <label key={key} className="ui-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={selectedKeys.has(key)}
+                    disabled={groupAction.pending}
+                    onChange={() => toggleGroup(option)}
+                  />
+                  <span>{option.label}</span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+        <ActionFeedback
+          error={groupAction.error ?? noticeGroups.error}
+          success={groupAction.success}
+        />
+        <div>
+          <Button
+            variant="primary"
+            disabled={!groupsChanged || noticeGroups.loading}
+            loading={groupAction.pending}
+            onClick={() =>
+              void groupAction.execute(async () => {
+                const saved = await api.setUpdateNoticeGroups(activeGroups);
+                setDraftGroups(saved);
+                noticeGroups.refresh();
+              }, "更新通知群已保存。")
+            }
+          >
+            保存通知群
+          </Button>
+        </div>
       </div>
     </section>
   );

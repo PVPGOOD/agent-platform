@@ -19,7 +19,12 @@ import { SandboxMcpConfiguration } from "./sandbox-mcp.js";
 import { InfoFeedsMcpConfiguration } from "./info-feeds-mcp.js";
 import { BuiltinMcpRegistry } from "./builtin-mcp.js";
 import { AgentMcp } from "./agent-mcp.js";
-import { assertApiAccessConfig, projectRoot, type ServerConfig } from "./config.js";
+import {
+  assertApiAccessConfig,
+  projectRoot,
+  type NoticeGroup,
+  type ServerConfig,
+} from "./config.js";
 import type { UpdateControl } from "./updates.js";
 import { PlatformControls } from "./platform-controls.js";
 import { UpdateNotices } from "./update-notices.js";
@@ -109,17 +114,13 @@ export async function createApplication(
       compact: (conversationKey, currentMessageId, signal, options) =>
         platform.compactConversation(conversationKey, currentMessageId, signal, options),
     },
+    config.updateNoticeGroups ?? [],
   );
-  const notices =
-    deployment && config.updateNoticeGroups?.length
-      ? new UpdateNotices(
-          config.updateNoticeGroups,
-          store,
-          configuration,
-          connector,
-          deployment.updates,
-        )
-      : undefined;
+  const noticeGroups = () =>
+    store.settings.get<NoticeGroup[]>("update_notice_groups") ?? config.updateNoticeGroups ?? [];
+  const notices = deployment
+    ? new UpdateNotices(noticeGroups, store, configuration, connector, deployment.updates)
+    : undefined;
   const tools: typeof agentToolCatalog = (id) => [
     ...agentToolCatalog(id),
     ...controls.tools(id),
@@ -210,6 +211,7 @@ export async function createApplication(
     infoFeedsMcp,
     agentMcp,
     updates: deployment?.updates,
+    defaultUpdateNoticeGroups: config.updateNoticeGroups ?? [],
     regressionDir:
       config.databasePath && config.databasePath !== ":memory:"
         ? resolve(dirname(config.databasePath), "regression")

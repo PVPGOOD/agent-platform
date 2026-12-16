@@ -43,12 +43,19 @@ import {
   usageSummarySchema,
   type UsageRange,
   identityRolePatchSchema,
+  identityUpsertSchema,
+  identityPatchSchema,
+  identityDeleteResultSchema,
   identityViewSchema,
   deliveryViewSchema,
   errorSchema,
   healthSchema,
   updateStatusSchema,
   updateCheckSchema,
+  updateNoticeGroupsSchema,
+  type IdentityUpsert,
+  type IdentityPatch,
+  type UpdateNoticeGroup,
   messageViewSchema,
   pageSchema,
   runViewSchema,
@@ -104,6 +111,12 @@ export class ApiClient {
   }
   checkForUpdate() {
     return this.request("/updates/check", updateCheckSchema, "POST");
+  }
+  updateNoticeGroups() {
+    return this.request("/updates/notice-groups", updateNoticeGroupsSchema);
+  }
+  setUpdateNoticeGroups(groups: UpdateNoticeGroup[]) {
+    return this.request("/updates/notice-groups", updateNoticeGroupsSchema, "PUT", groups);
   }
   providers() {
     return this.request("/providers", z.array(providerViewSchema));
@@ -244,6 +257,24 @@ export class ApiClient {
   }
   identities() {
     return this.request("/identities", z.array(identityViewSchema));
+  }
+  upsertIdentity(input: IdentityUpsert) {
+    return this.request("/identities", identityViewSchema, "POST", input);
+  }
+  updateIdentity(id: string, input: IdentityPatch) {
+    return this.request(
+      `/identities/${encodeURIComponent(id)}`,
+      identityViewSchema,
+      "PATCH",
+      input,
+    );
+  }
+  deleteIdentity(id: string) {
+    return this.request(
+      `/identities/${encodeURIComponent(id)}`,
+      identityDeleteResultSchema,
+      "DELETE",
+    );
   }
   updateIdentityRole(id: string, input: z.infer<typeof identityRolePatchSchema>) {
     return this.request(

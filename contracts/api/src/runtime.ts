@@ -1,9 +1,26 @@
 import { z } from "zod";
 
+export const identityRoleSchema = z.enum(["member", "admin", "owner"]);
 export const identityRolePatchSchema = z.strictObject({
   revision: z.number().int().positive(),
-  role: z.enum(["member", "admin", "owner"]),
+  role: identityRoleSchema,
 });
+export const identityUpsertSchema = z.strictObject({
+  platform: z.string().trim().min(1).max(64),
+  userId: z.string().trim().min(1).max(128),
+  nickname: z.string().trim().min(1).max(100).optional(),
+  role: identityRoleSchema.default("member"),
+});
+export const identityPatchSchema = z
+  .strictObject({
+    revision: z.number().int().positive(),
+    role: identityRoleSchema.optional(),
+    nickname: z.string().trim().min(1).max(100).optional(),
+  })
+  .refine((value) => value.role !== undefined || value.nickname !== undefined, {
+    message: "至少需要修改角色或昵称",
+  });
+export const identityDeleteResultSchema = z.object({ deleted: z.literal(true) });
 export const identityViewSchema = identityRolePatchSchema.extend({
   id: z.string(),
   platform: z.string(),
@@ -11,6 +28,8 @@ export const identityViewSchema = identityRolePatchSchema.extend({
   nickname: z.string(),
 });
 export type IdentityView = z.infer<typeof identityViewSchema>;
+export type IdentityUpsert = z.input<typeof identityUpsertSchema>;
+export type IdentityPatch = z.infer<typeof identityPatchSchema>;
 
 export const mockMessageSchema = z
   .object({
@@ -54,6 +73,7 @@ export const conversationViewSchema = z.object({
   platform: z.string(),
   connectorId: z.string(),
   externalId: z.string(),
+  kind: z.enum(["group", "private", "channel"]).optional(),
 });
 export const conversationPatchSchema = z.strictObject({
   name: z.string().trim().min(1).max(100),
@@ -218,6 +238,13 @@ export const updateStatusSchema = z.object({
 });
 export type UpdateStatus = z.infer<typeof updateStatusSchema>;
 export const updateCheckSchema = z.object({ queued: z.literal(true) });
+export const updateNoticeGroupSchema = z.strictObject({
+  connectorId: z.string().trim().min(1).max(128),
+  platform: z.string().trim().min(1).max(128),
+  conversationId: z.string().trim().min(1).max(128),
+});
+export const updateNoticeGroupsSchema = z.array(updateNoticeGroupSchema).max(32);
+export type UpdateNoticeGroup = z.infer<typeof updateNoticeGroupSchema>;
 export const errorSchema = z.object({
   error: z.object({
     code: z.string(),

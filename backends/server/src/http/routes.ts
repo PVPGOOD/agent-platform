@@ -12,13 +12,18 @@ import {
   usageRangeSchema,
   usageSummarySchema,
   identityRolePatchSchema,
+  identityUpsertSchema,
+  identityPatchSchema,
+  identityDeleteResultSchema,
   identityViewSchema,
   deliveryViewSchema,
   errorSchema,
   healthSchema,
   type BuildInfo,
   updateCheckSchema,
+  updateNoticeGroupsSchema,
   updateStatusSchema,
+  type UpdateNoticeGroup,
   messageViewSchema,
   memoryCreateSchema,
   memoryBatchDeleteResultSchema,
@@ -92,6 +97,7 @@ export function registerRoutes(
     infoFeedsMcp: InfoFeedsMcpConfiguration;
     agentMcp: AgentMcp;
     updates: UpdateControl | undefined;
+    defaultUpdateNoticeGroups?: UpdateNoticeGroup[] | undefined;
     regressionDir?: string | undefined;
   },
 ): void {
@@ -106,6 +112,7 @@ export function registerRoutes(
     infoFeedsMcp,
     agentMcp,
     updates,
+    defaultUpdateNoticeGroups,
   } = dependencies;
   const paths: Record<string, Record<string, unknown>> = {};
   const schemaJson = (schema: z.ZodType) =>
@@ -186,6 +193,35 @@ export function registerRoutes(
       throw new HttpError(409, "UPDATE_UNAVAILABLE", "当前服务未连接到更新器");
     return { queued: true };
   });
+  route(
+    "GET",
+    "/updates/notice-groups",
+    updateNoticeGroupsSchema,
+    () =>
+      store.settings.get<UpdateNoticeGroup[]>("update_notice_groups") ??
+      defaultUpdateNoticeGroups ??
+      [],
+  );
+  route(
+    "PUT",
+    "/updates/notice-groups",
+    updateNoticeGroupsSchema,
+    (request) => {
+      const parsed = updateNoticeGroupsSchema.parse(request.body);
+      const seen = new Set<string>();
+      const deduped: UpdateNoticeGroup[] = [];
+      for (const item of parsed) {
+        const key = JSON.stringify([item.connectorId, item.platform, item.conversationId]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        deduped.push(item);
+      }
+      store.settings.set("update_notice_groups", deduped);
+      store.settings.audit("update.notice_groups.updated", { count: deduped.length });
+      return deduped;
+    },
+    updateNoticeGroupsSchema,
+  );
   route("GET", "/health", healthSchema, () => ({
     ok: true,
     build: dependencies.build,
@@ -193,6 +229,34 @@ export function registerRoutes(
     connectors: connector.statuses(),
   }));
   route("GET", "/identities", z.array(identityViewSchema), () => store.settings.identities());
+  route(
+    "POST",
+    "/identities",
+    identityViewSchema,
+    (request) => {
+      const { platform, userId, nickname, role } = identityUpsertSchema.parse(request.body);
+      return store.settings.upsertIdentity(platform, userId, nickname, role);
+    },
+    identityUpsertSchema,
+  );
+  route(
+    "PATCH",
+    "/identities/:id",
+    identityViewSchema,
+    (request) => {
+      const { revision, role, nickname } = identityPatchSchema.parse(request.body);
+      const result = store.settings.updateIdentity(id(request), revision, { role, nickname });
+      if (result === "missing") throw new HttpError(404, "NOT_FOUND", "连接器尚未上报这个用户");
+      if (result === "conflict") throw new HttpError(409, "REVISION_CONFLICT", "身份信息已变化");
+      return result;
+    },
+    identityPatchSchema,
+  );
+  route("DELETE", "/identities/:id", identityDeleteResultSchema, (request) => {
+    if (!store.settings.deleteIdentity(id(request)))
+      throw new HttpError(404, "NOT_FOUND", "身份记录不存在");
+    return { deleted: true as const };
+  });
   route(
     "PUT",
     "/identities/:id/role",

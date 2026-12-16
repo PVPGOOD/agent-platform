@@ -11,16 +11,19 @@ type Phase = "before" | "returned";
 export class UpdateNotices {
   private readonly abort = new AbortController();
   private readonly jobs = new Set<Promise<void>>();
+  private readonly resolveGroups: () => NoticeGroup[];
   private announced?: string;
   private activation?: { version: string; expires: number };
 
   constructor(
-    private readonly groups: NoticeGroup[],
+    groups: NoticeGroup[] | (() => NoticeGroup[]),
     private readonly store: PlatformStore,
     private readonly config: ConfigurationService,
     private readonly transport: Transport,
     private readonly updates: UpdateControl,
-  ) {}
+  ) {
+    this.resolveGroups = typeof groups === "function" ? groups : () => groups;
+  }
 
   // The supervisor asks again after "busy". Never hold the shutdown IPC waiting for the model or QQ.
   async ready(): Promise<boolean> {
@@ -124,7 +127,7 @@ export class UpdateNotices {
 
   private async announce(version: string, phase: Phase, onlyConnector?: string) {
     const targets = new Map<string, NoticeGroup>();
-    for (const group of this.groups) {
+    for (const group of this.resolveGroups()) {
       const { connectorId, platform, conversationId } = group;
       if (onlyConnector && connectorId !== onlyConnector) continue;
       const base = `update-notice:${JSON.stringify([connectorId, platform, conversationId, version])}`;
