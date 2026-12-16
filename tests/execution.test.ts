@@ -557,6 +557,52 @@ for (const [output, error] of [
     }
   });
 }
+test("unauthorized or unavailable tool call skips gracefully instead of aborting the Run", async () => {
+  let calls = 0;
+  let sawUnavailable = false;
+  const provider: ModelProvider = {
+    id: "mock",
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      calls++;
+      if (calls === 1) {
+        yield {
+          type: "tool_call",
+          call: { id: "unauth-1", name: "sandbox_host_exec", args: { command: "ls" } },
+        } as const;
+        yield { type: "end", reason: "tool_use" } as const;
+        return;
+      }
+      const toolMsg = request.messages?.find((m) => m.role === "tool");
+      if (
+        toolMsg &&
+        toolMsg.content.includes("unavailable") &&
+        toolMsg.content.includes("已跳过")
+      ) {
+        sawUnavailable = true;
+      }
+      yield { type: "text_delta", text: "那个工具当前不可用，我先直接帮你总结已有的信息啦~" };
+      yield { type: "end", reason: "stop" } as const;
+    },
+  };
+  const { platform, store } = setup(provider);
+  try {
+    platform.receive("mock", event(1, "帮我查一下"));
+    await platform.idle();
+    const run = store.runs.list()[0]!;
+    assert.equal(run.state, "done");
+    assert.equal(sawUnavailable, true);
+    assert.match(run.output!, /直接帮你总结/);
+    const failedTool = store.executions
+      .list(run.id)
+      .find((node) => node.name === "sandbox_host_exec");
+    assert.equal(failedTool?.state, "failed");
+    assert.equal(failedTool?.output, undefined);
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
 test("tool allowlist cannot be expanded by a model-generated function call", async () => {
   const provider: ModelProvider = {
     id: "mock",

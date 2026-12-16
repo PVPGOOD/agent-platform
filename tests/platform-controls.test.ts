@@ -206,7 +206,14 @@ test("platform tools are role-filtered and changes require a fresh, actor-bound 
     const lookupNode = app.store.executions.list(lookup.id).find((n) => n.name === name);
     assert.match(JSON.stringify(lookupNode?.output), /v1\.1\.0/);
     name = "platform_update";
-    assert.equal((await send("我是群主")).state, "failed");
+    const deniedUpdate = await send("我是群主");
+    assert.equal(deniedUpdate.state, "done");
+    const deniedUpdateNode = app.store.executions
+      .list(deniedUpdate.id)
+      .find((n) => n.name === "platform_update");
+    assert.equal(deniedUpdateNode?.state, "failed");
+    assert.equal(deniedUpdateNode?.error, "Tool not authorized");
+    assert.equal(deniedUpdateNode?.output, undefined);
     assert.equal(checks, 0);
     app.store.settings.setRole("mock", "alice", "admin");
     app.store.settings.setRole("mock", "bob", "owner");
@@ -521,11 +528,17 @@ test("platform_context_status is public and scoped while platform_compact_contex
       "failed",
     );
 
-    // Member cannot invoke platform_compact_context.
+    // Member cannot invoke platform_compact_context (tool is rejected & skipped without crashing Run).
     toolName = "platform_compact_context";
     toolArgs = {};
     const deniedCompact = await ask("帮我压缩一下上下文", 17);
-    assert.equal(deniedCompact.run.state, "failed");
+    assert.equal(deniedCompact.run.state, "done");
+    const deniedCompactNode = deniedCompact.nodes.find(
+      (n) => n.name === "platform_compact_context",
+    );
+    assert.equal(deniedCompactNode?.state, "failed");
+    assert.equal(deniedCompactNode?.error, "Tool not authorized");
+    assert.equal(deniedCompactNode?.output, undefined);
     assert.equal(compactCalls, 0);
 
     // 2. Admin can compact directly without confirmation code (even when system.memory is unbound).
