@@ -1,30 +1,34 @@
 # Agent Platform
 
-面向多人群聊的 Agent 平台，基于 Node.js 24+、TypeScript 与 pnpm Monorepo 构建。
+面向多人群聊的智能体平台，支持多模型路由、分层记忆、渐进式 Skills 与隔离沙箱执行。
 
 ## 主要能力
 
-- 多人群聊闭环：连接器接入、发言判断、持久化归档与投递恢复。
-- 多供应商路由：支持 OpenAI、Anthropic、Google GenAI、DeepSeek、本地 Mock 与兼容网关，支持思考流、推理强度与缓存统计。
-- 人设与流式分段：可配置主 Agent 人设、Few-Shot 语感片段及 `<msg>...</msg>` 实时分段气泡。
-- 记忆与 MCP：跨会话用户长记忆、群记忆与 1h KV Cache 压缩；内置联网搜索、只读 GitHub MCP 与高并发 `research.dig` 子 Agent。
+- **多人群聊闭环**：连接器接入、发言判断、持久化归档与投递恢复。
+- **多供应商路由**：OpenAI、Anthropic、Gemini、DeepSeek 与兼容网关，支持思考流与缓存统计。
+- **分层记忆设计**：个人长期记忆、群短记忆与上下文自动压缩。
+- **人设与渐进式 Skills**：支持 `system_skills`、流式分段与按需 `skills_read` 加载。
+- **子 Agent 与内置 MCP**：调研与沙箱工程隔离执行，结果按需检索。
+
+## 技术栈
+
+- **运行时与包管理**：Node.js 24+、Corepack（pnpm Monorepo）、TypeScript
+- **后端与存储**：Fastify、WebSocket、SQLite（WAL）
+- **前端调试台**：React、Vite
+- **隔离沙箱**：Docker（Alpine Linux）
 
 ## 快速开始
-
-需要 Node.js 24+ 与 Corepack，默认内置 Mock 连接器与模型，无需配置 API Key 即可体验：
 
 ```powershell
 corepack pnpm install
 corepack pnpm dev
 ```
 
-启动后访问调试台 <http://127.0.0.1:5173>（服务端 API 位于 <http://127.0.0.1:3100>）。架构设计见 [docs/00-总览.md](docs/00-总览.md)，开发规范见 [AGENTS.md](AGENTS.md)。
-
-生产发行包和静默更新见[生产安装说明](deploy/README.md)。
+- **调试台**：<http://127.0.0.1:5173>
+- **服务端**：<http://127.0.0.1:3100>
+- **相关文档**：[架构总览](docs/00-总览.md) · [开发规范](AGENTS.md) · [生产部署](deploy/README.md)
 
 ## 贡献者
-
-感谢每一位为本项目贡献代码、反馈问题的朋友。
 
 <a href="https://github.com/PVPGOOD/agent-platform/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=PVPGOOD/agent-platform" alt="贡献者" />
