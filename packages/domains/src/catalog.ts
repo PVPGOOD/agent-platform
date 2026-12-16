@@ -48,7 +48,7 @@ export const agentCatalog = [
     callers: [chatAgent.id],
     legacyIds: ["research.dig", "research.web"] as readonly string[],
     policy: {
-      allowedToolCategories: ["research", "external"],
+      allowedToolCategories: ["research", "sandbox", "external"],
       requiresAssignedMcp: true,
       archiveAssignedResults: true,
       unavailableGap:

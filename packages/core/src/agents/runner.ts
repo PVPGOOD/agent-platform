@@ -486,6 +486,30 @@ export class AgentRunner {
             attachments: toolAttachments.slice(0, 4),
           });
         }
+        const remainingRounds = Number.isFinite(toolRounds)
+          ? Math.max(0, toolRounds - (turn + 1))
+          : null;
+        const remainingCalls = Number.isFinite(remainingToolCalls)
+          ? Math.max(0, remainingToolCalls)
+          : Number.isFinite(remainingWorkflowCalls)
+            ? Math.max(0, remainingWorkflowCalls)
+            : null;
+        const hasNextToolTurn =
+          (remainingRounds === null || remainingRounds > 0) &&
+          (remainingCalls === null || remainingCalls > 0);
+        if (hasNextToolTurn && (remainingRounds !== null || remainingCalls !== null)) {
+          const parts = [
+            ...(remainingRounds !== null ? [`剩余 ${remainingRounds}/${toolRounds} 轮`] : []),
+            ...(remainingCalls !== null ? [`剩余 ${remainingCalls} 次工具调用`] : []),
+          ];
+          const urgent =
+            (remainingRounds !== null && remainingRounds <= 1) ||
+            (remainingCalls !== null && remainingCalls <= 2);
+          messages.push({
+            role: "user",
+            content: `[系统预算状态：${parts.join("，")}${urgent ? "；即将达到上限，请立即收束并直接输出最终结论" : ""}]`,
+          });
+        }
       }
       throw new ExecutionBudgetError("Agent turn limit reached");
     } catch (error) {
