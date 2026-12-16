@@ -9,6 +9,7 @@ import {
 import {
   delegationTemplates,
   guardAgent,
+  readSkills,
   subagentPolicy,
   type AgentDefinition,
 } from "@agent-platform/domains";
@@ -245,6 +246,7 @@ export function createExecution(
     }),
     readResearch: (input) =>
       store.research.read({ ...input, conversationKey: archived.conversationKey }),
+    readSkills: ({ names }) => readSkills(names),
     grepArtifact: (input) => artifacts.grep(input),
     readArtifact: (input) => artifacts.read(input),
     delegate: async (name, tasks, toolContext) => {

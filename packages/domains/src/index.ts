@@ -4,8 +4,19 @@ export {
   DEFAULT_CHAT_PERSONA,
   composeChatInstruction,
   type AgentPersona,
+  type ComposeChatInstructionOptions,
   type PersonaExample,
 } from "./chat/persona.js";
+export {
+  ONDEMAND_SKILLS,
+  SYSTEM_SKILLS,
+  formatSkillsIndex,
+  readSkills,
+  resolvePersonaTier,
+  type LoadedReference,
+  type PersonaTier,
+  type SkillDefinition,
+} from "./skills.js";
 export {
   DEFAULT_RESPONSE_SEGMENT,
   parseStreamingSegments,
