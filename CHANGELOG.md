@@ -2,6 +2,13 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.6.0] - 2026-12-17
+
+- 设置页支持按平台和群 ID 筛选历史用户、关联同一人的账号、调整角色和移除用户。
+- Owner 可通过 Agent 授予或撤销 admin；服务端在确认后重新校验权限并验证结果。
+- 模型可识别当前角色、角色变化及 Mock 工作台来源；仅 owner 可执行自由命令，默认使用配置的工作区模式。
+- ShiroBot 连接器在可用时补充头像、群名和成员数。
+
 ## [v0.5.2] - 2026-12-17
 
 ### 修复与优化
