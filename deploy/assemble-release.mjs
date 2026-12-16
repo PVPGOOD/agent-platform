@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { copyFile, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -71,10 +71,14 @@ for (const key of Object.keys(orderedPlatforms)) {
 }
 
 await writeFile(join(dir, "latest.json"), `${manifestJson}\n`);
-const sums = Object.values(orderedPlatforms)
-  .map((entry) => `${entry.sha256}  ${entry.file}`)
-  .join("\n");
-await writeFile(join(dir, "SHA256SUMS"), `${sums}\n`);
+const sums = [];
+for (const [platform, entry] of Object.entries(orderedPlatforms)) {
+  sums.push(`${entry.sha256}  ${entry.file}`);
+  const stableFile = `agent-platform-${platform}.tar.gz`;
+  await copyFile(join(dir, entry.file), join(dir, stableFile));
+  sums.push(`${entry.sha256}  ${stableFile}`);
+}
+await writeFile(join(dir, "SHA256SUMS"), `${sums.join("\n")}\n`);
 
 function extractChangelogSection(changelogText, targetVersion) {
   const escaped = targetVersion.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

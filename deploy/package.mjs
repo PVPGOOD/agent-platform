@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   archiveName,
@@ -42,7 +41,10 @@ const signingKey = process.env.AGENT_RELEASE_SIGNING_KEY;
 delete process.env.AGENT_RELEASE_SIGNING_KEY;
 const output = resolve(outputDirectory);
 const root = fileURLToPath(new URL("../", import.meta.url));
-const staging = await mkdtemp(join(tmpdir(), "agent-platform-release-"));
+await mkdir(output, { recursive: true });
+// Keep staging on the same drive/filesystem as the workspace root to avoid
+// Windows cross-drive relative-path bugs in `pnpm deploy` (e.g. C:\Temp vs D:\a).
+const staging = await mkdtemp(join(output, ".staging-"));
 try {
   const server = join(staging, "backends", "server");
   const pnpmArgs = [
@@ -53,9 +55,10 @@ try {
     "--prod",
     "--config.inject-workspace-packages=true",
     "--config.node-linker=hoisted",
+    ...(process.platform === "win32" ? ["--config.symlink=false"] : []),
     server,
   ];
-  execFileSync("corepack", pnpmArgs, {
+  execFileSync(process.platform === "win32" ? "corepack.cmd" : "corepack", pnpmArgs, {
     cwd: root,
     stdio: "inherit",
     shell: process.platform === "win32",
@@ -73,15 +76,30 @@ try {
     await cp(join(root, path), join(staging, path), { recursive: true });
   await writeFile(join(staging, "VERSION"), `${version}\n`);
   await writeFile(join(staging, "REPOSITORY"), `${repository}\n`);
-  await mkdir(output, { recursive: true });
 
+  const gitUsrBin = "C:\\Program Files\\Git\\usr\\bin";
+  const useGitTar = process.platform === "win32" && existsSync(join(gitUsrBin, "tar.exe"));
+  const tarBin = useGitTar ? join(gitUsrBin, "tar.exe") : "tar";
+  const tarEnv = useGitTar
+    ? { ...process.env, PATH: `${gitUsrBin};${process.env.PATH ?? ""}` }
+    : process.env;
   const primaryArchive = join(output, primaryName);
-  execFileSync("tar", ["-czf", primaryArchive, "-C", staging, "."], { stdio: "inherit" });
+  const stagingName = basename(staging);
+  // Use relative paths from `output` so GNU tar on Windows never treats `C:\...` as a remote host.
+  execFileSync(tarBin, ["-czf", primaryName, "-C", stagingName, "."], {
+    cwd: output,
+    env: tarEnv,
+    stdio: "inherit",
+  });
 
   // Check the extracted dependency tree as it will exist on the production host.
   const check = join(staging, ".verify");
   await mkdir(check);
-  execFileSync("tar", ["-xf", primaryArchive, "-C", check], { stdio: "inherit" });
+  execFileSync(tarBin, ["-xf", primaryName, "-C", `${stagingName}/.verify`], {
+    cwd: output,
+    env: tarEnv,
+    stdio: "inherit",
+  });
   execFileSync(process.execPath, ["--input-type=module", "-e", "await import('./dist/app.js')"], {
     cwd: join(check, "backends", "server"),
     stdio: "inherit",
