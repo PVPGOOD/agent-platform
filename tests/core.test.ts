@@ -47,7 +47,7 @@ test("archive deduplicates, does not ack gaps and does not trust platform roles"
     assert.throws(() => store.archive.ingest("mock", event(3)), /gap/);
     assert.equal(store.archive.ack("mock"), 1);
     assert.equal(store.settings.role(first.payload.message), "member");
-    store.settings.setRole("mock", "alice", "admin");
+    store.users.setAccountRole("mock", "alice", "admin");
     assert.equal(store.settings.role(first.payload.message), "admin");
   } finally {
     store.close();

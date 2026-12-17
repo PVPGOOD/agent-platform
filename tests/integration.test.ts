@@ -386,21 +386,20 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
       .json()
       .find((entry: { id: string }) => entry.id === "system.memory");
     assert.deepEqual(organizer.binding.models, []);
-    const [alice] = (await call("GET", "/identities")).json();
-    assert.equal(alice.userId, "alice");
-    assert.equal(alice.nickname, "Alice");
+    const [alice] = (await call("GET", "/users")).json();
+    assert.equal(alice.displayName, "Alice");
     assert.equal(alice.role, "member");
-    const identityPath = `/identities/${encodeURIComponent(alice.id)}/role`;
+    const userPath = `/users/${encodeURIComponent(alice.id)}`;
     assert.equal(
-      (await call("PUT", identityPath, { revision: alice.revision, role: "admin" })).json().role,
+      (await call("PATCH", userPath, { revision: alice.revision, role: "admin" })).json().role,
       "admin",
     );
     assert.equal(
-      (await call("PUT", identityPath, { revision: alice.revision, role: "owner" })).statusCode,
+      (await call("PATCH", userPath, { revision: alice.revision, role: "owner" })).statusCode,
       409,
     );
     assert.equal(
-      (await call("PUT", "/identities/unknown/role", { revision: 1, role: "owner" })).statusCode,
+      (await call("PATCH", "/users/unknown", { revision: 1, role: "owner" })).statusCode,
       404,
     );
     assert.equal((await call("GET", "/openapi.json")).json().openapi, "3.1.0");
@@ -583,7 +582,9 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     );
     assert.equal(restarted.store.runs.list().length, 0);
     assert.equal(
-      restarted.store.settings.identities().find((item) => item.userId === "alice")?.role,
+      restarted.store.users
+        .list()
+        .find((item) => item.accounts.some((a) => a.externalUserId === "alice"))?.role,
       "admin",
     );
     assert.equal(restarted.configuration.guardEnabled(), false);

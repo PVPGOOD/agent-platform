@@ -37,6 +37,14 @@ export {
   type ResponseSegmentConfig,
   type StreamingSegmentParseResult,
 } from "./chat/segments.js";
+export {
+  COMPACT_MEMORY_INSTRUCTION,
+  CONSOLIDATE_USER_MEMORY_INSTRUCTION,
+  MEMORY_DOMAIN_RULES,
+  MEMORY_OUTPUT_CONTRACT,
+  composeMemoryInstruction,
+  type MemoryRuleSection,
+} from "./memory/index.js";
 export { researchAgent, codingAgent } from "./specialists.js";
 export {
   agentCatalog,

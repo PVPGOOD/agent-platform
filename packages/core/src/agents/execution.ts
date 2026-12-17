@@ -19,6 +19,7 @@ import { hasRole, messageText, now } from "@agent-platform/protocol";
 import type { ArchivedMessage, ExecutionNode, PlatformStore } from "@agent-platform/store";
 import { z } from "zod";
 import { formatLocalTime, messageSource } from "./context.js";
+import { MemoryService } from "./memory-service.js";
 import {
   AgentRunner,
   ExecutionBudgetError,
@@ -169,6 +170,7 @@ export function createExecution(
     },
     options.guardEnabled,
   );
+  const memoryService = new MemoryService(store);
   const handlers: BuiltinToolHandlers = {
     read: (input) =>
       store.archive.queryMessages(archived.conversationKey, input).map((item) => ({
@@ -178,104 +180,8 @@ export function createExecution(
         text: messageText(item.message),
         sentAt: item.message.sentAt,
       })),
-    saveMemory: (input) => {
-      const saved = store.memory.capture(archived, input.kind, input.slot, input.content, [
-        archived.id,
-      ]);
-      return {
-        saved,
-        scope: input.scope,
-        kind: input.kind,
-        slot: input.slot,
-        content: input.content,
-        evidenceId: archived.id,
-      };
-    },
-    recallMemory: (input) => {
-      const limit = input.limit ?? 10;
-      const excludePrivateOther = archived.message.conversation.kind !== "private";
-      const rawMemories = store.memory.search(
-        archived.conversationKey,
-        actorId,
-        input.query,
-        limit,
-        excludePrivateOther,
-        {
-          kind: input.kind,
-          speaker: input.speaker,
-          date: input.date,
-          startDate: input.startDate,
-          endDate: input.endDate,
-        },
-      );
-      const memories = rawMemories.map(
-        ({ id, subject, kind, slot, content, revision, validFrom, evidenceId, evidenceIds }) => ({
-          id,
-          scope: subject === "group" ? "group" : "member",
-          kind,
-          slot,
-          content,
-          repeatCount: revision,
-          validFrom,
-          evidenceId,
-          evidenceIds,
-        }),
-      );
-      const formatArchiveItem = (item: ArchivedMessage) => ({
-        archiveId: item.id,
-        messageId: item.message.messageId,
-        sender: item.self ? "Agent" : (item.message.sender.nickname ?? item.message.sender.userId),
-        sentAt: formatLocalTime(item.message.sentAt),
-        text: messageText(item.message).slice(0, 600),
-      });
-      if (input.includeArchive === false) {
-        return { memories, archive: [], linkedArchive: [] };
-      }
-      // Search full conversation archive (not just last 200 messages) using structured filters.
-      const archive = store.archive
-        .queryMessages(archived.conversationKey, {
-          limit,
-          order: "latest",
-          query: input.query,
-          sender: input.speaker,
-          date: input.date,
-          startDate: input.startDate,
-          endDate: input.endDate,
-        })
-        .map(formatArchiveItem);
-
-      // Re-read original archived messages linked to matched compact summaries / memory items.
-      const linkedMap = new Map<string, ArchivedMessage>();
-      for (const mem of rawMemories.slice(0, 4)) {
-        if (mem.conversationId !== archived.conversationKey) continue;
-        const ids = mem.evidenceIds.length
-          ? mem.evidenceIds
-          : mem.evidenceId
-            ? [mem.evidenceId]
-            : [];
-        if (mem.kind === "summary" && ids.length >= 2) {
-          for (const msg of store.archive.messagesBetween(
-            archived.conversationKey,
-            ids[0]!,
-            ids.at(-1)!,
-            16,
-          )) {
-            linkedMap.set(msg.id, msg);
-          }
-        } else if (ids.length) {
-          for (const msg of store.archive.messagesByIds(archived.conversationKey, ids)) {
-            linkedMap.set(msg.id, msg);
-          }
-        }
-        if (linkedMap.size >= 24) break;
-      }
-      const archiveIds = new Set(archive.map((item) => item.archiveId));
-      const linkedArchive = [...linkedMap.values()]
-        .filter((msg) => !archiveIds.has(msg.id))
-        .slice(0, 20)
-        .map(formatArchiveItem);
-      return { memories, archive, linkedArchive };
-    },
+    saveMemory: (input) => memoryService.saveForTool(archived, input),
+    recallMemory: (input) => memoryService.recallForTool(archived, actorId, input),
     searchResearch: (input) => ({
       records: store.research
         .search({
@@ -346,23 +252,27 @@ export function createExecution(
       }
       const currentLocalTime = formatLocalTime(now());
       const defaultCommand = childCatalog.find((entry) => entry.defaultWorkspaceCommand)?.contract;
+      const subagentMemoryCard = memoryService.buildSubagentCard(archived, name, tasks);
       const childContext = () => {
-        if (policy.requiredToolCategory !== "sandbox") return "";
-        const role = context.role;
-        return JSON.stringify({
-          messageSource: messageSource(archived),
-          actor: { role },
-          commandExecution: defaultCommand
+        const base: Record<string, unknown> = {
+          ...(subagentMemoryCard ? { userMemory: subagentMemoryCard } : {}),
+        };
+        if (policy.requiredToolCategory === "sandbox") {
+          const role = context.role;
+          base.messageSource = messageSource(archived);
+          base.actor = { role };
+          base.commandExecution = defaultCommand
             ? {
                 tool: defaultCommand.name,
                 requiredRole: defaultCommand.requiredRole,
                 authorized: hasRole(role, defaultCommand.requiredRole),
               }
-            : null,
-          ...(role !== toolContext.role
-            ? { actorRoleChanged: { previous: toolContext.role, current: role } }
-            : {}),
-        });
+            : null;
+          if (role !== toolContext.role) {
+            base.actorRoleChanged = { previous: toolContext.role, current: role };
+          }
+        }
+        return Object.keys(base).length ? JSON.stringify(base) : "";
       };
       const subagentSystemSkills = formatSystemSkillsForAgent(definition.id);
       const subagentSkillsIndex = formatSkillsIndexForAgent(definition.id);

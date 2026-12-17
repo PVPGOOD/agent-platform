@@ -1,10 +1,4 @@
-import {
-  identityKey,
-  messageText,
-  now,
-  type MessageEvent,
-  type UserRef,
-} from "@agent-platform/protocol";
+import { messageText, now, type MessageEvent, type UserRef } from "@agent-platform/protocol";
 import {
   chatAgent,
   computePromptContractVersion,
@@ -36,10 +30,10 @@ import {
   compactConversationIfNeeded,
   compactConversationNow,
   compactTaintedResearchTurns,
-  organizeMemory,
   resolveContextBudget,
   type ManualCompactResult,
 } from "../agents/memory.js";
+import { MemoryService, type UserConsolidationResult } from "../agents/memory-service.js";
 import { agentToolCatalog } from "../agents/tool-catalog.js";
 import { decideScene } from "../scene/decide.js";
 import { buildOutboundSegments, shouldAttachQuote } from "../delivery/mentions.js";
@@ -94,6 +88,7 @@ export class AgentPlatform {
   private readonly abort = new AbortController();
   private readonly runner: AgentRunner;
   private readonly delivery: DeliveryQueue;
+  readonly memory: MemoryService;
 
   constructor(
     readonly store: PlatformStore,
@@ -113,6 +108,7 @@ export class AgentPlatform {
   ) {
     this.runner = new AgentRunner(router);
     this.delivery = new DeliveryQueue(store, transport);
+    this.memory = new MemoryService(store);
   }
   receive(connectorId: string, event: MessageEvent, replay = false): number {
     const message = this.store.archive.ingest(connectorId, event, replay);
@@ -175,7 +171,7 @@ export class AgentPlatform {
       this.botUserId,
       quoted.some((m) => m.self),
     );
-    const actorId = identityKey(archived.message.sender);
+    const actorId = this.store.users.resolveMessageUserId(archived);
     const sameActorRun = activeInConv.find((entry) => entry.actorId === actorId && !entry.finished);
 
     // Case 2: Same user sent an additional @bot / reply-to-bot follow-up while their run is active.
@@ -223,6 +219,7 @@ export class AgentPlatform {
             "midrun.append_merged",
             `吸收同用户追加消息（${decision.intent} -> merge_latest）：${decision.reason}`,
           );
+          this.scheduleMemoryJob(archived);
           return;
         }
         if (!sameActorRun.finished) {
@@ -307,6 +304,7 @@ export class AgentPlatform {
             "midrun.bystander_join",
             `群友 ${bystanderName} 加入当前话题：${decision.reason}`,
           );
+          this.scheduleMemoryJob(archived);
           return;
         }
         if (!targetRun.finished && decision.usedModel) {
@@ -385,32 +383,47 @@ export class AgentPlatform {
       !this.queued.size && !this.active.size && !this.backgroundTasks.size && this.delivery.isIdle()
     );
   }
-  private scheduleMemoryJob(archived: ArchivedMessage, assistantReply?: string): void {
+  private scheduleMemoryJob(archived: ArchivedMessage): void {
     if (this.abort.signal.aborted) return;
     if (!this.router().options("memory", memoryAgent.id).length) return;
     const job = (async () => {
       try {
         const configuredMemory = this.configure(memoryAgent);
-        const accepted = await organizeMemory(
-          this.store,
+        const accepted = await this.memory.organize(
           this.runner,
           configuredMemory,
           archived,
           this.abort.signal,
-          assistantReply,
         );
         this.store.settings.audit("memory.organized", {
           messageId: archived.id,
           accepted,
         });
-      } catch {
-        if (!this.abort.signal.aborted)
-          this.store.settings.audit("memory.organize_failed", { messageId: archived.id });
+      } catch (error) {
+        if (!this.abort.signal.aborted) {
+          const reason = (error instanceof Error ? error.message : String(error))
+            .replace(/(?:Bearer|token|key|secret|password)\s*[:=]?\s*\S+/gi, "[REDACTED]")
+            .slice(0, 200);
+          this.store.settings.audit("memory.organize_failed", {
+            messageId: archived.id,
+            error: reason,
+          });
+        }
       }
     })().finally(() => {
       this.backgroundTasks.delete(job);
     });
     this.backgroundTasks.add(job);
+  }
+  async consolidateUserMemories(
+    userId: string,
+    signal?: AbortSignal,
+    mergeId?: string | null,
+  ): Promise<UserConsolidationResult> {
+    const hasMemoryModel = this.router().options("memory", memoryAgent.id).length > 0;
+    const configuredMemory = hasMemoryModel ? this.configure(memoryAgent) : null;
+    const combined = signal ? AbortSignal.any([this.abort.signal, signal]) : this.abort.signal;
+    return this.memory.consolidateUser(this.runner, configuredMemory, userId, combined, mergeId);
   }
   private scheduleCompact(archived: ArchivedMessage): void {
     const signal = this.abort.signal;
@@ -860,11 +873,16 @@ export class AgentPlatform {
         ? { textBlocks: [], attachments: [], summary: null }
         : await loadConversationMedia(archived, quoted, recent, this.abort.signal, this.mediaToken);
       if (media.summary) this.trace(run, "media.loaded", media.summary);
-      const formatSpeaker = (sender: ArchivedMessage["message"]["sender"]) => {
-        const name = sender.nickname?.trim();
-        const uid = sender.userId.trim();
-        if (!name || name === uid) return uid;
-        return `${name} (uid:${uid.slice(0, 8)})`;
+      const platformIdentity = {
+        userIdFor: (msg: ArchivedMessage) => this.store.users.resolveMessageUserId(msg),
+        displayNameFor: (userId: string) => this.store.users.displayNameFor(userId),
+        groupNameFor: (conversationKey: string) => this.store.groups.nameFor(conversationKey),
+      };
+      const formatSpeaker = (msg: ArchivedMessage) => {
+        const userId = platformIdentity.userIdFor(msg);
+        return (
+          platformIdentity.displayNameFor(userId) || msg.message.sender.nickname?.trim() || userId
+        );
       };
       const formatHistoryTag = (msg: ArchivedMessage["message"]) => {
         if (!isGroup) return "";
@@ -883,17 +901,25 @@ export class AgentPlatform {
         .filter(Boolean)
         .join("\n\n")
         .trim();
-      const currentSpeaker = formatSpeaker(archived.message.sender);
       const currentName =
-        archived.message.sender.nickname?.trim() || archived.message.sender.userId;
+        this.store.users.displayNameFor(run.actorId) ||
+        archived.message.sender.nickname?.trim() ||
+        run.actorId;
+      const currentSpeaker = currentName;
       const personaAnchor = agent.personaName
         ? `以 ${agent.personaName} 自己的口吻回应，遵循互动原则，先完成邀请，再自然发挥。`
         : "";
       const quoteHint = quoted[0]
-        ? `\n（引用 ${quoted[0].self ? "你" : formatSpeaker(quoted[0].message.sender)}：「${contextualMessageText(quoted[0].message, this.botUserId).replace(/\s+/g, " ").trim().slice(0, 120)}」）`
+        ? `\n（引用 ${quoted[0].self ? "你" : formatSpeaker(quoted[0])}：「${contextualMessageText(quoted[0].message, this.botUserId).replace(/\s+/g, " ").trim().slice(0, 120)}」）`
         : "";
       const recalledMemory = recoveryReply ? [] : this.store.memory.recall(archived);
-      const partitioned = partitionGroupHistory(recent, archived, quoted, this.botUserId);
+      const partitioned = partitionGroupHistory(
+        recent,
+        archived,
+        quoted,
+        this.botUserId,
+        platformIdentity,
+      );
       knownParticipants = [
         ...recent.filter((item) => !item.self).map((item) => item.message.sender),
         archived.message.sender,
@@ -904,7 +930,7 @@ export class AgentPlatform {
         previousBeforeCurrent &&
         (previousBeforeCurrent.self
           ? partitioned.direct.at(-1)?.id !== previousBeforeCurrent.id
-          : previousBeforeCurrent.message.sender.userId !== archived.message.sender.userId),
+          : this.store.users.resolveMessageUserId(previousBeforeCurrent) !== run.actorId),
       );
       const compactedReplies = this.store.research.compactedReplyMap(archived.conversationKey);
       const historyMessages: { role: "user" | "assistant"; content: string }[] = [];
@@ -935,7 +961,7 @@ export class AgentPlatform {
         } else {
           historyMessages.push({
             role: "user",
-            content: `[${formatLocalTime(item.message.sentAt)} ${formatSpeaker(item.message.sender)}${formatHistoryTag(item.message)}] ${messageText(item.message)}`,
+            content: `[${formatLocalTime(item.message.sentAt)} ${formatSpeaker(item)}${formatHistoryTag(item.message)}] ${messageText(item.message)}`,
           });
         }
       }
@@ -972,6 +998,8 @@ export class AgentPlatform {
         partitioned.ambient,
         contextWindowSummary,
         partitioned.activeThread,
+        undefined,
+        platformIdentity,
       );
       const currentContext = () => {
         const currentRole = this.store.settings.roleFor(run.actorId);
@@ -979,7 +1007,10 @@ export class AgentPlatform {
           ? fullContext
           : JSON.stringify({
               ...JSON.parse(fullContext),
-              actor: actorContext(archived.message.sender, currentRole),
+              actor: actorContext(archived.message.sender, currentRole, {
+                userId: run.actorId,
+                displayName: currentName,
+              }),
               actorRoleChanged: { previous: role, current: currentRole },
             });
       };
@@ -1108,7 +1139,7 @@ export class AgentPlatform {
         }
       }
       if (!recoveryReply && !controlTurn) {
-        this.scheduleMemoryJob(archived, run.output);
+        this.scheduleMemoryJob(archived);
         this.scheduleCompact(archived);
       }
     }

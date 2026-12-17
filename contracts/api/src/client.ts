@@ -21,12 +21,31 @@ import { executionViewSchema, toolViewSchema } from "./execution.js";
 import {
   memoryBatchDeleteResultSchema,
   memoryDeleteResultSchema,
+  memoryMigrateResultSchema,
+  memoryMigrationStatusSchema,
   memoryParticipantSchema,
+  memorySubjectSummarySchema,
   memoryVersionSchema,
   memoryViewSchema,
   type MemoryCreate,
   type MemoryPatch,
 } from "./memory.js";
+import {
+  platformGroupPatchSchema,
+  platformGroupSchema,
+  platformUserBindAccountSchema,
+  platformUserBindResultSchema,
+  platformUserCreateSchema,
+  platformUserDeleteResultSchema,
+  platformUserPatchSchema,
+  platformUserSchema,
+  userConsolidationResultSchema,
+  userMergeRecordSchema,
+  userMergeUndoResultSchema,
+  type PlatformGroupPatch,
+  type PlatformUserCreate,
+  type PlatformUserPatch,
+} from "./users-groups.js";
 import {
   agentMcpViewSchema,
   builtinMcpViewSchema,
@@ -51,20 +70,12 @@ import {
   recentDiagnosticsSchema,
   type LegacyCleanupRequest,
   type UsageRange,
-  identityRolePatchSchema,
-  identityUpsertSchema,
-  identityPatchSchema,
-  identityDeleteResultSchema,
-  identityViewSchema,
   deliveryViewSchema,
   errorSchema,
   healthSchema,
   updateStatusSchema,
   updateCheckSchema,
   updateNoticeGroupsSchema,
-  type IdentityUpsert,
-  type IdentityPatch,
-  type UpdateNoticeGroup,
   messageViewSchema,
   pageSchema,
   runViewSchema,
@@ -124,8 +135,8 @@ export class ApiClient {
   updateNoticeGroups() {
     return this.request("/updates/notice-groups", updateNoticeGroupsSchema);
   }
-  setUpdateNoticeGroups(groups: UpdateNoticeGroup[]) {
-    return this.request("/updates/notice-groups", updateNoticeGroupsSchema, "PUT", groups);
+  setUpdateNoticeGroups(groupIds: string[]) {
+    return this.request("/updates/notice-groups", updateNoticeGroupsSchema, "PUT", groupIds);
   }
   providers() {
     return this.request("/providers", z.array(providerViewSchema));
@@ -206,11 +217,98 @@ export class ApiClient {
       conversationPatchSchema.parse({ name }),
     );
   }
-  memories(conversation: string) {
+  users() {
+    return this.request("/users", z.array(platformUserSchema));
+  }
+  createUser(input: PlatformUserCreate) {
     return this.request(
-      `/conversations/${encodeURIComponent(conversation)}/memory`,
+      "/users",
+      platformUserSchema,
+      "POST",
+      platformUserCreateSchema.parse(input),
+    );
+  }
+  updateUser(id: string, input: PlatformUserPatch) {
+    return this.request(
+      `/users/${encodeURIComponent(id)}`,
+      platformUserSchema,
+      "PATCH",
+      platformUserPatchSchema.parse(input),
+    );
+  }
+  deleteUser(id: string) {
+    return this.request(
+      `/users/${encodeURIComponent(id)}`,
+      platformUserDeleteResultSchema,
+      "DELETE",
+    );
+  }
+  bindUserAccount(userId: string, accountId: string, consolidateMemory = true) {
+    return this.request(
+      `/users/${encodeURIComponent(userId)}/accounts`,
+      platformUserBindResultSchema,
+      "POST",
+      platformUserBindAccountSchema.parse({ accountId, consolidateMemory }),
+    );
+  }
+  unbindUserAccount(accountId: string) {
+    return this.request(
+      `/users/accounts/${encodeURIComponent(accountId)}`,
+      platformUserSchema,
+      "DELETE",
+    );
+  }
+  consolidateUserMemories(userId: string) {
+    return this.request(
+      `/users/${encodeURIComponent(userId)}/consolidate-memory`,
+      userConsolidationResultSchema,
+      "POST",
+    );
+  }
+  userMerges() {
+    return this.request("/users/merges", z.array(userMergeRecordSchema));
+  }
+  undoUserMerge(mergeId: string) {
+    return this.request(
+      `/users/merges/${encodeURIComponent(mergeId)}/undo`,
+      userMergeUndoResultSchema,
+      "POST",
+    );
+  }
+  groups(kind?: "group" | "private") {
+    const query = kind ? `?kind=${encodeURIComponent(kind)}` : "";
+    return this.request(`/groups${query}`, z.array(platformGroupSchema));
+  }
+  updateGroup(conversationKey: string, input: PlatformGroupPatch) {
+    return this.request(
+      `/groups/${encodeURIComponent(conversationKey)}`,
+      platformGroupSchema,
+      "PATCH",
+      platformGroupPatchSchema.parse(input),
+    );
+  }
+  memories(conversation: string, options?: { includeRetired?: boolean }) {
+    const query = options?.includeRetired ? "?includeRetired=true" : "";
+    return this.request(
+      `/conversations/${encodeURIComponent(conversation)}/memory${query}`,
       z.array(memoryViewSchema),
     );
+  }
+  memorySubjects() {
+    return this.request("/memory/subjects", z.array(memorySubjectSummarySchema));
+  }
+  subjectMemories(subject: string, options?: { includeRetired?: boolean }) {
+    const query = options?.includeRetired ? "?includeRetired=true" : "";
+    return this.request(
+      `/memory/subjects/${encodeURIComponent(subject)}${query}`,
+      z.array(memoryViewSchema),
+    );
+  }
+  memoryMigrationStatus() {
+    return this.request("/memory/migration-status", memoryMigrationStatusSchema);
+  }
+  migrateLegacyMemories() {
+    return this.request("/memory/migrate", memoryMigrateResultSchema, "POST");
   }
   memoryParticipants(conversation: string) {
     return this.request(
@@ -238,6 +336,13 @@ export class ApiClient {
       memoryViewSchema,
       "PATCH",
       input,
+    );
+  }
+  restoreMemory(conversation: string, item: string) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversation)}/memory/${encodeURIComponent(item)}/restore`,
+      memoryViewSchema,
+      "POST",
     );
   }
   deleteMemory(conversation: string, item: string) {
@@ -288,35 +393,6 @@ export class ApiClient {
     if (params?.includeRaw === false) query.set("includeRaw", "0");
     const suffix = query.size ? `?${query}` : "";
     return this.request(`/diagnostics/recent${suffix}`, recentDiagnosticsSchema);
-  }
-  identities() {
-    return this.request("/identities", z.array(identityViewSchema));
-  }
-  upsertIdentity(input: IdentityUpsert) {
-    return this.request("/identities", identityViewSchema, "POST", input);
-  }
-  updateIdentity(id: string, input: IdentityPatch) {
-    return this.request(
-      `/identities/${encodeURIComponent(id)}`,
-      identityViewSchema,
-      "PATCH",
-      input,
-    );
-  }
-  deleteIdentity(id: string) {
-    return this.request(
-      `/identities/${encodeURIComponent(id)}`,
-      identityDeleteResultSchema,
-      "DELETE",
-    );
-  }
-  updateIdentityRole(id: string, input: z.infer<typeof identityRolePatchSchema>) {
-    return this.request(
-      `/identities/${encodeURIComponent(id)}/role`,
-      identityViewSchema,
-      "PUT",
-      input,
-    );
   }
   deleteConversation(id: string) {
     return this.request(

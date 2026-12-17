@@ -147,7 +147,7 @@ test("continuous messages contain previous user and bot messages without future 
     );
     assert.match(
       second.messages?.at(-1)?.content ?? "",
-      /^\[当前回复对象 \| .*Alice \(uid:alice\)\][\s\S]*\n项目叫什么？$/,
+      /^\[当前回复对象 \| .*Alice\][\s\S]*\n项目叫什么？$/,
     );
   } finally {
     await platform.stop();
@@ -241,7 +241,7 @@ test("explicit replies recover older quotes without widening or crossing convers
     assert.ok(request.messages?.every((message) => !message.content.includes("其他会话的内容")));
     assert.match(
       request.messages?.at(-1)?.content ?? "",
-      /^\[当前回复对象 \| .*Alice \(uid:alice\)\][\s\S]*\n继续说说这条旧摘要$/,
+      /^\[当前回复对象 \| .*Alice\][\s\S]*\n继续说说这条旧摘要$/,
     );
     const archived = store.archive
       .messages()
@@ -336,11 +336,17 @@ test("self-reported memory survives the history window and stays scoped to the s
     platform.receive("mock", otherChat);
     await platform.idle();
     assert.equal(requests.length, 3);
+    const req0Ctx = JSON.parse(requests[0]!.context!) as {
+      memory?: { content: string }[];
+      memoryIndex?: { slot: string }[];
+    };
     assert.deepEqual(
-      (JSON.parse(requests[0]!.context!).memory as { content: string }[])
-        .map((item) => item.content)
-        .sort(),
-      ["上海", "简短回答", "学生", "不喜欢喝茶", "喜欢猫", "使用 pnpm"].sort(),
+      (req0Ctx.memory ?? []).map((item) => item.content).sort(),
+      ["上海", "简短回答", "学生", "使用 pnpm"].sort(),
+    );
+    assert.deepEqual(
+      (req0Ctx.memoryIndex ?? []).map((item) => item.slot).sort(),
+      ["喜好：喝茶", "喜好：猫"].sort(),
     );
     assert.deepEqual(
       (JSON.parse(requests[1]!.context!).memory as { scope: string; content: string }[]).map(
@@ -348,17 +354,17 @@ test("self-reported memory survives the history window and stays scoped to the s
       ),
       [["conversation", "使用 pnpm"]],
     );
+    const req2Ctx = JSON.parse(requests[2]!.context!) as {
+      memory?: { scope: string; content: string }[];
+      memoryIndex?: { slot: string }[];
+    };
     assert.deepEqual(
-      (JSON.parse(requests[2]!.context!).memory as { scope: string; content: string }[])
-        .map(({ scope, content }) => `${scope}:${content}`)
-        .sort(),
-      [
-        "speaker:上海",
-        "speaker:简短回答",
-        "speaker:学生",
-        "speaker:不喜欢喝茶",
-        "speaker:喜欢猫",
-      ].sort(),
+      (req2Ctx.memory ?? []).map(({ scope, content }) => `${scope}:${content}`).sort(),
+      ["speaker:上海", "speaker:简短回答", "speaker:学生"].sort(),
+    );
+    assert.deepEqual(
+      (req2Ctx.memoryIndex ?? []).map((item) => item.slot).sort(),
+      ["喜好：喝茶", "喜好：猫"].sort(),
     );
 
     assert.equal(store.memory.revise(key, location!.id, 1, "上海", "disputed"), "conflict");

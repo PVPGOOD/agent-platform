@@ -1,9 +1,8 @@
 import { AgentRunner, TransportError, type Transport } from "@agent-platform/core";
 import { composeChatInstruction } from "@agent-platform/domains";
 import { now } from "@agent-platform/protocol";
-import type { PlatformStore } from "@agent-platform/store";
+import type { PlatformGroupRecord, PlatformStore } from "@agent-platform/store";
 import type { ConfigurationService } from "./configuration.js";
-import type { NoticeGroup } from "./config.js";
 import type { UpdateControl } from "./updates.js";
 
 type Phase = "before" | "returned";
@@ -11,19 +10,15 @@ type Phase = "before" | "returned";
 export class UpdateNotices {
   private readonly abort = new AbortController();
   private readonly jobs = new Set<Promise<void>>();
-  private readonly resolveGroups: () => NoticeGroup[];
   private announced?: string;
   private activation?: { version: string; expires: number };
 
   constructor(
-    groups: NoticeGroup[] | (() => NoticeGroup[]),
     private readonly store: PlatformStore,
     private readonly config: ConfigurationService,
     private readonly transport: Transport,
     private readonly updates: UpdateControl,
-  ) {
-    this.resolveGroups = typeof groups === "function" ? groups : () => groups;
-  }
+  ) {}
 
   // The supervisor asks again after "busy". Never hold the shutdown IPC waiting for the model or QQ.
   async ready(): Promise<boolean> {
@@ -126,9 +121,9 @@ export class UpdateNotices {
   }
 
   private async announce(version: string, phase: Phase, onlyConnector?: string) {
-    const targets = new Map<string, NoticeGroup>();
-    for (const group of this.resolveGroups()) {
-      const { connectorId, platform, conversationId } = group;
+    const targets = new Map<string, PlatformGroupRecord>();
+    for (const group of this.store.groups.updateNoticeTargets()) {
+      const { connectorId, platform, externalGroupId: conversationId } = group;
       if (onlyConnector && connectorId !== onlyConnector) continue;
       const base = `update-notice:${JSON.stringify([connectorId, platform, conversationId, version])}`;
       if (
@@ -144,40 +139,42 @@ export class UpdateNotices {
     const text = await this.message(version, phase);
     if (this.abort.signal.aborted) return;
     await Promise.allSettled(
-      [...targets].map(async ([key, { connectorId, platform, conversationId }]) => {
-        if (!this.transport.ready(connectorId) || this.store.settings.get(key)) return;
-        // This announcement expires at shutdown: do not enqueue a stale "going offline" after restart.
-        const id = crypto.randomUUID();
-        this.store.settings.set(key, { id, state: "unknown" });
-        let state: string;
-        try {
-          const result = await this.transport.send(connectorId, {
-            v: 1,
-            kind: "action",
+      [...targets].map(
+        async ([key, { connectorId, platform, externalGroupId: conversationId }]) => {
+          if (!this.transport.ready(connectorId) || this.store.settings.get(key)) return;
+          // This announcement expires at shutdown: do not enqueue a stale "going offline" after restart.
+          const id = crypto.randomUUID();
+          this.store.settings.set(key, { id, state: "unknown" });
+          let state: string;
+          try {
+            const result = await this.transport.send(connectorId, {
+              v: 1,
+              kind: "action",
+              id,
+              ts: now(),
+              payload: {
+                type: "message.send",
+                conversation: { platform, conversationId, kind: "group" },
+                segments: [{ type: "text", text }],
+              },
+            });
+            state = "sent";
+            this.store.settings.set(key, { id, state, messageId: result.messageId });
+          } catch (error) {
+            state = error instanceof TransportError ? error.outcome : "unknown";
+            this.store.settings.set(key, { id, state });
+          }
+          this.store.settings.audit("update.notice", {
+            connectorId,
+            platform,
+            conversationId,
+            version,
+            phase,
             id,
-            ts: now(),
-            payload: {
-              type: "message.send",
-              conversation: { platform, conversationId, kind: "group" },
-              segments: [{ type: "text", text }],
-            },
+            state,
           });
-          state = "sent";
-          this.store.settings.set(key, { id, state, messageId: result.messageId });
-        } catch (error) {
-          state = error instanceof TransportError ? error.outcome : "unknown";
-          this.store.settings.set(key, { id, state });
-        }
-        this.store.settings.audit("update.notice", {
-          connectorId,
-          platform,
-          conversationId,
-          version,
-          phase,
-          id,
-          state,
-        });
-      }),
+        },
+      ),
     );
   }
 }

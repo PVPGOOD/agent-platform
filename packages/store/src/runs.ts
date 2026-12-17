@@ -1,9 +1,13 @@
-import { identityKey, now } from "@agent-platform/protocol";
+import { now } from "@agent-platform/protocol";
 import type { StoreDatabase } from "./database.js";
 import type { ArchivedMessage, RunRecord } from "./records.js";
+import type { UsersRepository } from "./users.js";
 
 export class RunRepository {
-  constructor(private readonly db: StoreDatabase) {}
+  constructor(
+    private readonly db: StoreDatabase,
+    private readonly users: UsersRepository,
+  ) {}
   create(message: ArchivedMessage): RunRecord {
     return this.db.transaction(() => {
       const timestamp = now();
@@ -12,7 +16,7 @@ export class RunRepository {
         ticketId: crypto.randomUUID(),
         messageId: message.id,
         conversationKey: message.conversationKey,
-        actorId: identityKey(message.message.sender),
+        actorId: this.users.resolveMessageUserId(message),
         state: "pending",
         createdAt: timestamp,
         updatedAt: timestamp,

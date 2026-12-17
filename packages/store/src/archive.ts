@@ -6,7 +6,9 @@ import {
   type MessageEvent,
 } from "@agent-platform/protocol";
 import type { StoreDatabase } from "./database.js";
+import type { GroupsRepository } from "./groups.js";
 import type { ArchivedMessage } from "./records.js";
+import type { UsersRepository } from "./users.js";
 
 export function estimateTextTokens(text: string): number {
   if (!text) return 0;
@@ -30,7 +32,11 @@ function estimateMessageTokens(archived: ArchivedMessage): number {
 }
 
 export class ArchiveRepository {
-  constructor(private readonly db: StoreDatabase) {}
+  constructor(
+    private readonly db: StoreDatabase,
+    private readonly users?: UsersRepository,
+    private readonly groups?: GroupsRepository,
+  ) {}
   ack(connectorId: string): number {
     const row = this.db.sql.prepare("SELECT ack FROM connectors WHERE id=?").get(connectorId);
     return row ? Number(row.ack) : 0;
@@ -44,10 +50,21 @@ export class ArchiveRepository {
       this.db.sql
         .prepare("INSERT INTO events VALUES (?,?,?)")
         .run(connectorId, event.seq, JSON.stringify(event));
+      const sender = event.payload.message.sender;
+      const accountId = event.payload.self ? null : identityKey(sender);
+      const userId = event.payload.self
+        ? undefined
+        : this.users?.ensureAccount(
+            sender.platform,
+            sender.userId,
+            sender.nickname ?? sender.userId,
+            event.payload.message.sentAt,
+          );
       const archived: ArchivedMessage = {
         id: crypto.randomUUID(),
         connectorId,
         conversationKey: conversationKey(connectorId, event.payload.message.conversation),
+        ...(userId ? { userId } : {}),
         message: event.payload.message,
         self: event.payload.self,
         receivedAt: now(),
@@ -62,19 +79,15 @@ export class ArchiveRepository {
           archived.conversationKey,
           JSON.stringify(archived),
         );
-      if (inserted.changes && !archived.self) {
-        const sender = archived.message.sender;
-        this.db.sql
-          .prepare(
-            `INSERT INTO observed_identities (id,platform,user_id,nickname) VALUES (?,?,?,?)
-             ON CONFLICT(id) DO UPDATE SET nickname=CASE WHEN nickname_locked=1 THEN nickname ELSE excluded.nickname END`,
-          )
-          .run(
-            identityKey(sender),
-            sender.platform,
-            sender.userId,
-            sender.nickname ?? sender.userId,
-          );
+      if (inserted.changes) {
+        this.groups?.observeMessage(
+          archived.conversationKey,
+          connectorId,
+          archived.message.conversation,
+          accountId,
+          sender.platformRole,
+          archived.message.sentAt,
+        );
       }
       this.db.sql
         .prepare(

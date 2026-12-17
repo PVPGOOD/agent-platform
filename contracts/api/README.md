@@ -25,11 +25,18 @@
 
 `DELETE /conversations/{id}` 删除指定会话（支持本地 Mock 与外部连接器）的平台本地归档、关联执行记录、研究落盘索引和记忆，返回 `{ "deleted": true }`；不存在返回 404，尚在处理或等待回显返回 409。连接器上游历史和续传水位不受影响。`POST /conversations/batch-delete` 接收 `{ "ids": [...] }` 批量删除多个会话，返回 `{ "deletedIds", "skippedIds" }`。
 
-- `GET /conversations/{id}/memory` 列出会话的当前记忆版本，包括有争议但不用于回忆的条目。
+- `GET /users`、`POST /users`、`PATCH /users/{id}`、`DELETE /users/{id}` 管理统一平台用户实体（平台展示名唯一，重名返回 409；含平台角色、备注、绑定账号与记忆统计）。
+- `POST /users/{id}/accounts` 将任意连接器账号绑定或合并到指定平台用户，记录完整回滚快照，自动归并记忆并在启用 `system.memory` 时按时间权重调用 LLM 整理合并冲突；`GET /users/merges` 列出最近可撤回的合并记录；`POST /users/merges/{mergeId}/undo` 原子撤回该次合并并恢复合并前的记忆版本；`DELETE /users/accounts/{accountId}` 解除绑定；`POST /users/{id}/consolidate-memory` 手动触发该用户的按时间 LLM 记忆归并整理。
+- `GET /groups?kind=group|private` 与 `PATCH /groups/{id}` 管理从连接器同步的群聊/会话实体、群别名锁定、备注、更新通知订阅开关（`updateNotices`）与已映射为平台用户的成员列表。
+- `GET /updates/notice-groups` 与 `PUT /updates/notice-groups` 直接读写平台群实体（`platform_groups.conversationKey`）的更新通知订阅集合，不再维护独立的连接器三元组配置。
+- `GET /conversations/{id}/memory?includeRetired=true` 列出会话的当前记忆版本（可选包含已静默退役的历史槽位），由服务端 `MemoryService` 统一附带 `weight`、`heat`、`ageLabel`、`recordedAt`、`horizon`、`activation`、`scopeMode`、`tags` 与 `legacy` 标记。
+- `GET /memory/subjects` 列出所有已观测用户的跨会话记忆统计；`GET /memory/subjects/{subject}?includeRetired=true` 按用户聚合列出全部跨会话记忆。
+- `GET /memory/migration-status` 查看遗留未迁移记忆条数；`POST /memory/migrate` 一键将遗留旧记忆规范迁移到最新结构。
 - `GET /conversations/{id}/memory/participants` 列出当前会话中已归档的非机器人发言人。
-- `POST /conversations/{id}/memory` 用 `scope`、`kind`、`slot`、`content` 新增群友或群记忆；群友记忆还需 `subject`，且该成员必须在当前会话发过言。同范围、同成员和同类别下的同名条目返回 409。
+- `POST /conversations/{id}/memory` 用 `scope`、`kind`、`slot`、`content`（及可选 `horizon`、`activation`、`scopeMode`、`tags`）新增群友或群记忆；群友记忆还需 `subject`，且该成员必须在当前会话发过言。同范围、同成员和同类别下的同名条目返回 409。
 - `GET /conversations/{id}/memory/{memoryId}` 列出版本和同会话的证据节选；条目不存在或不属于当前会话返回 404。
-- `PATCH /conversations/{id}/memory/{memoryId}` 使用 `revision`、`content` 和 `status` 追加修订；旧版本不覆盖，冲突返回 409。
+- `PATCH /conversations/{id}/memory/{memoryId}` 使用 `revision`、`content`、`status`（及可选 `horizon`、`activation`、`scopeMode`、`tags`）追加修订；旧版本不覆盖，冲突返回 409。
+- `POST /conversations/{id}/memory/{memoryId}/restore` 将已静默退役的记忆恢复为活跃版本。
 - 记忆列表、版本历史和修订支持最多 1200 字符的正文，以兼容自动摘要。手动新增的正文上限为 500 字符。
 - `DELETE /conversations/{id}/memory/{memoryId}` 删除指定记忆及其历史版本与证据关联，返回 `{ "deleted": true }`；不存在返回 404。
 - `POST /conversations/{id}/memory/batch-delete` 接收 `{ "ids": [...] }` 批量删除选中的记忆条目，返回 `{ "deletedCount": N }`。
@@ -39,7 +46,7 @@
 
 `GET /api/v1/tools` 返回主 Agent 的工具目录，`requiredRole` 表示最低平台角色。实际每轮按发言人权限和工具组裁剪。平台管理工具只在主 Agent 中提供，群内确认不通过 HTTP 接收。
 
-`GET /identities` 列出已上报或预置的身份、有效角色、关联目标 `linkedTo` 和从归档提取的 `groups`（含连接器、群 ID 和群名）；`POST /identities` 支持预置连接器用户身份；`PATCH /identities/{id}` 用 `revision` 更新 `role` 或 `nickname`，也可单独设置 `linkedTo`（目标身份 ID 或 `null` 解除）。同一平台内关联后共用目标角色，不支持链式关联。`PUT /identities/{id}/role` 兼容旧版仅更新 `role`；`DELETE /identities/{id}` 删除身份记录及其权限映射，保留消息归档。`system.guard` 使用同一 Agent 模型配置接口，支持 `guardEnabled`。
+`system.guard` 使用同一 Agent 模型配置接口，支持 `guardEnabled`。
 
 在仓库根目录安装依赖后，可在本目录运行 `corepack pnpm build` 或 `corepack pnpm typecheck`。新增前端通过 `workspace:*` 依赖本包，不复制一份类型。
 生产发行包：`GET /api/v1/updates` 返回当前版本、目标版本、上次检查时间和更新状态。`POST /api/v1/updates/check` 接受一次异步检查请求，不接收版本、下载地址或安装参数；开发模式返回 `409 UPDATE_UNAVAILABLE`。`GET /api/v1/updates/notice-groups` 与 `PUT /api/v1/updates/notice-groups` 读取和配置更新预告/恢复通知发送的目标群列表。以上接口使用现有 API 鉴权。

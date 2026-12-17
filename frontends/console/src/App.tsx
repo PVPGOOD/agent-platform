@@ -1,9 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  ApiClient,
-  type BuildInfo as Build,
-  type UpdateNoticeGroup,
-} from "@agent-platform/api-contracts";
+import { ApiClient, type BuildInfo as Build } from "@agent-platform/api-contracts";
 import {
   Activity,
   ArrowUpRight,
@@ -45,7 +41,7 @@ const pages = [
   { id: "agents", label: "Agent 配置", icon: Bot },
   { id: "tools", label: "工具与 MCP", icon: Wrench },
   { id: "settings", label: "控制台设置", icon: Settings2 },
-  { id: "identities", label: "连接器用户与身份", icon: Users },
+  { id: "identities", label: "用户与群管理", icon: Users },
 ] as const;
 type Page = (typeof pages)[number]["id"];
 const pageId = (hash: string) =>
@@ -409,57 +405,29 @@ const updateLabels = {
   rolled_back: "更新失败，已回滚",
 };
 
-function noticeGroupKey(group: UpdateNoticeGroup) {
-  return `${group.connectorId}\u0000${group.platform}\u0000${group.conversationId}`;
-}
-
 function PlatformUpdates({ api, serverBuild }: { api: ApiClient; serverBuild: Build | undefined }) {
   const status = useResource(
     useCallback(() => api.updateStatus(), [api]),
     3000,
   );
-  const noticeGroups = useResource(useCallback(() => api.updateNoticeGroups(), [api]));
-  const conversations = useResource(useCallback(() => api.conversations(), [api]));
-  const [draftGroups, setDraftGroups] = useState<UpdateNoticeGroup[] | null>(null);
+  const groupsRes = useResource(useCallback(() => api.groups("group"), [api]));
+  const [draftIds, setDraftIds] = useState<string[] | null>(null);
   const action = useAction();
   const groupAction = useAction();
   const info = status.data;
   const disabled = info?.state === "unmanaged" || info?.state === "checking";
-  const savedGroups = noticeGroups.data ?? [];
-  const activeGroups = draftGroups ?? savedGroups;
-  const selectedKeys = new Set(activeGroups.map(noticeGroupKey));
-  const savedKeys = new Set(savedGroups.map(noticeGroupKey));
+  const allGroups = groupsRes.data ?? [];
+  const savedIds = allGroups.filter((g) => g.updateNotices).map((g) => g.conversationKey);
+  const activeIds = draftIds ?? savedIds;
+  const selectedKeys = new Set(activeIds);
+  const savedKeys = new Set(savedIds);
   const groupsChanged =
     selectedKeys.size !== savedKeys.size || [...selectedKeys].some((key) => !savedKeys.has(key));
-  const groupCandidates = (conversations.data ?? [])
-    .filter((item) => item.kind !== "private")
-    .map((item) => ({
-      connectorId: item.connectorId,
-      platform: item.platform,
-      conversationId: item.externalId,
-      label: `${item.name}（${item.platform} · ${item.connectorId}）`,
-    }));
-  const candidateKeys = new Set(groupCandidates.map(noticeGroupKey));
-  const extraConfigured = activeGroups
-    .filter((item) => !candidateKeys.has(noticeGroupKey(item)))
-    .map((item) => ({
-      ...item,
-      label: `${item.conversationId}（${item.platform} · ${item.connectorId}）`,
-    }));
-  const allGroupOptions = [...groupCandidates, ...extraConfigured];
-  const toggleGroup = (group: UpdateNoticeGroup) => {
-    const key = noticeGroupKey(group);
-    const next = selectedKeys.has(key)
-      ? activeGroups.filter((item) => noticeGroupKey(item) !== key)
-      : [
-          ...activeGroups,
-          {
-            connectorId: group.connectorId,
-            platform: group.platform,
-            conversationId: group.conversationId,
-          },
-        ];
-    setDraftGroups(next);
+  const toggleGroup = (conversationKey: string) => {
+    const next = selectedKeys.has(conversationKey)
+      ? activeIds.filter((id) => id !== conversationKey)
+      : [...activeIds, conversationKey];
+    setDraftIds(next);
     groupAction.reset();
   };
   return (
@@ -504,43 +472,38 @@ function PlatformUpdates({ api, serverBuild }: { api: ApiClient; serverBuild: Bu
         </div>
         <div className="compact-stack">
           <h3>更新通知群</h3>
-          <p className="caption">
-            选择自动更新前预告离线、更新后恢复上线时要通知的群聊（支持所有已接入连接器的群）。
-          </p>
-          {allGroupOptions.length === 0 ? (
+          <p className="caption">选择自动更新前预告离线、更新后恢复上线时要通知的平台群聊。</p>
+          {allGroups.length === 0 ? (
             <p className="caption">暂无可选群聊。群聊收到消息后会自动出现在这里。</p>
           ) : (
             <div className="compact-stack" role="group" aria-label="更新通知群列表">
-              {allGroupOptions.map((option) => {
-                const key = noticeGroupKey(option);
-                return (
-                  <label key={key} className="ui-checkbox">
-                    <input
-                      type="checkbox"
-                      checked={selectedKeys.has(key)}
-                      disabled={groupAction.pending}
-                      onChange={() => toggleGroup(option)}
-                    />
-                    <span>{option.label}</span>
-                  </label>
-                );
-              })}
+              {allGroups.map((group) => (
+                <label key={group.conversationKey} className="ui-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={selectedKeys.has(group.conversationKey)}
+                    disabled={groupAction.pending}
+                    onChange={() => toggleGroup(group.conversationKey)}
+                  />
+                  <span>{group.name}</span>
+                </label>
+              ))}
             </div>
           )}
           <ActionFeedback
-            error={groupAction.error ?? noticeGroups.error}
+            error={groupAction.error ?? groupsRes.error}
             success={groupAction.success}
           />
           <div>
             <Button
               variant="primary"
-              disabled={!groupsChanged || noticeGroups.loading}
+              disabled={!groupsChanged || groupsRes.loading}
               loading={groupAction.pending}
               onClick={() =>
                 void groupAction.execute(async () => {
-                  const saved = await api.setUpdateNoticeGroups(activeGroups);
-                  setDraftGroups(saved);
-                  noticeGroups.refresh();
+                  const saved = await api.setUpdateNoticeGroups(activeIds);
+                  setDraftIds(saved);
+                  groupsRes.refresh();
                 }, "更新通知群已保存。")
               }
             >
