@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { ApiClient } from "@agent-platform/api-contracts";
+import { scoreAndSortMemory } from "@agent-platform/core";
 import { configurableAgents } from "@agent-platform/domains";
 import { conversationKey } from "@agent-platform/protocol";
 import { PlatformStore } from "@agent-platform/store";
@@ -16,7 +17,25 @@ import { compare, evaluate } from "./report.js";
 import { regressionSuites, scenarios, type RegressionSuite } from "./scenarios.js";
 import { parseToolMappings, resolveTool } from "./tools.js";
 
-type Result = ReturnType<typeof evaluate>;
+type Result = ReturnType<typeof evaluate> & {
+  memories?: readonly {
+    subject: string;
+    kind: string;
+    slot: string;
+    content: string;
+    revision: number;
+    status: string;
+    horizon?: string;
+    activation?: string;
+    tags?: string[];
+    weight?: number;
+    heat?: string;
+  }[];
+  memoryStats?: {
+    organizeCount: number;
+    organizeFailedCount: number;
+  };
+};
 interface Report {
   version: 1;
   createdAt: string;
@@ -152,6 +171,10 @@ async function main() {
     if (!candidates.length || candidates[0]?.provider.simulated)
       throw new Error("当前主 Agent 首个可用模型不是实际供应商模型，请先在调试台调整绑定");
 
+    const memoryCandidates = active.configuration.router().options("memory", "system.memory");
+    const hasRealMemoryModel =
+      memoryCandidates.length > 0 && !memoryCandidates[0]?.provider.simulated;
+
     const addressUrl = await active.app.listen({ host: "127.0.0.1", port: 0 });
     await waitFor(() => active.connector.status().connected);
     const api = new ApiClient(`${addressUrl}/api/v1`, apiToken);
@@ -216,15 +239,17 @@ async function main() {
       const reason =
         scenario.requireGuard && !guardEnabled
           ? "未启用工具守卫"
-          : target && "reason" in target
-            ? target.reason
-            : missing.length
-              ? report.withMcp
-                ? missing
-                    .map(({ id, tools }) => `${id} 缺少已启用并分配的 ${tools.join(" / ")}`)
-                    .join("；")
-                : "未启用 --with-mcp"
-              : undefined;
+          : scenario.requireMemoryModel && !hasRealMemoryModel
+            ? "未给 system.memory 绑定真实模型"
+            : target && "reason" in target
+              ? target.reason
+              : missing.length
+                ? report.withMcp
+                  ? missing
+                      .map(({ id, tools }) => `${id} 缺少已启用并分配的 ${tools.join(" / ")}`)
+                      .join("；")
+                  : "未启用 --with-mcp"
+                : undefined;
       if (reason) {
         report.blocked.push({ id: scenario.id, agentId: scenario.agentId, reason });
         console.log(`BLOCKED ${scenario.id}  ${reason}`);
@@ -285,6 +310,7 @@ async function main() {
           };
           await waitFor(() => findPreRun() !== undefined, 30_000);
           await waitForRunDone(findPreRun()!.id);
+          await active.platform.idle();
         }
       }
       if (scenario.seedHistory?.length) {
@@ -332,6 +358,79 @@ async function main() {
           seedDb.close();
         }
       }
+      if (scenario.seedMemories?.length) {
+        const connectorId = active.connector.status().connectorId;
+        if (!connectorId) throw new Error("连接器未上报 connectorId");
+        const convKey = conversationKey(connectorId, {
+          platform: "mock",
+          conversationId,
+          kind: "group",
+          name: conversationId,
+        });
+        const seedDb = new DatabaseSync(databasePath);
+        try {
+          const insertItem = seedDb.prepare(
+            "INSERT INTO memory_items (id, conversation_key, subject, kind, slot, horizon, activation, scope_mode, tags, meta_version) VALUES (?,?,?,?,?,?,?,?,?,1)",
+          );
+          const insertVersion = seedDb.prepare(
+            "INSERT INTO memory_versions (item_id, revision, content, status, source, evidence_id, valid_from, valid_to) VALUES (?,?,?,?,?,?,?,NULL)",
+          );
+          for (const entry of scenario.seedMemories) {
+            const itemId = crypto.randomUUID();
+            const validFrom = new Date(Date.now() + (entry.offsetMs ?? 0)).toISOString();
+            let resolvedSubject = entry.subject;
+            if (entry.subject !== "group" && !entry.subject.startsWith("user:")) {
+              try {
+                const parsed = JSON.parse(entry.subject) as unknown;
+                if (
+                  Array.isArray(parsed) &&
+                  parsed.length === 2 &&
+                  typeof parsed[0] === "string" &&
+                  typeof parsed[1] === "string"
+                ) {
+                  const turnNick = scenario.turns?.find((t) => t.userId === parsed[1])?.nickname;
+                  resolvedSubject = active.store.users.ensureAccount(
+                    parsed[0],
+                    parsed[1],
+                    turnNick,
+                  );
+                }
+              } catch {
+                // Keep literal subject if not a JSON tuple.
+              }
+            }
+            const source = resolvedSubject === "group" ? "derived" : "self";
+            const horizon = entry.horizon ?? "long";
+            const activation =
+              entry.activation ?? (resolvedSubject === "group" ? "global" : "contextual");
+            const scopeMode =
+              entry.scopeMode ?? (resolvedSubject === "group" ? "conversation" : "global");
+            const tags = JSON.stringify(entry.tags ?? []);
+            insertItem.run(
+              itemId,
+              convKey,
+              resolvedSubject,
+              entry.kind,
+              entry.slot,
+              horizon,
+              activation,
+              scopeMode,
+              tags,
+            );
+            insertVersion.run(
+              itemId,
+              entry.revision ?? 1,
+              entry.content,
+              "active",
+              source,
+              null,
+              validFrom,
+            );
+          }
+        } finally {
+          seedDb.close();
+        }
+      }
       const started = performance.now();
       const extraTurnFailures: string[] = [];
       let messageIdToFind = "";
@@ -374,7 +473,23 @@ async function main() {
             mentionBot: turn.mentionBot,
           });
           if (!turn.mentionBot) {
-            await new Promise((r) => setTimeout(r, 120));
+            if (turn.waitForMemory) {
+              await waitFor(
+                () =>
+                  active.store.archive
+                    .messages()
+                    .some(
+                      (item) =>
+                        !item.self &&
+                        item.message.messageId === sentMsg.messageId &&
+                        item.message.conversation.conversationId === conversationId,
+                    ),
+                15_000,
+              );
+              await active.platform.idle();
+            } else {
+              await new Promise((r) => setTimeout(r, 120));
+            }
             continue;
           }
           const midRunMessageIds: string[] = [];
@@ -406,7 +521,7 @@ async function main() {
             waitForRunDone(findTurnRun()!.id),
             Promise.all(midRunJobs),
           ]);
-          if (turn.midRunMessages?.length) {
+          if (turn.midRunMessages?.length || turn.waitForMemory) {
             await active.platform.idle();
           }
           if (!turnRun || turnRun.state !== "done" || !turnRun.output) {
@@ -490,13 +605,76 @@ async function main() {
         target && "id" in target ? target : undefined,
         guardEnabled,
       );
-      const result = extraTurnFailures.length
-        ? {
-            ...evaluated,
-            passed: false,
-            failures: [...extraTurnFailures, ...evaluated.failures],
+      let memoryFailures: string[] = [];
+      let memoryReportFields: Pick<Result, "memories" | "memoryStats"> = {};
+      if (scenario.checkMemory) {
+        await active.platform.idle();
+        const convKey = run.conversationKey;
+        const convMessages = active.store.archive.messages(convKey);
+        const convMsgIds = new Set(convMessages.map((m) => m.id));
+        const memories = active.store.memory.list(convKey, true);
+        const lastUserMsg = [...convMessages].reverse().find((m) => !m.self);
+        const recalled = lastUserMsg ? active.store.memory.recall(lastUserMsg) : memories;
+        const scoredMemory = scoreAndSortMemory(recalled, new Date().toISOString(), convMessages);
+        const scoredById = new Map(scoredMemory.map((item) => [item.id, item]));
+        const auditDb = new DatabaseSync(databasePath, { readOnly: true });
+        let organizeCount = 0;
+        let organizeFailedCount = 0;
+        try {
+          const rows = auditDb
+            .prepare(
+              "SELECT kind, data FROM audit_events WHERE kind IN ('memory.organized', 'memory.organize_failed')",
+            )
+            .all() as { kind: string; data: string }[];
+          for (const row of rows) {
+            try {
+              const parsed = JSON.parse(row.data) as { messageId?: string };
+              if (parsed.messageId && convMsgIds.has(parsed.messageId)) {
+                if (row.kind === "memory.organized") organizeCount++;
+                else organizeFailedCount++;
+              }
+            } catch {
+              // ignore malformed audit rows
+            }
           }
-        : evaluated;
+        } finally {
+          auditDb.close();
+        }
+        memoryFailures = scenario.checkMemory({
+          memories,
+          scoredMemory,
+          organizeCount,
+          organizeFailedCount,
+        });
+        memoryReportFields = {
+          memories: memories.map((m) => ({
+            subject: m.subject,
+            kind: m.kind,
+            slot: m.slot,
+            content: m.content,
+            revision: m.revision,
+            status: m.validTo ? "retired" : m.status,
+            horizon: m.horizon,
+            activation: m.activation,
+            tags: m.tags,
+            ...(scoredById.has(m.id)
+              ? { weight: scoredById.get(m.id)!.weight, heat: scoredById.get(m.id)!.heat }
+              : {}),
+          })),
+          memoryStats: { organizeCount, organizeFailedCount },
+        };
+      }
+      const allExtraFailures = [...extraTurnFailures, ...memoryFailures];
+      const result: Result = {
+        ...evaluated,
+        ...memoryReportFields,
+        ...(allExtraFailures.length
+          ? {
+              passed: false,
+              failures: [...allExtraFailures, ...evaluated.failures],
+            }
+          : {}),
+      };
       const previous = baseline?.results.find(({ id }) => id === result.id);
       const sameConfig =
         baseline?.withMcp === report.withMcp &&
@@ -522,6 +700,20 @@ async function main() {
       console.log(
         `${result.passed ? "PASS" : "FAIL"} [${scenario.suite}] ${scenario.id}${tierLabel}  tools=${result.tools.length}${toolSummary}  TTFT=${result.metrics.firstModelTokenMs ?? "n/a"}ms  delivery=${result.metrics.deliveryMs ?? "n/a"}ms  cache=${cacheLabel}  ${tpsLabel}`,
       );
+      if (result.memories) {
+        console.log(
+          `  [memory] items=${result.memories.length} organized=${result.memoryStats?.organizeCount ?? 0} failed=${result.memoryStats?.organizeFailedCount ?? 0}`,
+        );
+        for (const m of result.memories) {
+          const w = m.weight !== undefined ? ` w=${m.weight}(${m.heat})` : "";
+          const meta = [m.horizon, m.activation, m.status === "retired" ? "RETIRED" : ""]
+            .filter(Boolean)
+            .join("/");
+          console.log(
+            `    - [${m.subject}/${m.kind}${meta ? ` ${meta}` : ""}] ${m.slot} (v${m.revision}${w}): ${m.content.slice(0, 120)}`,
+          );
+        }
+      }
       for (const failure of result.failures) console.log(`  ${failure}`);
     };
     const worker = async () => {

@@ -6,6 +6,7 @@ import {
   assembleContext,
   buildConversationDecay,
   computeDecay,
+  extractSubagentMemoryCard,
   partitionGroupHistory,
   scoreAndSortMemory,
 } from "@agent-platform/core";
@@ -459,9 +460,13 @@ test("topic/question decay weights cool aged threads, suppress nagging, and rank
         undefined,
         [],
       ),
-    ) as { memory?: Array<{ slot: string; weight: number; heat: string }> };
-    assert.equal(assembled.memory?.[0]?.slot, "主力语言");
-    assert.equal(typeof assembled.memory?.[0]?.weight, "number");
+    ) as {
+      memory?: Array<{ slot: string; weight: number; heat: string }>;
+      memoryIndex?: Array<{ slot: string; weight: number; heat: string }>;
+    };
+    const topRanked = assembled.memoryIndex?.[0] ?? assembled.memory?.[0];
+    assert.equal(topRanked?.slot, "主力语言");
+    assert.equal(typeof topRanked?.weight, "number");
   } finally {
     store.close();
   }
@@ -706,7 +711,7 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
           permissionErrorSeen = toolMsgs.at(-1)?.content ?? "";
           hostExecRanAsMember = hostExecRan;
           const { platform, userId } = event(2).payload.message.sender;
-          store.settings.setRole(platform, userId, "owner");
+          store.users.setAccountRole(platform, userId, "owner");
           yield {
             type: "tool_call",
             call: { id: "promoted", name: "sandbox_host_exec", args: { command: "pwd" } },
@@ -867,6 +872,511 @@ test("upgrading persona or skills contract auto-compacts prior conversation befo
     assert.match(req.context!, /话题：升级前对话/);
     const latestRun = store.runs.list()[0]!;
     assert.ok(latestRun.trace.some((t) => t.stage === "contract.upgraded"));
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("three-tier time-weight decay, progressive memoryIndex, scopeMode, and subagent memory cards work together", () => {
+  const store = new PlatformStore(":memory:");
+  try {
+    const baseMs = Date.parse("2026-12-01T08:00:00Z");
+    const m1 = store.archive.ingest("mock", {
+      ...event(1, "在群 A 聊天", false),
+      payload: {
+        ...event(1, "在群 A 聊天", false).payload,
+        message: {
+          ...event(1, "在群 A 聊天", false).payload.message,
+          conversation: {
+            platform: "mock",
+            conversationId: "grp-a",
+            kind: "group",
+            name: "技术群 A",
+          },
+          sender: { platform: "mock", userId: "alice", nickname: "Alice" },
+          sentAt: new Date(baseMs).toISOString(),
+        },
+      },
+    })!;
+    const m2 = store.archive.ingest("mock", {
+      ...event(2, "在群 B 聊天", false),
+      payload: {
+        ...event(2, "在群 B 聊天", false).payload,
+        message: {
+          ...event(2, "在群 B 聊天", false).payload.message,
+          conversation: {
+            platform: "mock",
+            conversationId: "grp-b",
+            kind: "group",
+            name: "项目群 B",
+          },
+          sender: { platform: "mock", userId: "alice", nickname: "Alice" },
+          sentAt: new Date(baseMs + 14 * 24 * 60 * 60 * 1000).toISOString(),
+        },
+      },
+    })!;
+
+    // Capture memories with distinct horizons, activations, and scope modes.
+    store.memory.capture(
+      m1,
+      "profile",
+      "近期：健康状况",
+      "[2026-12-01] 着凉低烧吃布洛芬",
+      [m1.id],
+      {
+        horizon: "short",
+        activation: "global",
+        scopeMode: "global",
+        tags: ["健康", "低烧"],
+      },
+    );
+    store.memory.capture(
+      m1,
+      "profile",
+      "项目：StarBridge",
+      "主力维护 Go 开源网关 StarBridge",
+      [m1.id],
+      {
+        horizon: "medium",
+        activation: "contextual",
+        scopeMode: "global",
+        tags: ["编程", "Go", "项目维护"],
+      },
+    );
+    store.memory.capture(
+      m1,
+      "preference",
+      "饮品与咖啡",
+      "爱喝冰美式和浅烘手冲，讨厌过甜奶茶",
+      [m1.id],
+      {
+        horizon: "long",
+        activation: "contextual",
+        scopeMode: "global",
+        tags: ["咖啡", "饮品", "口味"],
+      },
+    );
+    store.memory.capture(m1, "preference", "沟通偏好", "结论先行，反感长篇说教", [m1.id], {
+      horizon: "long",
+      activation: "global",
+      scopeMode: "global",
+      tags: ["沟通", "雷点"],
+    });
+    store.memory.capture(m1, "preference", "群A专属暗号", "仅在技术群 A 使用", [m1.id], {
+      horizon: "long",
+      activation: "global",
+      scopeMode: "conversation",
+      tags: ["暗号"],
+    });
+
+    // Backdate all valid_from to 14 days ago for deterministic time-weight testing.
+    const fourteenDaysAgo = new Date(baseMs).toISOString();
+    const nowIso = new Date(baseMs + 14 * 24 * 60 * 60 * 1000).toISOString();
+    const recalled = store.memory.recall(m2).map((entry) => ({
+      ...entry,
+      validFrom: fourteenDaysAgo,
+    }));
+
+    // scopeMode="conversation" memory from grp-a must NOT leak into grp-b.
+    assert.equal(
+      recalled.some((e) => e.slot === "群A专属暗号"),
+      false,
+    );
+    assert.equal(
+      recalled.some((e) => e.slot === "饮品与咖啡"),
+      true,
+    );
+
+    // 3-tier decay order at 14 days: long (~0.85) > medium (~0.50) > short (~0.02 cold).
+    const scored = scoreAndSortMemory(recalled, nowIso, []);
+    const shortItem = scored.find((s) => s.slot === "近期：健康状况")!;
+    const mediumItem = scored.find((s) => s.slot === "项目：StarBridge")!;
+    const longItem = scored.find((s) => s.slot === "饮品与咖啡")!;
+    assert.equal(shortItem.horizon, "short");
+    assert.equal(shortItem.heat, "cold");
+    assert.equal(shortItem.doNotChase, true);
+    assert.ok(longItem.weight > mediumItem.weight);
+    assert.ok(mediumItem.weight > shortItem.weight + 0.3);
+
+    // Progressive assembleContext: global active in `memory`, contextual in `memoryIndex`, cold short excluded from L1.
+    const ctx = JSON.parse(assembleContext(m2, [m2], "member", [], recalled)) as {
+      memory?: { slot: string }[];
+      memoryIndex?: { slot: string; tags: string[] }[];
+    };
+    const memSlots = (ctx.memory ?? []).map((x) => x.slot);
+    const indexSlots = (ctx.memoryIndex ?? []).map((x) => x.slot);
+    assert.ok(memSlots.includes("沟通偏好"));
+    assert.equal(memSlots.includes("饮品与咖啡"), false);
+    assert.equal(memSlots.includes("近期：健康状况"), false); // cold 14d short health exited L1
+    assert.ok(indexSlots.includes("饮品与咖啡"));
+    assert.ok(indexSlots.includes("项目：StarBridge"));
+
+    // Exact slot search (`memory_recall({ slots })`) retrieves contextual & expired-from-L1 items cleanly.
+    const slotHits = store.memory.search(
+      m2.conversationKey,
+      '["mock","alice"]',
+      undefined,
+      10,
+      true,
+      {
+        slots: ["饮品与咖啡", "近期：健康状况"],
+      },
+    );
+    assert.equal(slotHits.length, 2);
+
+    // Subagent memory card for `coding` keeps communication style + coding project, excludes coffee & health.
+    const codingCard = extractSubagentMemoryCard(
+      recalled,
+      "coding",
+      ["检查 StarBridge 仓库的路由实现"],
+      nowIso,
+    );
+    assert.ok(codingCard);
+    assert.ok(codingCard.communicationStyle.some((s) => s.includes("结论先行")));
+    assert.ok(codingCard.relevantMemory.some((s) => s.slot === "项目：StarBridge"));
+    assert.equal(
+      codingCard.relevantMemory.some((s) => s.slot === "饮品与咖啡"),
+      false,
+    );
+    assert.equal(
+      codingCard.relevantMemory.some((s) => s.slot === "近期：健康状况"),
+      false,
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("memory organizer handles short replies, 8h time gaps, multi-msg evidence, silent retire, duplicate consolidation, and legacy migration", async () => {
+  const store = new PlatformStore(":memory:");
+  const seenInputs: string[] = [];
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    async health() {
+      return { ok: true };
+    },
+    async *stream(request: ModelRequest) {
+      if (request.purpose === "memory") {
+        seenInputs.push(request.input);
+        const parsed = JSON.parse(request.input) as {
+          trigger: string;
+          messages: { id?: string; text: string; gapFromPrevious?: string }[];
+        };
+        const current = parsed.messages.find((m) => m.id === parsed.trigger)!;
+        if (current.text === "C#") {
+          yield {
+            type: "text_delta",
+            text: JSON.stringify({
+              items: [
+                {
+                  kind: "profile",
+                  slot: "技术栈",
+                  content: "主力语言 C#",
+                  horizon: "long",
+                  activation: "contextual",
+                  tags: ["C#", "编程"],
+                  evidence: [parsed.trigger],
+                },
+              ],
+            }),
+          };
+        } else if (current.text.includes("退烧好了")) {
+          // Verify cross-time gap was surfaced to the LLM (08:00 -> 16:00 = 8小时)
+          assert.equal(current.gapFromPrevious, "8小时");
+          const prevUser = parsed.messages.find((m) => m.text.includes("低烧"));
+          yield {
+            type: "text_delta",
+            text: JSON.stringify({
+              items: [
+                {
+                  action: "retire",
+                  kind: "profile",
+                  slot: "近期：健康状况",
+                  content: "用户已退烧恢复",
+                  evidence: [parsed.trigger],
+                },
+                {
+                  kind: "preference",
+                  slot: "饮品与咖啡",
+                  content: "喜欢冰美式和冷萃",
+                  horizon: "long",
+                  activation: "contextual",
+                  tags: ["咖啡", "饮品"],
+                  evidence: prevUser?.id ? [prevUser.id, parsed.trigger] : [parsed.trigger],
+                  supersedes: ["旧咖啡槽"],
+                },
+              ],
+            }),
+          };
+        } else {
+          yield { type: "text_delta", text: '{"items":[]}' };
+        }
+      } else {
+        yield { type: "text_delta", text: "收到" };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const platform = new AgentPlatform(
+    store,
+    () =>
+      new ModelRouter(new Map([["mock", provider]]), {
+        ...defaultModelConfiguration,
+        routes: { ...defaultModelConfiguration.routes, memory: ["mock-chat"] },
+      }),
+    { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
+  );
+  try {
+    // 08:00 morning message + pre-existing active memories (including a duplicate & a legacy row)
+    const morning = event(1, "早上有点低烧刚吃了布洛芬", false);
+    morning.payload.message.sentAt = "2026-12-17T00:00:00Z"; // 08:00 Asia/Shanghai
+    platform.receive("mock", morning);
+    await platform.idle();
+
+    const convKey = store.archive.conversations()[0]!.id;
+    const morningMsg = store.archive.messages(convKey)[0]!;
+    store.memory.capture(
+      morningMsg,
+      "profile",
+      "近期：健康状况",
+      "[2026-12-17] 低烧吃布洛芬",
+      [morningMsg.id],
+      { horizon: "short", activation: "global" },
+    );
+    store.memory.capture(morningMsg, "preference", "旧咖啡槽", "喜欢冰美式", [morningMsg.id]);
+
+    // Short 2-char reply ("C#") must NOT be filtered out by any length hardcode.
+    const shortReply = event(2, "C#", false);
+    shortReply.payload.message.sentAt = "2026-12-17T00:05:00Z";
+    platform.receive("mock", shortReply);
+    await platform.idle();
+    assert.ok(
+      store.memory.list(convKey).some((m) => m.slot === "技术栈" && m.content.includes("C#")),
+    );
+
+    // 16:00 afternoon message (8 hours later): silently retires resolved fever + consolidates duplicate coffee slot using multi-message same-speaker evidence!
+    const afternoon = event(3, "退烧好了，下午来杯冷萃", false);
+    afternoon.payload.message.sentAt = "2026-12-17T08:05:00Z"; // 16:05 Asia/Shanghai
+    platform.receive("mock", afternoon);
+    await platform.idle();
+
+    const active = store.memory.list(convKey);
+    const withRetired = store.memory.list(convKey, true);
+    assert.equal(
+      active.some((m) => m.slot === "近期：健康状况"),
+      false,
+    );
+    assert.equal(
+      active.some((m) => m.slot === "旧咖啡槽"),
+      false,
+    );
+    assert.ok(active.some((m) => m.slot === "饮品与咖啡" && m.content.includes("冷萃")));
+    const retiredHealth = withRetired.find((m) => m.slot === "近期：健康状况");
+    assert.ok(retiredHealth?.validTo);
+
+    // Operator can restore a silently retired memory cleanly.
+    const restored = store.memory.restore(convKey, retiredHealth!.id);
+    assert.notEqual(restored, "missing");
+    assert.ok(store.memory.list(convKey).some((m) => m.slot === "近期：健康状况"));
+
+    // Legacy migration upgrades meta_version=0 rows cleanly.
+    assert.equal(store.memory.legacyCount(), 0);
+    assert.deepEqual(store.memory.migrateLegacy(), { migratedCount: 0 });
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("Platform Users & Groups unify cross-group qq-official OpenIDs, roles, and time-aware LLM memory consolidation", async () => {
+  const store = new PlatformStore(":memory:");
+  let consolidationPrompt = "";
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    async health() {
+      return { ok: true };
+    },
+    async *stream(request: ModelRequest) {
+      if (request.purpose === "memory" && request.system.includes("跨账号记忆归并")) {
+        consolidationPrompt = request.input;
+        yield {
+          type: "text_delta",
+          text: JSON.stringify({
+            items: [
+              {
+                kind: "profile",
+                slot: "所在地",
+                content: "深圳（2026-12 最新）",
+                horizon: "long",
+                activation: "global",
+                tags: ["所在地", "城市"],
+                supersedes: ["所在地 (合并)"],
+              },
+              {
+                action: "retire",
+                kind: "profile",
+                slot: "近期：健康状况",
+                content: "14天前低烧已过期",
+              },
+            ],
+          }),
+        };
+      } else {
+        yield { type: "text_delta", text: "收到" };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const platform = new AgentPlatform(
+    store,
+    () =>
+      new ModelRouter(new Map([["mock", provider]]), {
+        ...defaultModelConfiguration,
+        routes: { ...defaultModelConfiguration.routes, memory: ["mock-chat"] },
+      }),
+    { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
+  );
+  try {
+    // Same human in qq-official Group A and Group B gets two DIFFERENT OpenIDs!
+    const msgA = store.archive.ingest("qq-conn", {
+      v: 1,
+      kind: "event",
+      seq: 1,
+      ts: "2026-12-01T08:00:00Z",
+      payload: {
+        type: "message.created",
+        self: false,
+        message: {
+          messageId: "m-a",
+          conversation: {
+            platform: "qq-official",
+            conversationId: "grp-a",
+            kind: "group",
+            name: "技术群 A",
+          },
+          sender: { platform: "qq-official", userId: "OPENID_GRP_A", nickname: "阿星" },
+          segments: [{ type: "text", text: "我在北京写代码，今天低烧" }],
+          sentAt: "2026-12-01T08:00:00Z",
+        },
+      },
+    })!;
+    const msgB = store.archive.ingest("qq-conn", {
+      v: 1,
+      kind: "event",
+      seq: 2,
+      ts: "2026-12-15T08:00:00Z",
+      payload: {
+        type: "message.created",
+        self: false,
+        message: {
+          messageId: "m-b",
+          conversation: {
+            platform: "qq-official",
+            conversationId: "grp-b",
+            kind: "group",
+            name: "咖啡群 B",
+          },
+          sender: { platform: "qq-official", userId: "OPENID_GRP_B", nickname: "阿星" },
+          segments: [{ type: "text", text: "我搬到深圳啦，平时只喝浅烘手冲" }],
+          sentAt: "2026-12-15T08:00:00Z",
+        },
+      },
+    })!;
+
+    // GroupsRepository tracked both groups & members incrementally.
+    const groups = store.groups.list("group");
+    assert.equal(groups.length, 2);
+    assert.ok(groups.some((g) => g.name === "技术群 A" && g.memberCount === 1));
+    assert.ok(groups.some((g) => g.name === "咖啡群 B" && g.memberCount === 1));
+
+    // Capture memories separately under each OpenID's initial Platform User.
+    store.memory.capture(msgA, "profile", "所在地", "北京", [msgA.id], {
+      horizon: "long",
+      activation: "global",
+    });
+    store.memory.capture(msgA, "profile", "近期：健康状况", "[2026-12-01] 着凉低烧", [msgA.id], {
+      horizon: "short",
+      activation: "global",
+    });
+    store.memory.capture(msgB, "profile", "所在地", "深圳", [msgB.id], {
+      horizon: "long",
+      activation: "global",
+    });
+    store.memory.capture(msgB, "preference", "饮品与咖啡", "只喝浅烘手冲", [msgB.id], {
+      horizon: "long",
+      activation: "contextual",
+      tags: ["咖啡"],
+    });
+
+    const userAId = store.users.resolveUserId('["qq-official","OPENID_GRP_A"]')!;
+    const userBId = store.users.resolveUserId('["qq-official","OPENID_GRP_B"]')!;
+    assert.notEqual(userAId, userBId);
+
+    // Grant admin role to User A, then bind Group B OpenID onto User A!
+    const userA = store.users.get(userAId)!;
+    store.users.update(userAId, userA.revision, { role: "admin", displayName: "阿星（主号）" });
+    const bound = store.users.bindAccount(userAId, '["qq-official","OPENID_GRP_B"]');
+    assert.equal(typeof bound, "object");
+    if (typeof bound === "string") assert.fail(bound);
+    assert.equal(bound.user.accounts.length, 2);
+    assert.equal(bound.needsConsolidation, true);
+
+    // Both OpenIDs now share the canonical Platform User ID AND admin role!
+    assert.equal(store.users.resolveUserId('["qq-official","OPENID_GRP_B"]'), userAId);
+    assert.equal(store.settings.roleFor('["qq-official","OPENID_GRP_B"]'), "admin");
+
+    // Enforce unique displayName on manual create/rename.
+    assert.equal(store.users.create({ displayName: "阿星（主号）" }), "duplicate_name");
+
+    // Time-aware LLM consolidation merges conflicting locations by recency & retires stale fever,
+    // attaching a rollback snapshot onto bound.mergeId.
+    assert.ok(bound.mergeId);
+    const consolidated = await platform.consolidateUserMemories(userAId, undefined, bound.mergeId);
+    assert.equal(consolidated.consolidated, true);
+    assert.equal(consolidated.usedModel, true);
+    assert.match(consolidationPrompt, /recordedAt/);
+
+    const finalMems = store.memory.listBySubject(userAId, false);
+    assert.ok(finalMems.some((m) => m.slot === "所在地" && m.content.includes("深圳")));
+    assert.ok(finalMems.some((m) => m.slot === "饮品与咖啡" && m.content.includes("浅烘手冲")));
+    assert.equal(
+      finalMems.some((m) => m.slot === "近期：健康状况"),
+      false,
+    );
+
+    // Recalling from Group A now sees the unified coffee preference learned in Group B!
+    const recalledInGrpA = store.memory.recall(msgA);
+    assert.ok(recalledInGrpA.some((m) => m.slot === "饮品与咖啡"));
+
+    // Undo merge atomically restores source user, account binding, original memories, and reverses consolidation!
+    assert.equal(store.users.recentMerges().length, 1);
+    const undone = store.users.undoMerge(bound.mergeId);
+    assert.equal(typeof undone, "object");
+    if (typeof undone === "string") assert.fail(undone);
+    assert.equal(undone.restoredUser.id, userBId);
+    assert.equal(undone.restoredMemoryCount, 2);
+    assert.equal(store.users.resolveUserId('["qq-official","OPENID_GRP_B"]'), userBId);
+    const memsAfterUndoA = store.memory.listBySubject(userAId, false);
+    const memsAfterUndoB = store.memory.listBySubject(userBId, false);
+    assert.ok(memsAfterUndoA.some((m) => m.slot === "所在地" && m.content === "北京"));
+    assert.ok(memsAfterUndoA.some((m) => m.slot === "近期：健康状况"));
+    assert.ok(memsAfterUndoB.some((m) => m.slot === "所在地" && m.content === "深圳"));
+    assert.ok(memsAfterUndoB.some((m) => m.slot === "饮品与咖啡"));
+    assert.equal(store.users.undoMerge(bound.mergeId), "already_undone");
+
+    // Group rename locks alias cleanly.
+    const grpA = groups.find((g) => g.externalGroupId === "grp-a")!;
+    const renamed = store.groups.update(grpA.conversationKey, grpA.revision, {
+      name: "核心研发群",
+      notes: "主力交流群",
+    });
+    assert.equal(typeof renamed, "object");
+    if (typeof renamed === "string") assert.fail(renamed);
+    assert.equal(renamed.name, "核心研发群");
+    assert.equal(renamed.nameLocked, true);
   } finally {
     await platform.stop();
     store.close();

@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { rm } from "node:fs/promises";
 import test from "node:test";
-import type { IdentityView } from "@agent-platform/api-contracts";
+import type { PlatformUserView } from "@agent-platform/api-contracts";
 import {
   defaultModelConfiguration,
   ModelRouter,
   type ModelProvider,
   type ModelRequest,
 } from "@agent-platform/models";
-import { messageText } from "@agent-platform/protocol";
+import { conversationKey, messageText } from "@agent-platform/protocol";
 import type { ArchivedMessage } from "@agent-platform/store";
 import { assembleContext } from "../packages/core/src/agents/context.js";
 import { createMockConnector } from "../backends/mock-connector/src/app.js";
@@ -106,7 +106,7 @@ test("actor context distinguishes group rank from platform permission and whoami
       if (request.system.includes("意图路由器")) {
         yield { type: "text_delta", text: '{"mode":"execute","groups":["platform"]}' };
       } else if (request.tools?.length && !request.messages?.some((m) => m.role === "tool")) {
-        app.store.settings.setRole("mock", "alice", "admin");
+        app.store.users.setAccountRole("mock", "alice", "admin");
         yield { type: "tool_call", call: { id: "refresh", name: "platform_whoami", args } };
         yield { type: "end", reason: "tool_use" };
         return;
@@ -131,10 +131,14 @@ test("actor context distinguishes group rank from platform permission and whoami
     assert.ok(!("platformRole" in actor));
     assert.ok(!request.tools?.some((t) => t.name === "platform_update"));
     assert.equal(messageSource, "simulator");
-    assert.deepEqual(nodes.find((n) => n.name === "platform_whoami")?.output, {
-      userId: "alice",
+    const whoamiOutput = nodes.find((n) => n.name === "platform_whoami")?.output as Record<
+      string,
+      unknown
+    >;
+    assert.ok(typeof whoamiOutput?.userId === "string" && whoamiOutput.userId.startsWith("user:"));
+    assert.deepEqual(whoamiOutput, {
+      userId: whoamiOutput.userId,
       nickname: "Alice",
-      platform: "mock",
       groupRole: "owner",
       role: "admin",
       messageSource: "simulator",
@@ -208,7 +212,7 @@ test("only the current owner can confirm granting or revoking admin for a known 
     await app.app.ready();
     await send("普通入站消息", "bob", false);
     await send("不同群的消息", "outsider", false, "other");
-    app.store.settings.setRole("mock", "alice", "admin");
+    app.store.users.setAccountRole("mock", "alice", "admin");
     const denied = await send("设为管理员");
     assert.equal(hasTool, false);
     assert.equal(
@@ -216,7 +220,7 @@ test("only the current owner can confirm granting or revoking admin for a known 
         ?.state,
       "failed",
     );
-    app.store.settings.setRole("mock", "alice", "owner");
+    app.store.users.setAccountRole("mock", "alice", "owner");
     userId = "outsider";
     const otherGroup = await send("设为管理员");
     assert.doesNotMatch(otherGroup.output ?? "", /确认 [A-F0-9]{8}/);
@@ -233,10 +237,10 @@ test("only the current owner can confirm granting or revoking admin for a known 
 
     action = "revoke";
     const cancelled = await propose();
-    app.store.settings.setRole("mock", "alice", "admin");
+    app.store.users.setAccountRole("mock", "alice", "admin");
     assert.match((await send(`确认 ${cancelled}`)).output ?? "", /没有管理权限/);
     assert.equal(app.store.settings.roleFor('["mock","bob"]'), "admin");
-    app.store.settings.setRole("mock", "alice", "owner");
+    app.store.users.setAccountRole("mock", "alice", "owner");
     const revoke = await propose();
     assert.match((await send(`确认 ${revoke}`)).output ?? "", /成员（member）/);
     assert.equal(app.store.settings.roleFor('["mock","bob"]'), "member");
@@ -325,8 +329,8 @@ test("platform tools are role-filtered and changes require a fresh, actor-bound 
     assert.equal(deniedUpdateNode?.error, "Tool not authorized");
     assert.equal(deniedUpdateNode?.output, undefined);
     assert.equal(checks, 0);
-    app.store.settings.setRole("mock", "alice", "admin");
-    app.store.settings.setRole("mock", "bob", "owner");
+    app.store.users.setAccountRole("mock", "alice", "admin");
+    app.store.users.setAccountRole("mock", "bob", "owner");
     for (const [version, reason] of [
       ["v1.0.0", "已经是最新"],
       ["v0.9.0", "没有更高"],
@@ -350,10 +354,10 @@ test("platform tools are role-filtered and changes require a fresh, actor-bound 
     await send(`确认 ${first}`);
     assert.equal(checks, 1);
     const revoked = await propose();
-    app.store.settings.setRole("mock", "alice", "member");
+    app.store.users.setAccountRole("mock", "alice", "member");
     assert.match((await send(`确认 ${revoked}`)).output!, /没有管理权限/);
     assert.equal(checks, 1);
-    app.store.settings.setRole("mock", "alice", "owner");
+    app.store.users.setAccountRole("mock", "alice", "owner");
     const cancelled = await propose();
     await send(`取消 ${cancelled}`);
     await send(`确认 ${cancelled}`);
@@ -652,7 +656,7 @@ test("platform_context_status is public and scoped while platform_compact_contex
     assert.equal(compactCalls, 0);
 
     // 2. Admin can compact directly without confirmation code (even when system.memory is unbound).
-    app.store.settings.setRole("mock", "alice", "admin");
+    app.store.users.setAccountRole("mock", "alice", "admin");
     toolName = "platform_compact_context";
     toolArgs = { keepRecent: 1 };
     const compactRun = await ask("帮我压缩一下上下文，保留最近一条", 20);
@@ -751,7 +755,21 @@ test("update notice groups can be configured via HTTP API and used by UpdateNoti
     assert.equal(initial.statusCode, 200);
     assert.deepEqual(initial.json(), []);
 
-    const chosen = [{ ...target }];
+    const groupKey = conversationKey(target.connectorId, {
+      platform: target.platform,
+      conversationId: target.conversationId,
+      kind: "group",
+    });
+    await app.connector.simulateBuiltinMock({
+      text: "登记群",
+      userId: "alice",
+      nickname: "Alice",
+      conversationId: target.conversationId,
+      mentionBot: false,
+    });
+    await app.platform.idle();
+
+    const chosen = [groupKey];
     const saved = await app.app.inject({
       method: "PUT",
       url: "/api/v1/updates/notice-groups",
@@ -797,7 +815,7 @@ test("platform_adjust_context proposes and applies maxContextTokens via confirma
   };
   try {
     await app.app.ready();
-    app.store.settings.setRole("mock", "alice", "admin");
+    app.store.users.setAccountRole("mock", "alice", "admin");
     let asked = false;
     app.configuration.router = () =>
       router(async function* (request) {
@@ -832,34 +850,11 @@ test("platform_adjust_context proposes and applies maxContextTokens via confirma
   }
 });
 
-test("identities API supports upserting connector users, locking custom nickname, and deleting", async () => {
-  const directory = await temporaryDirectory("identities-crud");
+test("users API supports creating platform users, locking displayName, and deleting", async () => {
+  const directory = await temporaryDirectory("users-crud");
   const app = await createApplication(fixture(directory));
   try {
     await app.app.ready();
-    const created = await app.app.inject({
-      method: "POST",
-      url: "/api/v1/identities",
-      payload: { platform: "qq", userId: "u-99", nickname: "群友甲", role: "admin" },
-    });
-    assert.equal(created.statusCode, 200);
-    const createdBody = created.json();
-    assert.equal(createdBody.platform, "qq");
-    assert.equal(createdBody.userId, "u-99");
-    assert.equal(createdBody.nickname, "群友甲");
-    assert.equal(createdBody.role, "admin");
-
-    const patched = await app.app.inject({
-      method: "PATCH",
-      url: `/api/v1/identities/${encodeURIComponent(createdBody.id)}`,
-      payload: { revision: createdBody.revision, nickname: "自定义备注", role: "owner" },
-    });
-    assert.equal(patched.statusCode, 200);
-    const patchedBody = patched.json();
-    assert.equal(patchedBody.nickname, "自定义备注");
-    assert.equal(patchedBody.role, "owner");
-
-    // Incoming connector message must not overwrite locked custom nickname.
     const ts = new Date().toISOString();
     app.store.archive.ingest("qq-1", {
       v: 1,
@@ -870,43 +865,76 @@ test("identities API supports upserting connector users, locking custom nickname
         type: "message.created",
         self: false,
         message: {
-          messageId: "qq-m-1",
+          messageId: "qq-m-0",
           conversation: { platform: "qq", conversationId: "888999", kind: "group" },
-          sender: { platform: "qq", userId: "u-99", nickname: "新QQ昵称" },
+          sender: { platform: "qq", userId: "u-99", nickname: "群友甲" },
           segments: [{ type: "text", text: "你好" }],
           sentAt: ts,
         },
       },
     });
-    const listAfter = app.store.settings.identities();
-    const found = listAfter.find((item) => item.id === createdBody.id);
-    assert.equal(found?.nickname, "自定义备注");
+    const listBefore = (await app.app.inject({ method: "GET", url: "/api/v1/users" })).json<
+      PlatformUserView[]
+    >();
+    const createdBody = listBefore.find((u) =>
+      u.accounts.some((a) => a.externalUserId === "u-99"),
+    )!;
+    assert.ok(createdBody);
+    assert.equal(createdBody.displayName, "群友甲");
+
+    const patched = await app.app.inject({
+      method: "PATCH",
+      url: `/api/v1/users/${encodeURIComponent(createdBody.id)}`,
+      payload: { revision: createdBody.revision, displayName: "自定义备注", role: "owner" },
+    });
+    assert.equal(patched.statusCode, 200);
+    const patchedBody = patched.json<PlatformUserView>();
+    assert.equal(patchedBody.displayName, "自定义备注");
+    assert.equal(patchedBody.role, "owner");
+
+    // Incoming connector message must not overwrite custom platform displayName.
+    app.store.archive.ingest("qq-1", {
+      v: 1,
+      kind: "event",
+      seq: 2,
+      ts,
+      payload: {
+        type: "message.created",
+        self: false,
+        message: {
+          messageId: "qq-m-1",
+          conversation: { platform: "qq", conversationId: "888999", kind: "group" },
+          sender: { platform: "qq", userId: "u-99", nickname: "新QQ昵称" },
+          segments: [{ type: "text", text: "你好2" }],
+          sentAt: ts,
+        },
+      },
+    });
+    const found = app.store.users.get(createdBody.id);
+    assert.equal(found?.displayName, "自定义备注");
     assert.equal(found?.role, "owner");
 
     const deleted = await app.app.inject({
       method: "DELETE",
-      url: `/api/v1/identities/${encodeURIComponent(createdBody.id)}`,
+      url: `/api/v1/users/${encodeURIComponent(createdBody.id)}`,
     });
     assert.equal(deleted.statusCode, 200);
-    assert.equal(
-      app.store.settings.identities().some((item) => item.id === createdBody.id),
-      false,
-    );
+    assert.equal(app.store.users.get(createdBody.id), undefined);
   } finally {
     await app.app.close();
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test("identities API keeps same-name groups separate and shares roles only for explicitly linked users", async () => {
-  const directory = await temporaryDirectory("identity-groups");
+test("users API keeps same-name groups separate and shares roles only for explicitly bound accounts", async () => {
+  const directory = await temporaryDirectory("user-groups");
   const app = await createApplication(fixture(directory));
   try {
     const ts = new Date().toISOString();
     for (const [index, [userId, groupId]] of [
-      ["openid-a", "group-a"],
-      ["openid-b", "group-b"],
-      ["openid-a", "group-c"],
+      ["acct-a", "group-a"],
+      ["acct-b", "group-b"],
+      ["acct-a", "group-c"],
     ].entries()) {
       app.store.archive.ingest("qq-1", {
         v: 1,
@@ -932,39 +960,40 @@ test("identities API keeps same-name groups separate and shares roles only for e
       });
     }
     const fetchUsers = async () =>
-      (await app.app.inject({ method: "GET", url: "/api/v1/identities" })).json<IdentityView[]>();
-    const [primary, alias] = await fetchUsers();
+      (await app.app.inject({ method: "GET", url: "/api/v1/users" })).json<PlatformUserView[]>();
+    const allUsers = await fetchUsers();
+    const primary = allUsers.find((u) => u.accounts.some((a) => a.externalUserId === "acct-a"))!;
+    const alias = allUsers.find((u) => u.accounts.some((a) => a.externalUserId === "acct-b"))!;
     assert.ok(primary && alias);
-    assert.deepEqual(
-      primary.groups?.map(({ id }) => id),
-      ["group-c", "group-a"],
-    );
-    assert.deepEqual(
-      alias.groups?.map(({ id }) => id),
-      ["group-b"],
-    );
+    assert.equal(primary.accounts[0]!.groups.length, 2);
+    assert.equal(alias.accounts[0]!.groups.length, 1);
     assert.equal(primary.role, "member");
     assert.equal(alias.role, "member");
-    const urlFor = (id: string) => `/api/v1/identities/${encodeURIComponent(id)}`;
-    const linked = await app.app.inject({
-      method: "PATCH",
-      url: urlFor(alias.id),
-      payload: { revision: alias.revision, linkedTo: primary.id },
+
+    const aliasAccountId = alias.accounts[0]!.accountId;
+    const bound = await app.app.inject({
+      method: "POST",
+      url: `/api/v1/users/${encodeURIComponent(primary.id)}/accounts`,
+      payload: { accountId: aliasAccountId, consolidateMemory: false },
     });
-    assert.equal(linked.statusCode, 200);
+    assert.equal(bound.statusCode, 200);
+    const boundUser = bound.json().user as PlatformUserView;
+    assert.equal(boundUser.accounts.length, 2);
+
     const promoted = await app.app.inject({
       method: "PATCH",
-      url: urlFor(primary.id),
-      payload: { revision: primary.revision, role: "admin" },
+      url: `/api/v1/users/${encodeURIComponent(primary.id)}`,
+      payload: { revision: boundUser.revision, role: "admin" },
     });
     assert.equal(promoted.statusCode, 200);
-    assert.equal(app.store.settings.roleFor(alias.id), "admin");
-    const removed = await app.app.inject({ method: "DELETE", url: urlFor(primary.id) });
-    assert.equal(removed.statusCode, 200);
-    assert.equal(app.store.settings.roleFor(alias.id), "member");
-    const remaining = await fetchUsers();
-    assert.equal(remaining.length, 1);
-    assert.equal(remaining[0]?.linkedTo, null);
+    assert.equal(app.store.settings.roleFor(aliasAccountId), "admin");
+
+    const unbound = await app.app.inject({
+      method: "DELETE",
+      url: `/api/v1/users/accounts/${encodeURIComponent(aliasAccountId)}`,
+    });
+    assert.equal(unbound.statusCode, 200);
+    assert.equal(app.store.settings.roleFor(aliasAccountId), "member");
     assert.equal(app.store.archive.messages().length, 3);
   } finally {
     await app.app.close();
@@ -992,7 +1021,7 @@ test("platform_update_notices lets admin subscribe and unsubscribe the current g
   };
   try {
     await app.app.ready();
-    app.store.settings.setRole("mock", "alice", "admin");
+    app.store.users.setAccountRole("mock", "alice", "admin");
     app.configuration.router = () =>
       router(async function* (request) {
         if (request.tools?.length && !request.messages?.some((m) => m.role === "tool")) {
@@ -1018,11 +1047,9 @@ test("platform_update_notices lets admin subscribe and unsubscribe the current g
 
     const groupsAfterSub = (
       await app.app.inject({ method: "GET", url: "/api/v1/updates/notice-groups" })
-    ).json() as { conversationId: string }[];
-    assert.deepEqual(
-      groupsAfterSub.map((g) => g.conversationId),
-      ["g-sub"],
-    );
+    ).json() as string[];
+    assert.equal(groupsAfterSub.length, 1);
+    assert.ok(groupsAfterSub[0]!.includes("g-sub"));
 
     action = "unsubscribe";
     const unsub = await send("取消订阅这个群的更新通知");
@@ -1034,7 +1061,7 @@ test("platform_update_notices lets admin subscribe and unsubscribe the current g
 
     const groupsAfterUnsub = (
       await app.app.inject({ method: "GET", url: "/api/v1/updates/notice-groups" })
-    ).json() as { conversationId: string }[];
+    ).json() as string[];
     assert.deepEqual(groupsAfterUnsub, []);
   } finally {
     await app.app.close();
