@@ -282,6 +282,7 @@ function ProviderRow({
   } | null>(null);
   const [testModelId, setTestModelId] = useState("");
   const [keyCheckRevision, setKeyCheckRevision] = useState<number>();
+  const [catalogWarning, setCatalogWarning] = useState<string | null>(null);
   const testModel = models.find((model) => model.id === testModelId) ?? models[0];
   const busy = toggle.pending || test.pending || sync.pending || checkKey.pending;
   const providerType = providerTypes[provider.adapter];
@@ -293,6 +294,29 @@ function ProviderRow({
     revision: number;
   } | null>(null);
   const currentResult = result?.revision === provider.revision ? result : null;
+  const runRefreshModels = () => {
+    void sync.execute(async () => {
+      setCatalogWarning(null);
+      const result = await api.refreshProviderModels(provider.id, provider.revision);
+      const updated = result.updated ?? 0;
+      if (result.catalogWarning) setCatalogWarning(result.catalogWarning);
+      const changeSummary =
+        result.added && updated
+          ? `模型已更新，新增 ${number(result.added)} 个，补全 ${number(updated)} 个模型规格。`
+          : result.added
+            ? `模型已更新，新增 ${number(result.added)} 个模型。`
+            : updated
+              ? `已补全 ${number(updated)} 个现有模型的上下文窗口与能力规格。`
+              : "模型列表无变化。";
+      notify({
+        message: result.catalogWarning
+          ? `${changeSummary} ${result.catalogWarning}`
+          : changeSummary,
+        ...(result.catalogAvailable === false ? { error: true } : {}),
+      });
+      refresh();
+    }, "");
+  };
   return (
     <article className="provider-row">
       <div className="provider-summary">
@@ -337,21 +361,7 @@ function ProviderRow({
               检查密钥
             </Button>
           )}
-          <Button
-            loading={sync.pending}
-            disabled={busy}
-            onClick={() => {
-              void sync.execute(async () => {
-                const result = await api.refreshProviderModels(provider.id, provider.revision);
-                notify({
-                  message: result.added
-                    ? `模型已更新，新增 ${number(result.added)} 个模型。`
-                    : "模型列表无变化。",
-                });
-                refresh();
-              }, "");
-            }}
-          >
+          <Button loading={sync.pending} disabled={busy} onClick={runRefreshModels}>
             <RefreshCw size={16} strokeWidth={1.75} aria-hidden="true" />
             更新模型
           </Button>
@@ -402,6 +412,21 @@ function ProviderRow({
       {sync.error && (
         <div className="provider-test">
           <ActionFeedback error={sync.error} success={null} />
+        </div>
+      )}
+      {catalogWarning && (
+        <div className="provider-test">
+          <Alert
+            tone="warning"
+            title="公共模型目录回退提醒"
+            action={
+              <Button loading={sync.pending} disabled={busy} onClick={runRefreshModels}>
+                重试目录
+              </Button>
+            }
+          >
+            {catalogWarning}
+          </Alert>
         </div>
       )}
       {(toggle.error || toggle.success) && (

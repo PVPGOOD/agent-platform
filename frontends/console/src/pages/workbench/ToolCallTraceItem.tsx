@@ -22,6 +22,7 @@ export interface ParsedSkillsReadOutput {
   requested: string[];
   skills: ParsedSkillEntry[];
   references: ParsedSkillReference[];
+  alreadyLoaded: string[];
   missing: string[];
 }
 
@@ -81,12 +82,17 @@ export function parseSkillsReadNode(node: ExecutionNodeView): ParsedSkillsReadOu
         }))
         .filter((item) => Boolean(item.skill && item.reference))
     : [];
+  const alreadyLoaded: string[] = Array.isArray(out?.alreadyLoaded)
+    ? out.alreadyLoaded.filter(
+        (item): item is string => typeof item === "string" && item.trim().length > 0,
+      )
+    : [];
   const missing: string[] = Array.isArray(out?.missing)
     ? out.missing.filter(
         (item): item is string => typeof item === "string" && item.trim().length > 0,
       )
     : [];
-  return { requested, skills, references, missing };
+  return { requested, skills, references, alreadyLoaded, missing };
 }
 
 export function summarizeToolRequest(request: unknown): string {
@@ -162,6 +168,88 @@ function formatJsonPreview(value: unknown): string {
   }
 }
 
+export function estimatePayloadTokens(value: unknown): number {
+  if (value === undefined || value === null) return 0;
+  let text: string;
+  try {
+    text = typeof value === "string" ? value : JSON.stringify(value);
+  } catch {
+    return 0;
+  }
+  if (!text) return 0;
+  let cjk = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0x3000 && code <= 0x303f) ||
+      (code >= 0xff00 && code <= 0xffef)
+    ) {
+      cjk++;
+    }
+  }
+  const other = text.length - cjk;
+  return Math.max(1, Math.round(cjk * 0.72 + other / 3.6));
+}
+
+export function formatTokenDelta(tokens: number): string {
+  if (tokens <= 0) return "+0 tok";
+  if (tokens < 1000) return `+${tokens} tok`;
+  return `+${(tokens / 1000).toFixed(1)}k tok`;
+}
+
+export function tokenSeverity(tokens: number): "low" | "mid" | "high" {
+  if (tokens >= 2500) return "high";
+  if (tokens >= 600) return "mid";
+  return "low";
+}
+
+function formatPayloadSize(value: unknown): string {
+  if (value === undefined) return "";
+  try {
+    const bytes = new TextEncoder().encode(
+      typeof value === "string" ? value : JSON.stringify(value),
+    ).length;
+    if (bytes < 1024) return `${bytes} B`;
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  } catch {
+    return "";
+  }
+}
+
+export function classifyToolPayloadMode(node: ExecutionNodeView): {
+  mode: "offloaded" | "compacted" | "inline";
+  badge: string;
+  artifactId?: string;
+} {
+  const modelOut = node.modelOutput;
+  if (modelOut === undefined) {
+    return { mode: "inline", badge: "直传 LLM" };
+  }
+  const rec =
+    modelOut && typeof modelOut === "object" && !Array.isArray(modelOut)
+      ? (modelOut as Record<string, unknown>)
+      : null;
+  const nested =
+    rec?.result && typeof rec.result === "object" && !Array.isArray(rec.result)
+      ? (rec.result as Record<string, unknown>)
+      : null;
+  const offloadedObj = rec?.offloaded === true ? rec : nested?.offloaded === true ? nested : null;
+  if (offloadedObj) {
+    const artifactId =
+      typeof offloadedObj.artifactId === "string" ? offloadedObj.artifactId : undefined;
+    return {
+      mode: "offloaded",
+      badge: artifactId ? `已落盘 ${artifactId}` : "已落盘",
+      ...(artifactId ? { artifactId } : {}),
+    };
+  }
+  if (rec?.refs && typeof rec.refs === "object") {
+    return { mode: "compacted", badge: "已压缩 refs" };
+  }
+  return { mode: "compacted", badge: "已归档/精简" };
+}
+
 export function ToolCallTraceItem({
   node,
   elapsedMs,
@@ -176,6 +264,15 @@ export function ToolCallTraceItem({
   const argsValue = extractToolArgs(node.request);
   const argsJson = formatJsonPreview(argsValue);
   const outputJson = node.error ? node.error : formatJsonPreview(node.output);
+  const hasSeparateModelOutput = !node.error && node.modelOutput !== undefined;
+  const modelOutputJson = hasSeparateModelOutput ? formatJsonPreview(node.modelOutput) : "";
+  const delivery = !node.error && node.state === "done" ? classifyToolPayloadMode(node) : null;
+  const modelSize = hasSeparateModelOutput ? formatPayloadSize(node.modelOutput) : "";
+  const rawSize = !node.error && node.output !== undefined ? formatPayloadSize(node.output) : "";
+  const llmTokens =
+    !node.error && node.state === "done"
+      ? estimatePayloadTokens(hasSeparateModelOutput ? node.modelOutput : node.output)
+      : 0;
   const duration = elapsedMs ?? node.durationMs;
   const stateLabel =
     node.state === "running" ? "执行中" : node.state === "failed" ? "失败" : "已完成";
@@ -190,6 +287,11 @@ export function ToolCallTraceItem({
       ...parsedSkills.references.map((r) => ({
         key: `r:${r.skill}/${r.reference}`,
         label: `${r.skill}/${r.reference}`,
+        kind: "ref" as const,
+      })),
+      ...parsedSkills.alreadyLoaded.map((a) => ({
+        key: `a:${a}`,
+        label: `${a}（已沿用）`,
         kind: "ref" as const,
       })),
       ...parsedSkills.missing.map((m) => ({
@@ -275,6 +377,11 @@ export function ToolCallTraceItem({
                 {ref.content && <pre className="skill-read-content">{ref.content}</pre>}
               </div>
             ))}
+            {parsedSkills.alreadyLoaded.length > 0 && (
+              <p className="caption">
+                本轮已加载并自动去重跳过：{parsedSkills.alreadyLoaded.join("、")}
+              </p>
+            )}
             {parsedSkills.missing.length > 0 && (
               <p className="caption skill-read-missing">
                 未找到或不在当前作用域：{parsedSkills.missing.join("、")}
@@ -283,6 +390,7 @@ export function ToolCallTraceItem({
             {!node.error &&
               parsedSkills.skills.length === 0 &&
               parsedSkills.references.length === 0 &&
+              parsedSkills.alreadyLoaded.length === 0 &&
               parsedSkills.missing.length === 0 && (
                 <p className="caption">
                   {node.state === "running" ? "正在读取 Skill…" : "无返回内容"}
@@ -306,6 +414,21 @@ export function ToolCallTraceItem({
           />
           <code>{node.name}</code>
           {argSummary && <span className="live-trace-arg">{argSummary}</span>}
+          {delivery && delivery.mode !== "inline" && (
+            <span
+              className="cli-mode-badge"
+              title={
+                rawSize && modelSize ? `真实落盘 ${rawSize} → LLM 实际读取 ${modelSize}` : undefined
+              }
+            >
+              {delivery.badge}
+            </span>
+          )}
+          {llmTokens > 0 && (
+            <span className={`tok-pill tok-pill--${tokenSeverity(llmTokens)} numeric`}>
+              {formatTokenDelta(llmTokens)}
+            </span>
+          )}
           <span className="caption numeric live-trace-meta">
             {showStateLabel
               ? `${stateLabel}${duration != null ? ` · ${formatDuration(duration)}` : ""}`
@@ -323,22 +446,46 @@ export function ToolCallTraceItem({
               <pre className="live-trace-json">{argsJson}</pre>
             </div>
           )}
-          <div className="live-trace-block">
-            <span className="caption live-trace-block-label">
-              {node.error ? "错误" : node.state === "running" ? "输出（等待返回…）" : "输出 JSON"}
-            </span>
-            {outputJson ? (
-              <pre
-                className={
-                  node.error ? "live-trace-json live-trace-json--error" : "live-trace-json"
-                }
-              >
-                {outputJson}
-              </pre>
-            ) : (
-              <p className="caption">{node.state === "running" ? "工具执行中…" : "无输出内容"}</p>
-            )}
-          </div>
+          {hasSeparateModelOutput ? (
+            <>
+              <div className="live-trace-block">
+                <span className="caption live-trace-block-label">
+                  LLM 实际读到的 JSON（{delivery?.badge ?? "精简后"}
+                  {modelSize ? ` · ${modelSize}` : ""}）
+                </span>
+                <pre className="live-trace-json">{modelOutputJson}</pre>
+              </div>
+              {outputJson && (
+                <details className="live-trace-block">
+                  <summary className="caption live-trace-block-label">
+                    真实落盘 / 原始输出 JSON（未直接进上下文{rawSize ? ` · ${rawSize}` : ""}）
+                  </summary>
+                  <pre className="live-trace-json">{outputJson}</pre>
+                </details>
+              )}
+            </>
+          ) : (
+            <div className="live-trace-block">
+              <span className="caption live-trace-block-label">
+                {node.error
+                  ? "错误"
+                  : node.state === "running"
+                    ? "输出（等待返回…）"
+                    : `输出 JSON（直传 LLM${rawSize ? ` · ${rawSize}` : ""}）`}
+              </span>
+              {outputJson ? (
+                <pre
+                  className={
+                    node.error ? "live-trace-json live-trace-json--error" : "live-trace-json"
+                  }
+                >
+                  {outputJson}
+                </pre>
+              ) : (
+                <p className="caption">{node.state === "running" ? "工具执行中…" : "无输出内容"}</p>
+              )}
+            </div>
+          )}
         </div>
       </details>
     </li>

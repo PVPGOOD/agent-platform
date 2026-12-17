@@ -28,11 +28,11 @@ import { Select } from "../components/ui/Select.js";
 import { Alert, Badge, EmptyState, LoadError, Skeleton } from "../components/ui/Feedback.js";
 import { useResource } from "../hooks/useResource.js";
 import { useAction } from "../hooks/useAction.js";
+import { useCompact } from "../hooks/useCompact.js";
 import { formatPercent, formatTokens, number, time } from "../lib/format.js";
 import { AnswerMarkdown } from "./workbench/AnswerMarkdown.js";
 import { ExecutionInspector } from "./workbench/ExecutionInspector.js";
 import { MessageRunStats } from "./workbench/MessageRunStats.js";
-import { MessageToolsSummary } from "./workbench/MessageToolsSummary.js";
 import { PendingRunBubble } from "./workbench/PendingRunBubble.js";
 import {
   ConversationSystemEvents,
@@ -60,7 +60,10 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
   const [nickname, setNickname] = useState("Alice");
   const [mention, setMention] = useState(true);
   const [quote, setQuote] = useState<MessageView | null>(null);
-  const [inspectedRun, setInspectedRun] = useState<string | null>(null);
+  const [pinnedRun, setPinnedRun] = useState<string | null>(null);
+  const [inspectorDismissed, setInspectorDismissed] = useState(false);
+  const [inspectorWide, setInspectorWide] = useState(false);
+  const compact = useCompact();
   const [creating, setCreating] = useState(false);
   const [newGroup, setNewGroup] = useState("");
   const [newConnectorId, setNewConnectorId] = useState("");
@@ -241,12 +244,14 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
     setActiveDraft(draft);
     setQuote(null);
     setText("");
-    setInspectedRun(null);
+    setPinnedRun(null);
+    setInspectorDismissed(false);
     action.reset();
   }
   function inspect(runId: string, trigger: HTMLButtonElement) {
     inspectorTrigger.current = trigger;
-    setInspectedRun(runId);
+    setPinnedRun(runId);
+    setInspectorDismissed(false);
   }
   async function renameConversation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -338,6 +343,18 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
     return () => window.clearTimeout(timer);
   }, [deletion.success, deletion.reset]);
   const pending = data?.runs.filter((run) => ["pending", "running"].includes(run.state)) ?? [];
+  // Default right-hand inspector to the latest active/completed run in this conversation on desktop.
+  const latestRunId = (() => {
+    const latestPending = pending.at(-1)?.id;
+    if (latestPending) return latestPending;
+    for (let i = allMessages.length - 1; i >= 0; i--) {
+      const msg = allMessages[i]!;
+      if (msg.self && msg.runId) return msg.runId;
+    }
+    return data?.runs[0]?.id ?? null;
+  })();
+  const inspectedRun = inspectorDismissed ? null : (pinnedRun ?? (!compact ? latestRunId : null));
+  const autoFollowingLatest = Boolean(inspectedRun && !pinnedRun && inspectedRun === latestRunId);
   const deliveredCountFor = (runId: string) =>
     data?.messages.filter((message) => message.self && message.runId === runId).length ?? 0;
   const runById = (id: string | undefined) =>
@@ -385,6 +402,8 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
     if (result.ok) {
       setText("");
       setQuote(null);
+      setPinnedRun(null);
+      setInspectorDismissed(false);
       resource.refresh();
       directory.refresh();
       composer.current?.focus();
@@ -393,7 +412,9 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
   return (
     <>
       <h1 className="sr-only">调试工作台</h1>
-      <div className={`workbench ${inspectedRun ? "workbench--inspecting" : ""}`}>
+      <div
+        className={`workbench ${inspectedRun ? "workbench--inspecting" : ""} ${inspectedRun && inspectorWide ? "workbench--inspecting-wide" : ""}`}
+      >
         <ConversationDirectory
           panelRef={directoryPanel}
           conversations={conversations}
@@ -588,13 +609,6 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
                     message.runId && pending.some((item) => item.id === message.runId),
                   );
                   const run = runById(message.runId);
-                  const toolCalls =
-                    run?.trace.filter((entry) => entry.stage === "tool.start") ?? [];
-                  const showTools =
-                    message.self &&
-                    !sameRunAsPrev &&
-                    !runIsPending &&
-                    (Boolean(message.runId) || toolCalls.length > 0);
                   const showInspect =
                     message.self && Boolean(message.runId) && !sameRunAsNext && !runIsPending;
                   return (
@@ -629,24 +643,18 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
                         </div>
                         {message.self ? (
                           <>
-                            {showTools && (
-                              <MessageToolsSummary
-                                api={api}
-                                runId={message.runId}
-                                fallback={toolCalls}
-                              />
-                            )}
                             <AnswerMarkdown text={message.text} />
                             {showInspect && (
                               <div className="answer-footer">
                                 <button
                                   type="button"
-                                  className="answer-inspect"
-                                  aria-label={`查看此回答的请求详情 ${message.externalId.slice(0, 8)}`}
+                                  className={`answer-inspect${message.runId === inspectedRun ? " is-active" : ""}`}
+                                  aria-pressed={message.runId === inspectedRun}
+                                  aria-label={`查看此回答的执行链路 ${message.externalId.slice(0, 8)}`}
                                   onClick={(event) => inspect(message.runId!, event.currentTarget)}
                                 >
                                   <Activity size={12} strokeWidth={1.75} aria-hidden="true" />
-                                  请求详情
+                                  {message.runId === inspectedRun ? "右侧已选中" : "查看链路"}
                                   <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />
                                 </button>
                                 <MessageRunStats api={api} runId={message.runId!} />
@@ -908,9 +916,13 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
             key={inspectedRun}
             api={api}
             runId={inspectedRun}
+            autoFollowing={autoFollowingLatest}
+            wide={inspectorWide}
+            onToggleWide={() => setInspectorWide((prev) => !prev)}
             onClose={() => {
               const trigger = inspectorTrigger.current;
-              setInspectedRun(null);
+              setPinnedRun(null);
+              setInspectorDismissed(true);
               requestAnimationFrame(() => trigger?.focus());
             }}
           />
