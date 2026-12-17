@@ -13,6 +13,7 @@ export const executionNodeSchema = z.object({
   durationMs: z.number().optional(),
   firstTokenAt: z.string().optional(),
   ttftMs: z.number().optional(),
+  ttftIncludesThinking: z.boolean().optional(),
   modelId: z.string().optional(),
   providerId: z.string().optional(),
   remoteModelId: z.string().optional(),
@@ -45,3 +46,35 @@ export const toolViewSchema = z.object({
 export type ExecutionNodeView = z.infer<typeof executionNodeSchema>;
 export type ExecutionView = z.infer<typeof executionViewSchema>;
 export type ToolView = z.infer<typeof toolViewSchema>;
+
+/**
+ * Compute effective decode duration (ms) for tok/s calculation.
+ * - New nodes emit `first_token` on the very first streamed token (including reasoning/thinking),
+ *   so `durationMs - ttftMs` accurately covers all `usage.output` tokens.
+ * - Legacy nodes recorded `ttftMs` AFTER thinking completed (`hasThinking && !ttftIncludesThinking`),
+ *   so subtracting `ttftMs` drops the thinking decode window and explodes tok/s; fall back to `durationMs`.
+ * - Also guards against buffered gateways flushing output in a single tail burst.
+ */
+export function computeDecodeDurationMs(
+  durationMs: number,
+  ttftMs: number | null,
+  outputTokens?: number | null,
+  options?: { hasThinking?: boolean; ttftIncludesThinking?: boolean },
+): number {
+  if (options?.hasThinking && !options?.ttftIncludesThinking) return durationMs;
+  if (ttftMs !== null && ttftMs >= 0 && durationMs > ttftMs + 50) {
+    const decode = durationMs - ttftMs;
+    const out = typeof outputTokens === "number" && outputTokens > 0 ? outputTokens : 0;
+    if (out > 30 && decode < 250 && durationMs > 500) return durationMs;
+    if (
+      !options?.ttftIncludesThinking &&
+      out >= 150 &&
+      decode < durationMs * 0.35 &&
+      out / (decode / 1000) > 500
+    ) {
+      return durationMs;
+    }
+    return decode;
+  }
+  return durationMs;
+}

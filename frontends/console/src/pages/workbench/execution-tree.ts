@@ -1,4 +1,8 @@
-import type { ApiClient, ExecutionNodeView } from "@agent-platform/api-contracts";
+import {
+  computeDecodeDurationMs,
+  type ApiClient,
+  type ExecutionNodeView,
+} from "@agent-platform/api-contracts";
 
 export interface CachedExecution {
   nodes: ExecutionNodeView[];
@@ -236,6 +240,7 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
   let subagentOutputTokens = 0;
   let cachedInputTokens = 0;
   let cacheReportedInputTokens = 0;
+  let speedOutputTokens = 0;
   let totalLlmDurationMs = 0;
   let llmCalls = 0;
   let estimated = false;
@@ -281,10 +286,24 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
         outputTokens += out;
         if (node.usage.estimated) estimated = true;
         if (out > 0 && typeof node.durationMs === "number" && node.durationMs > 0) {
-          const decodeMs =
-            typeof node.ttftMs === "number" && node.durationMs > node.ttftMs + 50
-              ? node.durationMs - node.ttftMs
-              : node.durationMs;
+          const hasThinking = Boolean(
+            node.output &&
+            typeof node.output === "object" &&
+            typeof (node.output as { thinking?: unknown }).thinking === "string" &&
+            (node.output as { thinking: string }).thinking.length > 0,
+          );
+          const decodeMs = computeDecodeDurationMs(
+            node.durationMs,
+            typeof node.ttftMs === "number" ? node.ttftMs : null,
+            out,
+            {
+              hasThinking,
+              ...(node.ttftIncludesThinking !== undefined
+                ? { ttftIncludesThinking: node.ttftIncludesThinking }
+                : {}),
+            },
+          );
+          speedOutputTokens += out;
           totalLlmDurationMs += decodeMs;
         }
         if (typeof node.usage.cachedInput === "number") {
@@ -349,8 +368,8 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
         cacheReportedInputTokens > 0 ? cachedInputTokens / cacheReportedInputTokens : null,
       ttftMs: mainFirstTtft,
       tokensPerSec:
-        outputTokens > 0 && totalLlmDurationMs > 0
-          ? Number((outputTokens / (totalLlmDurationMs / 1000)).toFixed(1))
+        speedOutputTokens > 0 && totalLlmDurationMs > 0
+          ? Number((speedOutputTokens / (totalLlmDurationMs / 1000)).toFixed(1))
           : null,
       llmCalls,
       estimated,

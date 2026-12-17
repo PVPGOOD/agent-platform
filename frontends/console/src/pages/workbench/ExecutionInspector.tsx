@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, BookOpen, Bot, GitBranch, MessageSquare, Wrench, X } from "lucide-react";
-import type { ApiClient, ExecutionNodeView } from "@agent-platform/api-contracts";
+import {
+  computeDecodeDurationMs,
+  type ApiClient,
+  type ExecutionNodeView,
+} from "@agent-platform/api-contracts";
 import { Button } from "../../components/ui/Button.js";
 import { RadioGroup } from "../../components/ui/Fields.js";
 import { Alert, Badge, EmptyState, LoadError, Skeleton } from "../../components/ui/Feedback.js";
@@ -25,10 +29,23 @@ function finalCall(nodes: ExecutionNodeView[]): ExecutionNodeView | undefined {
 function computeNodeTokPerSec(node: ExecutionNodeView): number | null {
   if (node.kind !== "llm" || !node.usage || node.usage.output <= 0) return null;
   if (typeof node.durationMs !== "number" || node.durationMs <= 0) return null;
-  const decodeMs =
-    typeof node.ttftMs === "number" && node.durationMs > node.ttftMs + 50
-      ? node.durationMs - node.ttftMs
-      : node.durationMs;
+  const hasThinking = Boolean(
+    node.output &&
+    typeof node.output === "object" &&
+    typeof (node.output as { thinking?: unknown }).thinking === "string" &&
+    (node.output as { thinking: string }).thinking.length > 0,
+  );
+  const decodeMs = computeDecodeDurationMs(
+    node.durationMs,
+    typeof node.ttftMs === "number" ? node.ttftMs : null,
+    node.usage.output,
+    {
+      hasThinking,
+      ...(node.ttftIncludesThinking !== undefined
+        ? { ttftIncludesThinking: node.ttftIncludesThinking }
+        : {}),
+    },
+  );
   if (decodeMs <= 0) return null;
   return Number((node.usage.output / (decodeMs / 1000)).toFixed(1));
 }

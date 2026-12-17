@@ -15,6 +15,8 @@ export interface LlmCallRecord {
   startedAt: string;
   ttftMs: number | null;
   durationMs: number | null;
+  hasThinking: boolean;
+  ttftIncludesThinking: boolean;
   input: number | null;
   output: number | null;
   cachedInput: number | null;
@@ -36,9 +38,26 @@ export interface RunExecutionSummary {
   remoteModelId: string | null;
 }
 
-function decodeDurationMs(durationMs: number, ttftMs: number | null): number {
+function decodeDurationMs(
+  durationMs: number,
+  ttftMs: number | null,
+  outputTokens: number,
+  hasThinking: boolean,
+  ttftIncludesThinking: boolean,
+): number {
+  if (hasThinking && !ttftIncludesThinking) return durationMs;
   if (ttftMs !== null && ttftMs >= 0 && durationMs > ttftMs + 50) {
-    return durationMs - ttftMs;
+    const decode = durationMs - ttftMs;
+    if (outputTokens > 30 && decode < 250 && durationMs > 500) return durationMs;
+    if (
+      !ttftIncludesThinking &&
+      outputTokens >= 150 &&
+      decode < durationMs * 0.35 &&
+      outputTokens / (decode / 1000) > 500
+    ) {
+      return durationMs;
+    }
+    return decode;
   }
   return durationMs;
 }
@@ -75,6 +94,8 @@ export class ExecutionRepository {
                 coalesce(json_extract(n.data, '$.startedAt'), '') AS startedAt,
                 json_extract(n.data, '$.ttftMs') AS ttftMs,
                 json_extract(n.data, '$.durationMs') AS durationMs,
+                length(coalesce(json_extract(n.data, '$.output.thinking'), '')) > 0 AS hasThinking,
+                coalesce(json_extract(n.data, '$.ttftIncludesThinking'), 0) AS ttftIncludesThinking,
                 json_extract(n.data, '$.usage.input') AS input,
                 json_extract(n.data, '$.usage.output') AS output,
                 json_extract(n.data, '$.usage.cachedInput') AS cachedInput,
@@ -102,6 +123,8 @@ export class ExecutionRepository {
         typeof row.durationMs === "number" && Number.isFinite(row.durationMs)
           ? row.durationMs
           : null,
+      hasThinking: Boolean(row.hasThinking),
+      ttftIncludesThinking: Boolean(row.ttftIncludesThinking),
       input: typeof row.input === "number" ? row.input : null,
       output: typeof row.output === "number" ? row.output : null,
       cachedInput: typeof row.cachedInput === "number" ? row.cachedInput : null,
@@ -122,6 +145,8 @@ export class ExecutionRepository {
                 json_extract(data, '$.remoteModelId') AS remoteModelId,
                 json_extract(data, '$.ttftMs') AS ttftMs,
                 json_extract(data, '$.durationMs') AS durationMs,
+                length(coalesce(json_extract(data, '$.output.thinking'), '')) > 0 AS hasThinking,
+                coalesce(json_extract(data, '$.ttftIncludesThinking'), 0) AS ttftIncludesThinking,
                 json_extract(data, '$.usage.input') AS input,
                 json_extract(data, '$.usage.output') AS output,
                 json_extract(data, '$.usage.cachedInput') AS cachedInput
@@ -208,7 +233,13 @@ export class ExecutionRepository {
           acc.hasOutput = true;
           if (out > 0 && dur !== null && dur > 0) {
             acc.speedOutputSum += out;
-            acc.speedDecodeMsSum += decodeDurationMs(dur, ttft);
+            acc.speedDecodeMsSum += decodeDurationMs(
+              dur,
+              ttft,
+              out,
+              Boolean(row.hasThinking),
+              Boolean(row.ttftIncludesThinking),
+            );
           }
         }
         if (typeof row.cachedInput === "number" && Number.isFinite(row.cachedInput)) {
