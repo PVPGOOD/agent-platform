@@ -66,6 +66,7 @@ export interface ServerConfig {
   keyPath: string;
   mcpEndpoints?: Record<string, string>;
   builtinMock?: boolean;
+  sandboxDockerNamespace?: string;
   updateNoticeGroups?: NoticeGroup[];
 }
 export function assertApiAccessConfig(host: string, apiToken: string): void {
