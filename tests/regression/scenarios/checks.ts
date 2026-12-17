@@ -14,9 +14,30 @@ export function urls(text: string) {
   );
 }
 
+function sourceHits(result: unknown): { text: string; links: string[] }[] | undefined {
+  if (
+    !result ||
+    typeof result !== "object" ||
+    !("sources" in result) ||
+    !Array.isArray(result.sources)
+  )
+    return undefined;
+  return result.sources.flatMap(
+    (hit: { url?: unknown; title?: unknown; snippet?: unknown } | null) =>
+      typeof hit?.url === "string"
+        ? [
+            {
+              links: [hit.url],
+              text: [hit.title, hit.snippet].filter((part) => typeof part === "string").join("\n"),
+            },
+          ]
+        : [],
+  );
+}
+
 function resultText(result: unknown): string[] {
   if (!result || typeof result !== "object" || !("text" in result) || !Array.isArray(result.text))
-    return [];
+    return sourceHits(result)?.map(({ text }) => text) ?? [];
   return result.text.filter((part): part is string => typeof part === "string");
 }
 
@@ -32,28 +53,17 @@ export function searchHits(result: unknown): { text: string; links: string[] }[]
     const title = "title" in result && typeof result.title === "string" ? result.title : "";
     return [{ text: `${title}\n${result.content}`, links: [result.url] }];
   }
-  return resultText(result).flatMap((text) => {
-    try {
-      const data = JSON.parse(text);
-      if (Array.isArray(data?.sources))
-        return data.sources.flatMap(
-          (hit: { url?: unknown; title?: unknown; snippet?: unknown } | null) =>
-            typeof hit?.url === "string"
-              ? [
-                  {
-                    links: [hit.url],
-                    text: [hit.title, hit.snippet]
-                      .filter((part) => typeof part === "string")
-                      .join("\n"),
-                  },
-                ]
-              : [],
-        );
-    } catch {
-      // External MCP search tools may return plain text.
-    }
-    return [{ text, links: urls(text) }];
-  });
+  return (
+    sourceHits(result) ??
+    resultText(result).flatMap((text) => {
+      try {
+        return sourceHits(JSON.parse(text)) ?? [{ text, links: urls(text) }];
+      } catch {
+        // External MCP search tools may return plain text.
+      }
+      return [{ text, links: urls(text) }];
+    })
+  );
 }
 
 export function sourceUrl(url: string): string {

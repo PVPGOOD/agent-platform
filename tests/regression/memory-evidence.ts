@@ -5,6 +5,10 @@ import type { Scenario } from "./scenario.js";
 
 interface OrganizerEvent {
   messageId: string;
+  batchId?: string;
+  batchSize?: number;
+  estimatedInputTokens?: number;
+  estimatedOutputTokens?: number;
   startedAt?: string;
   durationMs?: number;
   accepted?: number;
@@ -55,7 +59,10 @@ export function checkMemory(
   const recalled = lastInput ? store.memory.recall(lastInput) : memories;
   const scoredMemory = scoreAndSortMemory(recalled, new Date().toISOString(), messages);
   const scoredById = new Map(scoredMemory.map((item) => [item.id, item]));
-  const counts = { organizeCount: organized.length, organizeFailedCount: failed.length };
+  const counts = {
+    organizeCount: new Set(organized.map((event) => event.batchId ?? event.messageId)).size,
+    organizeFailedCount: new Set(failed.map((event) => event.batchId ?? event.messageId)).size,
+  };
   failures.push(
     ...(scenario.checkMemory?.({
       memories: memories.map((memory) => ({

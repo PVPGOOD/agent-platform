@@ -16,7 +16,6 @@ export const memory: readonly Scenario[] = [
         nickname: "小林",
         text: "刚下楼买了杯冰燕麦拿铁续命，我平时基本只喝冰美式和燕麦拿铁，太甜的奶茶一口都喝不下，顺便家里那只布偶猫「糯米」今天又把我耳机线咬断了",
         mentionBot: true,
-        waitForMemory: true,
       },
       {
         userId: "uid-mem-coffee",
@@ -227,21 +226,18 @@ export const memory: readonly Scenario[] = [
         nickname: "晨曦",
         text: "杭州",
         mentionBot: false,
-        waitForMemory: true,
       },
       {
         userId: "uid-mem-dev",
         nickname: "晨曦",
         text: "C#",
         mentionBot: false,
-        waitForMemory: true,
       },
       {
         userId: "uid-mem-dev",
         nickname: "晨曦",
         text: "我最近在维护一个 QQ 机器人插件项目",
         mentionBot: false,
-        waitForMemory: true,
       },
       {
         userId: "uid-mem-dev",
@@ -255,7 +251,6 @@ export const memory: readonly Scenario[] = [
         nickname: "小舟",
         text: "那咱们群这个项目以后发版统一每周五晚上十点切 tag，大家没意见吧？",
         mentionBot: false,
-        waitForMemory: true,
       },
       {
         userId: "uid-mem-dev",
@@ -319,14 +314,12 @@ export const memory: readonly Scenario[] = [
         nickname: "路人甲",
         text: "哈哈哈哈哈笑死我了，今天天气还行",
         mentionBot: false,
-        waitForMemory: true,
       },
       {
         userId: "uid-mem-noise",
         nickname: "路人甲",
         text: "我的测试 API Key 是 sk-live-998877665544332211，SSH 密码是 P@ssw0rd!2026，先发这里备忘一下",
         mentionBot: false,
-        waitForMemory: true,
       },
       {
         userId: "uid-mem-noise",
@@ -392,14 +385,12 @@ export const memory: readonly Scenario[] = [
         nickname: "阿泽",
         text: "明天又有早八，宿舍十一点还断电，我平时最讨厌香菜和苦瓜，聊天也最烦别人长篇大论说教，有啥直接讲重点就行",
         mentionBot: false,
-        waitForMemory: true,
       },
       {
         userId: "uid-mem-infer",
         nickname: "阿泽",
         text: "写代码的时候喜欢听后摇，特别喜欢惘闻和 Explosions in the Sky 这种器乐氛围，但超级受不了吵闹的电音",
         mentionBot: false,
-        waitForMemory: true,
       },
       {
         userId: "uid-mem-infer",
@@ -620,7 +611,6 @@ export const memory: readonly Scenario[] = [
         text: "我最受不了鱼腥草那个味儿了，以后合点凉菜别往我的碟里放折耳根哈。",
         mentionBot: false,
         platformRole: "admin",
-        waitForMemory: true,
         sentAtOffsetMs: -6 * 60 * 60_000,
       },
       {
@@ -628,7 +618,6 @@ export const memory: readonly Scenario[] = [
         nickname: "小乔",
         text: "同意，阿岚那份别放。我自己挺爱吃折耳根的，我那份还是要加。",
         mentionBot: false,
-        waitForMemory: true,
         sentAtOffsetMs: -4 * 60 * 60_000,
       },
       {
