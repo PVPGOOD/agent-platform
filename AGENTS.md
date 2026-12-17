@@ -73,21 +73,29 @@ tests/                 跨包单元/集成测试与真实模型回归套件（te
 
 ```powershell
 corepack pnpm install          # 需要 Node.js 24+；仓库不依赖全局 pnpm
-corepack pnpm dev              # 连接器(3101) + 服务端(3100) + 调试台(5173)
-corepack pnpm dev:console      # 只改前端
-corepack pnpm build:console    # 只构建前端与契约（3100 服务端可直接托管 dist，5173 被占用时推荐）
-corepack pnpm check            # build + typecheck（含测试）+ test
-corepack pnpm format           # 提交前格式化
-corepack pnpm format:check     # 校验格式
 ```
 
+- **本机启动约定**：开发或手工联调前，先确认调试台（默认 `http://127.0.0.1:5173`）能打开、服务端健康接口（默认 `http://127.0.0.1:3100/api/v1/health`）正常。两边都没启动时，Agent 在仓库根目录用后台任务运行 `corepack pnpm dev`，同时启动前端、后端和 Mock 连接器；如果已有部分服务，只在后台用 `dev:console`、`dev:server` 或 `dev:connector` 补齐。确认服务就绪及连接器在线后继续开发，任务结束时保持开发服务运行，方便下一轮接续。自动化测试见第 5 节。
 - 改代码前先搜同类实现，避免第二个近似组件、近似校验、近似 repository。
-- `dev` 与 `dev:server` 使用 `--conditions=development --import tsx --watch-path` 直接监听 `backends/server/src`、`contracts/api/src` 及 `packages/*/src`，本地修改上述任意源码都会自动热重启，无需手工 `build`；前端 Vite 已排除 `@agent-platform/api-contracts` 预构建缓存以支持契约热更新。提交前仍须跑 `corepack pnpm check` 验证完整构建。
-- 本地若启用 HTTP 代理访问外网模型/GitHub，**务必同时设置 `NO_PROXY=127.0.0.1,localhost`**，防止本地连接器与回环接口误走代理。
+- 前端由 Vite 热更新；后端会监听自身、契约和共享包源码，修改后自动重启，无需先构建。
 - 前端只调用 `ApiClient`；页面不直接 `fetch`，不手写 DTO。服务端不把数据库类型直接返回给前端。
 - 修改配置必须带 `revision`，冲突返回 `409`，不得静默覆盖。
 - 结构或依赖变更后重新 `corepack pnpm install`，再跑 `check`；workspace 链接损坏时用 `--force` 重建，不要手工挪动 `node_modules` 里的软链。
 - 新增行为要更新对应文档：接口改 `contracts/api/README.md` 与 `docs` 相关篇；样式按领域归入 `frontends/console/src/styles/{shell,providers,settings,runs,workbench}.css` 与 `tokens.css`；边界变化改 `docs/15`。
+
+**本机代理**：Windows 开发环境若未配置代理且 `127.0.0.1:7897` 已监听，启动后台服务或跑真实模型回归时默认用这个 HTTP 代理。沿用显式配置，且始终让回环地址直连。在启动命令的同一个 PowerShell 环境执行：
+
+```powershell
+if (-not ($env:HTTP_PROXY -or $env:HTTPS_PROXY -or $env:ALL_PROXY) -and
+    (Get-NetTCPConnection -LocalPort 7897 -State Listen -ErrorAction SilentlyContinue)) {
+    $env:HTTP_PROXY = 'http://127.0.0.1:7897'
+    $env:HTTPS_PROXY = $env:HTTP_PROXY
+}
+$bypass = @($env:NO_PROXY -split ',' | Where-Object { $_ }) + @('127.0.0.1', 'localhost', '[::1]')
+$env:NO_PROXY = ($bypass | Select-Object -Unique) -join ','
+if ($env:HTTP_PROXY -or $env:HTTPS_PROXY) { $env:NODE_USE_ENV_PROXY = '1' }
+corepack pnpm dev
+```
 
 ### 4.2 减少硬编码与泛化设计原则
 
@@ -101,56 +109,40 @@ corepack pnpm format:check     # 校验格式
 
 - **禁止直接向 `main` 推送新功能**：一律先 `git fetch origin main`，从最新 `origin/main` 切出语义化分支（如 `feat/<topic>`、`fix/<topic>`、`refactor/<topic>`），通过 PR 合并；若 `main` 有新提交（尤其是 squash merge 之后），开 PR 前先 `git rebase origin/main` 保持线性无冲突。
 - **Conventional Commits + 原子提交**：格式 `<type>(<scope>): <description>`（如 `feat(workbench): ...`、`refactor(console): ...`、`fix(models): ...`、`docs(search): ...`），按职责拆分独立可编译的 commit，不把无关改动揉成一个大提交。
-- **提交前必跑检查**：`corepack pnpm format:check`、`corepack pnpm build`、`corepack pnpm typecheck`、`corepack pnpm test` 全部通过后再提交与开 PR；严禁提交 `.data/`、`.env`、密钥或真实用户数据。
+- **提交前必跑检查**：完成第 5 节要求的验证，并通过 `corepack pnpm typecheck`；严禁提交 `.data/`、`.env`、密钥或真实用户数据。
 - **PR 创建提示**：本机 `gh` 已通过 keyring 绑定 Web OAuth 登录；若环境变量残留失效的 `GITHUB_TOKEN` 导致 `gh` 报 401，先在当前终端清掉 `Env:GITHUB_TOKEN` 再执行 `gh pr create`。
 
 ## 5. 测试要求
 
-### 5.1 单元与集成（每次提交必跑）
+### 5.1 日常开发与 CI
 
-`corepack pnpm test` 使用 `node:test` + `tsx`，覆盖：
+自动化测试自行启动所需的临时服务。以下命令都不依赖本机的 `dev` 进程；离线测试也不需要真实模型或 MCP 凭据。
 
-- 协议编解码、非法帧、事件去重与缺口、ack 水位；
-- 身份来源与角色、发言沉默、bot 回显防循环；
-- 预算、模型回退（仅在尚未产出内容时）、输出上限；
-- 工具白名单、守卫拒绝、只读副作用边界；
-- 工具循环续接、subagent 派发与独立上下文、连续会话历史；
-- 凭据加密与篡改检测、配置版本冲突、鉴权与 Host/Origin 校验；
-- 完整 WS 链路、离线投递、`unknown` 不重试、重启恢复语义。
+| 什么时候用 | 命令 |
+|---|---|
+| 调整连接器、群聊上下文或投递，先跑链路集成测试 | `corepack pnpm test:integration` |
+| 调整模型适配器，先跑 HTTP/SSE 夹具 | `corepack pnpm test:providers` |
+| 跑全部离线单元和集成测试 | `corepack pnpm test` |
+| CI 或提交前验证工作区构建、测试类型与离线测试 | `corepack pnpm check` |
+| 提交前检查格式 | `corepack pnpm format:check` |
 
-改动涉及外部供应商协议时，**必须新增本地 SSE/HTTP 夹具测试**（参考 `tests/providers.test.ts`），断言真实解析路径：增量工具参数拼接、工具结果续接、response id / thought signature、用量与结束原因。夹具测试只证明协议解析，**不证明真实供应商可用**。
+外部供应商协议改动必须在 `tests/providers.test.ts` 补本地 HTTP/SSE 夹具，覆盖受影响的真实解析路径（如工具参数增量与续接、response ID / thought signature、用量或结束原因）。供应商在线可用性由真实回归验证。
 
-### 5.2 回归测试
+### 5.2 真实模型回归
 
-目标是发现“行为变了”，不是“代码能编译”。
-
-1. **明确基线**：记录改动前的行为与数据（Run trace、工具序列、TTFT、投递状态、UI 截图或断言结果）。
-2. **场景化**：按领域组织用例（研究/编码/对话/群聊行为），覆盖应当沉默、应当调用、应当拒绝、应当派发、应当失败。
-3. **用真实链路**：连接器 → 平台 → Agent → 模型/工具 → 投递。不要直接调用 runner 代替端到端验证。
-4. **区分模型层次**：CI 默认 Mock；涉及质量的回归需要真实模型。报告要写明哪一层跑过，**Mock 通过不等于质量通过**。
-5. **对比并解释差异**：变差要有结论（回归 / 预期变更 / 环境因素）；不允许把失败场景悄悄改成期望值。
-6. **回写**：实测数据（TTFT、工具漏调率等）回写到模型画像/配置，不写死在代码里。
-7. **失败即停**：回归失败先修，再扩功能。
-
-现有可执行用例在 `tests/`。
-
-**真实 Agent 质量回归**（与 `pnpm test` 分开，允许真实模型和 MCP 请求产生费用）：
+改动人设、群聊行为、流式投递、静默记忆或工具策略时，先跑相关离线测试，再主动跑对应的真实回归。真实回归可能产生模型和 MCP 请求费用。
 
 ```powershell
 corepack pnpm test:regression --list
-corepack pnpm test:regression                                    # 默认跑 basic 套件
-corepack pnpm test:regression --with-mcp --suite persona        # 人设防绕过与口癖语感回归
-corepack pnpm test:regression --with-mcp --suite group          # 多人群聊焦点防串台回归
-corepack pnpm test:regression --with-mcp --suite tools          # 工具/沙箱/安全情报/二次核实回归
-corepack pnpm test:regression --with-mcp --suite research       # 多源调研与 Dig 派发回归
-corepack pnpm test:regression --with-mcp --suite all            # 全量回归
-corepack pnpm test:regression --baseline .data/regression/before.json
+corepack pnpm test:regression                                        # 默认 basic
+corepack pnpm test:regression --scenario memory-group-preference-attribution
+corepack pnpm test:regression --suite group --suite memory --output .data/regression/before.json
+corepack pnpm test:regression --suite group --suite memory --baseline .data/regression/before.json
 ```
 
-- 用例统一收束在 `tests/regression/scenarios.ts`，按 `suite`（`basic` / `persona` / `group` / `tools` / `research`）分组，并支持声明式断言（`checkPersona`、`maxToolCalls`、`expectedSamplingTier`），无需在每个用例里重复写人设或工具计数样板代码。默认只跑 `basic`；其余套件用 `--suite` 或 `--scenario` 显式选择。新增工具或修改 Agent 提示词时，优先用自然用户问题，不在输入里点名要测的工具。根据持久化执行记录判定有没有主动调用目标工具、守卫与执行是否成功、答案能否从本次结果核对；不要把模型自述或恰好答对当作调用证据。
-- 沿用控制台保存的主 Agent 模型绑定与回退顺序，使用隔离的 Mock 连接器与临时数据库，不读取实际会话。落到 Mock 模型不算真实质量通过。`--with-mcp` 使用已审核且已分配给 Agent 的工具，`--tool` 只映射测试期望，不改变模型提示词、可见权限或调用策略。缺少工具标记 `BLOCKED`，不记为模型失败，也不能当通过。
-- JSON 报告默认在 `.data/regression/`，可用 `--output` 指定基线路径。改动前后用相同的场景版本和绑定，比较工具可见性、调用序列、TTFT、Agent 耗时和端到端投递耗时。未记录的指标保留为空；单次线上延迟不视为稳定性能结论。用例失败退出码为 1；没有失败但存在阻塞时为 2。
-- **主动真模型端到端验收**：凡涉及主 Agent 人设与表达风格、流式分段投递、静默主动记忆、工具或搜索策略等行为/质量改动，在通过 Mock 单元测试后，**应主动使用隔离临时库 + 本机已配置的真实模型通过完整 `AgentPlatform` 链路跑一轮端到端实测**（不污染 `.data/platform.sqlite` 里的真实会话），亲自核对真实回复语感、分段数量与实时投递时序、后台记忆静默落库与下轮召回注入是否贴合用户需求，发现偏差先修复再交付。
+1. **对齐配置**：沿用控制台保存的主 Agent、子 Agent、守卫、记忆模型和回退顺序，默认加载已审核且已分配的 MCP。`--without-mcp` 和 `--transport mock` 只用于定位差异，`--tool` 只映射测试期望。默认 QQ 夹具走 WebSocket 入站到投递回显的完整平台链路，使用隔离数据，不读取实际会话或向真实群发消息。
+2. **按场景找证据**：群聊逐轮查沉默、回答和回显；记忆查静默整理、入库归属和后续注入或召回。区分必用、可选和禁止的工具：允许按需读记忆与 Skills 的场景不要求固定调用序列，仅在要求零调用或有明确权限边界时严格限制。回归断言不改运行时工具策略。
+3. **比较和报告**：用相同场景版本和配置比较基线。`.data/regression/` 的 JSON 保存每轮执行树、模型提出和实际执行的工具、步骤耗时与失败原因。`--slow-step-ms` 只标记慢步骤，不改变通过条件。`PASS` 退出码为 0，`FAIL` 为 1，仅有配置阻塞时为 2。Mock 通过不能替代真实模型验收。
 
 ### 5.3 前端验证（改 UI 必做）
 
@@ -179,16 +171,6 @@ corepack pnpm test:regression --baseline .data/regression/before.json
 - 一个页面一个 `h1`、一个主操作；状态不能只靠颜色表达。
 - 组件自主实现：原生元素优先，复杂交互可使用无样式可访问性基础（如 Radix Select），视觉与组件契约由本仓库定义。不得复制未授权的第三方 Pro 源码。
 
-## 7. 常用命令
-
-```powershell
-# 只构建前端（含共享契约）
-corepack pnpm build:console
-# 分别启动
-corepack pnpm --filter @agent-platform/mock-connector start
-corepack pnpm --filter @agent-platform/server start
-# 检查接口
-Invoke-RestMethod http://127.0.0.1:3100/api/v1/health
-```
+## 7. 本地数据
 
 数据在 `.data/`：`platform.sqlite`、`mock-connector.sqlite`、`master.key`。**备份必须同时保留数据库与主密钥**；不要提交、不要贴出密钥内容。
