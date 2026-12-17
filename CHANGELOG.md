@@ -2,6 +2,19 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.7.0] - 2026-12-17
+
+### 新增
+
+- **记忆系统重构（三档时间权重 + 渐进式加载 + 静默纠错）**：独立记忆规则域与统一 `MemoryService` 门面；支持 `short`（48h）/ `medium`（14d）/ `long`（60d/30d）三档时间衰减、`global` 常驻与 `contextual` 按需目录（`memoryIndex` + `memory_recall(slots)`）、跨会话全局/仅本会话作用域（私聊严格不泄漏进群聊）、A/B 关联推理、静默退役与重复槽位归并、子 Agent 个性化记忆卡片与一键迁移旧记忆。
+- **统一平台用户与群管理（Breaking：下线旧 `/identities` 接口）**：连接器入站即映射为唯一规范平台用户（`platform_users`）与平台群（`platform_groups`），Agent、记忆、权限与更新通知群统一消费平台实体；支持账号冲突拖拽映射、含记忆合并二次确认、合并快照与一键原子撤回（含 LLM 归并回滚）。
+- **记忆真实模型回归套件（`--suite memory`）**：新增 10 个覆盖领域好恶召回、跨会话项目记忆、全局说话风格与口癖克制、静默纠错与时间衰减的真实模型回归场景。
+
+### 优化
+
+- **控制台重构与样式拆分**：将「用户映射」「平台用户管理（身份组）」「群聊与会话」拆分为独立分区；将原 `settings.css` 拆分为 `settings.css`、`memory.css`、`identities.css`、`tools.css`。
+- **人设表达去复读**：清理默认人设与示例中的高频固定开场/过渡词（「唔……」「不过嘛……」），增强自然变体轮换。
+
 ## [v0.6.1] - 2026-12-17
 
 - 修复长摘要导致记忆列表和版本历史加载失败的问题，保留已有摘要原文。
