@@ -8,7 +8,11 @@ import {
   callWebFetchMcp,
   extractHtmlContent,
   isBlockedIp,
+  sanitizeMarkdownContent,
+  stripXmlHtmlText,
+  ToolArtifactStore,
   WebFetchClient,
+  type RawToolArtifact,
 } from "@agent-platform/tools";
 import { PlatformStore } from "@agent-platform/store";
 import { BuiltinMcpRegistry } from "../backends/server/src/builtin-mcp.js";
@@ -108,7 +112,7 @@ test("WebFetchClient extracts clean text/links from static HTML and falls back t
   const staticRes = (await callWebFetchMcp(
     client,
     { browserPath: process.execPath, enableBrowserFallback: true },
-    { url: "https://static.example.com/" },
+    { url: "https://static.example.com/", includeLinks: true },
   )) as { modeUsed: string; title: string; content: string; links: { url: string }[] };
   assert.equal(staticRes.modeUsed, "http");
   assert.equal(staticRes.title, "ShiroBot Docs");
@@ -117,6 +121,7 @@ test("WebFetchClient extracts clean text/links from static HTML and falls back t
   assert.ok(!staticRes.content.includes("ignore embedded state"));
   assert.equal(staticRes.links[0]?.url, "https://static.example.com/plugin/index");
   assert.equal(browserCalls, 0);
+  assert.deepEqual((await client.fetchPage({ url: "https://static.example.com/" })).links, []);
 
   const focusedClient = new WebFetchClient({
     request: async () =>
@@ -212,4 +217,149 @@ test("WebFetchClient.inspectImages downloads safe candidate images and blocks SS
   assert.equal(res.__modelAttachments?.length, 1);
   assert.equal(res.__modelAttachments?.[0]?.mimeType, "image/png");
   assert.equal(res.__modelAttachments?.[0]?.dataBase64, pngBytes.toString("base64"));
+});
+
+test("WebFetchClient sanitizes HTML/Markdown tables via defuddle+linkedom, decodes XML entities, and preserves rawData via ToolArtifactStore", async () => {
+  // 1. Verbose text/markdown with embedded raw HTML table (e.g. pricing page) + fenced HTML example
+  const noisyMarkdown = [
+    "# API Pricing",
+    "",
+    "<table>",
+    "<thead>",
+    "<tr>",
+    "<th>\n\nFeature\n\n</th>",
+    "<th>\n\nFree Tier\n\n</th>",
+    "<th>\n\nPaid Tier\n\n</th>",
+    "</tr>",
+    "</thead>",
+    "<tbody>",
+    "<tr>",
+    "<td>\n\nInput price\n\n</td>",
+    "<td>\n\nNot available\n\n</td>",
+    "<td>\n\n$0.75\n\n</td>",
+    "</tr>",
+    "</tbody>",
+    "</table>",
+    "",
+    "<style>.banner{color:red}</style>",
+    "<button>Copy Markdown</button>",
+    "",
+    "```html",
+    '<div class="keep-example"><table><tr><td>literal code</td></tr></table></div>',
+    "```",
+  ].join("\n");
+
+  const sanitizedMd = sanitizeMarkdownContent(noisyMarkdown);
+  assert.match(sanitizedMd, /\| Feature \| Free Tier \| Paid Tier \|/);
+  assert.match(sanitizedMd, /\| Input price \| Not available \| \$0\.75 \|/);
+  assert.ok(!sanitizedMd.includes(".banner{color:red}"));
+  assert.ok(!sanitizedMd.includes("Copy Markdown"));
+  assert.ok(
+    sanitizedMd.includes(
+      '<div class="keep-example"><table><tr><td>literal code</td></tr></table></div>',
+    ),
+  );
+  assert.ok(sanitizedMd.length < noisyMarkdown.length);
+
+  // 2. HTML page with nav/footer/style/button chrome + table -> clean Markdown + __rawArtifact
+  const rawHtml = `<!doctype html>
+    <html>
+      <head>
+        <title>Pricing Guide</title>
+        <style>.nav{display:flex}</style>
+      </head>
+      <body>
+        <nav><a href="/">Home</a><button>Copy Markdown</button></nav>
+        <main>
+          <h1>DeepSeek Pricing</h1>
+          <p>Prices are listed per 1M tokens with automatic prompt caching enabled for repeated prefixes.</p>
+          <table>
+            <thead><tr><th>Model</th><th>Cache Hit</th><th>Cache Miss</th></tr></thead>
+            <tbody><tr><td>deepseek-flash</td><td>$0.02</td><td>$0.14</td></tr></tbody>
+          </table>
+        </main>
+        <footer>© 2026 DeepSeek</footer>
+      </body>
+    </html>`;
+
+  const client = new WebFetchClient({
+    resolveDns: async () => ["93.184.216.34"],
+    request: async (input) => {
+      const url = String(input);
+      if (url.includes("pricing.md")) {
+        return new Response(noisyMarkdown, {
+          status: 200,
+          headers: { "content-type": "text/markdown; charset=utf-8" },
+        });
+      }
+      if (url.includes("index.json")) {
+        const bigJson = JSON.stringify({
+          versions: Array.from({ length: 120 }, (_, i) => ({
+            version: `v26.${i}.0`,
+            lts: i === 15 ? "Krypton" : false,
+          })),
+        });
+        return new Response(bigJson, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(rawHtml, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    },
+  });
+
+  const htmlRes = (await client.fetchPage({
+    url: "https://docs.example.com/pricing",
+  })) as { content: string; __rawArtifact?: RawToolArtifact };
+  assert.match(htmlRes.content, /DeepSeek Pricing/);
+  assert.match(htmlRes.content, /\| deepseek-flash \| \$0\.02 \| \$0\.14 \|/);
+  assert.ok(!htmlRes.content.includes(".nav{display:flex}"));
+  assert.ok(!htmlRes.content.includes("Copy Markdown"));
+  assert.ok(htmlRes.__rawArtifact);
+  assert.ok(htmlRes.__rawArtifact.rawText.includes("<footer>© 2026 DeepSeek</footer>"));
+
+  const mdRes = (await client.fetchPage({
+    url: "https://docs.example.com/pricing.md",
+  })) as { content: string; __rawArtifact?: RawToolArtifact };
+  assert.match(mdRes.content, /\| Input price \| Not available \| \$0\.75 \|/);
+  assert.ok(mdRes.__rawArtifact?.rawText.includes("<thead>"));
+
+  const jsonRes = (await client.fetchPage({
+    url: "https://docs.example.com/index.json",
+    maxChars: 500,
+  })) as { truncated: boolean; __rawArtifact?: RawToolArtifact };
+  assert.equal(jsonRes.truncated, true);
+  assert.ok(jsonRes.__rawArtifact);
+
+  // 3. ToolArtifactStore.saveRaw persists raw HTML & raw JSON for on-demand artifact_grep/artifact_read
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-platform-raw-artifact-"));
+  try {
+    const artifacts = new ToolArtifactStore("run-raw-1", dir);
+    const htmlMeta = artifacts.saveRaw("web_fetch", htmlRes.__rawArtifact!);
+    const grepHtml = artifacts.grep({
+      artifactId: htmlMeta.artifactId,
+      pattern: "Copyright|© 2026",
+      regex: true,
+    });
+    assert.ok(grepHtml.totalMatches >= 1);
+
+    const jsonMeta = artifacts.saveRaw("web_fetch", jsonRes.__rawArtifact!);
+    const readJson = artifacts.read({
+      artifactId: jsonMeta.artifactId,
+      jsonPath: "rawJson.versions[15]",
+    });
+    assert.match(readJson.content, /v26\.15\.0/);
+    assert.match(readJson.content, /Krypton/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 4. Unified XML/HTML entity decoding handles numeric, hex, and double-encoded entities
+  assert.equal(
+    stripXmlHtmlText("Open AI&#039;s GPT &amp;#039;quote&#x27; &mdash; <b>clean</b>"),
+    "Open AI's GPT 'quote' — clean",
+  );
 });

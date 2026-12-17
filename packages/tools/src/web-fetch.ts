@@ -11,12 +11,20 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import type { RawToolArtifact } from "./artifacts.js";
+import {
+  extractHtmlContent,
+  extractReadableHtmlContent,
+  sanitizeMarkdownContent,
+} from "./content-sanitizer.js";
+
+export { extractHtmlContent, extractReadableHtmlContent };
 
 const execFileAsync = promisify(execFile);
 
 export const webFetchName = "web_fetch";
 export const webFetchDescription =
-  "抓取指定公开网页的正文与关键链接，可核实公告、文档、技术博客中的表格、价格和日期。默认先用 HTTP，遇到 JS 渲染或拦截时回退无头浏览器。适合单点核实或 Dig 子任务读原文；主 Agent 已为多维调研定位到一手链接时，先派给 Dig，回收后再补读必要缺口。";
+  "读取公开网页清洗后的正文与紧凑表格（自动去除 HTML/CSS/导航噪声）；原始未清洗或未截断内容会自动落盘为 rawArtifactId，按需用 artifact_grep/artifact_read 查 rawData。核实单个细节优先用 focus。";
 
 export const webFetchInput = z.strictObject({
   url: z
@@ -38,7 +46,7 @@ export const webFetchInput = z.strictObject({
     .max(30_000)
     .optional()
     .describe("返回正文最大字符数，默认 6500"),
-  includeLinks: z.boolean().optional().describe("是否提取页面内关键链接（最多 25 条），默认 true"),
+  includeLinks: z.boolean().optional().describe("是否提取页面内链接（最多 25 条），默认 false"),
   focus: z
     .string()
     .trim()
@@ -254,103 +262,22 @@ export function detectHeadlessBrowser(customPath?: string): string | null {
   return null;
 }
 
-function decodeHtmlEntities(text: string): string {
-  return text
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_, code) => {
-      const num = Number(code);
-      return Number.isFinite(num) && num > 0 && num < 0x10ffff ? String.fromCodePoint(num) : "";
-    })
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
-      const num = parseInt(hex, 16);
-      return Number.isFinite(num) && num > 0 && num < 0x10ffff ? String.fromCodePoint(num) : "";
-    });
-}
-
-export function extractHtmlContent(
-  html: string,
-  baseUrl: string,
-  includeLinks: boolean,
-): {
-  title: string | null;
-  description: string | null;
-  text: string;
-  links: { text: string; url: string }[];
-} {
-  // Attributes can embed quoted JSON containing ">", which does not end the tag.
-  const htmlTag = /<\/?[a-z][\w:-]*(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
-  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const title = titleMatch?.[1]
-    ? decodeHtmlEntities(titleMatch[1].replace(/\s+/g, " ").trim())
-    : null;
-
-  const descMatch =
-    html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([\s\S]*?)["'][^>]*>/i) ??
-    html.match(/<meta[^>]+content=["']([\s\S]*?)["'][^>]+name=["']description["'][^>]*>/i);
-  const description = descMatch?.[1]
-    ? decodeHtmlEntities(descMatch[1].replace(/\s+/g, " ").trim())
-    : null;
-
-  const links: { text: string; url: string }[] = [];
-  if (includeLinks) {
-    const seen = new Set<string>();
-    const linkRegex = /<a\b[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-    let match: RegExpExecArray | null;
-    while ((match = linkRegex.exec(html)) !== null && links.length < 25) {
-      const rawHref = match[1]?.trim();
-      if (!rawHref || /^(javascript|mailto|tel|data):/i.test(rawHref)) continue;
-      let resolved: string;
-      try {
-        resolved = new URL(rawHref, baseUrl).href;
-      } catch {
-        continue;
-      }
-      if (!/^https?:\/\//i.test(resolved) || seen.has(resolved)) continue;
-      const label = decodeHtmlEntities(match[2]!.replace(htmlTag, " ").replace(/\s+/g, " ").trim());
-      if (!label || label.length > 100) continue;
-      seen.add(resolved);
-      links.push({ text: label, url: resolved });
-    }
-  }
-
-  let body = html;
-  const mainMatch =
-    body.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i) ??
-    body.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i);
-  if (mainMatch?.[1] && mainMatch[1].length > 200) {
-    body = mainMatch[1];
-  } else {
-    const bodyMatch = body.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
-    if (bodyMatch?.[1]) body = bodyMatch[1];
-  }
-
-  const cleaned = body
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<(script|style|svg|noscript|iframe|template)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
-    .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level, inner) => {
-      const heading = decodeHtmlEntities(
-        String(inner).replace(htmlTag, " ").replace(/\s+/g, " ").trim(),
-      );
-      return heading ? `\n\n${"#".repeat(Number(level))} ${heading}\n\n` : "";
-    })
-    .replace(/<li\b[^>]*>/gi, "\n- ")
-    .replace(/<(br|hr)\b[^>]*\/?>/gi, "\n")
-    .replace(/<\/(p|div|section|article|blockquote|pre|tr|table|ul|ol|header|footer)>/gi, "\n")
-    .replace(htmlTag, " ");
-
-  const text = decodeHtmlEntities(cleaned)
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n[ \t]+/g, "\n")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-
-  return { title, description, text, links };
+function buildRawArtifact(
+  url: string,
+  contentType: string,
+  rawText: string,
+  returnedContent: string,
+  truncated: boolean,
+  cleaned: boolean,
+): RawToolArtifact | undefined {
+  if (!rawText) return undefined;
+  if (!truncated && !cleaned && rawText.length <= returnedContent.length + 256) return undefined;
+  return {
+    url,
+    contentType,
+    rawBytes: Buffer.byteLength(rawText, "utf8"),
+    rawText,
+  };
 }
 
 function looksLikeSpaShell(rawHtml: string, extractedText: string): boolean {
@@ -412,7 +339,7 @@ export class WebFetchClient {
   async fetchPage(rawInput: WebFetchInput, options: WebFetchOptions = {}, signal?: AbortSignal) {
     const input = webFetchInput.parse(rawInput);
     const mode = input.mode ?? "auto";
-    const includeLinks = input.includeLinks ?? !input.focus;
+    const includeLinks = input.includeLinks ?? false;
     const timeoutMs = Math.min(Math.max(options.timeoutMs ?? 20_000, 5_000), 60_000);
     const allowBrowser = options.enableBrowserFallback !== false;
 
@@ -468,18 +395,33 @@ export class WebFetchClient {
     const rawText = rawBuffer.toString("utf8");
 
     if (!contentType.includes("html") && !contentType.includes("xhtml")) {
+      const isMarkdown =
+        contentType.includes("markdown") ||
+        (contentType.includes("text/plain") &&
+          /<(?:table|thead|tbody|style|script)\b/i.test(rawText));
+      const cleanText = isMarkdown ? sanitizeMarkdownContent(rawText) : rawText;
+      const sliced = excerpt(cleanText, input);
+      const rawArtifact = buildRawArtifact(
+        currentUrl.href,
+        contentType,
+        rawText,
+        sliced.content,
+        sliced.truncated,
+        isMarkdown && cleanText !== rawText,
+      );
       return {
         url: currentUrl.href,
         modeUsed: "http" as const,
         contentType,
         title: null,
         description: null,
-        ...excerpt(rawText, input),
+        ...sliced,
         links: [] as { text: string; url: string }[],
+        ...(rawArtifact ? { __rawArtifact: rawArtifact } : {}),
       };
     }
 
-    const extracted = extractHtmlContent(rawText, currentUrl.href, includeLinks);
+    const extracted = await extractReadableHtmlContent(rawText, currentUrl.href, includeLinks);
     if (mode === "auto" && allowBrowser && looksLikeSpaShell(rawText, extracted.text)) {
       const browser = detectHeadlessBrowser(options.browserPath);
       if (browser) {
@@ -487,14 +429,26 @@ export class WebFetchClient {
       }
     }
 
+    const sliced = excerpt(extracted.text, input);
+    const rawArtifact = buildRawArtifact(
+      currentUrl.href,
+      contentType,
+      rawText,
+      sliced.content,
+      sliced.truncated,
+      true,
+    );
     return {
       url: currentUrl.href,
       modeUsed: "http" as const,
       contentType,
       title: extracted.title,
       description: extracted.description,
-      ...excerpt(extracted.text, input),
+      ...(extracted.author ? { author: extracted.author } : {}),
+      ...(extracted.published ? { published: extracted.published } : {}),
+      ...sliced,
       links: extracted.links,
+      ...(rawArtifact ? { __rawArtifact: rawArtifact } : {}),
     };
   }
 
@@ -516,15 +470,27 @@ export class WebFetchClient {
       timeoutMs,
       ...(signal ? { signal } : {}),
     });
-    const extracted = extractHtmlContent(dom, url, input.includeLinks ?? !input.focus);
+    const extracted = await extractReadableHtmlContent(dom, url, input.includeLinks ?? false);
+    const sliced = excerpt(extracted.text, input);
+    const rawArtifact = buildRawArtifact(
+      url,
+      "text/html",
+      dom,
+      sliced.content,
+      sliced.truncated,
+      true,
+    );
     return {
       url,
       modeUsed: "browser" as const,
       contentType: "text/html",
       title: extracted.title,
       description: extracted.description,
-      ...excerpt(extracted.text, input),
+      ...(extracted.author ? { author: extracted.author } : {}),
+      ...(extracted.published ? { published: extracted.published } : {}),
+      ...sliced,
       links: extracted.links,
+      ...(rawArtifact ? { __rawArtifact: rawArtifact } : {}),
     };
   }
 

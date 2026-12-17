@@ -3,6 +3,7 @@ import {
   ToolPolicyError,
   ToolRegistry,
   type BuiltinToolHandlers,
+  type RawToolArtifact,
   type ToolCatalogEntry,
   type ToolContext,
 } from "@agent-platform/tools";
@@ -103,6 +104,29 @@ function shouldArchiveResearchTool(
 
 let lastArtifactPruneAt = 0;
 
+export function subagentToolCatalog(
+  definition: AgentDefinition,
+  policy: ReturnType<typeof delegationTemplates>[number]["policy"],
+  catalog: readonly ToolCatalogEntry[],
+): ToolCatalogEntry[] {
+  const allowedWrites = new Set(policy.allowWriteTools ?? []);
+  return catalog.filter((entry) => {
+    const { category, name, risk, sideEffects } = entry.contract;
+    if (category === "platform") return false;
+    if (category === "builtin" && !definition.allowedTools.includes(name)) return false;
+    if (
+      entry.assigned &&
+      policy.allowedToolCategories &&
+      category &&
+      category !== "builtin" &&
+      !policy.allowedToolCategories.includes(category as "research" | "sandbox" | "external")
+    )
+      return false;
+    if (!allowedWrites.has(name) && (risk !== "read" || sideEffects)) return false;
+    return definition.allowedTools.includes(name) || Boolean(entry.assigned);
+  });
+}
+
 export function createExecution(
   store: PlatformStore,
   runner: AgentRunner,
@@ -132,6 +156,12 @@ export function createExecution(
     maxModelCalls: 80,
     maxToolCalls: 160,
     maxOutputTokens: Math.max(agent.budget.maxOutputTokens * 12, 120_000),
+  };
+  const usageMeta = {
+    conversationKey: archived.conversationKey,
+    connectorId: archived.connectorId,
+    platform: archived.message.conversation.platform,
+    source: "runtime",
   };
   const save = (node: ExecutionNode) => store.executions.save(node);
   let execution: ExecutionEnvironment;
@@ -217,28 +247,11 @@ export function createExecution(
       if (parent || !template) throw new ToolPolicyError("Subagent template not authorized");
       const definition = options.configure(template.agent);
       const policy = template.policy;
-      const allowedWrites = new Set(policy.allowWriteTools ?? []);
-      const childCatalog = options.catalogFor(definition.id).filter((entry) => {
-        if (entry.contract.category === "platform") return false;
-        const isBuiltin = entry.contract.category === "builtin";
-        if (isBuiltin && !definition.allowedTools.includes(entry.contract.name)) return false;
-        if (
-          entry.assigned &&
-          policy.allowedToolCategories &&
-          entry.contract.category &&
-          entry.contract.category !== "builtin" &&
-          !policy.allowedToolCategories.includes(
-            entry.contract.category as "research" | "sandbox" | "external",
-          )
-        ) {
-          return false;
-        }
-        const canWrite = allowedWrites.has(entry.contract.name);
-        if (!canWrite && (entry.contract.risk !== "read" || entry.contract.sideEffects)) {
-          return false;
-        }
-        return definition.allowedTools.includes(entry.contract.name) || Boolean(entry.assigned);
-      });
+      const childCatalog = subagentToolCatalog(
+        definition,
+        policy,
+        options.catalogFor(definition.id),
+      );
       if (policy.requiresAssignedMcp && !childCatalog.some((entry) => entry.assigned)) {
         return {
           status: "unavailable",
@@ -531,6 +544,7 @@ export function createExecution(
     parentId: parent?.id ?? null,
     depth: parent ? 1 : 0,
     ledger,
+    usageMeta,
     save,
     get tools() {
       return registry.definitions(context);
@@ -559,19 +573,52 @@ export function createExecution(
           traceParentId: node.id,
         });
         node.state = "done";
-        // Separate transient vision attachments so base64 payloads are neither persisted in SQLite nor offloaded as text artifacts.
+        // Separate transient vision attachments & raw payloads so neither base64 nor unstripped raw HTML/JSON bloat SQLite or default context.
         let modelAttachments: unknown;
+        let rawArtifact: RawToolArtifact | undefined;
         let cleanResult = result;
         if (
           result &&
           typeof result === "object" &&
           !Array.isArray(result) &&
-          "__modelAttachments" in result &&
-          Array.isArray((result as Record<string, unknown>).__modelAttachments)
+          ("__modelAttachments" in result || "__rawArtifact" in result)
         ) {
-          const { __modelAttachments, ...rest } = result as Record<string, unknown>;
-          modelAttachments = __modelAttachments;
-          cleanResult = rest;
+          const obj = { ...(result as Record<string, unknown>) };
+          if (Array.isArray(obj.__modelAttachments)) {
+            modelAttachments = obj.__modelAttachments;
+            delete obj.__modelAttachments;
+          }
+          if (
+            obj.__rawArtifact &&
+            typeof obj.__rawArtifact === "object" &&
+            !Array.isArray(obj.__rawArtifact) &&
+            typeof (obj.__rawArtifact as Record<string, unknown>).rawText === "string"
+          ) {
+            rawArtifact = obj.__rawArtifact as RawToolArtifact;
+            delete obj.__rawArtifact;
+          }
+          cleanResult = obj;
+        }
+        const canOffload =
+          call.name !== "agent_delegate" && agent.allowedTools.includes("artifact_read");
+        if (rawArtifact && canOffload) {
+          const rawMeta = artifacts.saveRaw(call.name, rawArtifact);
+          trace(
+            "tool.raw_archived",
+            JSON.stringify({
+              tool: call.name,
+              rawArtifactId: rawMeta.artifactId,
+              rawBytes: rawArtifact.rawBytes,
+              lines: rawMeta.lines,
+            }),
+          );
+          if (cleanResult && typeof cleanResult === "object" && !Array.isArray(cleanResult)) {
+            cleanResult = {
+              ...(cleanResult as Record<string, unknown>),
+              rawArtifactId: rawMeta.artifactId,
+              rawBytes: rawArtifact.rawBytes,
+            };
+          }
         }
         let archivedRecordId: string | undefined;
         if (shouldArchiveResearchTool(agent.id, call.name, catalog)) {
@@ -593,8 +640,6 @@ export function createExecution(
             }),
           );
         }
-        const canOffload =
-          call.name !== "agent_delegate" && agent.allowedTools.includes("artifact_read");
         const offloaded = canOffload ? artifacts.maybeOffload(call.name, cleanResult) : null;
         if (offloaded) {
           trace(

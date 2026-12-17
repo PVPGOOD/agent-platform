@@ -3,10 +3,11 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { stripXmlHtmlText } from "./content-sanitizer.js";
 
 export const webSearchName = "web_search";
 export const webSearchDescription =
-  "多源交叉并行搜索：聚合 Exa、Tavily 与免费公开检索源（Bing Web/News RSS、Hacker News Algolia 社区讨论、Google News RSS，以及按 scope 自动联动 Wikipedia 概念与 arXiv 论文），自动去重并对多源交叉印证结果加权排序。适合定位官网、官方定价/公告、社区实测、国内外动态与学术/技术资料。支持 depth='standard'（默认，已含加长摘要）或 depth='deep'（多段深摘录，单次最多 12 条高密度证据，减少串行 web_fetch）。鼓励单轮并发 2–3 个互补关键词（如不限时间窗实体/官网检索 + 带时间窗近期状态检索）。搜索摘要已覆盖关键事实与日期时直接汇总附链接，仅关键原文缺失时定向 web_fetch。已有明确 GitHub 仓库或网页 URL 时优先直接读取对应来源。不要传会话隐私或密钥。";
+  "用付费和免费公开来源交叉检索，返回去重后的摘要、日期和出处。先用 standard；只有需要深摘录时用 deep。已有明确原文入口就直接核实；摘要足够时不重复抓取，同一轮只并发互补查询。不要传会话隐私或密钥。";
 const date = z.iso.date();
 const timeRangeValues = ["24h", "7d", "14d", "30d", "90d", "1y", "2y", "custom"] as const;
 const scopeValues = ["concept", "docs", "news", "publication", "finance", "general"] as const;
@@ -124,16 +125,7 @@ const LOW_SIGNAL_NEWS_HOST =
   /(?:^|\.)(?:sohu\.com|baijiahao\.baidu\.com|10jqka\.com\.cn|eastmoney\.com|sina\.com\.cn|163\.com|qq\.com)$/i;
 
 function decodeXmlEntities(raw: string): string {
-  return raw
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return stripXmlHtmlText(raw);
 }
 
 function normalizeTitleFingerprint(title: string): string {
@@ -944,18 +936,12 @@ export async function callSearchMcp(
       annotations: { readOnlyHint: true },
     },
     async (args, extra) => ({
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(
-            await search.search(
-              searchInput.parse(args),
-              keys,
-              AbortSignal.any([signal, extra.signal]),
-            ),
-          ),
-        },
-      ],
+      content: [],
+      structuredContent: await search.search(
+        searchInput.parse(args),
+        keys,
+        AbortSignal.any([signal, extra.signal]),
+      ),
     }),
   );
   try {
@@ -966,12 +952,11 @@ export async function callSearchMcp(
       CallToolResultSchema,
       { signal },
     );
-    if (result.isError) throw new Error("混合搜索失败，请检查供应商健康状态");
-    return {
-      source: "hybrid-web-search",
-      untrusted: true,
-      text: result.content.flatMap((entry) => (entry.type === "text" ? [entry.text] : [])),
-    };
+    if (result.isError || !result.structuredContent)
+      throw new Error("混合搜索失败，请检查供应商健康状态");
+    // This in-process server returns the HybridSearch result directly.
+    const searchResult = result.structuredContent as Awaited<ReturnType<HybridSearch["search"]>>;
+    return { source: "hybrid-web-search", ...searchResult, untrusted: true };
   } finally {
     await client.close();
     await server.close();

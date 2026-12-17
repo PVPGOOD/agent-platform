@@ -37,44 +37,25 @@ import { HttpError } from "./errors.js";
 
 const empty = z.strictObject({});
 const manageAdminInput = z.strictObject({
-  userId: z.string().trim().min(1).max(128).describe("本会话中已上报的目标用户精确 ID，不接受昵称"),
-  action: z.enum(["grant", "revoke"]).describe("grant 授予平台管理员；revoke 撤销平台管理员"),
+  userId: z.string().trim().min(1).max(128).describe("已识别用户精确 ID"),
+  action: z.enum(["grant", "revoke"]),
 });
 const compactInput = z.strictObject({
-  mode: z
-    .enum(["all", "research_only"])
-    .optional()
-    .describe(
-      "可选压缩模式：research_only（仅压缩联网调研产生的外部污染回合，保留全部正常对话）或 all（默认，清理联网污染回合并压缩活跃历史窗口）。",
-    ),
-  keepRecent: z
-    .number()
-    .int()
-    .min(0)
-    .max(10)
-    .optional()
-    .describe("可选（mode=all 时生效）：压缩后在活跃窗口中保留最近几条历史消息（0–10，默认 0）。"),
+  mode: z.enum(["all", "research_only"]).optional().describe("all(默认) 或 research_only"),
+  keepRecent: z.number().int().min(0).max(10).optional().describe("保留最近条数 0–10"),
 });
 const adjustContextInput = z.strictObject({
-  revision: agentBindingSchema.shape.revision
-    .optional()
-    .describe("可选配置 revision；不传时使用当前主 Agent 配置 revision。"),
+  revision: agentBindingSchema.shape.revision.optional(),
   maxContextTokens: z
     .number()
     .int()
     .min(1024)
     .max(10_000_000)
     .nullable()
-    .describe(
-      "目标工作上下文上限（token 数，1024–10,000,000），传 null 恢复默认 256k / 模型原生窗口。",
-    ),
+    .describe("上限 token，null 恢复默认"),
 });
 const noticeSubscriptionInput = z.strictObject({
-  action: z
-    .enum(["status", "subscribe", "unsubscribe"])
-    .describe(
-      "status 查询当前群是否已订阅更新通知；subscribe 订阅当前群；unsubscribe 取消当前群订阅。",
-    ),
+  action: z.enum(["status", "subscribe", "unsubscribe"]),
 });
 const configurableAgentIdSchema = z.enum([
   "chat.main",
@@ -85,141 +66,58 @@ const configurableAgentIdSchema = z.enum([
 ]);
 const mcpAssignableAgentIdSchema = z.enum(["chat.main", "research.agent", "coding.specialist"]);
 const agentSettingsInput = z.strictObject({
-  agentId: configurableAgentIdSchema
-    .optional()
-    .describe(
-      "可选目标 Agent ID（默认 chat.main；也可查 research.agent / coding.specialist / system.memory / system.guard）",
-    ),
+  agentId: configurableAgentIdSchema.optional(),
 });
 const change = z.strictObject({
-  agentId: configurableAgentIdSchema
-    .optional()
-    .describe(
-      "可选目标 Agent ID（默认 chat.main；也可配置 research.agent / coding.specialist / system.memory / system.guard）",
-    ),
+  agentId: configurableAgentIdSchema.optional(),
   revision: agentBindingSchema.shape.revision,
-  models: agentBindingSchema.shape.models
-    .optional()
-    .describe("有序模型 ID，首项主用，其余回退。只在用户要求切换时传入。"),
-  temperature: agentBindingSchema.shape.temperature.optional().describe("0–2，null 恢复自动"),
-  reasoningEffort: agentBindingSchema.shape.reasoningEffort.optional().describe("null 恢复自动"),
-  guardEnabled: z
-    .boolean()
-    .optional()
-    .describe("仅 agentId=system.guard 时可用：true 开启工具守卫模型，false 关闭"),
-  maxContextTokens: z
-    .number()
-    .int()
-    .min(1024)
-    .max(10_000_000)
-    .nullable()
-    .optional()
-    .describe("可选工作上下文上限（token 数，null 恢复默认）"),
+  models: agentBindingSchema.shape.models.optional().describe("首项主用，其余回退"),
+  temperature: agentBindingSchema.shape.temperature.optional(),
+  reasoningEffort: agentBindingSchema.shape.reasoningEffort.optional(),
+  guardEnabled: z.boolean().optional().describe("仅 system.guard 可用"),
+  maxContextTokens: z.number().int().min(1024).max(10_000_000).nullable().optional(),
 });
 const mcpCheckInput = z.strictObject({
-  serverId: z
-    .string()
-    .trim()
-    .min(1)
-    .max(80)
-    .describe(
-      "要自检/刷新的 MCP 服务 ID（如 web-search、github、web-fetch、sandbox、info-feeds 或外部 MCP ID）",
-    ),
+  serverId: z.string().trim().min(1).max(80).describe("MCP 服务 ID"),
 });
 const agentMcpStatusInput = z.strictObject({
-  agentId: mcpAssignableAgentIdSchema
-    .optional()
-    .default("research.agent")
-    .describe("目标 Agent ID：chat.main / research.agent / coding.specialist"),
+  agentId: mcpAssignableAgentIdSchema.optional().default("research.agent"),
 });
 const agentMcpAssignInput = z.strictObject({
-  agentId: mcpAssignableAgentIdSchema.describe(
-    "目标 Agent ID：chat.main / research.agent / coding.specialist",
-  ),
-  toolIds: z
-    .array(z.string().trim().min(1).max(128))
-    .max(80)
-    .describe("完整的目标工具 ID 列表（来自 platform_agent_mcp_status 中的 available 工具）"),
+  agentId: mcpAssignableAgentIdSchema,
+  toolIds: z.array(z.string().trim().min(1).max(128)).max(80),
 });
 const diagnosticsInput = z.strictObject({
   limit: z.number().int().min(1).max(20).optional().default(8),
-  currentConversationOnly: z
-    .boolean()
-    .optional()
-    .default(false)
-    .describe("true 仅查当前会话的近期失败；false 查全平台近期失败 Run"),
+  currentConversationOnly: z.boolean().optional().default(false),
 });
 const directoryInput = z.strictObject({
-  scope: z
-    .enum(["all", "groups", "users"])
-    .optional()
-    .default("all")
-    .describe("查询范围：all（群与用户）/ groups（平台群）/ users（平台身份组）"),
+  scope: z.enum(["all", "groups", "users"]).optional().default("all"),
 });
 
 const usageSummaryInput = z.strictObject({
-  range: usageRangeSchema
-    .optional()
-    .default("7d")
-    .describe("统计时间范围：24h / 7d（默认）/ 30d / all"),
-  includeConversations: z
-    .boolean()
-    .optional()
-    .default(true)
-    .describe("是否包含按会话拆分的 Top 10 Token 消耗列表"),
+  range: usageRangeSchema.optional().default("7d"),
+  includeConversations: z.boolean().optional().default(true),
 });
 const mcpSwitchInput = z.strictObject({
-  serverId: z
-    .string()
-    .trim()
-    .min(1)
-    .max(80)
-    .describe(
-      "MCP 服务 ID（来自 platform_mcp_status，如 web-search、github、web-fetch、sandbox、info-feeds 或外部 MCP ID）",
-    ),
-  enabled: z.boolean().describe("true 开启服务；false 关闭服务"),
-  toolsets: z
-    .array(z.string().trim().min(1).max(64))
-    .max(20)
-    .optional()
-    .describe("可选（仅部分内置 MCP 支持）：同时指定启用的工具集 ID 列表"),
-  verify: z
-    .boolean()
-    .optional()
-    .default(false)
-    .describe("可选：开启服务后自动异步跑一次连通性检查并把最终结果回流到系统事件"),
+  serverId: z.string().trim().min(1).max(80),
+  enabled: z.boolean(),
+  toolsets: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
+  verify: z.boolean().optional().default(false),
 });
 const broadcastInput = z.strictObject({
-  title: z.string().trim().min(1).max(120).describe("公告标题，如「服务维护通知」"),
-  content: z.string().trim().min(1).max(1500).describe("要向群聊广播的核心公告内容"),
-  target: z
-    .enum(["subscribed", "all_groups", "current_group"])
-    .optional()
-    .default("subscribed")
-    .describe(
-      "广播范围：subscribed（默认，已订阅通知群）/ all_groups（全部平台群）/ current_group（仅当前群）",
-    ),
-  mode: z
-    .enum(["agent_activate", "direct_send"])
-    .optional()
-    .default("agent_activate")
-    .describe("投递模式：agent_activate（由我用自然口吻转达，默认）或 direct_send（原文直发）"),
+  title: z.string().trim().min(1).max(120),
+  content: z.string().trim().min(1).max(1500),
+  target: z.enum(["subscribed", "all_groups", "current_group"]).optional().default("subscribed"),
+  mode: z.enum(["agent_activate", "direct_send"]).optional().default("agent_activate"),
 });
 const broadcastHistoryInput = z.strictObject({
   limit: z.number().int().min(1).max(20).optional().default(10),
-  kind: systemEventKindSchema.optional().describe("可选按系统事件类型筛选"),
+  kind: systemEventKindSchema.optional(),
 });
 const evaluateUpdateInput = z.strictObject({
-  autoApply: z
-    .boolean()
-    .optional()
-    .default(true)
-    .describe("评估认为需要更新时是否自动提交更新检查（跨大版本默认执行）"),
-  allowBroadcast: z
-    .boolean()
-    .optional()
-    .default(true)
-    .describe("是否允许在决定更新时向订阅群广播预告"),
+  autoApply: z.boolean().optional().default(true),
+  allowBroadcast: z.boolean().optional().default(true),
 });
 
 interface Proposal {
@@ -354,11 +252,6 @@ export class PlatformControls {
           return finish("failed", "我暂时连不上更新器，这次没能发起更新。");
         if (error.code === "OWNER_REQUIRED")
           return finish("denied", "只有平台所有者可以授予或撤销管理员角色，这次没有修改。");
-        if (error.code === "SEARCH_KEY_REQUIRED")
-          return finish(
-            "failed",
-            "启用联网搜索前需要先在控制台配置至少一个 API Key，这次没有修改。",
-          );
       }
       return finish("failed", "这次我没能确认操作结果，先看看现在的状态吧。");
     }
@@ -1515,14 +1408,14 @@ export class PlatformControls {
       ),
       define(
         "platform_manage_admin",
-        "仅平台 owner 明确要求给当前会话中已识别的用户授予或撤销平台管理员时调用。用消息或观察成员中的精确用户 ID，不能猜，不能按同名用户匹配；只创建确认提案，需原发起人确认，服务端确认成功前不得说已修改。",
+        "仅 owner 授予/撤销当前会话已识别用户的管理员角色（仅用精确 ID，需确认）。",
         manageAdminInput,
         "owner_proposal",
         (input, ctx) => this.manageAdmin(input, ctx),
       ),
       define(
         "platform_version",
-        "查询本实例当前版本、提交、构建时间及更新状态。",
+        "查询当前版本、构建时间与更新状态。",
         empty,
         "public",
         async () => {
@@ -1535,21 +1428,21 @@ export class PlatformControls {
       ),
       define(
         "platform_check_update",
-        "只读查询最新正式版本，不触发下载或安装。注意查询时间，无法核实时不要猜测。",
+        "只读查询最新正式版本，不触发安装。",
         empty,
         "public",
         (_, ctx) => this.checkUpdate(ctx, false),
       ),
       define(
         "platform_context_status",
-        "只读查询当前会话的上下文窗口状态：最近主模型输入 Token、上下文预算与占用百分比、缓存命中率、活跃未压缩消息数与空闲时长、最近压缩时间、现有群短记忆摘要及是否支持立即压缩。严格限定当前会话。",
+        "查询当前会话上下文 Token、预算占比、缓存命中与未压缩消息数。",
         empty,
         "public",
         (_, ctx) => this.contextStatus(ctx),
       ),
       define(
         "platform_compact_context",
-        "直接压缩当前会话的活跃历史窗口：将当前触发消息之前的未压缩消息整理为群短记忆摘要并推进压缩游标，原文永久保留在归档中可随时回查。仅 admin/owner 可用，免确认码；可按需传入 keepRecent（0–10）保留最近几条旧消息。",
+        "压缩当前会话活跃历史为摘要（admin/owner 免确认，原文保留）。",
         compactInput,
         "admin_write",
         (input, ctx) => this.compactContext(input, ctx),
@@ -1557,31 +1450,25 @@ export class PlatformControls {
       ),
       define(
         "platform_adjust_context",
-        "提议调整主 Agent 的全局工作上下文窗口上限（maxContextTokens，1024–10,000,000 或 null 恢复默认 256k/模型原生窗口）。仅 admin/owner 可用，需发起人确认。",
+        "提议调整主 Agent 上下文上限（admin/owner 需确认）。",
         adjustContextInput,
         "proposal",
         (input, ctx) => this.adjustContext(input, ctx),
       ),
-      define(
-        "platform_status",
-        "查看服务运行时长、连接器在线情况与更新状态。",
-        empty,
-        "admin",
-        async () => {
-          void this.services?.broadcasts?.syncUpdateProgress();
-          return {
-            uptimeSeconds: Math.floor(process.uptime()),
-            connectors: this.connectors().map(({ connectorId, connected }) => ({
-              connectorId,
-              connected,
-            })),
-            update: (await this.updates?.status()) ?? { state: "unmanaged" },
-          };
-        },
-      ),
+      define("platform_status", "查看运行时长、连接器与更新状态。", empty, "admin", async () => {
+        void this.services?.broadcasts?.syncUpdateProgress();
+        return {
+          uptimeSeconds: Math.floor(process.uptime()),
+          connectors: this.connectors().map(({ connectorId, connected }) => ({
+            connectorId,
+            connected,
+          })),
+          update: (await this.updates?.status()) ?? { state: "unmanaged" },
+        };
+      }),
       define(
         "agent_get_settings",
-        "查看主 Agent 或指定子 Agent（research.agent / coding.specialist / system.memory / system.guard）的模型顺序、温度、思考强度、工作上下文上限、守卫开关和配置 revision。modelNames 与 models 顺序对应，null 表示自动或默认。",
+        "查看主/子 Agent 模型、温度、思考强度、上下文上限与 revision。",
         agentSettingsInput,
         "admin",
         (input) => {
@@ -1638,58 +1525,54 @@ export class PlatformControls {
           };
         },
       ),
-      define(
-        "agent_list_models",
-        "列出已启用供应商的模型 ID、名称及是否为 Mock。",
-        empty,
-        "admin",
-        () => this.models(),
+      define("agent_list_models", "列出已启用的可用模型 ID 与名称。", empty, "admin", () =>
+        this.models(),
       ),
       define(
         "agent_configure",
-        "提议修改主 Agent 或指定子 Agent（research.agent / coding.specialist / system.memory / system.guard）的模型顺序、思考强度、温度或守卫开关。先用 agent_get_settings 获取 revision，仅传要求修改的字段。需发起人确认。",
+        "提议修改 Agent 模型、思考强度、温度或守卫开关（先查 revision，需确认）。",
         change,
         "proposal",
         (input, ctx) => this.configure(input, ctx),
       ),
       define(
         "platform_update",
-        "用户明确要求升级时调用一次。自动先查版本，仅有新版时请求发起人确认。无新版时直接告知结果，不重复调用。",
+        "用户要求升级时调用一次：查新版并请求确认，无新版不重试。",
         empty,
         "proposal",
         (_, ctx) => this.checkUpdate(ctx, true),
       ),
       define(
         "platform_update_notices",
-        "查询、订阅或取消当前群聊的平台系统通知与更新广播。仅 admin/owner 在群聊内可用，免确认码。",
+        "查询/订阅/取消当前群的更新广播（admin/owner 免确认）。",
         noticeSubscriptionInput,
         "admin_write",
         (input, ctx) => this.updateNoticeSubscription(input, ctx),
       ),
       define(
         "platform_usage_summary",
-        "只读查询平台全局 Token 使用情况与性能统计（支持按 24h / 7d / 30d / all 筛选，返回生产/测试/回归汇总、缓存命中率、平均首字延迟 TTFT、输出速率 tok/s，以及按 Agent、按模型和按会话的明细）。仅 admin/owner 可用。",
+        "查询平台全局 Token 统计、缓存命中、TTFT、速率与明细（admin/owner）。",
         usageSummaryInput,
         "admin",
         (input) => this.usageSummary(input),
       ),
       define(
         "platform_mcp_status",
-        "只读查看平台全部 MCP 服务（联网搜索、GitHub / WebFetch / Sandbox / InfoFeeds 等内置 MCP 及外部 MCP）的开关状态、可用工具集与配置版本，不返回任何密钥。仅 admin/owner 可用。",
+        "查看全部内置与外部 MCP 开关及工具集，不含密钥（admin/owner）。",
         empty,
         "admin",
         () => this.mcpStatus(),
       ),
       define(
         "platform_mcp_switch",
-        "提议开启或关闭指定 MCP 服务（内置 MCP 可同步调整 toolsets 工具集，可选 verify=true 在开启后异步做连通性检查）。变更后会把阶段进度与最终生效工具结果回流给 Agent。先用 platform_mcp_status 核对 serverId，需发起人确认。",
+        "提议开关 MCP 服务或调整 toolsets（需确认）。",
         mcpSwitchInput,
         "proposal",
         (input, ctx) => this.mcpSwitch(input, ctx),
       ),
       define(
         "platform_mcp_check",
-        "对指定 MCP 服务执行连通性自检或工具刷新（web-search 检 Key 状态、内置 MCP 检健康与额度、外部 MCP 刷新发现工具），实时返回阶段进度与最终结果并回流系统事件。仅 admin/owner 可用。",
+        "对指定 MCP 执行连通性自检或刷新工具（admin/owner）。",
         mcpCheckInput,
         "admin_write",
         (input, ctx) => this.runMcpCheck(input.serverId, ctx.actorId),
@@ -1697,49 +1580,49 @@ export class PlatformControls {
       ),
       define(
         "platform_agent_mcp_status",
-        "只读查看指定 Agent（chat.main / research.agent / coding.specialist）当前已分配的 MCP 工具及可选工具目录。仅 admin/owner 可用。",
+        "查看指定 Agent 已分配与可选的 MCP 工具（admin/owner）。",
         agentMcpStatusInput,
         "admin",
         (input) => this.agentMcpStatus(input),
       ),
       define(
         "platform_agent_mcp_assign",
-        "提议修改指定 Agent 的 MCP 工具分配列表，生效后回流进度与变更结果。先用 platform_agent_mcp_status 查看可用工具 ID，需发起人确认。",
+        "提议修改指定 Agent 的 MCP 工具分配（需确认）。",
         agentMcpAssignInput,
         "proposal",
         (input, ctx) => this.agentMcpAssign(input, ctx),
       ),
       define(
         "platform_diagnostics",
-        "只读查询近期失败的 Run、模型错误与工具报错摘要（已脱敏，不含密钥），用于自查故障原因。仅 admin/owner 可用。",
+        "查询近期失败 Run 与报错摘要，已脱敏（admin/owner）。",
         diagnosticsInput,
         "admin",
         (input, ctx) => this.diagnostics(input, ctx),
       ),
       define(
         "platform_directory",
-        "只读查询平台已知群聊（名称、订阅状态、成员数）与平台身份组（展示名、角色、关联账号数），不含凭据。仅 admin/owner 可用。",
+        "查询平台群聊与身份组目录，不含凭据（admin/owner）。",
         directoryInput,
         "admin",
         (input) => this.directory(input),
       ),
       define(
         "platform_broadcast",
-        "提议向订阅群、全部平台群或当前群发送系统公告广播（支持由我自然转达或原文直发）。仅 admin/owner 可用，需发起人确认。",
+        "提议向群聊发送系统公告广播（需确认）。",
         broadcastInput,
         "proposal",
         (input, ctx) => this.proposeBroadcast(input, ctx),
       ),
       define(
         "platform_broadcast_history",
-        "只读查询近期系统广播与系统事件记录（公告、更新评估、身份组变动、MCP 变更）以及当前已订阅通知的群聊列表。仅 admin/owner 可用。",
+        "查询近期系统广播与事件记录（admin/owner）。",
         broadcastHistoryInput,
         "admin",
         (input) => this.broadcastHistory(input),
       ),
       define(
         "platform_evaluate_update",
-        "自主检查最新正式版本并评估是否需要更新及是否向订阅群广播：跨大版本（major）强制建议/执行更新并通知，小补丁（patch）可自主选择跳过或静默不打扰群友。仅 admin/owner 可用。",
+        "检查新版并评估是否自动更新与广播（admin/owner）。",
         evaluateUpdateInput,
         "admin_write",
         (input, ctx) => this.evaluateUpdate(input, ctx),

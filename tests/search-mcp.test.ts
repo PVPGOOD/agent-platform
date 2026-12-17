@@ -168,20 +168,16 @@ test("dated news maps provider filters, excludes out-of-range results and priori
     domains: ["example.org"],
   };
   const signal = new AbortController().signal;
-  const response = await callSearchMcp(
-    search,
-    { exa: "fixture", tavily: "fixture" },
-    input,
-    signal,
-  );
-  const result = JSON.parse(response.text[0]!);
+  const result = await callSearchMcp(search, { exa: "fixture", tavily: "fixture" }, input, signal);
   assert.deepEqual(result.providers, { exa: "ok", tavily: "ok" });
   assert.deepEqual(
-    result.sources.map((hit: { url: string }) => hit.url),
+    result.sources.map(({ url }) => url),
     ["https://news.example.org/latest", "https://example.org/undated"],
   );
-  assert.equal(result.sources[0].publishedAt, "2026-11-18");
-  assert.equal(result.sources[1].publishedAt, null);
+  assert.deepEqual(
+    result.sources.map(({ publishedAt }) => publishedAt),
+    ["2026-11-18", null],
+  );
   await assert.rejects(
     callSearchMcp(
       search,
@@ -225,21 +221,18 @@ test("hybrid search merges duplicate links and retains the surviving provider on
   });
   const keys = { exa: "fixture-exa", tavily: "fixture-tavily" };
   const signal = new AbortController().signal;
-  const first = await callSearchMcp(search, keys, { query: "public prices" }, signal);
-  const merged = JSON.parse(first.text[0]!);
+  const merged = await callSearchMcp(search, keys, { query: "public prices" }, signal);
   assert.deepEqual(called, ["exa", "tavily"]);
   assert.equal(merged.sources.length, 1);
-  assert.deepEqual(merged.sources[0].providers, ["exa", "tavily"]);
-  assert.equal(merged.sources[0].url, "https://example.org/prices");
+  assert.deepEqual(merged.sources[0]?.providers, ["exa", "tavily"]);
+  assert.equal(merged.sources[0]?.url, "https://example.org/prices");
   fail = true;
-  const partial = JSON.parse(
-    (await callSearchMcp(search, keys, { query: "public prices" }, signal)).text[0]!,
-  );
+  const partial = await callSearchMcp(search, keys, { query: "public prices" }, signal);
   assert.deepEqual(partial.providers, { exa: "limited", tavily: "ok" });
-  assert.deepEqual(partial.sources[0].providers, ["tavily"]);
+  assert.deepEqual(partial.sources[0]?.providers, ["tavily"]);
 });
 
-test("search credentials are durable and enabling the MCP does not grant any Agent access", async () => {
+test("keyless search follows default research assignments and preserves credentials and opt-outs", async () => {
   const directory = await temporaryDirectory("search-mcp");
   const db = join(directory, "platform.sqlite");
   const keyPath = join(directory, "master.key");
@@ -248,7 +241,11 @@ test("search credentials are durable and enabling the MCP does not grant any Age
   let store = new PlatformStore(db);
   try {
     let search = new SearchMcpConfiguration(store, new CredentialVault(keyPath), provider);
-    assert.throws(() => search.patch({ revision: 1, enabled: true }));
+    assert.equal(search.view().enabled, true);
+    assert.deepEqual(search.view().providers.exa.credentials, []);
+    const defaultMcp = new AgentMcp(store, new McpExtensions(store, {}), search);
+    assert.deepEqual(defaultMcp.view("research.agent").toolIds, ["web_search"]);
+    assert.deepEqual(defaultMcp.view("chat.main").toolIds, []);
     const saved = search.patch({
       revision: 1,
       enabled: true,
@@ -302,6 +299,20 @@ test("search credentials are durable and enabling the MCP does not grant any Age
         ),
       /已禁用/,
     );
+    store.close();
+    store = new PlatformStore(db);
+    search = new SearchMcpConfiguration(store, new CredentialVault(keyPath), provider);
+    assert.equal(search.view().enabled, false);
+    assert.deepEqual(search.tools(), []);
+    const exa = search.view().providers.exa.credentials;
+    assert.equal(exa.length, 1);
+    const keyless = search.patch({
+      revision: search.view().revision,
+      enabled: true,
+      credentials: { exa: [] },
+    });
+    assert.deepEqual(keyless.providers.exa.credentials, []);
+    assert.equal(keyless.enabled, true);
   } finally {
     store.close();
     await rm(directory, { recursive: true, force: true });
