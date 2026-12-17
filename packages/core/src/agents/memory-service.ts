@@ -266,8 +266,9 @@ export class MemoryService {
     agent: AgentDefinition,
     current: ArchivedMessage,
     signal: AbortSignal,
+    batch?: readonly ArchivedMessage[],
   ) {
-    return organizeMemory(this.store, runner, agent, current, signal);
+    return organizeMemory(this.store, runner, agent, current, signal, batch);
   }
 
   /**
@@ -358,6 +359,10 @@ export class MemoryService {
         }),
         context: "",
         signal,
+        usageMeta: {
+          platform: "system",
+          source: "memory.consolidate",
+        },
       },
       () => {},
     );

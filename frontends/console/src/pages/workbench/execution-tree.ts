@@ -50,6 +50,9 @@ const AGENT_LABELS: Record<string, string> = {
   "coding.specialist": "沙箱编程",
   "system.guard": "工具守卫",
   "system.memory": "记忆整理",
+  "system.router": "群聊路由",
+  "system.broadcast": "系统广播",
+  "system.health": "连接探测",
 };
 
 export function agentDisplayName(agentId: string): string {

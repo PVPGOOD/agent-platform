@@ -798,11 +798,31 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
   }
 });
 
-test("upgrading persona or skills contract auto-compacts prior conversation before loading new contract", async () => {
+test("upgrading a prompt or delegated tool contract compacts prior history and retries failed compaction", async () => {
   const store = new PlatformStore(":memory:");
   let activeInstruction = "旧版契约 v1：旧人设与旧规则";
   const seenMainRequests: ModelRequest[] = [];
   let compactCalls = 0;
+  let failCompact = false;
+  let researchToolDescription = "旧版搜索工具";
+  const researchTool: ToolCatalogEntry = {
+    assigned: true,
+    contract: {
+      name: "fixture_search",
+      description: researchToolDescription,
+      category: "research",
+      risk: "read",
+      requiredRole: "member",
+      sideEffects: false,
+      idempotent: true,
+      scope: "conversation",
+      timeoutMs: 1_000,
+    },
+    inputSchema: { type: "object", properties: {} },
+    bind() {
+      throw new Error("This fixture only changes the delegated contract");
+    },
+  };
 
   const provider: ModelProvider = {
     id: "mock",
@@ -813,6 +833,7 @@ test("upgrading persona or skills contract auto-compacts prior conversation befo
     async *stream(request: ModelRequest) {
       if (request.purpose === "memory" || request.system.includes("会话压缩")) {
         compactCalls++;
+        if (failCompact) throw new Error("fixture compact model unavailable");
         const parsed = JSON.parse(request.input) as { messages: Array<{ id: string }> };
         const ids = parsed.messages.map((m) => m.id);
         yield {
@@ -846,9 +867,18 @@ test("upgrading persona or skills contract auto-compacts prior conversation befo
       domain: "chat",
       purpose: "synth",
       instruction: activeInstruction,
-      allowedTools: [],
+      allowedTools: ["agent_delegate"],
       budget: { wallMs: 30_000, maxOutputTokens: 1024, maxOutputCharacters: 4000 },
     }),
+    (id) =>
+      id === "research.agent"
+        ? [
+            {
+              ...researchTool,
+              contract: { ...researchTool.contract, description: researchToolDescription },
+            },
+          ]
+        : agentToolCatalog(id),
   );
 
   try {
@@ -872,6 +902,24 @@ test("upgrading persona or skills contract auto-compacts prior conversation befo
     assert.match(req.context!, /话题：升级前对话/);
     const latestRun = store.runs.list()[0]!;
     assert.ok(latestRun.trace.some((t) => t.stage === "contract.upgraded"));
+    const contractKey = `prompt.contractVersion:${latestRun.conversationKey}`;
+    const previousVersion = store.settings.get(contractKey);
+    assert.ok(previousVersion);
+
+    researchToolDescription = "新版搜索工具";
+    failCompact = true;
+    platform.receive("mock", event(3, "工具更新后第一次回复", true));
+    await platform.idle();
+    assert.ok(store.runs.list()[0]!.trace.some((t) => t.stage === "contract.pending"));
+    assert.equal(seenMainRequests.at(-1)?.system, activeInstruction);
+    assert.equal(store.settings.get(contractKey), previousVersion);
+
+    failCompact = false;
+    platform.receive("mock", event(4, "继续跟进", true));
+    await platform.idle();
+    assert.ok(store.runs.list()[0]!.trace.some((t) => t.stage === "contract.upgraded"));
+    assert.notEqual(store.settings.get(contractKey), previousVersion);
+    assert.doesNotMatch(JSON.stringify(seenMainRequests.at(-1)?.messages), /工具更新后第一次回复/);
   } finally {
     await platform.stop();
     store.close();
@@ -1467,6 +1515,211 @@ test("organizeMemory anchors omitted/external evidence for speaker preferences w
     assert.equal(
       active.some((m) => m.slot === "伪造ID应被拒" || m.slot === "单人共识应被拒"),
       false,
+    );
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("pending memory resumes and batches two speakers without mixing their evidence", async () => {
+  const store = new PlatformStore(":memory:");
+  const alice = store.archive.ingest("mock", event(1, "我喜欢冰美式。", false))!;
+  const pendingKey = `memory.pending:${alice.conversationKey}`;
+  store.settings.set(pendingKey, [alice.id]);
+  const inputs: { triggers: string[] }[] = [];
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    async health() {
+      return { ok: true };
+    },
+    async *stream(request) {
+      assert.equal(request.purpose, "memory");
+      const input = JSON.parse(request.input) as { triggers: string[] };
+      inputs.push(input);
+      const [first, second, third] = input.triggers;
+      yield {
+        type: "text_delta",
+        text: JSON.stringify({
+          items: [
+            { kind: "preference", slot: "饮品", content: "喜欢冰美式", evidence: [first] },
+            { kind: "preference", slot: "饮品", content: "喜欢乌龙茶", evidence: [second] },
+            { kind: "preference", slot: "饮品", content: "改喝拿铁", evidence: [third] },
+            {
+              kind: "preference",
+              slot: "串台",
+              content: "喜欢两种饮品",
+              evidence: [first, second],
+            },
+          ],
+        }),
+      };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const platform = new AgentPlatform(
+    store,
+    () =>
+      new ModelRouter(new Map([["mock", provider]]), {
+        ...defaultModelConfiguration,
+        routes: {
+          ...defaultModelConfiguration.routes,
+          memory: defaultModelConfiguration.routes.synth ?? [],
+        },
+      }),
+    { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
+  );
+  try {
+    platform.resumePendingMemory();
+    const next = event(2, "我喜欢乌龙茶。", false);
+    next.payload.message.sender = { platform: "mock", userId: "bob", nickname: "Bob" };
+    platform.receive("mock", next);
+    platform.receive("mock", event(3, "我现在改喝拿铁。", false));
+    assert.equal(inputs.length, 0);
+    await platform.idle();
+
+    const [, bob, corrected] = store.archive.messages(alice.conversationKey);
+    assert.ok(bob && corrected);
+    assert.equal(inputs.length, 1);
+    assert.deepEqual(inputs[0]!.triggers, [alice.id, bob.id, corrected.id]);
+    const items = store.memory.list(alice.conversationKey);
+    assert.equal(items.length, 2);
+    assert.notEqual(items[0]!.subject, items[1]!.subject);
+    assert.equal(items.find(({ evidenceId }) => evidenceId === corrected.id)?.content, "改喝拿铁");
+    assert.equal(items.find(({ evidenceId }) => evidenceId === bob.id)?.content, "喜欢乌龙茶");
+    assert.equal(store.settings.get(pendingKey), undefined);
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("memory batching defers under 15 messages, flushes before compaction, and records outbound memory tokens", async () => {
+  const store = new PlatformStore(":memory:");
+  let organizeCalls = 0;
+  let compactCalls = 0;
+  let organizeSeenBeforeCompact = 0;
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: false,
+    async health() {
+      return { ok: true };
+    },
+    async *stream(request) {
+      if (request.system.includes("会话压缩")) {
+        compactCalls++;
+        organizeSeenBeforeCompact = organizeCalls;
+        const parsed = JSON.parse(request.input) as { messages: Array<{ id: string }> };
+        yield { type: "usage", input: 320, output: 80, cachedInput: 100 };
+        yield {
+          type: "text_delta",
+          text: JSON.stringify({
+            items: [
+              {
+                kind: "summary",
+                slot: "话题：压缩前讨论",
+                content: "成员聊到了咖啡与日常。",
+                evidence: [parsed.messages[0]!.id, parsed.messages.at(-1)!.id],
+              },
+            ],
+          }),
+        };
+      } else {
+        organizeCalls++;
+        const parsed = JSON.parse(request.input) as {
+          triggers: string[];
+          messages: { id?: string; text: string }[];
+        };
+        const espressoTrigger = parsed.triggers.find((id) =>
+          parsed.messages.find((m) => m.id === id)?.text.includes("浅烘耶加雪菲"),
+        );
+        yield { type: "usage", input: 450, output: 90, cachedInput: 200 };
+        yield {
+          type: "text_delta",
+          text: JSON.stringify({
+            items: espressoTrigger
+              ? [
+                  {
+                    kind: "preference",
+                    slot: "咖啡偏好",
+                    content: "常喝浅烘耶加雪菲",
+                    evidence: [espressoTrigger],
+                  },
+                ]
+              : [],
+          }),
+        };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const platform = new AgentPlatform(
+    store,
+    () =>
+      new ModelRouter(new Map([["mock", provider]]), {
+        ...defaultModelConfiguration,
+        routes: {
+          ...defaultModelConfiguration.routes,
+          memory: defaultModelConfiguration.routes.synth ?? [],
+        },
+      }),
+    { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
+  );
+  try {
+    // Send 14 silent messages (< 15 batch threshold): organizer must NOT fire immediately.
+    for (let seq = 1; seq <= 14; seq++) {
+      platform.receive(
+        "mock",
+        event(
+          seq,
+          seq === 3 ? "我最近每天早上都喝浅烘耶加雪菲手冲。" : `普通闲聊第 ${seq} 条`,
+          false,
+        ),
+      );
+    }
+    assert.equal(organizeCalls, 0);
+
+    // Compacting the conversation MUST flush the deferred pending memory batch FIRST!
+    const allMessages = store.archive.messages(store.archive.conversations()[0]!.id);
+    const convKey = allMessages[0]!.conversationKey;
+    const anchor = allMessages.at(-1)!;
+    const compacted = await platform.compactConversation(
+      convKey,
+      anchor.id,
+      new AbortController().signal,
+      { keepRecent: 2 },
+    );
+    assert.equal(compacted.compacted, true);
+    assert.equal(compactCalls, 1);
+    assert.equal(organizeCalls, 1);
+    assert.equal(organizeSeenBeforeCompact, 1);
+    assert.ok(
+      store.memory
+        .list(convKey)
+        .some((item) => item.slot === "咖啡偏好" && item.content.includes("耶加雪菲")),
+    );
+
+    // Outbound LLM usage ledger must contain BOTH memory organize AND compact calls!
+    const usageEvents = store.usage.list();
+    assert.equal(usageEvents.length, 2);
+    assert.ok(
+      usageEvents.some(
+        (e) =>
+          e.agentId === "system.memory" &&
+          e.source === "memory.organize" &&
+          e.input === 450 &&
+          e.output === 90,
+      ),
+    );
+    assert.ok(
+      usageEvents.some(
+        (e) =>
+          e.agentId === "system.memory" &&
+          e.source === "memory.compact" &&
+          e.input === 320 &&
+          e.output === 80,
+      ),
     );
   } finally {
     await platform.stop();

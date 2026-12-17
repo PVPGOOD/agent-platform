@@ -2,6 +2,7 @@ import { messageText, now, type MessageEvent, type UserRef } from "@agent-platfo
 import {
   chatAgent,
   computePromptContractVersion,
+  delegationTemplates,
   finalizeSegments,
   memoryAgent,
   type AgentDefinition,
@@ -14,7 +15,8 @@ import type {
   RunRecord,
 } from "@agent-platform/store";
 import { AgentRunner } from "../agents/runner.js";
-import { createExecution } from "../agents/execution.js";
+import type { ToolCatalogEntry } from "@agent-platform/tools";
+import { createExecution, subagentToolCatalog } from "../agents/execution.js";
 import {
   actorContext,
   assembleContext,
@@ -30,6 +32,11 @@ import {
   compactConversationIfNeeded,
   compactConversationNow,
   compactTaintedResearchTurns,
+  estimateMemoryMessageTokens,
+  MEMORY_BATCH_DEBOUNCE_MS,
+  MEMORY_BATCH_MAX_WAIT_MS,
+  MEMORY_BATCH_MESSAGES,
+  MEMORY_BATCH_TOKENS,
   resolveContextBudget,
   type ManualCompactResult,
 } from "../agents/memory.js";
@@ -75,6 +82,8 @@ export class AgentPlatform {
   private readonly active = new Set<Promise<void>>();
   private readonly backgroundTasks = new Set<Promise<void>>();
   private readonly memoryJobs = new Map<string, Promise<void>>();
+  private readonly memoryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly memoryBatchFirstSeen = new Map<string, number>();
   private readonly organizingMemoryIds = new Set<string>();
   private readonly compactJobs = new Map<string, Promise<void>>();
   private readonly activeRuns = new Map<string, ActiveRunState>();
@@ -90,6 +99,7 @@ export class AgentPlatform {
   private readonly abort = new AbortController();
   private readonly runner: AgentRunner;
   private readonly delivery: DeliveryQueue;
+  private memoryOrganizationEnabled = true;
   readonly memory: MemoryService;
 
   constructor(
@@ -111,7 +121,7 @@ export class AgentPlatform {
       conversationKey: string,
     ) => readonly SystemEventContextItem[],
   ) {
-    this.runner = new AgentRunner(router);
+    this.runner = new AgentRunner(router, (event) => this.store.usage.record(event));
     this.delivery = new DeliveryQueue(store, transport);
     this.memory = new MemoryService(store);
   }
@@ -193,6 +203,7 @@ export class AgentPlatform {
           archived,
           this.botUserId,
           this.abort.signal,
+          (event) => this.store.usage.record(event),
         );
         if (
           !sameActorRun.finished &&
@@ -279,6 +290,7 @@ export class AgentPlatform {
           archived,
           this.botUserId,
           this.abort.signal,
+          (event) => this.store.usage.record(event),
         );
         const bystanderName =
           archived.message.sender.nickname?.trim() || archived.message.sender.userId;
@@ -378,10 +390,36 @@ export class AgentPlatform {
       this.active.add(task);
     }
   }
-  async idle(): Promise<void> {
-    while (this.active.size || this.backgroundTasks.size)
+  async idle(options?: { flushMemory?: boolean }): Promise<void> {
+    const flushMemory = options?.flushMemory !== false && this.memoryOrganizationEnabled;
+    while (
+      this.active.size ||
+      this.backgroundTasks.size ||
+      (flushMemory && this.memoryTimers.size)
+    ) {
+      if (flushMemory) {
+        for (const key of this.memoryTimers.keys()) this.flushMemoryBatch(key);
+      }
       await Promise.all([...this.active, ...this.backgroundTasks]);
+    }
     await this.delivery.idle();
+  }
+  setMemoryOrganizationEnabled(enabled: boolean): void {
+    this.memoryOrganizationEnabled = enabled;
+    if (!enabled) {
+      for (const timer of this.memoryTimers.values()) clearTimeout(timer);
+      this.memoryTimers.clear();
+      this.memoryBatchFirstSeen.clear();
+    }
+  }
+  discardPendingMemory(conversationKey: string): void {
+    const key = `memory.pending:${conversationKey}`;
+    clearTimeout(this.memoryTimers.get(key));
+    this.memoryTimers.delete(key);
+    this.memoryBatchFirstSeen.delete(key);
+    const pending = this.store.settings.get<string[]>(key) ?? [];
+    for (const id of pending) this.organizingMemoryIds.delete(id);
+    this.store.settings.delete(key);
   }
   isIdle(): boolean {
     return (
@@ -392,48 +430,148 @@ export class AgentPlatform {
     return this.organizingMemoryIds.has(messageId);
   }
   private scheduleMemoryJob(archived: ArchivedMessage): void {
-    if (this.abort.signal.aborted) return;
+    if (this.abort.signal.aborted || !this.memoryOrganizationEnabled) return;
+    if (archived.self || !messageText(archived.message).trim()) return;
     if (!this.router().options("memory", memoryAgent.id).length) return;
-    const key = archived.conversationKey;
-    this.organizingMemoryIds.add(archived.id);
-    let startedAt = now();
-    let started = performance.now();
-    const job = (this.memoryJobs.get(key) ?? Promise.resolve())
+    const key = `memory.pending:${archived.conversationKey}`;
+    const pending = this.store.settings.get<string[]>(key) ?? [];
+    if (!pending.includes(archived.id)) {
+      this.store.settings.set(key, [...pending, archived.id]);
+    }
+    this.armMemoryBatch(key);
+  }
+  resumePendingMemory(): void {
+    if (!this.memoryOrganizationEnabled) return;
+    for (const key of this.store.settings.keys("memory.pending:")) this.armMemoryBatch(key);
+  }
+  private armMemoryBatch(key: string): void {
+    if (this.abort.signal.aborted || !this.memoryOrganizationEnabled) return;
+    const pending = this.store.settings.get<string[]>(key) ?? [];
+    if (!pending.length || !this.router().options("memory", memoryAgent.id).length) {
+      this.memoryBatchFirstSeen.delete(key);
+      return;
+    }
+    const nowMs = Date.now();
+    const firstSeen = this.memoryBatchFirstSeen.get(key) ?? nowMs;
+    if (!this.memoryBatchFirstSeen.has(key)) this.memoryBatchFirstSeen.set(key, firstSeen);
+    for (const id of pending) this.organizingMemoryIds.add(id);
+    if (this.memoryJobs.has(key)) return;
+    const candidates = this.store.archive.messagesByRawIds(pending.slice(0, MEMORY_BATCH_MESSAGES));
+    const tokens = [...candidates.values()].reduce(
+      (total, message) => total + estimateMemoryMessageTokens(message),
+      0,
+    );
+    const remainingMaxWait = Math.max(0, MEMORY_BATCH_MAX_WAIT_MS - (nowMs - firstSeen));
+    if (
+      pending.length >= MEMORY_BATCH_MESSAGES ||
+      tokens >= MEMORY_BATCH_TOKENS ||
+      remainingMaxWait === 0
+    ) {
+      this.flushMemoryBatch(key);
+    } else {
+      clearTimeout(this.memoryTimers.get(key));
+      const delay = Math.min(MEMORY_BATCH_DEBOUNCE_MS, remainingMaxWait);
+      const timer = setTimeout(() => this.flushMemoryBatch(key), delay);
+      timer.unref();
+      this.memoryTimers.set(key, timer);
+    }
+  }
+  private async flushPendingMemory(conversationKey: string): Promise<void> {
+    if (!this.memoryOrganizationEnabled) return;
+    const key = `memory.pending:${conversationKey}`;
+    if (!this.router().options("memory", memoryAgent.id).length) return;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (this.abort.signal.aborted) return;
+      const hasPending =
+        this.memoryTimers.has(key) || (this.store.settings.get<string[]>(key)?.length ?? 0) > 0;
+      if (!hasPending && !this.memoryJobs.has(key)) return;
+      if (!this.memoryJobs.has(key)) this.flushMemoryBatch(key);
+      const job = this.memoryJobs.get(key);
+      if (!job) return;
+      await job.catch(() => {});
+    }
+  }
+  private flushMemoryBatch(key: string): void {
+    clearTimeout(this.memoryTimers.get(key));
+    this.memoryTimers.delete(key);
+    if (this.abort.signal.aborted || this.memoryJobs.has(key)) return;
+    if (!this.router().options("memory", memoryAgent.id).length) return;
+    const pending = this.store.settings.get<string[]>(key) ?? [];
+    const candidates = pending.slice(0, MEMORY_BATCH_MESSAGES);
+    const archivedMessages = this.store.archive.messagesByRawIds(candidates);
+    const batch: ArchivedMessage[] = [];
+    let tokens = 0;
+    for (const archived of archivedMessages.values()) {
+      const cost = estimateMemoryMessageTokens(archived);
+      if (batch.length && tokens + cost > MEMORY_BATCH_TOKENS) break;
+      batch.push(archived);
+      tokens += cost;
+    }
+    const completed = new Set([
+      ...batch.map(({ id }) => id),
+      ...candidates.filter((id) => !archivedMessages.has(id)),
+    ]);
+    const removeCompleted = () => {
+      const outstanding = (this.store.settings.get<string[]>(key) ?? []).filter(
+        (id) => !completed.has(id),
+      );
+      if (outstanding.length) this.store.settings.set(key, outstanding);
+      else this.store.settings.delete(key);
+      for (const id of completed) this.organizingMemoryIds.delete(id);
+    };
+    const current = batch.at(-1);
+    if (!current) {
+      removeCompleted();
+      this.armMemoryBatch(key);
+      return;
+    }
+    const startedAt = now();
+    const started = performance.now();
+    const job = Promise.resolve()
       .then(async () => {
-        if (this.abort.signal.aborted) return;
-        startedAt = now();
-        started = performance.now();
+        this.abort.signal.throwIfAborted();
         const configuredMemory = this.configure(memoryAgent);
         const result = await this.memory.organize(
           this.runner,
           configuredMemory,
-          archived,
+          current,
           this.abort.signal,
+          batch,
         );
-        this.store.settings.audit("memory.organized", {
-          messageId: archived.id,
-          startedAt,
-          durationMs: Math.round(performance.now() - started),
-          ...result,
-        });
+        const { accepted, ...metrics } = result;
+        for (const { id } of batch)
+          this.store.settings.audit("memory.organized", {
+            messageId: id,
+            batchId: current.id,
+            batchSize: batch.length,
+            startedAt,
+            durationMs: Math.round(performance.now() - started),
+            accepted: accepted.get(id) ?? 0,
+            ...metrics,
+          });
       })
       .catch((error) => {
         if (!this.abort.signal.aborted) {
           const reason = (error instanceof Error ? error.message : String(error))
             .replace(/(?:Bearer|token|key|secret|password)\s*[:=]?\s*\S+/gi, "[REDACTED]")
             .slice(0, 200);
-          this.store.settings.audit("memory.organize_failed", {
-            messageId: archived.id,
-            startedAt,
-            durationMs: Math.round(performance.now() - started),
-            error: reason,
-          });
+          for (const { id } of batch)
+            this.store.settings.audit("memory.organize_failed", {
+              messageId: id,
+              batchId: current.id,
+              batchSize: batch.length,
+              startedAt,
+              durationMs: Math.round(performance.now() - started),
+              error: reason,
+            });
         }
       })
       .finally(() => {
-        this.organizingMemoryIds.delete(archived.id);
-        if (this.memoryJobs.get(key) === job) this.memoryJobs.delete(key);
+        if (!this.abort.signal.aborted) removeCompleted();
+        this.memoryBatchFirstSeen.delete(key);
+        this.memoryJobs.delete(key);
         this.backgroundTasks.delete(job);
+        this.armMemoryBatch(key);
       });
     this.memoryJobs.set(key, job);
     this.backgroundTasks.add(job);
@@ -488,6 +626,7 @@ export class AgentPlatform {
             signal,
             budget,
             measuredTokens,
+            () => this.flushPendingMemory(key),
           ))
         ) {
           this.store.settings.audit("memory.compacted", { messageId: archived.id });
@@ -596,6 +735,7 @@ export class AgentPlatform {
           };
           return;
         }
+        await this.flushPendingMemory(conversationKey);
         const historyResult = await compactConversationNow(
           this.store,
           this.runner,
@@ -632,6 +772,9 @@ export class AgentPlatform {
   }
   async stop(): Promise<void> {
     this.abort.abort(new Error("Platform shutting down"));
+    for (const timer of this.memoryTimers.values()) clearTimeout(timer);
+    this.memoryTimers.clear();
+    this.memoryBatchFirstSeen.clear();
     await this.idle();
   }
   private async background<T>(run: RunRecord, work: () => Promise<T>): Promise<T> {
@@ -784,12 +927,32 @@ export class AgentPlatform {
         return;
       }
       const configured = this.agent();
+      // Main agent stays focused on conversation, memory, platform controls and delegation.
+      const mainCatalog = recoveryReply
+        ? []
+        : this.tools(configured.id).filter(
+            ({ contract }) =>
+              configured.allowedTools.includes(contract.name) || contract.category === "platform",
+          );
       const contextBudget = this.contextBudgetTokens();
       const historyTokenBudget = Math.max(8_000, Math.floor(contextBudget * 0.8));
       let compactedThroughId = this.store.memory.compactedThrough(archived.conversationKey);
       if (!recoveryReply) {
         const contractKey = `prompt.contractVersion:${archived.conversationKey}`;
-        const currentContractVersion = computePromptContractVersion(configured.instruction);
+        const toolContracts = (catalog: readonly ToolCatalogEntry[]) =>
+          catalog.map(({ contract, inputSchema }) => ({ contract, inputSchema }));
+        const specialists = configured.allowedTools.includes("agent_delegate")
+          ? delegationTemplates(configured.id).map(({ template, agent, policy }) => ({
+              template,
+              instruction: agent.instruction,
+              policy,
+              tools: toolContracts(subagentToolCatalog(agent, policy, this.tools(agent.id))),
+            }))
+          : [];
+        const currentContractVersion = computePromptContractVersion(
+          configured.instruction,
+          JSON.stringify({ tools: toolContracts(mainCatalog), specialists }),
+        );
         const previousContractVersion = this.store.settings.get<string>(contractKey);
         if (previousContractVersion !== currentContractVersion) {
           const pendingStats = this.store.archive.uncompactedStats(
@@ -800,7 +963,8 @@ export class AgentPlatform {
           const hasPriorRuns =
             previousContractVersion !== undefined ||
             this.store.runs.hasCompletedForConversation(archived.conversationKey, run.id);
-          if (pendingStats.count > 1 && hasPriorRuns) {
+          let synchronized = pendingStats.count <= 1 || !hasPriorRuns;
+          if (!synchronized) {
             try {
               const upgraded = await this.compactConversation(
                 archived.conversationKey,
@@ -808,12 +972,12 @@ export class AgentPlatform {
                 this.abort.signal,
                 { keepRecent: 0, mode: "all" },
               );
-              if (upgraded.compacted) {
-                compactedThroughId = this.store.memory.compactedThrough(archived.conversationKey);
+              synchronized = upgraded.remainingMessages <= 1;
+              if (upgraded.compactedMessages > 0) {
                 this.trace(
                   run,
                   "contract.upgraded",
-                  `检测到人设/Skills/系统契约更新（${previousContractVersion ?? "legacy"} → ${currentContractVersion}），已自动压缩 ${upgraded.compactedMessages} 条旧对话并加载最新契约`,
+                  `检测到指令、Skills 或工具契约更新（${previousContractVersion ?? "legacy"} → ${currentContractVersion}），已自动压缩 ${upgraded.compactedMessages} 条旧对话`,
                 );
                 this.store.settings.audit("prompt.contract_upgraded", {
                   conversationKey: archived.conversationKey,
@@ -825,8 +989,11 @@ export class AgentPlatform {
             } catch {
               // Fail-open: never block answering if upgrade compaction fails.
             }
+            compactedThroughId = this.store.memory.compactedThrough(archived.conversationKey);
+            if (!synchronized)
+              this.trace(run, "contract.pending", "已加载最新契约，旧对话将在后续回合继续压缩");
           }
-          this.store.settings.set(contractKey, currentContractVersion);
+          if (synchronized) this.store.settings.set(contractKey, currentContractVersion);
         }
       }
       const compactedThroughMsg = compactedThroughId
@@ -848,13 +1015,6 @@ export class AgentPlatform {
         run,
         "guard.policy",
         guardEnabled ? "模型审核已启用" : "模型审核已关闭；代码校验仍生效",
-      );
-      // Main agent stays focused on 256k conversation, memory, local research lookup, platform controls & subagent dispatch.
-      const fullCatalog = recoveryReply ? [] : this.tools(configured.id);
-      const mainCatalog = fullCatalog.filter(
-        (entry) =>
-          configured.allowedTools.includes(entry.contract.name) ||
-          entry.contract.category === "platform",
       );
       const platformTools = mainCatalog
         .filter((entry) => entry.contract.category === "platform")
@@ -1039,9 +1199,12 @@ export class AgentPlatform {
         ? "；若对方明显是在加入或接续 activeGroupThread 中你刚和群友聊着的话题，自然无缝接上，但绝不回应或插嘴 ambientGroupContext 里的旁路闲聊"
         : "";
       const followUpDirective = execOptions?.followUpHint ? `；${execOptions.followUpHint}` : "";
+      const turnGuidance = isGroup
+        ? `专注回应「${currentName}」本条消息${activeThreadHint}${followUpDirective}${personaAnchor ? `，${personaAnchor}` : ""}`
+        : [personaAnchor, execOptions?.followUpHint].filter(Boolean).join("；");
       const currentUserMessage = isGroup
-        ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n（专注回应「${currentName}」本条消息${activeThreadHint}${followUpDirective}${personaAnchor ? `，${personaAnchor}` : ""}）\n${contextualInput}`
-        : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}${personaAnchor || followUpDirective ? `\n（${[personaAnchor, execOptions?.followUpHint].filter(Boolean).join("；")}）\n` : " "}${contextualInput}`;
+        ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n${contextualInput}`
+        : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint} ${contextualInput}`;
 
       const hasPendingMidRunUpdates = activeRun
         ? () => activeRun!.pendingEvents.length > 0 || activeRun!.pendingClassifications.size > 0
@@ -1068,6 +1231,7 @@ export class AgentPlatform {
           get context() {
             return currentContext();
           },
+          ...(!recoveryReply && turnGuidance ? { volatileTail: turnGuidance } : {}),
           signal: this.abort.signal,
           toolUseLimits: new Map([["agent_delegate", 2]]),
           ...(onSegment ? { onSegment } : {}),

@@ -54,7 +54,7 @@ export class SearchMcpConfiguration {
 
   private read(): State {
     const state = this.store.settings.get<State | LegacyState>(setting);
-    if (!state) return { revision: 1, enabled: false, credentials: { exa: [], tavily: [] } };
+    if (!state) return { revision: 1, enabled: true, credentials: { exa: [], tavily: [] } };
     if ("credentials" in state) return state;
     const migrate = (provider: SearchProvider): Credential[] => {
       const encrypted = state.keys[provider];
@@ -115,8 +115,6 @@ export class SearchMcpConfiguration {
         };
       });
     }
-    if (input.enabled && !searchProviders.some((id) => state.credentials[id].length))
-      throw new HttpError(400, "SEARCH_KEY_REQUIRED", "启用搜索前至少配置一个 API Key");
     state.enabled = input.enabled;
     state.revision++;
     this.store.settings.set(setting, state);

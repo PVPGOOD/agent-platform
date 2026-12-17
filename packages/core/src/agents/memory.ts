@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { messageText } from "@agent-platform/protocol";
 import { COMPACT_MEMORY_INSTRUCTION, type AgentDefinition } from "@agent-platform/domains";
-import type { ArchivedMessage, PlatformStore } from "@agent-platform/store";
+import {
+  estimateTextTokens,
+  type ArchivedMessage,
+  type PlatformStore,
+} from "@agent-platform/store";
 import { formatLocalTime } from "./context.js";
 import { formatAgeLabel } from "./decay.js";
 import type { AgentRunner } from "./runner.js";
@@ -87,7 +91,12 @@ export const DEFAULT_CONTEXT_BUDGET_TOKENS = 256_000;
 export const AUTO_COMPACT_RATIO = 0.75;
 export const COMPACT_BATCH_SIZE = 24;
 export const DEFAULT_AUTO_COMPACT_KEEP_RECENT = 6;
-export const MEMORY_ORGANIZER_TOKEN_BUDGET = 16_000;
+const MEMORY_ORGANIZER_CONTEXT_TOKENS = 1_200;
+export const MEMORY_BATCH_MESSAGES = 15;
+export const MEMORY_BATCH_TOKENS = 2_400;
+export const MEMORY_BATCH_DEBOUNCE_MS = 60_000;
+export const MEMORY_BATCH_MAX_WAIT_MS = 300_000;
+const MEMORY_MESSAGE_CHARACTERS = 800;
 export const RESEARCH_TAINT_IDLE_MS = 30 * 60 * 1000;
 export const RESEARCH_TAINT_AGE_TURNS = 2;
 
@@ -167,11 +176,17 @@ export async function compactTaintedResearchTurns(
           {
             input: JSON.stringify({
               question: questionText.slice(0, 300),
-              answer: answerText.slice(0, 3000),
+              answer: answerText.slice(0, 1_800),
               recordIds: turn.recordIds,
             }),
             context: "",
             signal,
+            usageMeta: {
+              conversationKey: current.conversationKey,
+              connectorId: current.connectorId,
+              platform: current.message.conversation.platform,
+              source: "memory.compact_research",
+            },
           },
           () => {},
         );
@@ -239,6 +254,12 @@ async function summarizeCompactBatch(
       }),
       context: "",
       signal,
+      usageMeta: {
+        conversationKey: current.conversationKey,
+        connectorId: current.connectorId,
+        platform: current.message.conversation.platform,
+        source: "memory.compact",
+      },
     },
     () => {},
   );
@@ -294,22 +315,20 @@ export async function organizeMemory(
   agent: AgentDefinition,
   current: ArchivedMessage,
   signal: AbortSignal,
-  _assistantReply?: string,
+  batch: readonly ArchivedMessage[] = [current],
 ) {
-  const rawText = messageText(current.message).trim();
-  if (!rawText) return { accepted: 0, model: null };
-
-  // Use the uncompacted active window (token-budget bounded, no hardcoded message-count or length cutoffs)
-  // so LLM sees full cross-time threads (e.g. 08:00 -> 16:00) and decides what to capture/infer/correct.
   const compactedThrough = store.memory.compactedThrough(current.conversationKey);
-  const recentAll = store.archive
-    .historyThrough(
-      current.id,
-      current.conversationKey,
-      compactedThrough,
-      MEMORY_ORGANIZER_TOKEN_BUDGET,
-    )
-    .filter((message) => messageText(message.message).trim());
+  const freshIds = new Set(batch.map(({ id }) => id));
+  const recent = store.archive.historyThrough(
+    current.id,
+    current.conversationKey,
+    compactedThrough,
+    MEMORY_ORGANIZER_CONTEXT_TOKENS +
+      batch.reduce((total, item) => total + estimateMemoryMessageTokens(item), 0),
+  );
+  const recentAll = [
+    ...store.archive.messagesByRawIds([...recent, ...batch].map(({ id }) => id)).values(),
+  ].filter((item) => messageText(item.message).trim());
 
   const currentSpeaker = store.users.resolveMessageUserId(current);
   const currentSpeakerName =
@@ -317,14 +336,9 @@ export async function organizeMemory(
     current.message.sender.nickname?.trim() ||
     currentSpeaker;
   const currentMs = Date.parse(current.message.sentAt);
-  const userRecent = recentAll.filter((message) => !message.self);
   const assistantIds = new Set(recentAll.filter((message) => message.self).map((item) => item.id));
-  const externalToArchiveId = new Map(userRecent.map((item) => [item.message.messageId, item.id]));
-  const evidence = new Map(
-    userRecent.map((item) => [item.id, store.users.resolveMessageUserId(item)]),
-  );
 
-  const formattedMessages = recentAll.map((item, idx) => {
+  const formatted = recentAll.map((item, idx) => {
     const { id, self, message } = item;
     const gap = formatTimeGap(recentAll[idx - 1]?.message.sentAt, message.sentAt);
     if (self) {
@@ -333,7 +347,7 @@ export async function organizeMemory(
         ...(gap ? { gapFromPrevious: gap } : {}),
         role: "assistant",
         contextOnly: true,
-        text: messageText(message).slice(0, 600),
+        text: messageText(message).slice(0, 300),
       };
     }
     const speakerId = store.users.resolveMessageUserId(item);
@@ -345,55 +359,111 @@ export async function organizeMemory(
       speaker: speakerId,
       speakerName:
         store.users.displayNameFor(speakerId) || message.sender.nickname?.trim() || speakerId,
-      text: messageText(message).slice(0, 1600),
+      text: messageText(message).slice(0, MEMORY_MESSAGE_CHARACTERS),
     };
   });
+  const selectedIds = new Set(freshIds);
+  let contextBudget = MEMORY_ORGANIZER_CONTEXT_TOKENS;
+  for (let idx = recentAll.length - 1; idx >= 0; idx--) {
+    const { id } = recentAll[idx]!;
+    if (freshIds.has(id)) continue;
+    const cost = estimateTextTokens(JSON.stringify(formatted[idx]!));
+    if (cost > contextBudget) continue;
+    selectedIds.add(id);
+    contextBudget -= cost;
+  }
+  const formattedMessages = formatted.filter((_, idx) => selectedIds.has(recentAll[idx]!.id));
+  const userRecent = recentAll.filter((item) => !item.self && selectedIds.has(item.id));
+  const externalToArchiveId = new Map(userRecent.map((item) => [item.message.messageId, item.id]));
+  const evidence = new Map(
+    userRecent.map((item) => [item.id, store.users.resolveMessageUserId(item)]),
+  );
 
-  const existingEntries = store.memory.existingForOrganizer(current).map((entry) => {
-    const validMs = Date.parse(entry.validFrom);
-    const elapsedMinutes =
-      Number.isFinite(currentMs) && Number.isFinite(validMs)
-        ? Math.max(0, (currentMs - validMs) / 60_000)
-        : 0;
-    return {
-      scope: entry.subject === "group" ? "group" : "speaker",
-      kind: entry.kind,
-      slot: entry.slot,
-      horizon: entry.horizon,
-      activation: entry.activation,
-      tags: entry.tags,
-      content: entry.content,
-      recordedAt: formatLocalTime(entry.validFrom),
-      ageLabel: formatAgeLabel(elapsedMinutes),
-    };
+  const speakers = new Map(batch.map((item) => [store.users.resolveMessageUserId(item), item]));
+  const existingEntries = [];
+  let groupBudget = 320;
+  for (const [speaker, message] of speakers) {
+    let speakerBudget = Math.floor(1_000 / speakers.size);
+    const speakerText = formattedMessages
+      .filter((entry) => "speaker" in entry && entry.speaker === speaker)
+      .map(({ text }) => text.toLowerCase())
+      .join("\n");
+    const related = (entry: { slot: string; tags: readonly string[] }) =>
+      [entry.slot, ...entry.tags].some(
+        (term) => term.length >= 2 && speakerText.includes(term.toLowerCase()),
+      );
+    const entries = store.memory
+      .existingForOrganizer(message)
+      .sort((a, b) => Number(related(b)) - Number(related(a)));
+    for (const entry of entries) {
+      const group = entry.subject === "group";
+      if (group && speaker !== currentSpeaker) continue;
+      const validMs = Date.parse(entry.validFrom);
+      const formatted = {
+        scope: group ? "group" : "speaker",
+        ...(group ? {} : { speaker }),
+        kind: entry.kind,
+        slot: entry.slot,
+        horizon: entry.horizon,
+        activation: entry.activation,
+        tags: entry.tags,
+        content: entry.content,
+        recordedAt: formatLocalTime(entry.validFrom),
+        ageLabel: formatAgeLabel(
+          Number.isFinite(currentMs - validMs) ? Math.max(0, (currentMs - validMs) / 60_000) : 0,
+        ),
+      };
+      const cost = estimateTextTokens(JSON.stringify(formatted));
+      if (group) {
+        if (cost > groupBudget) continue;
+        groupBudget -= cost;
+      } else {
+        if (cost > speakerBudget) continue;
+        speakerBudget -= cost;
+      }
+      existingEntries.push(formatted);
+    }
+  }
+
+  const input = JSON.stringify({
+    trigger: current.id,
+    triggers: batch.map(({ id }) => id),
+    triggerSpeaker: currentSpeaker,
+    triggerSpeakerName: currentSpeakerName,
+    currentTime: formatLocalTime(current.message.sentAt),
+    currentDate: formatLocalTime(current.message.sentAt).slice(0, 10),
+    messages: formattedMessages,
+    existing: existingEntries,
   });
-
   const output = await runner.run(
     agent,
     {
-      input: JSON.stringify({
-        trigger: current.id,
-        triggerSpeaker: currentSpeaker,
-        triggerSpeakerName: currentSpeakerName,
-        currentTime: formatLocalTime(current.message.sentAt),
-        currentDate: formatLocalTime(current.message.sentAt).slice(0, 10),
-        messages: formattedMessages,
-        existing: existingEntries,
-      }),
+      input,
       context: "",
       signal,
+      usageMeta: {
+        conversationKey: current.conversationKey,
+        connectorId: current.connectorId,
+        platform: current.message.conversation.platform,
+        source: "memory.organize",
+      },
     },
     () => {},
   );
   signal.throwIfAborted();
   const items = parseOrganizerItems(parseMemoryJson(output.output));
-  let accepted = 0;
-  const seen = new Set<string>();
+  const accepted = new Map<string, number>();
+  const recordAccepted = (id: string) => accepted.set(id, (accepted.get(id) ?? 0) + 1);
+  const batchOrder = new Map(batch.map((message, index) => [message.id, index]));
+  const updates = new Map<
+    string,
+    { item: (typeof items)[number]; anchor: ArchivedMessage; rawIds: string[]; order: number }
+  >();
   for (const item of items) {
-    // Summaries belong exclusively to compact flows, never per-message organizer.
-    if (item.kind === "summary") continue;
+    // Summaries belong exclusively to compact flows.
+    if (item.kind === "summary" || (item.action === "upsert" && !item.content)) continue;
     // Strip any accidental assistant IDs, map external messageIds to archive IDs,
-    // and reject fabricated/unknown IDs while anchoring single-speaker/background items to trigger.
+    // then require fresh evidence and derive ownership from that evidence.
     const mappedIds = [
       ...new Set(
         item.evidence
@@ -403,42 +473,55 @@ export async function organizeMemory(
     ];
     if (mappedIds.some((id) => !evidence.has(id))) continue;
     const multiParty = item.kind === "consensus" || item.kind === "decision";
-    const rawIds =
-      !multiParty && !mappedIds.includes(current.id) ? [...mappedIds, current.id] : mappedIds;
-    if (!rawIds.length || !rawIds.includes(current.id)) continue;
+    const anchor =
+      batch.findLast(({ id }) => mappedIds.includes(id)) ??
+      (batch.length === 1 && !multiParty ? current : undefined);
+    if (!anchor) continue;
+    const speaker = evidence.get(anchor.id);
+    const rawIds = mappedIds.includes(anchor.id) ? mappedIds : [...mappedIds, anchor.id];
     if (multiParty) {
       if (new Set(rawIds.map((id) => evidence.get(id))).size < 2) continue;
     } else if (item.kind !== "background") {
-      // Speaker profile/preference may cite one or more messages from the SAME speaker (including current.id).
-      if (rawIds.some((id) => evidence.get(id) !== currentSpeaker)) continue;
+      if (!speaker || rawIds.some((id) => evidence.get(id) !== speaker)) continue;
     }
-    const key = JSON.stringify([item.action, item.kind, item.slot]);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const subject = item.kind === "profile" || item.kind === "preference" ? speaker : "group";
+    const key = JSON.stringify([subject, item.kind, item.slot.toLowerCase()]);
+    const order = batchOrder.get(anchor.id)!;
+    if (order > (updates.get(key)?.order ?? -1)) updates.set(key, { item, anchor, rawIds, order });
+  }
+  for (const { item, anchor, rawIds } of [...updates.values()].sort((a, b) => a.order - b.order)) {
     if (item.action === "retire") {
-      if (store.memory.retire(current, item.kind, item.slot, item.content || undefined)) {
-        accepted++;
+      if (store.memory.retire(anchor, item.kind, item.slot, item.content || undefined)) {
+        recordAccepted(anchor.id);
       }
       continue;
     }
-    if (!item.content) continue;
-    const saved = store.memory.capture(current, item.kind, item.slot, item.content, rawIds, {
+    const saved = store.memory.capture(anchor, item.kind, item.slot, item.content, rawIds, {
       ...(item.horizon ? { horizon: item.horizon } : {}),
       ...(item.activation ? { activation: item.activation } : {}),
       ...(item.tags ? { tags: item.tags } : {}),
     });
-    if (saved) accepted++;
+    if (saved) recordAccepted(anchor.id);
     // Silently retire duplicate/obsolete slots consolidated into this canonical slot (speaker scope only).
     if ((item.kind === "profile" || item.kind === "preference") && item.supersedes?.length) {
       for (const oldSlot of item.supersedes) {
         if (oldSlot.toLowerCase() === item.slot.toLowerCase()) continue;
-        if (store.memory.retire(current, item.kind, oldSlot, `合并至 ${item.slot}`) && !saved) {
-          accepted++;
+        if (store.memory.retire(anchor, item.kind, oldSlot, `合并至 ${item.slot}`) && !saved) {
+          recordAccepted(anchor.id);
         }
       }
     }
   }
-  return { accepted, model: { id: output.modelId, simulated: output.simulated } };
+  return {
+    accepted,
+    model: { id: output.modelId, simulated: output.simulated },
+    estimatedInputTokens: estimateTextTokens(agent.instruction) + estimateTextTokens(input),
+    estimatedOutputTokens: estimateTextTokens(output.output),
+  };
+}
+
+export function estimateMemoryMessageTokens(message: ArchivedMessage): number {
+  return estimateTextTokens(messageText(message.message).slice(0, MEMORY_MESSAGE_CHARACTERS));
 }
 
 /**
@@ -455,6 +538,7 @@ export async function compactConversationIfNeeded(
   signal: AbortSignal,
   contextBudget = DEFAULT_CONTEXT_BUDGET_TOKENS,
   measuredContextTokens?: number | null,
+  beforeCompact?: () => Promise<void>,
 ): Promise<boolean> {
   const previous = store.memory.compactedThrough(current.conversationKey);
   const stats = store.archive.uncompactedStats(current.conversationKey, previous, current.id);
@@ -468,6 +552,9 @@ export async function compactConversationIfNeeded(
     pending.length > DEFAULT_AUTO_COMPACT_KEEP_RECENT + 2 ? DEFAULT_AUTO_COMPACT_KEEP_RECENT : 0;
   const maxCompactable = Math.max(0, pending.length - keepRecent);
   if (maxCompactable < 2) return false;
+
+  // Flush any deferred memory batch before compacting older messages out of the active window.
+  await beforeCompact?.();
 
   // Compact the oldest half of the compactable history so recent turns stay warm.
   const targetCount = Math.min(Math.max(1, Math.floor(maxCompactable / 2)), COMPACT_BATCH_SIZE * 3);

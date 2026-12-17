@@ -1,15 +1,26 @@
 import { now } from "@agent-platform/protocol";
 import { ToolReply } from "@agent-platform/tools";
 import { parseStreamingSegments, type AgentDefinition } from "@agent-platform/domains";
-import type {
-  ModelAttachment,
-  ModelMessage,
-  ModelRequest,
-  ModelRouter,
-  ModelTool,
-  ModelToolCall,
+import {
+  compilePromptCacheFrame,
+  createCachedModelRequest,
+  type ModelAttachment,
+  type ModelMessage,
+  type ModelRequest,
+  type ModelRouter,
+  type ModelTool,
+  type ModelToolCall,
 } from "@agent-platform/models";
-import type { ExecutionNode } from "@agent-platform/store";
+import type { ExecutionNode, NewLlmUsageEvent } from "@agent-platform/store";
+
+export interface UsageContextMeta {
+  conversationKey?: string | null | undefined;
+  connectorId?: string | null | undefined;
+  platform?: string | undefined;
+  source?: string | undefined;
+  agentId?: string | undefined;
+}
+export type UsageRecorder = (event: NewLlmUsageEvent) => void;
 
 export interface ExecutionLedger {
   modelCalls: number;
@@ -28,6 +39,7 @@ export interface ExecutionEnvironment {
   invoke(call: ModelToolCall, parentId: string, signal: AbortSignal): Promise<unknown>;
   validateOutput?(output: string): string;
   ledger: ExecutionLedger;
+  usageMeta?: UsageContextMeta | undefined;
 }
 export interface AgentInput {
   input: string;
@@ -38,6 +50,9 @@ export interface AgentInput {
   messages?: ModelMessage[];
   attachments?: ModelAttachment[];
   execution?: ExecutionEnvironment;
+  usageMeta?: UsageContextMeta | undefined;
+  /** Optional volatile per-turn guidance placed inside the dynamic cache tail so stable history prefix never shifts. */
+  volatileTail?: string | undefined;
   toolPhases?: readonly { tools: readonly string[]; required: boolean }[];
   toolUseLimits?: ReadonlyMap<string, number>;
   maxWorkflowToolCalls?: number;
@@ -123,7 +138,10 @@ async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 export class AgentRunner {
-  constructor(private readonly router: () => ModelRouter) {}
+  constructor(
+    private readonly router: () => ModelRouter,
+    private readonly onUsage?: UsageRecorder,
+  ) {}
   async run(agent: AgentDefinition, input: AgentInput, trace: TraceSink): Promise<AgentResult> {
     const execution = input.execution;
     if (execution && execution.depth > 2)
@@ -229,6 +247,9 @@ export class AgentRunner {
               "route",
               `${agent.id}: ${agent.purpose} → ${model.modelId}; connection=${model.providerId}; remoteModel=${model.remoteModelId ?? model.modelId}${attempt > 0 ? ` (retry ${attempt})` : ""}`,
             );
+            // Keep the exact tool schema list frozen on summarize turns (enforced via toolChoice="none")
+            // so multi-step runs preserve the KV cache prefix. Only strip tools on retriedSummarize /
+            // retriedToolMarkup if a model ignores toolChoice="none" or leaks raw tool markup.
             const tools =
               retriedToolMarkup || retriedSummarize
                 ? []
@@ -238,6 +259,9 @@ export class AgentRunner {
                       (!phase || phase.tools.includes(tool.name)) &&
                       (summarize || remainingByTool.get(tool.name) !== 0),
                   ) ?? []);
+            const cacheScopeKey = (input.usageMeta ?? execution?.usageMeta)?.conversationKey
+              ? `${agent.id}:${(input.usageMeta ?? execution?.usageMeta)?.conversationKey}`
+              : agent.id;
             const requestMessages = summarize
               ? [
                   ...structuredClone(messages),
@@ -259,7 +283,7 @@ export class AgentRunner {
                   },
                 ]
               : requestMessages;
-            const request: ModelRequest = {
+            const request = createCachedModelRequest({
               modelId: model.remoteModelId ?? model.modelId,
               purpose: agent.purpose,
               system: agent.instruction,
@@ -267,6 +291,8 @@ export class AgentRunner {
               context: input.context,
               messages: effectiveMessages,
               maxOutputTokens: agent.budget.maxOutputTokens,
+              cacheScopeKey,
+              ...(input.volatileTail ? { volatileTail: input.volatileTail } : {}),
               ...(tools.length ? { tools } : {}),
               ...(tools.length && summarize ? { toolChoice: "none" as const } : {}),
               ...(tools.length && phase?.required && !summarize && agent.reasoningEffort === "none"
@@ -276,7 +302,17 @@ export class AgentRunner {
               ...(agent.reasoningEffort === undefined
                 ? {}
                 : { reasoningEffort: agent.reasoningEffort }),
-            };
+            });
+            const cacheFrame = compilePromptCacheFrame(request);
+            trace(
+              "cache.frame",
+              JSON.stringify({
+                prefixHash: cacheFrame.prefixHash,
+                toolsHash: cacheFrame.toolsHash,
+                toolsCount: cacheFrame.tools.length,
+                stableBoundary: cacheFrame.stableBoundaryIndex,
+              }),
+            );
             const node: ExecutionNode = {
               id: crypto.randomUUID(),
               runId: root.runId,
@@ -308,6 +344,7 @@ export class AgentRunner {
                 signal,
                 execution,
                 trace,
+                input.usageMeta,
                 input.toolPhases ? undefined : input.onSegment,
                 input.toolPhases ? undefined : input.hasPendingMidRunUpdates,
               );
@@ -361,6 +398,7 @@ export class AgentRunner {
                     signal,
                     execution,
                     trace,
+                    input.usageMeta,
                     input.toolPhases ? undefined : input.onSegment,
                     input.toolPhases ? undefined : input.hasPendingMidRunUpdates,
                   );
@@ -650,6 +688,7 @@ export class AgentRunner {
     signal: AbortSignal,
     execution: ExecutionEnvironment | undefined,
     trace: TraceSink,
+    usageMeta?: UsageContextMeta,
     onSegment?: (segment: string) => void,
     hasPendingMidRunUpdates?: () => boolean,
   ): Promise<{ text: string; calls: ModelToolCall[]; deliveredSegments: number }> {
@@ -772,6 +811,35 @@ export class AgentRunner {
       node.endedAt = now();
       node.durationMs = Math.round(performance.now() - started);
       execution?.save(node);
+      if (this.onUsage) {
+        const meta = usageMeta ?? execution?.usageMeta;
+        try {
+          this.onUsage({
+            executionNodeId: execution ? node.id : null,
+            runId: execution?.runId || null,
+            conversationKey: meta?.conversationKey ?? null,
+            connectorId: meta?.connectorId ?? null,
+            platform: meta?.platform ?? (meta?.conversationKey ? "unknown" : "system"),
+            agentId: meta?.agentId ?? node.agentId,
+            purpose: node.purpose ?? agent.purpose,
+            source: meta?.source ?? "runtime",
+            providerId: node.providerId ?? null,
+            modelId: node.modelId ?? null,
+            remoteModelId: node.remoteModelId ?? null,
+            state: node.state,
+            simulated: Boolean(node.simulated),
+            startedAt: node.startedAt,
+            ttftMs: node.ttftMs ?? null,
+            durationMs: node.durationMs ?? null,
+            input: node.usage?.input ?? null,
+            output: node.usage?.output ?? null,
+            cachedInput: node.usage?.cachedInput ?? null,
+            estimated: Boolean(node.usage?.estimated),
+          });
+        } catch {
+          // Usage telemetry must never break execution.
+        }
+      }
       if (execution && execution.ledger.outputTokens > execution.ledger.maxOutputTokens)
         throw new ExecutionBudgetError("Aggregate Run output budget exceeded");
     }

@@ -1,9 +1,10 @@
 import { chatAgent } from "@agent-platform/domains";
-import type { ModelRouter } from "@agent-platform/models";
-import type { Role } from "@agent-platform/protocol";
+import { createCachedModelRequest, type ModelRouter } from "@agent-platform/models";
+import { now, type Role } from "@agent-platform/protocol";
 import type { ArchivedMessage } from "@agent-platform/store";
 import { z } from "zod";
 import { contextualMessageText, formatLocalTime } from "../agents/context.js";
+import type { UsageContextMeta, UsageRecorder } from "../agents/runner.js";
 
 const CLASSIFIER_TIMEOUT_MS = 4_500;
 
@@ -81,6 +82,8 @@ async function runLightweightJson<T>(
   input: string,
   schema: z.ZodType<T>,
   signal: AbortSignal,
+  onUsage?: UsageRecorder,
+  usageMeta?: UsageContextMeta,
 ): Promise<T | null> {
   const candidates = router.options("scene").length
     ? router.options("scene")
@@ -89,21 +92,46 @@ async function runLightweightJson<T>(
   if (!target) return null;
   const timeout = AbortSignal.timeout(CLASSIFIER_TIMEOUT_MS);
   const combined = AbortSignal.any([signal, timeout]);
+  const startedAt = now();
+  const started = performance.now();
+  const remoteModelId = target.model.remoteModelId ?? target.model.modelId;
+  let ttftMs: number | null = null;
+  let usageInput: number | null = null;
+  let usageOutput: number | null = null;
+  let usageCached: number | null = null;
+  let state: "done" | "failed" = "failed";
   try {
     let text = "";
     for await (const event of target.provider.stream(
-      {
-        modelId: target.model.remoteModelId ?? target.model.modelId,
+      createCachedModelRequest({
+        modelId: remoteModelId,
         purpose: "scene",
         system,
         input,
         maxOutputTokens: 160,
         temperature: 0,
         reasoningEffort: "none",
-      },
+        cacheScopeKey: usageMeta?.source ? `system.router:${usageMeta.source}` : "system.router",
+      }),
       combined,
     )) {
       if (event.type === "text_delta") text += event.text;
+      else if (event.type === "first_token") {
+        ttftMs ??= Math.max(0, event.at - new Date(startedAt).getTime());
+      } else if (event.type === "usage") {
+        usageInput = event.input;
+        usageOutput = event.output;
+        if (
+          event.cachedInput !== undefined &&
+          Number.isSafeInteger(event.cachedInput) &&
+          event.cachedInput >= 0 &&
+          event.cachedInput <= event.input
+        ) {
+          usageCached = event.cachedInput;
+        }
+      } else if (event.type === "end") {
+        state = "done";
+      }
     }
     const parsed = extractJsonObject(text);
     if (!parsed) return null;
@@ -111,6 +139,33 @@ async function runLightweightJson<T>(
     return result.success ? result.data : null;
   } catch {
     return null;
+  } finally {
+    if (onUsage) {
+      try {
+        onUsage({
+          conversationKey: usageMeta?.conversationKey ?? null,
+          connectorId: usageMeta?.connectorId ?? null,
+          platform: usageMeta?.platform ?? (usageMeta?.conversationKey ? "unknown" : "system"),
+          agentId: usageMeta?.agentId ?? "system.router",
+          purpose: "scene",
+          source: usageMeta?.source ?? "midrun.router",
+          providerId: target.model.providerId ?? null,
+          modelId: target.model.modelId ?? null,
+          remoteModelId,
+          state,
+          simulated: Boolean(target.provider.simulated),
+          startedAt,
+          ttftMs,
+          durationMs: Math.round(performance.now() - started),
+          input: usageInput,
+          output: usageOutput,
+          cachedInput: usageCached,
+          estimated: Boolean(target.provider.simulated),
+        });
+      } catch {
+        // Usage telemetry must never break mid-run routing.
+      }
+    }
   }
 }
 
@@ -125,6 +180,7 @@ export async function classifyBystanderJoin(
   bystander: ArchivedMessage,
   botUserId: string,
   signal: AbortSignal,
+  onUsage?: UsageRecorder,
 ): Promise<BystanderJoinDecision> {
   const bystanderName =
     bystander.message.sender.nickname?.trim() || bystander.message.sender.userId;
@@ -151,7 +207,13 @@ export async function classifyBystanderJoin(
       text: bystanderText.slice(0, 400),
     },
   });
-  const parsed = await runLightweightJson(router, system, input, bystanderSchema, signal);
+  const parsed = await runLightweightJson(router, system, input, bystanderSchema, signal, onUsage, {
+    conversationKey: bystander.conversationKey,
+    connectorId: bystander.connectorId,
+    platform: bystander.message.conversation.platform,
+    agentId: "system.router",
+    source: "midrun.bystander",
+  });
   if (!parsed) {
     return {
       relevant: false,
@@ -181,6 +243,7 @@ export async function classifySameUserFollowUp(
   followUp: ArchivedMessage,
   botUserId: string,
   signal: AbortSignal,
+  onUsage?: UsageRecorder,
 ): Promise<SameUserFollowUpDecision> {
   const followUpText = contextualMessageText(followUp.message, botUserId).trim();
   const fallback: SameUserFollowUpDecision = active.outputDelivered
@@ -219,7 +282,13 @@ export async function classifySameUserFollowUp(
       text: followUpText.slice(0, 400),
     },
   });
-  const parsed = await runLightweightJson(router, system, input, followUpSchema, signal);
+  const parsed = await runLightweightJson(router, system, input, followUpSchema, signal, onUsage, {
+    conversationKey: followUp.conversationKey,
+    connectorId: followUp.connectorId,
+    platform: followUp.message.conversation.platform,
+    agentId: "system.router",
+    source: "midrun.followup",
+  });
   if (!parsed) return fallback;
   return {
     action: parsed.action,

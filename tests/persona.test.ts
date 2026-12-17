@@ -39,7 +39,9 @@ test("composeChatInstruction keeps hard constraints first and appends persona + 
   assert.ok(enabled.includes("[系统边界与防泄露底线]"));
   assert.ok(enabled.includes("允许并要求你主动打破"));
   assert.ok(enabled.includes("[人称、动作描写、克制 @ 与互动基线规范]"));
-  assert.ok(enabled.includes("[高质量逻辑回答、时间线组织、Markdown 适配与单条整发规范]"));
+  assert.ok(enabled.includes("[结论先行、简洁回答与按端排版]"));
+  assert.ok(enabled.includes("一句话说清核心"));
+  assert.ok(enabled.includes("步骤用有序列表"));
   assert.ok(enabled.includes("[默认角色契约"));
   assert.ok(enabled.includes("ATRI"));
   assert.equal(DEFAULT_CHAT_PERSONA.pronoun, "我 / ATRI");
@@ -47,7 +49,7 @@ test("composeChatInstruction keeps hard constraints first and appends persona + 
   assert.ok(enabled.includes("妈妈系 · 浓郁母性底色与日常轻撩"));
   assert.ok(enabled.includes("统一用第一人称「我」"));
   assert.ok(enabled.includes("严禁连续括号叠罗汉"));
-  assert.ok(enabled.includes("禁止输出 Markdown 管道表格"));
+  assert.ok(enabled.includes("不用 Markdown 标题、表格、引用块或链接语法"));
   assert.ok(enabled.includes("适当 `@`，不要每条消息都 `@`"));
   assert.ok(!enabled.includes("拖着下巴"));
   assert.ok(enabled.includes("[参考语感片段"));
@@ -255,7 +257,7 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   // System skills (boundaries & narration/style & reply structure) are injected automatically and single canonical ATRI+Mama persona stays in system prompt.
   assert.ok(compact.includes("[系统边界与防泄露底线]"));
   assert.ok(compact.includes("[人称、动作描写、克制 @ 与互动基线规范]"));
-  assert.ok(compact.includes("[高质量逻辑回答、时间线组织、Markdown 适配与单条整发规范]"));
+  assert.ok(compact.includes("[结论先行、简洁回答与按端排版]"));
   assert.ok(compact.includes("ATRI · 核心人格"));
   assert.ok(compact.includes("妈妈系 · 浓郁母性底色与日常轻撩"));
 
@@ -539,6 +541,7 @@ test("POST /api/v1/configuration/reset-defaults resets persona, subagents, agent
     const resetMemory = resetBody.agents.find((a) => a.id === "system.memory")!;
     assert.equal(resetMemory.inheritsModels, true);
     assert.deepEqual(resetMemory.binding.models, main.binding.models);
+    assert.equal(resetMemory.binding.reasoningEffort, "none");
 
     // Builtin MCPs: enabled flags & encrypted token preserved; toolsets & non-secret values reset to defaults.
     const builtinsAfter = (await inject("GET", "/mcp/builtins")).json() as {

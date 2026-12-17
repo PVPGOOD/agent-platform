@@ -1,6 +1,7 @@
 import { FunctionCallingConfigMode, GoogleGenAI, type Content } from "@google/genai";
+import { compilePromptCacheFrame } from "../cache.js";
 import type { ModelEvent, ModelProvider, ModelRequest } from "../contracts.js";
-import { messages, start, type ConnectionOptions } from "./shared.js";
+import { start, type ConnectionOptions } from "./shared.js";
 
 export class GoogleProvider implements ModelProvider {
   readonly id: string;
@@ -18,7 +19,8 @@ export class GoogleProvider implements ModelProvider {
   }
   async *stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelEvent> {
     yield start();
-    const contents: Content[] = messages(request).map((message) => {
+    const frame = compilePromptCacheFrame(request);
+    const contents: Content[] = frame.messages.map((message) => {
       if (message.role === "tool")
         return {
           role: "user",
@@ -60,14 +62,14 @@ export class GoogleProvider implements ModelProvider {
       model: request.modelId,
       contents,
       config: {
-        systemInstruction: request.system,
+        systemInstruction: frame.system,
         maxOutputTokens: request.maxOutputTokens,
         abortSignal: signal,
-        ...(request.tools?.length
+        ...(frame.tools.length
           ? {
               tools: [
                 {
-                  functionDeclarations: request.tools.map((tool) => ({
+                  functionDeclarations: frame.tools.map((tool) => ({
                     name: tool.name,
                     description: tool.description,
                     parametersJsonSchema: tool.inputSchema,

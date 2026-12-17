@@ -268,6 +268,7 @@ test("explicit replies recover older quotes without widening or crossing convers
 });
 test("self-reported memory survives the history window and stays scoped to the speaker and chat", async () => {
   const requests: ModelRequest[] = [];
+  let organizerCalls = 0;
   const fixtures: [string, string, string, string][] = [
     ["我住在北京。", "profile", "所在地", "北京"],
     ["我搬到上海了", "profile", "所在地", "上海"],
@@ -282,15 +283,21 @@ test("self-reported memory survives the history window and stays scoped to the s
       if (request.purpose === "memory") {
         assert.equal(request.tools, undefined);
         if (request.system.includes("压缩整理员")) return '{"items":[]}';
-        const { trigger, messages } = JSON.parse(request.input);
-        const text = messages.find((message: { id: string }) => message.id === trigger).text;
-        const match = fixtures.find(([input]) => input === text);
+        organizerCalls++;
+        const { triggers, messages } = JSON.parse(request.input) as {
+          triggers: string[];
+          messages: { id?: string; text: string }[];
+        };
         return JSON.stringify({
           items: [
             { kind: "profile", slot: "伪造", content: "不应生效", evidence: ["bad-id"] },
-            ...(match
-              ? [{ kind: match[1], slot: match[2], content: match[3], evidence: [trigger] }]
-              : []),
+            ...triggers.flatMap((id) => {
+              const text = messages.find((message) => message.id === id)?.text;
+              const match = fixtures.find(([input]) => input === text);
+              return match
+                ? [{ kind: match[1], slot: match[2], content: match[3], evidence: [id] }]
+                : [];
+            }),
           ],
         });
       }
@@ -312,6 +319,7 @@ test("self-reported memory survives the history window and stays scoped to the s
     for (let seq = 8; seq <= 39; seq++) platform.receive("mock", event(seq, "闲聊", false));
     await platform.idle();
     assert.equal(requests.length, 0);
+    assert.ok(organizerCalls <= 9, `39 messages caused ${organizerCalls} organizer calls`);
     const key = store.archive.conversations()[0]!.id;
     const location = store.memory.list(key).find((item) => item.slot === "所在地");
     assert.equal(location?.content, "上海");

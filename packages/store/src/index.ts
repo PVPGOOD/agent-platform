@@ -25,3 +25,4 @@ export type {
   UserMergeRecord,
 } from "./users.js";
 export type { PlatformGroupMember, PlatformGroupRecord } from "./groups.js";
+export type { LlmUsageEvent, NewLlmUsageEvent } from "./usage.js";

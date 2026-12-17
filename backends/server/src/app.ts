@@ -244,7 +244,10 @@ export async function createApplication(
   });
   app.addHook("onReady", async () => {
     platform.recover();
-    if (serving) connector.start();
+    if (serving) {
+      platform.resumePendingMemory();
+      connector.start();
+    }
   });
   app.addHook("onClose", async () => {
     connector.stop();
@@ -267,6 +270,7 @@ export async function createApplication(
     activate(version: string, options?: { rollback?: boolean; build?: string }) {
       if (serving) return;
       serving = true;
+      platform.resumePendingMemory();
       if (!options?.rollback) broadcasts.activate(version, options?.build);
       connector.start();
     },

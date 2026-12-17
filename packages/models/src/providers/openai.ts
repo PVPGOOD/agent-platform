@@ -3,8 +3,9 @@ import type {
   ResponseInput,
   ResponseInputMessageContentList,
 } from "openai/resources/responses/responses";
+import { compilePromptCacheFrame } from "../cache.js";
 import type { ModelEvent, ModelProvider, ModelRequest, ModelToolCall } from "../contracts.js";
-import { messages, parseArguments, start, type ConnectionOptions } from "./shared.js";
+import { parseArguments, start, type ConnectionOptions } from "./shared.js";
 
 type ChatUsage = OpenAI.CompletionUsage & {
   prompt_cache_hit_tokens?: number;
@@ -45,19 +46,20 @@ export class OpenAIProvider implements ModelProvider {
   }
   async *stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelEvent> {
     yield start();
+    const frame = compilePromptCacheFrame(request);
     let first = true;
     if (this.chatProtocol) {
-      const historyMessages = messages(request);
+      const historyMessages = frame.messages;
       const replayReasoning =
         this.chatProtocol === "deepseek" &&
         request.reasoningEffort !== "none" &&
         Boolean(
-          request.tools?.length ||
+          frame.tools.length ||
           historyMessages.some(
             (message) => message.role === "assistant" && message.toolCalls?.length,
           ),
         );
-      const history: ChatMessage[] = [{ role: "system", content: request.system }];
+      const history: ChatMessage[] = [{ role: "system", content: frame.system }];
       for (const message of historyMessages) {
         if (message.role === "tool")
           history.push({
@@ -116,9 +118,9 @@ export class OpenAIProvider implements ModelProvider {
           max_tokens: request.maxOutputTokens,
           stream: true,
           stream_options: { include_usage: true },
-          ...(request.tools?.length
+          ...(frame.tools.length
             ? {
-                tools: request.tools.map((tool) => ({
+                tools: frame.tools.map((tool) => ({
                   type: "function" as const,
                   function: {
                     name: tool.name,
@@ -126,12 +128,12 @@ export class OpenAIProvider implements ModelProvider {
                     parameters: tool.inputSchema,
                   },
                 })),
-                ...(request.toolChoice
+                ...(frame.chatWireToolChoice
                   ? {
                       tool_choice:
-                        request.toolChoice === "required" && request.tools.length === 1
-                          ? { type: "function", function: { name: request.tools[0]!.name } }
-                          : request.toolChoice,
+                        frame.chatWireToolChoice === "required" && frame.tools.length === 1
+                          ? { type: "function", function: { name: frame.tools[0]!.name } }
+                          : frame.chatWireToolChoice,
                     }
                   : {}),
               }
@@ -239,7 +241,7 @@ export class OpenAIProvider implements ModelProvider {
       }
       yield { type: "end", reason: stopped ? (toolUse ? "tool_use" : "stop") : "error" };
     } else {
-      const history = messages(request);
+      const history = frame.messages;
       const lastAssistantIndex = history.findLastIndex(
         (message) => message.role === "assistant" && Boolean(message.toolCalls?.length),
       );
@@ -296,14 +298,15 @@ export class OpenAIProvider implements ModelProvider {
       const stream = await this.client.responses.create(
         {
           model: request.modelId,
-          instructions: request.system,
+          instructions: frame.system,
           input,
           ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
+          ...(frame.promptCacheKey ? { prompt_cache_key: frame.promptCacheKey } : {}),
           max_output_tokens: request.maxOutputTokens,
           stream: true,
-          ...(request.tools?.length
+          ...(frame.tools.length
             ? {
-                tools: request.tools.map((tool) => ({
+                tools: frame.tools.map((tool) => ({
                   type: "function" as const,
                   name: tool.name,
                   description: tool.description,
@@ -313,8 +316,8 @@ export class OpenAIProvider implements ModelProvider {
                 ...(request.toolChoice
                   ? {
                       tool_choice:
-                        request.toolChoice === "required" && request.tools.length === 1
-                          ? { type: "function", name: request.tools[0]!.name }
+                        request.toolChoice === "required" && frame.tools.length === 1
+                          ? { type: "function", name: frame.tools[0]!.name }
                           : request.toolChoice,
                     }
                   : {}),

@@ -10,7 +10,7 @@ export const memoryAgent: AgentDefinition = {
   reasoningEffort: "none",
   budget: {
     wallMs: 60_000,
-    maxOutputTokens: 4_096,
-    maxOutputCharacters: 12_000,
+    maxOutputTokens: 2_048,
+    maxOutputCharacters: 6_000,
   },
 };

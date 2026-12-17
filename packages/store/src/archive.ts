@@ -103,7 +103,7 @@ export class ArchiveRepository {
     const unique = [...new Set(ids)];
     const placeholders = unique.map(() => "?").join(",");
     const rows = this.db.sql
-      .prepare(`SELECT id, data FROM messages WHERE id IN (${placeholders})`)
+      .prepare(`SELECT id, data FROM messages WHERE id IN (${placeholders}) ORDER BY rowid`)
       .all(...unique);
     for (const row of rows) {
       result.set(String(row.id), JSON.parse(String(row.data)) as ArchivedMessage);

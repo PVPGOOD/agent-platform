@@ -2,6 +2,7 @@ import { withRegressionEnvironment } from "./environment.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import type { CacheAlert, CacheAlertOptions } from "@agent-platform/models";
 import { projectRoot } from "../../backends/server/src/config.js";
 import { compare } from "./report.js";
 import { runScenario } from "./run-scenario.js";
@@ -20,6 +21,7 @@ interface Report {
   mcpAssignments?: { agentId: string; revision: number; availableToolIds: string[] }[];
   binding: { agentId: string; revision: number; modelIds: string[] };
   slowStepMs?: number;
+  cacheAlerts?: (CacheAlert & { scenarioId: string })[];
   results: (Result & {
     observations?: ReturnType<typeof executionObservations>;
     comparison?: ReturnType<typeof compare>;
@@ -43,6 +45,9 @@ async function main() {
       tool: { type: "string", multiple: true },
       model: { type: "string" },
       "slow-step-ms": { type: "string", default: "10000" },
+      "warn-cache-below": { type: "string", default: "60" },
+      "max-scenario-tokens": { type: "string", default: "120000" },
+      "strict-cache": { type: "boolean" },
     },
   });
   const concurrency = Math.max(1, Math.min(4, Number.parseInt(values.concurrency ?? "1", 10) || 1));
@@ -76,6 +81,17 @@ async function main() {
   const slowStepMs = Number(values["slow-step-ms"]);
   if (!Number.isSafeInteger(slowStepMs) || slowStepMs < 1)
     throw new Error("--slow-step-ms 必须是正整数（毫秒）");
+  const warnCacheBelowPct = Number(values["warn-cache-below"]);
+  if (!Number.isFinite(warnCacheBelowPct) || warnCacheBelowPct < 0 || warnCacheBelowPct > 100)
+    throw new Error("--warn-cache-below 必须在 0–100 之间");
+  const maxScenarioTokens = Number(values["max-scenario-tokens"]);
+  if (!Number.isSafeInteger(maxScenarioTokens) || maxScenarioTokens < 1)
+    throw new Error("--max-scenario-tokens 必须是正整数");
+  const strictCache = Boolean(values["strict-cache"]);
+  const cacheAlertOptions: CacheAlertOptions = {
+    minCacheHitRate: warnCacheBelowPct / 100,
+    maxScenarioTokens,
+  };
   const mappings = parseToolMappings(values.tool ?? []);
   if (mappings.size && !withMcp) throw new Error("--tool 需要同时启用 --with-mcp");
   const baseline = values.baseline
@@ -210,6 +226,8 @@ async function main() {
         environment,
         guardEnabled,
         target && "id" in target ? target : undefined,
+        cacheAlertOptions,
+        strictCache,
       );
       const previous = baseline?.results.find(({ id }) => id === result.id);
       const observations = executionObservations(
@@ -259,6 +277,10 @@ async function main() {
         }
       }
       for (const failure of result.failures) console.log(`  ${failure}`);
+      for (const alert of result.cacheAlerts ?? [])
+        console.log(
+          `  [cache ${alert.severity}] ${alert.title} · ${alert.detail}（${alert.suggestion}）`,
+        );
       for (const step of observations.failedSteps)
         console.log(
           `  [step failed] ${step.kind} ${step.name} · ${step.durationMs ?? "n/a"}ms${step.error ? ` · ${step.error}` : ""}`,
@@ -285,9 +307,12 @@ async function main() {
     await Promise.all(
       Array.from({ length: Math.min(concurrency, selected.length) }, () => worker()),
     );
-    await active.platform.idle();
+    await active.platform.idle({ flushMemory: false });
     report.results.push(
       ...orderedResults.filter((r): r is NonNullable<typeof r> => r !== undefined),
+    );
+    report.cacheAlerts = report.results.flatMap((r) =>
+      (r.cacheAlerts ?? []).map((alert) => ({ scenarioId: r.id, ...alert })),
     );
     const passedCount = report.results.filter(({ passed }) => passed).length;
     report.executionErrors = executionErrors;
@@ -298,8 +323,19 @@ async function main() {
     const avgCache = cacheRates.length
       ? `${((cacheRates.reduce((a, b) => a + b, 0) / cacheRates.length) * 100).toFixed(1)}%`
       : "n/a";
+    let totalOutboundTokens = 0;
+    let totalUncachedInput = 0;
+    for (const r of report.results) {
+      for (const call of r.outboundModelCalls ?? []) {
+        if (call.usage) {
+          totalOutboundTokens += call.usage.input + call.usage.output;
+          totalUncachedInput += Math.max(0, call.usage.input - (call.usage.cachedInput ?? 0));
+        }
+      }
+    }
+    const alertSummary = report.cacheAlerts.length ? `  缓存预警=${report.cacheAlerts.length}` : "";
     console.log(
-      `\n汇总：${passedCount} PASS / ${failedCount} FAIL / ${report.blocked.length} BLOCKED  平均缓存命中=${avgCache}`,
+      `\n汇总：${passedCount} PASS / ${failedCount} FAIL / ${report.blocked.length} BLOCKED  平均缓存命中=${avgCache}  总出站=${totalOutboundTokens.toLocaleString()} tok（未缓存入=${totalUncachedInput.toLocaleString()}）${alertSummary}`,
     );
     const output = resolve(
       values.output ?? join(projectRoot, ".data", "regression", `${Date.now()}.json`),

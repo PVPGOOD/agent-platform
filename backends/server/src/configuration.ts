@@ -167,10 +167,11 @@ export class ConfigurationService {
           if (config.specialistBudgetCustom) delete config.specialistBudgetCustom[specId];
           changed = true;
         }
+        const defaultReasoning = spec.agent.reasoningEffort ?? null;
         if (
           sameStringArray(entry.models, config.binding.models) &&
           entry.temperature === null &&
-          (entry.reasoningEffort ?? null) === null &&
+          (entry.reasoningEffort ?? null) === defaultReasoning &&
           !entry.budget &&
           (spec.kind !== "internal" || entry.guardEnabled !== true)
         ) {
@@ -216,6 +217,7 @@ export class ConfigurationService {
         binding?.budget && !isSameBudget(binding.budget, agent.budget)
           ? binding.budget
           : agent.budget;
+      const defaultReasoning = agent.reasoningEffort ?? null;
       return {
         id: agent.id,
         ...configuration,
@@ -226,10 +228,15 @@ export class ConfigurationService {
             revision: 1,
             models: config.binding.models,
             temperature: null,
-            reasoningEffort: null,
+            reasoningEffort: defaultReasoning,
           }),
           budget,
-          reasoningEffort: binding?.reasoningEffort ?? null,
+          reasoningEffort:
+            binding !== undefined
+              ? binding.reasoningEffort === undefined
+                ? defaultReasoning
+                : binding.reasoningEffort
+              : defaultReasoning,
           ...(kind === "main"
             ? {
                 persona:
@@ -419,10 +426,11 @@ export class ConfigurationService {
       if (customBudget) config.budgetCustom = true;
       else delete config.budgetCustom;
     } else {
+      const defaultReasoning = entry.agent.reasoningEffort ?? null;
       const matchesInheritedDefault =
         sameStringArray(binding.models, config.binding.models) &&
         binding.temperature === null &&
-        (binding.reasoningEffort ?? null) === null &&
+        (binding.reasoningEffort ?? null) === defaultReasoning &&
         !customBudget &&
         (entry.kind !== "internal" || guardEnabled !== true);
       if (matchesInheritedDefault) {
@@ -452,7 +460,9 @@ export class ConfigurationService {
       ...binding,
       revision: inheritsModels ? 1 : binding.revision,
       budget: customBudget ?? entry.agent.budget,
-      reasoningEffort: binding.reasoningEffort ?? null,
+      reasoningEffort: inheritsModels
+        ? (entry.agent.reasoningEffort ?? null)
+        : (binding.reasoningEffort ?? null),
       ...(isMainAgent
         ? {
             persona: customPersona ?? DEFAULT_CHAT_PERSONA,
@@ -529,8 +539,13 @@ export class ConfigurationService {
     const personaTier = isMain
       ? resolvePersonaTier(primaryModel?.remoteModelId ?? primaryModel?.name)
       : undefined;
+    const effectiveReasoningEffort =
+      binding.reasoningEffort === null
+        ? undefined
+        : (binding.reasoningEffort ?? definition.reasoningEffort);
+    const { reasoningEffort: _defaultReasoning, ...baseDefinition } = definition;
     return {
-      ...definition,
+      ...baseDefinition,
       ...(isMain
         ? {
             instruction: composeChatInstruction(definition.instruction, persona, responseSegment, {
@@ -547,7 +562,9 @@ export class ConfigurationService {
           ? binding.budget
           : definition.budget,
       ...(binding.temperature === null ? {} : { temperature: binding.temperature }),
-      ...(binding.reasoningEffort ? { reasoningEffort: binding.reasoningEffort } : {}),
+      ...(effectiveReasoningEffort === undefined
+        ? {}
+        : { reasoningEffort: effectiveReasoningEffort }),
     };
   }
   private provider(connection: StoredProvider): ModelProvider {
@@ -685,16 +702,21 @@ export class ConfigurationService {
     const config = this.read();
     const connection = config.providers.find((item) => item.view.id === id);
     if (!connection) throw new HttpError(404, "NOT_FOUND", "供应商不存在");
-    if (
-      !config.models.some(
-        (model) => model.connectionId === id && model.remoteModelId === remoteModelId,
-      )
-    )
-      throw new HttpError(400, "MODEL_UNAVAILABLE", "请选择此连接已保存的模型");
+    const savedModel = config.models.find(
+      (model) => model.connectionId === id && model.remoteModelId === remoteModelId,
+    );
+    if (!savedModel) throw new HttpError(400, "MODEL_UNAVAILABLE", "请选择此连接已保存的模型");
     const started = Date.now();
+    const startedAt = new Date(started).toISOString();
+    let ttftMs: number | null = null;
+    let usageInput: number | null = null;
+    let usageOutput: number | null = null;
+    let usageCached: number | null = null;
+    let simulated = connection.view.adapter === "mock";
+    let completed = false;
     try {
       const provider = this.provider(connection);
-      let completed = false;
+      simulated = Boolean(provider.simulated);
       for await (const event of provider.stream(
         {
           modelId: remoteModelId,
@@ -706,7 +728,20 @@ export class ConfigurationService {
         },
         AbortSignal.timeout(20_000),
       )) {
-        if (event.type === "end") completed = event.reason === "stop";
+        if (event.type === "first_token") {
+          ttftMs ??= Math.max(0, event.at - started);
+        } else if (event.type === "usage") {
+          usageInput = event.input;
+          usageOutput = event.output;
+          if (
+            event.cachedInput !== undefined &&
+            Number.isSafeInteger(event.cachedInput) &&
+            event.cachedInput >= 0 &&
+            event.cachedInput <= event.input
+          ) {
+            usageCached = event.cachedInput;
+          }
+        } else if (event.type === "end") completed = event.reason === "stop";
       }
       return {
         ok: completed,
@@ -727,6 +762,29 @@ export class ConfigurationService {
                 ? "供应商服务暂时不可用"
                 : "调用失败或超时，请检查网络、API 地址及模型参数（不返回上游原始错误）";
       return { ok: false, latencyMs: Date.now() - started, message };
+    } finally {
+      try {
+        this.store.usage.record({
+          platform: "system",
+          agentId: "system.health",
+          purpose: "health",
+          source: "provider.test",
+          providerId: id,
+          modelId: savedModel.id,
+          remoteModelId,
+          state: completed ? "done" : "failed",
+          simulated,
+          startedAt,
+          ttftMs,
+          durationMs: Math.max(0, Date.now() - started),
+          input: usageInput,
+          output: usageOutput,
+          cachedInput: usageCached,
+          estimated: simulated,
+        });
+      } catch {
+        // Usage telemetry must never fail connectivity probes.
+      }
     }
   }
 }

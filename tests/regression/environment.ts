@@ -106,6 +106,8 @@ export async function withRegressionEnvironment<T>(
       mcpEndpoints,
       ...(sandboxDockerNamespace ? { sandboxDockerNamespace } : {}),
     });
+    // Regression harness defaults background memory organization OFF; memory scenarios opt in explicitly.
+    application.platform.setMemoryOrganizationEnabled(false);
     const addressUrl = await application.app.listen({ host: "127.0.0.1", port: 0 });
     const manager = application.connector;
     await waitFor(() => {

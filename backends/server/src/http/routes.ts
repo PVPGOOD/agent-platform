@@ -11,6 +11,8 @@ import {
   conversationDeleteResultSchema,
   conversationBatchDeleteSchema,
   conversationBatchDeleteResultSchema,
+  usageDeleteRequestSchema,
+  usageDeleteResultSchema,
   usageRangeSchema,
   usageSummarySchema,
   legacyScanResultSchema,
@@ -107,7 +109,7 @@ import type { InfoFeedsMcpConfiguration } from "../info-feeds-mcp.js";
 import type { AgentMcp } from "../agent-mcp.js";
 import type { UpdateControl } from "../updates.js";
 import type { SystemBroadcastService } from "../system-broadcast.js";
-import { buildUsageSummary } from "../usage-analytics.js";
+import { buildUsageSummary, deleteUsageData } from "../usage-analytics.js";
 import { LegacyMaintenanceService } from "../maintenance.js";
 
 export function registerRoutes(
@@ -783,6 +785,34 @@ export function registerRoutes(
       models: configuration.models(),
     });
   });
+  route(
+    "POST",
+    "/usage/delete",
+    usageDeleteResultSchema,
+    (request) => {
+      const input = usageDeleteRequestSchema.parse(request.body);
+      if (input.scope === "agent" && !input.agentId) {
+        throw new HttpError(400, "INVALID_REQUEST", "按 Agent 删除必须提供 agentId");
+      }
+      if (input.scope === "model" && (!input.providerId || !input.remoteModelId)) {
+        throw new HttpError(
+          400,
+          "INVALID_REQUEST",
+          "按模型删除必须提供 providerId 与 remoteModelId",
+        );
+      }
+      if (input.scope === "conversation" && !input.conversationId) {
+        throw new HttpError(400, "INVALID_REQUEST", "按会话删除必须提供 conversationId");
+      }
+      const result = deleteUsageData(store, dependencies.regressionDir, input, {
+        providers: configuration.providers(),
+        models: configuration.models(),
+      });
+      store.settings.audit("usage.deleted", { ...input, ...result });
+      return result;
+    },
+    usageDeleteRequestSchema,
+  );
   route("GET", "/maintenance/legacy", legacyScanResultSchema, () => maintenance.scan());
   route(
     "POST",

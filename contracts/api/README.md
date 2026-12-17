@@ -51,4 +51,4 @@
 在仓库根目录安装依赖后，可在本目录运行 `corepack pnpm build` 或 `corepack pnpm typecheck`。新增前端通过 `workspace:*` 依赖本包，不复制一份类型。
 生产发行包：`GET /api/v1/updates` 返回当前版本、目标版本、上次检查时间和更新状态。`POST /api/v1/updates/check` 接受一次异步检查请求，不接收版本、下载地址或安装参数；开发模式返回 `409 UPDATE_UNAVAILABLE`。`GET /api/v1/updates/notice-groups` 与 `PUT /api/v1/updates/notice-groups` 读取和配置更新预告/恢复通知发送的目标群列表。以上接口使用现有 API 鉴权。
 
-Token 用量统计：`GET /api/v1/usage/summary?range=all|24h|7d|30d` 聚合全部实测模型用量与缓存命中率，拆分正式会话、Mock 调试会话与本地回归测试报告（`.data/regression/*.json`），并按 Agent 与按会话列出输入/输出/缓存与主/子 Agent 消耗。`GET /api/v1/conversations/{id}/usage` 同时返回主/子 Agent 拆分、未压缩消息数及待压缩联网研究轮次。
+Token 用量统计：`GET /api/v1/usage/summary?range=all|24h|7d|30d` 基于独立的出站模型调用台账（`llm_usage_events`）与本地回归测试报告（`.data/regression/*.json`），汇总全部出站模型调用（对话主 Agent、子 Agent、工具守卫、记忆整理/压缩/归并、运行中群聊路由、系统广播与供应商连接探测）的真实 Token、首字延迟、速率、缓存命中率与实时缓存预警（`alerts`：KV Cache 击穿、低命中率、后台思考输出膨胀、未缓存输入尖峰）；`POST /api/v1/usage/delete` 支持一键清空全部/按时间范围统计，以及按供应商模型、Agent、会话或单份回归报告单独删除（仅清理统计台账与回归报告，不影响对话归档、记忆与执行追踪）。`GET /api/v1/conversations/{id}/usage` 同时返回主/子 Agent 拆分、未压缩消息数及待压缩联网研究轮次。

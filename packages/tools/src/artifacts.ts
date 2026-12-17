@@ -18,6 +18,13 @@ export interface ArtifactMeta {
   createdAt: string;
 }
 
+export interface RawToolArtifact {
+  url?: string;
+  contentType: string;
+  rawBytes: number;
+  rawText: string;
+}
+
 export interface OffloadedToolPayload {
   offloaded: true;
   artifactId: string;
@@ -325,6 +332,71 @@ export class ToolArtifactStore {
 
   list(): ArtifactMeta[] {
     return [...this.entries.values()];
+  }
+
+  /**
+   * Persists a raw tool response (e.g. unstripped HTML, raw Markdown, or untruncated JSON)
+   * to disk under the run's artifact namespace so the agent can inspect raw data on demand
+   * via `artifact_grep` / `artifact_read` without bloating the default clean context.
+   */
+  saveRaw(tool: string, raw: RawToolArtifact): ArtifactMeta {
+    mkdirSync(this.dir, { recursive: true });
+    const artifactId = `a${++this.seq}`;
+    const filePath = join(this.dir, `${artifactId}-${sanitizeSegment(tool)}-raw.json`);
+
+    let parsedJson: unknown;
+    const trimmed = raw.rawText.trim();
+    if (
+      raw.contentType.includes("json") ||
+      (trimmed.length >= 2 &&
+        ((trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+          (trimmed.startsWith("[") && trimmed.endsWith("]"))))
+    ) {
+      try {
+        parsedJson = JSON.parse(trimmed);
+      } catch {
+        // Keep as rawText string if not valid JSON.
+      }
+    }
+
+    const basePayload: Record<string, unknown> = {
+      ...(raw.url ? { url: raw.url } : {}),
+      contentType: raw.contentType,
+      rawBytes: raw.rawBytes,
+      ...(parsedJson !== undefined ? { rawJson: parsedJson } : { rawText: raw.rawText }),
+    };
+
+    let formatted = JSON.stringify(basePayload, null, 2);
+    let truncatedOnDisk = false;
+    let storedValue: unknown = basePayload;
+    if (Buffer.byteLength(formatted, "utf8") > MAX_OFFLOAD_BYTES) {
+      truncatedOnDisk = true;
+      const truncatedPayload = {
+        ...(raw.url ? { url: raw.url } : {}),
+        contentType: raw.contentType,
+        rawBytes: raw.rawBytes,
+        _truncatedOnDisk: true,
+        rawText: raw.rawText.slice(0, 512_000),
+      };
+      formatted = JSON.stringify(truncatedPayload, null, 2);
+      storedValue = truncatedPayload;
+    }
+
+    writeFileSync(filePath, formatted, "utf8");
+    const bytes = Buffer.byteLength(formatted, "utf8");
+    const lines = formatted.split(/\r?\n/).length;
+    const meta: ArtifactMeta = {
+      artifactId,
+      tool: `${tool}:raw`,
+      filePath,
+      bytes,
+      lines,
+      truncatedOnDisk,
+      createdAt: new Date().toISOString(),
+    };
+    this.entries.set(artifactId, meta);
+    this.parsedCache.set(artifactId, storedValue);
+    return meta;
   }
 
   /**

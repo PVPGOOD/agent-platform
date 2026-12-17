@@ -177,7 +177,10 @@ export class SystemBroadcastService {
       if (!router.options(agent.purpose, agent.id).some(({ provider }) => !provider.simulated)) {
         return fallback;
       }
-      const result = await new AgentRunner(() => router).run(
+      const result = await new AgentRunner(
+        () => router,
+        (event) => this.store.usage.record(event),
+      ).run(
         {
           ...agent,
           instruction: composeChatInstruction(
@@ -197,6 +200,11 @@ export class SystemBroadcastService {
           signal,
           context: "",
           input: prompt,
+          usageMeta: {
+            agentId: "system.broadcast",
+            platform: "system",
+            source: "system.broadcast",
+          },
         },
         () => {},
       );
@@ -779,7 +787,10 @@ export class SystemBroadcastService {
       };
 
       try {
-        await new AgentRunner(() => router).run(
+        await new AgentRunner(
+          () => router,
+          (event) => this.store.usage.record(event),
+        ).run(
           {
             ...agent,
             instruction: [
@@ -804,6 +815,11 @@ export class SystemBroadcastService {
           {
             signal,
             context: "",
+            usageMeta: {
+              agentId: "system.broadcast",
+              platform: "system",
+              source: "system.broadcast",
+            },
             input: JSON.stringify({
               event: "platform.update.evaluate",
               currentVersion,

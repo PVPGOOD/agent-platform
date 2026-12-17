@@ -1,4 +1,5 @@
 import { setTimeout } from "node:timers/promises";
+import { evaluateCacheAlerts, type CacheAlertOptions } from "@agent-platform/models";
 import { conversationKey, type ConversationRef } from "@agent-platform/protocol";
 import type { ArchivedMessage, RunRecord } from "@agent-platform/store";
 import type { createApplication } from "../../backends/server/src/app.js";
@@ -21,6 +22,8 @@ export async function runScenario(
   },
   guardEnabled: boolean,
   target?: ToolTarget,
+  cacheAlertOptions?: CacheAlertOptions,
+  strictCache = false,
 ) {
   const { application, connector, databasePath, transport } = env;
   const { store, platform } = application;
@@ -29,7 +32,16 @@ export async function runScenario(
 
   const conversation = regressionConversation(transport, "group", scenario.id);
   const key = conversationKey(connectorId, conversation);
+  const scenarioConversationKeys = new Set<string>([key]);
   const scenarioStartedAt = Date.now();
+  const existingUsageIds = new Set(store.usage.list().map((call) => call.id));
+  const needsMemory = Boolean(
+    scenario.suite === "memory" ||
+    scenario.requireMemoryModel ||
+    scenario.checkMemory ||
+    scenario.turns?.some((turn) => turn.waitForMemory),
+  );
+  platform.setMemoryOrganizationEnabled(needsMemory);
   const failures: string[] = [];
   const messages: string[] = [];
   const requiredOrganizerIds: string[] = [];
@@ -114,7 +126,7 @@ export async function runScenario(
       midIds.push(...published);
     }
     if (expected === "reply") await waitFor(terminal, 180_000);
-    else await platform.idle();
+    else await platform.idle({ flushMemory: false });
 
     readRun();
     let deliveryMs: number | null = null;
@@ -151,7 +163,8 @@ export async function runScenario(
       if (deliveries().length > 0 && echoed().length === deliveries().length)
         deliveryMs = Math.round(performance.now() - started);
     }
-    if (turn.waitForMemory || midIds.length) await platform.idle();
+    if (turn.waitForMemory) await platform.idle();
+    else if (midIds.length) await platform.idle({ flushMemory: needsMemory });
     const nodes = run ? store.executions.list(run.id) : [];
     const observed =
       run &&
@@ -220,75 +233,135 @@ export async function runScenario(
     return { run, nodes, deliveryMs, lastEcho: echoed().at(-1), expected };
   }
 
-  for (const [index, pre] of (scenario.preConversations ?? []).entries()) {
-    await play(
-      regressionConversation(transport, pre.kind, `${scenario.id} 前置 ${index + 1}`),
-      {
-        ...pre,
-        mentionBot: pre.kind === "group" && !pre.silent,
-        waitForMemory: true,
-      },
-      `前置会话 ${index + 1}`,
-    );
-  }
-  seedFixtures(scenario, store, databasePath, connectorId, conversation);
-
-  let final: Awaited<ReturnType<typeof play>> | undefined;
-  const turns = scenario.turns ?? [
-    {
-      userId: conversation.conversationId,
-      nickname: "测试群友",
-      text: scenario.prompt,
-      mentionBot: true,
-    },
-  ];
-  for (const [index, turn] of turns.entries()) {
-    if (turn.compactBefore) {
-      await platform.idle();
-      const anchor = store.archive.messages(key).at(-1);
-      if (!anchor) failures.push(`第 ${index + 1} 轮前找不到可压缩的历史消息`);
-      else {
-        const compacted = await platform.compactConversation(
-          key,
-          anchor.id,
-          new AbortController().signal,
-          { keepRecent: turn.compactBefore.keepRecent ?? 2 },
-        );
-        if (!compacted.compacted)
-          failures.push(`第 ${index + 1} 轮前 Compact 未生效：${compacted.reason}`);
-      }
+  try {
+    for (const [index, pre] of (scenario.preConversations ?? []).entries()) {
+      const preConv = regressionConversation(
+        transport,
+        pre.kind,
+        `${scenario.id} 前置 ${index + 1}`,
+      );
+      scenarioConversationKeys.add(conversationKey(connectorId, preConv));
+      await play(
+        preConv,
+        {
+          ...pre,
+          mentionBot: pre.kind === "group" && !pre.silent,
+          waitForMemory: needsMemory,
+        },
+        `前置会话 ${index + 1}`,
+      );
     }
-    const quote = turn.quotePreviousReply ? final?.lastEcho : undefined;
-    if (turn.quotePreviousReply && !quote) failures.push(`第 ${index + 1} 轮找不到上一条投递回显`);
-    const result = await play(conversation, turn, `第 ${index + 1} 轮`, quote);
-    if (result.expected === "reply") final = result;
+    seedFixtures(scenario, store, databasePath, connectorId, conversation);
+
+    let final: Awaited<ReturnType<typeof play>> | undefined;
+    const turns = scenario.turns ?? [
+      {
+        userId: conversation.conversationId,
+        nickname: "测试群友",
+        text: scenario.prompt,
+        mentionBot: true,
+      },
+    ];
+    for (const [index, turn] of turns.entries()) {
+      if (turn.compactBefore) {
+        await platform.idle({ flushMemory: needsMemory });
+        const anchor = store.archive.messages(key).at(-1);
+        if (!anchor) failures.push(`第 ${index + 1} 轮前找不到可压缩的历史消息`);
+        else {
+          const compacted = await platform.compactConversation(
+            key,
+            anchor.id,
+            new AbortController().signal,
+            { keepRecent: turn.compactBefore.keepRecent ?? 2 },
+          );
+          if (!compacted.compacted)
+            failures.push(`第 ${index + 1} 轮前 Compact 未生效：${compacted.reason}`);
+        }
+      }
+      const quote = turn.quotePreviousReply ? final?.lastEcho : undefined;
+      if (turn.quotePreviousReply && !quote)
+        failures.push(`第 ${index + 1} 轮找不到上一条投递回显`);
+      const result = await play(conversation, turn, `第 ${index + 1} 轮`, quote);
+      if (result.expected === "reply") final = result;
+    }
+    if (!final?.run) throw new Error(`${scenario.id} 找不到用于回答断言的 Run`);
+    const evaluation = evaluate(
+      scenario,
+      final.run,
+      final.nodes,
+      final.deliveryMs,
+      target,
+      guardEnabled,
+    );
+    let memory;
+    if (needsMemory) {
+      await platform.idle();
+      memory = checkMemory(scenario, store, databasePath, key, messages, requiredOrganizerIds);
+    } else {
+      for (const convKey of scenarioConversationKeys) platform.discardPendingMemory(convKey);
+      await platform.idle({ flushMemory: false });
+    }
+    const outboundRaw = store.usage.list().filter((call) => !existingUsageIds.has(call.id));
+    const outboundModelCalls = outboundRaw.map((call) => ({
+      agentId: call.agentId,
+      runId: call.runId,
+      purpose: call.purpose,
+      source: call.source,
+      modelId: call.modelId,
+      providerId: call.providerId,
+      remoteModelId: call.remoteModelId,
+      state: call.state,
+      durationMs: call.durationMs,
+      ttftMs: call.ttftMs,
+      usage:
+        call.input !== null || call.output !== null
+          ? {
+              input: call.input ?? 0,
+              output: call.output ?? 0,
+              ...(call.cachedInput !== null ? { cachedInput: call.cachedInput } : {}),
+              estimated: call.estimated,
+            }
+          : null,
+      simulated: call.simulated,
+    }));
+    const cacheAlerts = evaluateCacheAlerts(
+      outboundRaw.map((call) => ({
+        agentId: call.agentId,
+        runId: call.runId,
+        providerId: call.providerId,
+        remoteModelId: call.remoteModelId,
+        input: call.input,
+        output: call.output,
+        cachedInput: call.cachedInput,
+        simulated: call.simulated,
+      })),
+      cacheAlertOptions,
+    );
+    const cacheFailures = strictCache
+      ? cacheAlerts.map((alert) => `[缓存预警:${alert.code}] ${alert.title} — ${alert.detail}`)
+      : [];
+    const allFailures = [
+      ...new Set([
+        ...failures,
+        ...evaluation.failures,
+        ...(memory?.failures ?? []),
+        ...cacheFailures,
+      ]),
+    ];
+    return {
+      ...evaluation,
+      outboundModelCalls,
+      cacheAlerts,
+      ...(memory ? { memories: memory.memories, memoryStats: memory.memoryStats } : {}),
+      fixtures: {
+        history: scenario.seedHistory?.length ?? 0,
+        memories: scenario.seedMemories?.length ?? 0,
+      },
+      turns: evidence,
+      passed: allFailures.length === 0,
+      failures: allFailures,
+    };
+  } finally {
+    platform.setMemoryOrganizationEnabled(false);
   }
-  if (!final?.run) throw new Error(`${scenario.id} 找不到用于回答断言的 Run`);
-  const evaluation = evaluate(
-    scenario,
-    final.run,
-    final.nodes,
-    final.deliveryMs,
-    target,
-    guardEnabled,
-  );
-  let memory;
-  if (scenario.requireMemoryModel || scenario.checkMemory) {
-    await platform.idle();
-    memory = checkMemory(scenario, store, databasePath, key, messages, requiredOrganizerIds);
-  }
-  const allFailures = [
-    ...new Set([...failures, ...evaluation.failures, ...(memory?.failures ?? [])]),
-  ];
-  return {
-    ...evaluation,
-    ...(memory ? { memories: memory.memories, memoryStats: memory.memoryStats } : {}),
-    fixtures: {
-      history: scenario.seedHistory?.length ?? 0,
-      memories: scenario.seedMemories?.length ?? 0,
-    },
-    turns: evidence,
-    passed: allFailures.length === 0,
-    failures: allFailures,
-  };
 }

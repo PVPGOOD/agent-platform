@@ -50,7 +50,12 @@ interface RawRegressionFile {
   }>;
 }
 
-const validAgentIds = agentCatalog.map((entry) => entry.agent.id);
+const validAgentIds = [
+  ...agentCatalog.map((entry) => entry.agent.id),
+  "system.router",
+  "system.broadcast",
+  "system.health",
+];
 const validAgentIdSet = new Set<string>(validAgentIds);
 const validMcpAgentIdSet = new Set<string>(
   configurableAgents.filter(({ kind }) => kind !== "internal").map(({ agent }) => agent.id),
@@ -287,17 +292,24 @@ export class LegacyMaintenanceService {
     let cleanedCount = 0;
     const actions: string[] = [];
 
-    // 1. Delete legacy agent execution nodes from SQLite
+    // 1. Delete legacy agent execution & usage records from SQLite
     if (shouldRun("agent_executions")) {
-      const targets = this.store.executions
+      const executionTargets = this.store.executions
         .legacyAgentCounts(validAgentIds)
-        .map((row) => row.agentId)
-        .filter((id) => !agentFilter || agentFilter.has(id));
+        .map((row) => row.agentId);
+      const usageTargets = this.store.usage
+        .legacyAgentCounts(validAgentIds)
+        .map((row) => row.agentId);
+      const targets = [...new Set([...executionTargets, ...usageTargets])].filter(
+        (id) => !agentFilter || agentFilter.has(id),
+      );
       if (targets.length) {
-        const deleted = this.store.executions.deleteByAgentIds(targets);
+        const deletedNodes = this.store.executions.deleteByAgentIds(targets);
+        const deletedUsage = this.store.usage.deleteByAgents(targets);
+        const deleted = deletedNodes + deletedUsage;
         if (deleted > 0) {
           cleanedCount += deleted;
-          actions.push(`已删除遗留 Agent 执行记录（${targets.join("、")}）：${deleted} 条`);
+          actions.push(`已删除遗留 Agent 记录（${targets.join("、")}）：${deleted} 条`);
         }
       }
     }

@@ -191,8 +191,8 @@ export function formatSkillsIndex(skills: readonly SkillDefinition[] = ONDEMAND_
   // Level 1 progressive disclosure: keep the base system prompt compact by exposing only
   // name/title/trigger description. References are disclosed inside each SKILL.md (Level 2).
   const lines = [
-    "[按需 Skills 目录（命中以下任意场景时，先调用 skills_read 加载对应主文档再作答；主文档内列出的参考手册按需用 `<skill>/<file.md>` 深读，已在上下文中则直接沿用，勿重复读取）]",
-    ...skills.map((skill) => `- ${skill.name}（${skill.title}）：${skill.whenToUse}`),
+    "[按需 Skills 目录（命中场景先调 skills_read；子文档用 `<skill>/<file.md>`，已在上下文勿重读）]",
+    ...skills.map((skill) => `- ${skill.name}: ${skill.whenToUse}`),
   ];
   return lines.join("\n");
 }
@@ -211,22 +211,33 @@ export function formatSystemSkillsForAgent(agentId: string): string {
     .join("\n\n");
 }
 
+const skillsByName = new Map(ALL_SKILLS.map((skill) => [skill.name, skill]));
 const SKILLS_CONTENT_DIGEST = createHash("sha256")
-  .update(ALL_SKILLS.map((skill) => `${skill.kind}:${skill.name}:${skill.content}`).join("\n---\n"))
+  .update(
+    JSON.stringify(
+      ALL_SKILLS.map((skill) => ({
+        ...skill,
+        references: skill.references?.map((file) => [
+          file,
+          resolveReference(`${skill.name}/${file}`, skillsByName)?.content.replace(/\r\n/g, "\n"),
+        ]),
+      })),
+    ),
+  )
   .digest("hex")
   .slice(0, 12);
 
 /**
  * Computes a deterministic short fingerprint covering the active system
- * instruction (including persona, boundaries, narration rules) and all loaded
- * skills on disk. Changing any skill or persona changes this version so active
- * conversations automatically compact stale history before loading the new contract.
+ * instruction, bundled skills and the supplied delegation/tool contract.
  */
-export function computePromptContractVersion(instruction: string): string {
+export function computePromptContractVersion(instruction: string, toolsContract = ""): string {
   return createHash("sha256")
     .update(SKILLS_CONTENT_DIGEST)
     .update("\n===\n")
     .update(instruction)
+    .update("\n===\n")
+    .update(toolsContract)
     .digest("hex")
     .slice(0, 12);
 }

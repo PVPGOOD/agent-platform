@@ -8,6 +8,7 @@ import { MemoryRepository } from "./memory.js";
 import { ResearchRepository } from "./research.js";
 import { UsersRepository } from "./users.js";
 import { GroupsRepository } from "./groups.js";
+import { UsageRepository } from "./usage.js";
 import type { DeliveryRecord, RunRecord } from "./records.js";
 
 export class PlatformStore {
@@ -21,6 +22,7 @@ export class PlatformStore {
   readonly executions: ExecutionRepository;
   readonly memory: MemoryRepository;
   readonly research: ResearchRepository;
+  readonly usage: UsageRepository;
   constructor(path: string) {
     this.database = new StoreDatabase(path);
     this.settings = new SettingsRepository(this.database);
@@ -32,6 +34,7 @@ export class PlatformStore {
     this.executions = new ExecutionRepository(this.database);
     this.memory = new MemoryRepository(this.database, this.settings, this.users);
     this.research = new ResearchRepository(this.database, path);
+    this.usage = new UsageRepository(this.database, this.settings);
   }
   commitOutput(run: RunRecord, delivery: DeliveryRecord | DeliveryRecord[]): void {
     const list = Array.isArray(delivery) ? delivery : [delivery];
