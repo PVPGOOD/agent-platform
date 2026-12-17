@@ -158,8 +158,7 @@ export async function createApplication(
   const localHosts = new Set(["127.0.0.1", "localhost", "[::1]", config.host]);
   let serving = !deployment?.trial;
   app.addHook("onRequest", async (request) => {
-    if (!serving && request.url !== "/api/v1/health")
-      throw new HttpError(503, "STARTING", "平台正在启动");
+    if (!serving) throw new HttpError(503, "STARTING", "平台正在启动");
   });
   app.addHook("onRequest", async (request, reply) => {
     if (!request.url.startsWith("/api/")) return;
@@ -229,7 +228,13 @@ export async function createApplication(
     regressionDir,
   });
   const consoleDist = resolve(projectRoot, "frontends/console/dist");
-  if (existsSync(consoleDist)) await app.register(fastifyStatic, { root: consoleDist });
+  if (existsSync(consoleDist))
+    await app.register(fastifyStatic, {
+      root: consoleDist,
+      setHeaders(response, path) {
+        if (path.endsWith(".html")) response.setHeader("Cache-Control", "no-cache");
+      },
+    });
   app.setNotFoundHandler((request, reply) => {
     if (!request.url.startsWith("/api/") && existsSync(consoleDist) && !request.url.includes("."))
       return reply.sendFile("index.html");
@@ -259,10 +264,10 @@ export async function createApplication(
       if (serving && deployment && !(await broadcasts.readyForUpdate())) return false;
       return platform.isIdle();
     },
-    activate(version: string) {
+    activate(version: string, options?: { rollback?: boolean; build?: string }) {
       if (serving) return;
       serving = true;
-      broadcasts.activate(version);
+      if (!options?.rollback) broadcasts.activate(version, options?.build);
       connector.start();
     },
   };

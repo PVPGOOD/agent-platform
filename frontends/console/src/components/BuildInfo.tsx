@@ -1,7 +1,7 @@
 import type { BuildInfo as Build } from "@agent-platform/api-contracts";
 
 declare const __CONSOLE_BUILD__: Build;
-const client = __CONSOLE_BUILD__;
+export const consoleBuild = __CONSOLE_BUILD__;
 const localTime = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",
   month: "2-digit",
@@ -40,11 +40,14 @@ export function BuildInfo({
   detailed?: boolean;
 }) {
   const same =
-    server && client.commit && server.commit === client.commit && server.version === client.version;
+    server &&
+    consoleBuild.commit &&
+    server.commit === consoleBuild.commit &&
+    server.version === consoleBuild.version;
   const combined = same && !detailed;
   return (
     <div className="build-info caption numeric">
-      <Revision name={combined ? "" : "前端"} build={client} />
+      <Revision name={combined ? "" : "前端"} build={consoleBuild} />
       {server && !combined && <Revision name="后端" build={server} />}
     </div>
   );

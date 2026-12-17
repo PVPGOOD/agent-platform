@@ -12,7 +12,12 @@ import {
 } from "./runtime/manifest.mjs";
 
 const [version, repository, assetsDir = "release-assets"] = process.argv.slice(2);
-if (!version || !versionPattern.test(version) || !repository || !repositoryPattern.test(repository)) {
+if (
+  !version ||
+  !versionPattern.test(version) ||
+  !repository ||
+  !repositoryPattern.test(repository)
+) {
   throw new Error("Usage: node deploy/assemble-release.mjs vX.Y.Z owner/repository [assetsDir]");
 }
 
@@ -48,7 +53,7 @@ for (const metaFile of metaFiles) {
   if (actualSha !== meta.asset.sha256 || actualSize !== meta.asset.size) {
     throw new Error(`Checksum/size mismatch for ${meta.asset.file}`);
   }
-  platforms[meta.platform] = meta.asset;
+  platforms[meta.platform] = { ...meta.asset, builtAt: meta.buildTime };
 }
 
 const orderedPlatforms = Object.fromEntries(
@@ -92,9 +97,7 @@ function extractChangelogSection(changelogText, targetVersion) {
 
 const baseDownload = `https://github.com/${repository}/releases/download/${version}`;
 const link = (key, label) =>
-  orderedPlatforms[key]
-    ? `[${label}](${baseDownload}/${orderedPlatforms[key].file})`
-    : null;
+  orderedPlatforms[key] ? `[${label}](${baseDownload}/${orderedPlatforms[key].file})` : null;
 
 const downloadLines = [
   "## 下载地址",
@@ -144,6 +147,4 @@ notesParts.push(
 );
 
 await writeFile(join(dir, "release-notes.md"), `${notesParts.join("\n\n")}\n`);
-console.log(
-  `Assembled ${version} for platforms: ${Object.keys(orderedPlatforms).join(", ")}`,
-);
+console.log(`Assembled ${version} for platforms: ${Object.keys(orderedPlatforms).join(", ")}`);

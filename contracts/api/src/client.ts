@@ -90,6 +90,7 @@ import {
   simulatorResultSchema,
   type HealthView,
   type SimulatorMessage,
+  type UpdateAction,
 } from "./runtime.js";
 
 export class ApiError extends Error {
@@ -139,6 +140,9 @@ export class ApiClient {
   }
   checkForUpdate() {
     return this.request("/updates/check", updateCheckSchema, "POST");
+  }
+  controlUpdate(action: UpdateAction) {
+    return this.request(`/updates/${action}`, updateCheckSchema, "POST");
   }
   updateNoticeGroups() {
     return this.request("/updates/notice-groups", updateNoticeGroupsSchema);
