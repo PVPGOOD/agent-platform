@@ -10,6 +10,7 @@ import {
 } from "@agent-platform/api-contracts";
 import { Dialog } from "../../components/ui/Dialog.js";
 import { Button } from "../../components/ui/Button.js";
+import { Alert } from "../../components/ui/Feedback.js";
 import { Input, PasswordField, RadioGroup } from "../../components/ui/Fields.js";
 import { ActionFeedback } from "../../components/Layout.js";
 import { useAction } from "../../hooks/useAction.js";
@@ -77,6 +78,7 @@ export function ProviderEditor({
     if (includeModels) autoProbedVersion.current = version;
     setErrors({});
     setProbeNotice(null);
+    setCatalogWarning(null);
     const result = await probe.execute(() => api.probeProvider(parsed.data), "");
     if (connectionVersion.current !== version) {
       probe.reset();
@@ -95,19 +97,23 @@ export function ProviderEditor({
               .map((model) => model.remoteModelId),
           ),
       );
+      setCatalogWarning(result.value.catalogWarning ?? null);
     }
     setProbeNotice(
       (includeModels
-        ? `已找到 ${result.value.models?.length ?? 0} 个模型，勾选后随连接一起保存。${result.value.catalogAvailable === false ? "公共能力目录暂不可用，仍可导入。" : ""}`
+        ? `已找到 ${result.value.models?.length ?? 0} 个模型，勾选后随连接一起保存。`
         : `${adapter === "mock" ? "本地 Mock 可用" : "密钥校验通过"} · ${formatDuration(result.value.latencyMs)}（仅检查模型列表）`) +
         (gateway ? ` 网关：${gatewayLabels[gateway]}。` : ""),
     );
   }
   const [probeNotice, setProbeNotice] = useState<string | null>(null);
+  const [catalogWarning, setCatalogWarning] = useState<string | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
   function connectionChanged() {
     connectionVersion.current++;
     invalidateDiscovery();
     setProbeNotice(null);
+    setCatalogWarning(null);
     setErrors({});
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -156,7 +162,7 @@ export function ProviderEditor({
       busy={busy}
       wide={(provider ? savedModels.length : models?.length) ? "expanded" : !provider}
     >
-      <form className="compact-stack" onSubmit={(event) => void submit(event)}>
+      <form ref={formRef} className="compact-stack" onSubmit={(event) => void submit(event)}>
         <div
           className={
             (provider ? savedModels.length : models?.length)
@@ -281,6 +287,25 @@ export function ProviderEditor({
                   )}
                 </div>
                 <ActionFeedback error={probe.error} success={probeNotice} />
+                {catalogWarning && (
+                  <Alert
+                    tone="warning"
+                    title="公共模型目录回退提醒"
+                    action={
+                      <Button
+                        disabled={busy || probe.pending}
+                        data-provider-skip-auto
+                        onClick={() => {
+                          void discover(formRef.current, true);
+                        }}
+                      >
+                        重试目录
+                      </Button>
+                    }
+                  >
+                    {catalogWarning}
+                  </Alert>
+                )}
               </>
             )}
           </div>

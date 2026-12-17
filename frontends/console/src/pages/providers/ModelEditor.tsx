@@ -99,7 +99,7 @@ export function ModelEditor({
             name="contextWindow"
             label="上下文窗口"
             type="number"
-            defaultValue={model?.contextWindow ?? 32768}
+            defaultValue={model?.contextWindow ?? 256000}
             min={1}
             max={10000000}
             required
