@@ -132,7 +132,11 @@ export class AnthropicProvider implements ModelProvider {
           initial: event.content_block.input,
         });
       if (event.type === "content_block_delta") {
-        if (event.delta.type === "text_delta" || event.delta.type === "input_json_delta") {
+        if (
+          event.delta.type === "text_delta" ||
+          event.delta.type === "thinking_delta" ||
+          event.delta.type === "input_json_delta"
+        ) {
           if (first) {
             first = false;
             yield { type: "first_token", at: Date.now() };

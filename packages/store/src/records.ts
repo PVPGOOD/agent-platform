@@ -48,6 +48,7 @@ export interface ExecutionNode {
   durationMs?: number;
   firstTokenAt?: string;
   ttftMs?: number;
+  ttftIncludesThinking?: boolean;
   modelId?: string;
   providerId?: string;
   remoteModelId?: string;

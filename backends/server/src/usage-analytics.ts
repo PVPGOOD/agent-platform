@@ -1,15 +1,16 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type {
-  ModelView,
-  ProviderView,
-  UsageAgentItem,
-  UsageConversationItem,
-  UsageMetrics,
-  UsageModelItem,
-  UsageRange,
-  UsageRegressionReport,
-  UsageSummaryView,
+import {
+  computeDecodeDurationMs,
+  type ModelView,
+  type ProviderView,
+  type UsageAgentItem,
+  type UsageConversationItem,
+  type UsageMetrics,
+  type UsageModelItem,
+  type UsageRange,
+  type UsageRegressionReport,
+  type UsageSummaryView,
 } from "@agent-platform/api-contracts";
 import { agentCatalog } from "@agent-platform/domains";
 import type { PlatformStore } from "@agent-platform/store";
@@ -56,13 +57,6 @@ function createAccumulator(): Accumulator {
   };
 }
 
-function decodeDurationMs(durationMs: number, ttftMs: number | null): number {
-  if (ttftMs !== null && ttftMs >= 0 && durationMs > ttftMs + 50) {
-    return durationMs - ttftMs;
-  }
-  return durationMs;
-}
-
 function addCall(
   acc: Accumulator,
   call: {
@@ -73,6 +67,8 @@ function addCall(
     estimated: boolean;
     ttftMs?: number | null;
     durationMs?: number | null;
+    hasThinking?: boolean;
+    ttftIncludesThinking?: boolean;
   },
 ): void {
   const hasInput = typeof call.input === "number" && Number.isFinite(call.input);
@@ -116,8 +112,14 @@ function addCall(
     acc.ttftCalls += 1;
   }
   if (hasOutput && call.output! > 0 && dur !== null) {
-    acc.speedOutputSum += Math.max(0, Math.round(call.output!));
-    acc.speedDecodeMsSum += decodeDurationMs(dur, ttft);
+    const out = Math.max(0, Math.round(call.output!));
+    acc.speedOutputSum += out;
+    acc.speedDecodeMsSum += computeDecodeDurationMs(dur, ttft, out, {
+      ...(call.hasThinking !== undefined ? { hasThinking: call.hasThinking } : {}),
+      ...(call.ttftIncludesThinking !== undefined
+        ? { ttftIncludesThinking: call.ttftIncludesThinking }
+        : {}),
+    });
   }
 }
 

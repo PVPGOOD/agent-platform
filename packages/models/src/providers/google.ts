@@ -117,7 +117,13 @@ export class GoogleProvider implements ModelProvider {
         .filter((part) => part.thought && part.text)
         .map((part) => part.text)
         .join("");
-      if (thinking) yield { type: "thinking_delta", text: thinking };
+      if (thinking) {
+        if (first) {
+          first = false;
+          yield { type: "first_token", at: Date.now() };
+        }
+        yield { type: "thinking_delta", text: thinking };
+      }
       const text = parts
         .filter((part) => !part.thought && part.text)
         .map((part) => part.text)
