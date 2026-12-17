@@ -164,6 +164,10 @@ export class OpenAIProvider implements ModelProvider {
               ? delta.reasoning
               : "";
         if (reasoning) {
+          if (first) {
+            first = false;
+            yield { type: "first_token", at: Date.now() };
+          }
           if (replayReasoning) reasoningContent += reasoning;
           yield { type: "thinking_delta", text: reasoning };
         }
@@ -330,7 +334,9 @@ export class OpenAIProvider implements ModelProvider {
       for await (const event of stream) {
         if (
           event.type === "response.output_text.delta" ||
-          event.type === "response.function_call_arguments.delta"
+          event.type === "response.function_call_arguments.delta" ||
+          event.type === "response.reasoning_summary_text.delta" ||
+          event.type === "response.reasoning_text.delta"
         ) {
           if (first) {
             first = false;

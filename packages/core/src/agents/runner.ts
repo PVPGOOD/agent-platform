@@ -707,6 +707,7 @@ export class AgentRunner {
         } else if (event.type === "first_token") {
           node.firstTokenAt ??= new Date(event.at).toISOString();
           node.ttftMs ??= Math.max(0, event.at - new Date(node.startedAt).getTime());
+          node.ttftIncludesThinking = true;
           trace("model.first_token", JSON.stringify(event));
         } else if (event.type === "usage") {
           node.usage = {
