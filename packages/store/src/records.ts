@@ -4,6 +4,8 @@ export interface ArchivedMessage {
   id: string;
   connectorId: string;
   conversationKey: string;
+  /** Canonical platform_users.id resolved at connector ingest boundary (absent for self messages). */
+  userId?: string;
   message: Message;
   self: boolean;
   receivedAt?: string;

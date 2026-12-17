@@ -6,6 +6,8 @@ import { SettingsRepository } from "./settings.js";
 import { ExecutionRepository } from "./executions.js";
 import { MemoryRepository } from "./memory.js";
 import { ResearchRepository } from "./research.js";
+import { UsersRepository } from "./users.js";
+import { GroupsRepository } from "./groups.js";
 import type { DeliveryRecord, RunRecord } from "./records.js";
 
 export class PlatformStore {
@@ -14,17 +16,21 @@ export class PlatformStore {
   readonly runs: RunRepository;
   readonly deliveries: DeliveryRepository;
   readonly settings: SettingsRepository;
+  readonly users: UsersRepository;
+  readonly groups: GroupsRepository;
   readonly executions: ExecutionRepository;
   readonly memory: MemoryRepository;
   readonly research: ResearchRepository;
   constructor(path: string) {
     this.database = new StoreDatabase(path);
-    this.archive = new ArchiveRepository(this.database);
-    this.runs = new RunRepository(this.database);
-    this.deliveries = new DeliveryRepository(this.database);
     this.settings = new SettingsRepository(this.database);
+    this.users = new UsersRepository(this.database, this.settings);
+    this.groups = new GroupsRepository(this.database, this.settings);
+    this.archive = new ArchiveRepository(this.database, this.users, this.groups);
+    this.runs = new RunRepository(this.database, this.users);
+    this.deliveries = new DeliveryRepository(this.database);
     this.executions = new ExecutionRepository(this.database);
-    this.memory = new MemoryRepository(this.database, this.settings);
+    this.memory = new MemoryRepository(this.database, this.settings, this.users);
     this.research = new ResearchRepository(this.database, path);
   }
   commitOutput(run: RunRecord, delivery: DeliveryRecord | DeliveryRecord[]): void {

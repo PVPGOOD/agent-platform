@@ -7,3 +7,21 @@ export type {
   ResearchTaintedTurn,
 } from "./research.js";
 export type { ArchivedMessage, RunRecord, DeliveryRecord, ExecutionNode } from "./records.js";
+export type {
+  ConsolidationSnapshot,
+  MemoryActivation,
+  MemoryEntry,
+  MemoryHorizon,
+  MemoryKind,
+  MemoryMeta,
+  MemoryScopeMode,
+  MemorySubjectSummary,
+} from "./memory.js";
+export type {
+  BindAccountResult,
+  PlatformUserAccount,
+  PlatformUserRecord,
+  UndoMergeResult,
+  UserMergeRecord,
+} from "./users.js";
+export type { PlatformGroupMember, PlatformGroupRecord } from "./groups.js";
