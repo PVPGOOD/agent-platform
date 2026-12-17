@@ -1,20 +1,17 @@
-import { useMemo, useRef, useState, type DragEvent } from "react";
+import { useMemo, useRef, useState } from "react";
 import type {
   ApiClient,
-  PlatformUserAccountView,
   PlatformUserView,
   UserMergeRecordView,
 } from "@agent-platform/api-contracts";
 import {
   AlertTriangle,
   CheckCircle2,
-  GripVertical,
   Link2,
   Plug,
   RotateCcw,
   Search,
   Unlink,
-  UserPlus,
   Users,
 } from "lucide-react";
 import { ActionFeedback, Section } from "../../components/Layout.js";
@@ -25,23 +22,8 @@ import { useAction } from "../../hooks/useAction.js";
 import type { useResource } from "../../hooks/useResource.js";
 import { dateTime, number } from "../../lib/format.js";
 import { roleLabels, roleTones } from "./identity-model.js";
-import {
-  AssignAccountToUserDialog,
-  ConfirmMergeDialog,
-  type PendingMergeConfirmation,
-} from "./GroupDialogs.js";
+import { ResolveAccountMappingDialog, type MappingAccount } from "./ResolveAccountMappingDialog.js";
 import { UserEditorDialog } from "./UserEditorDialog.js";
-
-type DragPayload = {
-  kind: "account";
-  accountId: string;
-  fromUserId: string;
-  label: string;
-  sourceActiveMemories: number;
-  sourceRetiredMemories: number;
-};
-
-const DRAG_MIME = "application/x-agent-platform-user-map";
 
 function shorten(value: string, max = 16): string {
   return value.length <= max ? value : `${value.slice(0, max - 4)}…${value.slice(-3)}`;
@@ -69,32 +51,16 @@ export function AccountMappingTab({
   const [showAllAccounts, setShowAllAccounts] = useState(false);
   const [autoConsolidate, setAutoConsolidate] = useState(true);
   const [promotingConflict, setPromotingConflict] = useState<PlatformUserView | null>(null);
-  const [bindingAccount, setBindingAccount] = useState<{
-    accountId: string;
-    label: string;
-    currentUserId: string;
-    sourceActiveMemories: number;
-    sourceRetiredMemories: number;
-  } | null>(null);
-  const [pendingConfirm, setPendingConfirm] = useState<PendingMergeConfirmation | null>(null);
+  const [bindingAccountId, setBindingAccountId] = useState<string | null>(null);
   const [undoingMergeId, setUndoingMergeId] = useState<string | null>(null);
-
-  const dragRef = useRef<DragPayload | null>(null);
-  const [dragging, setDragging] = useState<DragPayload | null>(null);
-  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const accountsHeading = useRef<HTMLHeadingElement>(null);
   const action = useAction();
 
   const users = resource.data ?? [];
   const secondaryIds = useMemo(() => new Set(secondaryUsers.map((u) => u.id)), [secondaryUsers]);
 
-  type EnrichedAccount = PlatformUserAccountView & {
-    ownerUser: PlatformUserView;
-    isConflict: boolean;
-    matchingPrimary: PlatformUserView | null;
-  };
-
-  const allAccounts = useMemo<EnrichedAccount[]>(() => {
-    const list: EnrichedAccount[] = [];
+  const allAccounts = useMemo<MappingAccount[]>(() => {
+    const list: MappingAccount[] = [];
     for (const u of users) {
       const isConflict = secondaryIds.has(u.id);
       const matchingPrimary = isConflict
@@ -107,6 +73,7 @@ export function AccountMappingTab({
     return list;
   }, [users, secondaryIds, primaryByName]);
 
+  const bindingAccount = allAccounts.find((account) => account.accountId === bindingAccountId);
   const conflictAccounts = useMemo(() => allAccounts.filter((a) => a.isConflict), [allAccounts]);
 
   const connectors = useMemo(() => {
@@ -121,7 +88,7 @@ export function AccountMappingTab({
 
   const leftGroupedAccounts = useMemo(() => {
     const sourceList = showAllAccounts ? allAccounts : conflictAccounts;
-    const byPlatform = new Map<string, EnrichedAccount[]>();
+    const byPlatform = new Map<string, MappingAccount[]>();
     for (const acc of sourceList) {
       if (connectorFilter && acc.platform !== connectorFilter) continue;
       if (term) {
@@ -180,6 +147,8 @@ export function AccountMappingTab({
       "账号已合并",
     );
     if (!res.ok) return;
+    setBindingAccountId(null);
+    requestAnimationFrame(() => accountsHeading.current?.focus());
     const { migratedMemoryCount, consolidation } = res.value;
     const summary = consolidation?.consolidated
       ? `，并按时间归并记忆（更新 ${consolidation.updated} / 退役 ${consolidation.retired}）`
@@ -189,88 +158,9 @@ export function AccountMappingTab({
     );
   }
 
-  function requestMergeAccount(
-    targetUser: PlatformUserView,
-    payload: {
-      accountId: string;
-      label: string;
-      sourceActiveMemories: number;
-      sourceRetiredMemories: number;
-    },
-  ) {
-    const hasMemories = payload.sourceActiveMemories > 0 || payload.sourceRetiredMemories > 0;
-    if (hasMemories) {
-      setPendingConfirm({
-        accountId: payload.accountId,
-        sourceLabel: payload.label,
-        sourceActiveMemories: payload.sourceActiveMemories,
-        sourceRetiredMemories: payload.sourceRetiredMemories,
-        targetUser,
-      });
-      return;
-    }
-    void executeBindAccount(targetUser, payload.accountId, autoConsolidate);
-  }
-
-  function startDrag(e: DragEvent, payload: DragPayload) {
-    dragRef.current = payload;
-    e.dataTransfer.effectAllowed = "move";
-    try {
-      e.dataTransfer.setData(DRAG_MIME, JSON.stringify(payload));
-      e.dataTransfer.setData("text/plain", JSON.stringify(payload));
-    } catch {
-      // dragRef holds payload synchronously even if custom MIME is restricted.
-    }
-    requestAnimationFrame(() => {
-      if (dragRef.current === payload) setDragging(payload);
-    });
-  }
-
-  function endDrag() {
-    dragRef.current = null;
-    setDragging(null);
-    setDropTargetId(null);
-  }
-
-  function readPayload(e: DragEvent): DragPayload | null {
-    if (dragRef.current) return dragRef.current;
-    try {
-      const raw = e.dataTransfer.getData(DRAG_MIME) || e.dataTransfer.getData("text/plain");
-      if (raw) {
-        const parsed = JSON.parse(raw) as DragPayload;
-        if (parsed && parsed.kind === "account" && parsed.accountId) return parsed;
-      }
-    } catch {
-      // ignore non-app drops
-    }
-    return null;
-  }
-
-  function handleDragOver(e: DragEvent, targetUserId: string) {
-    const active = dragRef.current ?? dragging;
-    if (active && active.fromUserId === targetUserId) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    if (dropTargetId !== targetUserId) setDropTargetId(targetUserId);
-  }
-
-  function handleDragLeave(e: DragEvent<HTMLElement>, targetUserId: string) {
-    const next = e.relatedTarget as Node | null;
-    if (next && e.currentTarget.contains(next)) return;
-    if (dropTargetId === targetUserId) setDropTargetId(null);
-  }
-
-  function handleDrop(e: DragEvent, targetUser: PlatformUserView) {
-    e.preventDefault();
-    const payload = readPayload(e);
-    endDrag();
-    if (!payload || payload.fromUserId === targetUser.id) return;
-    requestMergeAccount(targetUser, {
-      accountId: payload.accountId,
-      label: payload.label,
-      sourceActiveMemories: payload.sourceActiveMemories,
-      sourceRetiredMemories: payload.sourceRetiredMemories,
-    });
+  function openAccountMapping(account: MappingAccount) {
+    action.reset();
+    setBindingAccountId(account.accountId);
   }
 
   async function handleUndoMerge(merge: UserMergeRecordView) {
@@ -295,7 +185,7 @@ export function AccountMappingTab({
   return (
     <Section
       title="外部账号冲突映射"
-      description="将左侧待解决的冲突账号拖到右侧唯一平台身份上即可合并；含记忆时弹出二次确认，并支持随时撤回。"
+      description="优先处理同名账号，也可以搜索其他平台身份。合并后可撤回。"
     >
       <div className="memory-toolbar">
         <div className="memory-filter-group" role="group" aria-label="按连接器筛选">
@@ -342,7 +232,7 @@ export function AccountMappingTab({
         </div>
       </div>
 
-      <ActionFeedback error={action.error} success={null} />
+      <ActionFeedback error={bindingAccount ? null : action.error} success={null} />
       {resource.error && <LoadError message={resource.error} retry={resource.refresh} />}
 
       {merges.length > 0 && (
@@ -376,16 +266,10 @@ export function AccountMappingTab({
         <div className="surface-body">
           <Skeleton rows={4} />
         </div>
-      ) : visiblePrimaryUsers.length === 0 && leftGroupedAccounts.length === 0 ? (
-        <EmptyState
-          icon={Users}
-          title={users.length === 0 ? "还没有外部账号记录" : "没有匹配的结果"}
-          description="连接器收到消息后会自动同步账号到这里。"
-        />
-      ) : (
+      ) : resource.data ? (
         <div className="surface-body">
           <div className="mapping-workbench">
-            <div className="mapping-column" aria-label="待解决的冲突">
+            <section className="mapping-column" aria-labelledby="mapping-accounts-heading">
               <div className="mapping-column-header">
                 <div className="inline-heading">
                   {conflictAccounts.length > 0 ? (
@@ -393,7 +277,7 @@ export function AccountMappingTab({
                   ) : (
                     <CheckCircle2 size={15} strokeWidth={1.75} aria-hidden="true" />
                   )}
-                  <h3>
+                  <h3 id="mapping-accounts-heading" ref={accountsHeading} tabIndex={-1}>
                     {showAllAccounts
                       ? `全部外部账号（${number(allAccounts.length)}）`
                       : `待解决的冲突（${number(conflictAccounts.length)}）`}
@@ -409,19 +293,29 @@ export function AccountMappingTab({
               </div>
 
               {leftGroupedAccounts.length === 0 ? (
-                <div className="mapping-conflict-empty">
-                  <div className="inline-heading" style={{ justifyContent: "center" }}>
-                    <CheckCircle2 size={16} strokeWidth={1.75} aria-hidden="true" />
-                    <strong>
-                      {showAllAccounts ? "没有匹配的外部账号" : "所有平台身份均已唯一，无冲突"}
-                    </strong>
-                  </div>
-                  <p className="caption">
-                    {showAllAccounts
-                      ? "调整搜索关键词或连接器筛选。"
-                      : "如需跨连接器手动合并非同名账号，可点击右上角「显示全部账号」。"}
-                  </p>
-                </div>
+                <EmptyState
+                  icon={
+                    allAccounts.length === 0
+                      ? Users
+                      : !showAllAccounts && conflictAccounts.length === 0
+                        ? CheckCircle2
+                        : Search
+                  }
+                  title={
+                    allAccounts.length === 0
+                      ? "还没有外部账号"
+                      : !showAllAccounts && conflictAccounts.length === 0
+                        ? "没有待处理的冲突"
+                        : "没有符合筛选条件的账号"
+                  }
+                  description={
+                    allAccounts.length === 0
+                      ? "连接器收到消息后会自动同步账号。"
+                      : !showAllAccounts && conflictAccounts.length === 0
+                        ? "如需手动合并账号，可切换到「显示全部账号」。"
+                        : "试试其他关键词或连接器。"
+                  }
+                />
               ) : (
                 leftGroupedAccounts.map(([platform, accounts]) => (
                   <div className="mapping-connector-group" key={platform}>
@@ -433,36 +327,18 @@ export function AccountMappingTab({
                       <span className="caption numeric">{number(accounts.length)} 个</span>
                     </div>
                     {accounts.map((acc) => {
-                      const isDragging =
-                        dragging?.kind === "account" && dragging.accountId === acc.accountId;
                       const sourceActive = acc.ownerUser.activeMemoryCount;
                       const sourceRetired = acc.ownerUser.retiredMemoryCount;
-                      const accLabel = `${acc.nickname} (${shorten(acc.externalUserId, 12)})`;
+                      const suggestion = acc.matchingPrimary;
+                      const quickTarget =
+                        suggestion?.role === "member" &&
+                        acc.ownerUser.role === "member" &&
+                        sourceActive === 0 &&
+                        sourceRetired === 0
+                          ? suggestion
+                          : null;
                       return (
-                        <div
-                          key={acc.accountId}
-                          draggable
-                          data-account-id={acc.accountId}
-                          onDragStart={(e) =>
-                            startDrag(e, {
-                              kind: "account",
-                              accountId: acc.accountId,
-                              fromUserId: acc.platformUserId,
-                              label: accLabel,
-                              sourceActiveMemories: sourceActive,
-                              sourceRetiredMemories: sourceRetired,
-                            })
-                          }
-                          onDragEnd={endDrag}
-                          className={`mapping-account-card${isDragging ? " is-dragging" : ""}`}
-                          title="拖到右侧目标平台身份上合并"
-                        >
-                          <GripVertical
-                            size={15}
-                            strokeWidth={1.75}
-                            className="mapping-drag-handle"
-                            aria-hidden="true"
-                          />
+                        <div key={acc.accountId} className="mapping-account-card">
                           <div className="compact-stack" style={{ minWidth: 0 }}>
                             <div className="inline-heading" style={{ flexWrap: "wrap" }}>
                               <strong className="word-wrap">{acc.nickname}</strong>
@@ -482,49 +358,35 @@ export function AccountMappingTab({
                                 </Badge>
                               ))}
                             </div>
+                            {suggestion && (
+                              <span className="caption word-wrap">
+                                建议合并到「{suggestion.displayName}」 ·{" "}
+                                {roleLabels[suggestion.role]}
+                              </span>
+                            )}
                           </div>
                           <div className="mapping-account-actions">
-                            <Button
-                              variant="ghost"
-                              disabled={action.pending || primaryUsers.length === 0}
-                              onClick={() => {
-                                if (acc.matchingPrimary) {
-                                  requestMergeAccount(acc.matchingPrimary, {
-                                    accountId: acc.accountId,
-                                    label: accLabel,
-                                    sourceActiveMemories: sourceActive,
-                                    sourceRetiredMemories: sourceRetired,
-                                  });
-                                } else {
-                                  setBindingAccount({
-                                    accountId: acc.accountId,
-                                    label: `${acc.platform}:${acc.nickname}`,
-                                    currentUserId: acc.platformUserId,
-                                    sourceActiveMemories: sourceActive,
-                                    sourceRetiredMemories: sourceRetired,
-                                  });
-                                }
-                              }}
-                              title={
-                                acc.matchingPrimary
-                                  ? `合并到右侧「${acc.matchingPrimary.displayName}」`
-                                  : "选择目标平台身份"
-                              }
-                            >
-                              <Link2 size={14} strokeWidth={1.75} aria-hidden="true" />
-                              合并
-                            </Button>
-                            {acc.isConflict && (
+                            {quickTarget && (
                               <Button
-                                variant="ghost"
+                                variant="secondary"
                                 disabled={action.pending}
-                                onClick={() => setPromotingConflict(acc.ownerUser)}
-                                title="若不是同一人，可重命名为独立唯一平台身份"
+                                onClick={() =>
+                                  void executeBindAccount(quickTarget, acc.accountId, false)
+                                }
                               >
-                                <UserPlus size={14} strokeWidth={1.75} aria-hidden="true" />
-                                独立
+                                <Link2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                                一键合并
                               </Button>
                             )}
+                            <Button
+                              variant={quickTarget ? "ghost" : "secondary"}
+                              disabled={
+                                action.pending || (!acc.isConflict && primaryUsers.length < 2)
+                              }
+                              onClick={() => openAccountMapping(acc)}
+                            >
+                              {quickTarget ? "更换目标" : acc.isConflict ? "处理冲突" : "选择目标"}
+                            </Button>
                           </div>
                         </div>
                       );
@@ -532,37 +394,22 @@ export function AccountMappingTab({
                   </div>
                 ))
               )}
-            </div>
+            </section>
 
-            <div className="mapping-column" aria-label="平台身份落点区">
+            <section className="mapping-column" aria-labelledby="mapping-users-heading">
               <div className="mapping-column-header">
-                <h3>平台身份（{number(visiblePrimaryUsers.length)}）</h3>
-                <span className="caption">拖拽账号到此处完成归并</span>
+                <h3 id="mapping-users-heading">平台身份（{number(visiblePrimaryUsers.length)}）</h3>
               </div>
+              {visiblePrimaryUsers.length === 0 && (
+                <p className="caption">没有符合筛选条件的平台身份。</p>
+              )}
               <div className="mapping-user-grid">
                 {visiblePrimaryUsers.map((user) => {
                   const pendingConflictsForUser = conflictAccounts.filter(
                     (a) => a.matchingPrimary?.id === user.id,
                   ).length;
-                  const canAccept = Boolean(dragging && dragging.fromUserId !== user.id);
-                  const isDropTarget = dropTargetId === user.id && canAccept;
                   return (
-                    <article
-                      key={user.id}
-                      data-user-id={user.id}
-                      onDragOver={(e) => handleDragOver(e, user.id)}
-                      onDragLeave={(e) => handleDragLeave(e, user.id)}
-                      onDrop={(e) => handleDrop(e, user)}
-                      className={`mapping-user-card${isDropTarget ? " is-drop-target" : canAccept ? " is-drop-ready" : ""}`}
-                    >
-                      {isDropTarget && dragging && (
-                        <div className="mapping-drop-banner" role="status">
-                          松开将「{dragging.label}」合并到平台身份「{user.displayName}」
-                          {dragging.sourceActiveMemories + dragging.sourceRetiredMemories > 0
-                            ? "（将弹出二次确认）"
-                            : ""}
-                        </div>
-                      )}
+                    <article key={user.id} className="mapping-user-card">
                       <div className="mapping-user-head">
                         <div className="mapping-user-identity">
                           <strong className="word-wrap">{user.displayName}</strong>
@@ -580,7 +427,7 @@ export function AccountMappingTab({
                       </div>
 
                       {user.accounts.length === 0 ? (
-                        <div className="mapping-drop-empty">从左侧拖拽外部账号到此卡片完成映射</div>
+                        <p className="caption">尚未关联外部账号</p>
                       ) : (
                         <div className="mapping-bound-accounts">
                           {user.accounts.map((acc) => (
@@ -621,25 +468,10 @@ export function AccountMappingTab({
                   );
                 })}
               </div>
-            </div>
+            </section>
           </div>
         </div>
-      )}
-
-      {pendingConfirm && (
-        <ConfirmMergeDialog
-          pending={pendingConfirm}
-          defaultConsolidate={autoConsolidate}
-          busy={action.pending}
-          error={action.error}
-          onClose={() => setPendingConfirm(null)}
-          onConfirm={async (consolidate) => {
-            const current = pendingConfirm;
-            setPendingConfirm(null);
-            await executeBindAccount(current.targetUser, current.accountId, consolidate);
-          }}
-        />
-      )}
+      ) : null}
       {promotingConflict && (
         <UserEditorDialog
           api={api}
@@ -653,28 +485,25 @@ export function AccountMappingTab({
         />
       )}
       {bindingAccount && (
-        <AssignAccountToUserDialog
-          api={api}
+        <ResolveAccountMappingDialog
+          key={bindingAccount.accountId}
           account={bindingAccount}
           users={primaryUsers}
           defaultConsolidate={autoConsolidate}
-          onClose={() => setBindingAccount(null)}
-          onSelectTarget={(targetUser, consolidate) => {
-            const src = bindingAccount;
-            setBindingAccount(null);
-            const hasMemories = src.sourceActiveMemories > 0 || src.sourceRetiredMemories > 0;
-            if (hasMemories) {
-              setPendingConfirm({
-                accountId: src.accountId,
-                sourceLabel: src.label,
-                sourceActiveMemories: src.sourceActiveMemories,
-                sourceRetiredMemories: src.sourceRetiredMemories,
-                targetUser,
-              });
-            } else {
-              void executeBindAccount(targetUser, src.accountId, consolidate);
-            }
+          busy={action.pending}
+          error={action.error}
+          onClose={() => {
+            action.reset();
+            setBindingAccountId(null);
           }}
+          onKeepIndependent={() => {
+            action.reset();
+            setBindingAccountId(null);
+            setPromotingConflict(bindingAccount.ownerUser);
+          }}
+          onConfirm={(target, consolidate) =>
+            executeBindAccount(target, bindingAccount.accountId, consolidate)
+          }
         />
       )}
     </Section>
