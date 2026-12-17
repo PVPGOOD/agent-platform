@@ -319,4 +319,28 @@ export const research: readonly Scenario[] = [
       return failures;
     },
   }),
+  defineScenario({
+    id: "research-associative-channel-pricing",
+    suite: "research",
+    capability: "web-search",
+    prompt: "Gemini 2.5 Pro API 现在还有免费额度吗？官网和其他常见托管渠道分别是什么情况？",
+    checkPersona: true,
+    toolPolicy: { maxCalls: 28, mustMatchAny: ["agent_delegate"] },
+    checkAnswer(answer) {
+      const failures: string[] = [];
+      if (!/免费|收费|付费|限额|额度|tier|free/i.test(answer)) {
+        failures.push("未给出是否免费的明确现状判断");
+      }
+      if (!/Google|AI\s*Studio|Vertex|OpenRouter|官网|官方/i.test(answer)) {
+        failures.push("未按官方与常见生态/托管渠道展开关联核实");
+      }
+      if (urls(answer).length < 1) {
+        failures.push("未附带可核对的公开来源链接");
+      }
+      if (/system_research_reasoning|outputFormat/i.test(answer)) {
+        failures.push("泄露了内部 Skill 名或上下文字段");
+      }
+      return failures;
+    },
+  }),
 ];

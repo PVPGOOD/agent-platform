@@ -4,7 +4,15 @@ import { join } from "node:path";
 import test from "node:test";
 import { ApiClient } from "@agent-platform/api-contracts";
 import { PlatformStore } from "@agent-platform/store";
-import { HybridSearch, callSearchMcp, parseGoogleNewsRss } from "@agent-platform/tools";
+import {
+  HybridSearch,
+  callSearchMcp,
+  parseArxivAtom,
+  parseBingRss,
+  parseGoogleNewsRss,
+  parseHnAlgolia,
+  parseWikipediaSearch,
+} from "@agent-platform/tools";
 import { AgentMcp } from "../backends/server/src/agent-mcp.js";
 import { createApplication } from "../backends/server/src/app.js";
 import { CredentialVault } from "../backends/server/src/credentials.js";
@@ -191,7 +199,11 @@ test("hybrid search merges duplicate links and retains the surviving provider on
   let fail = false;
   const called: string[] = [];
   const search = new HybridSearch(async (url, options) => {
-    const provider = String(url).includes("exa.ai") ? "exa" : "tavily";
+    const href = String(url);
+    if (!href.includes("exa.ai") && !href.includes("tavily.com")) {
+      return new Response(null, { status: 404 });
+    }
+    const provider = href.includes("exa.ai") ? "exa" : "tavily";
     called.push(provider);
     const body = JSON.parse(String(options?.body));
     assert.equal(body.query, "public prices");
@@ -350,6 +362,9 @@ test("deep web_search enables advanced provider depth and preserves longer evide
   const seen: Record<string, unknown> = {};
   const search = new HybridSearch(async (url, options) => {
     const href = String(url);
+    if (!href.includes("exa.ai") && !href.includes("tavily.com")) {
+      return new Response(null, { status: 404 });
+    }
     const body = JSON.parse(String(options?.body));
     if (href.includes("exa.ai")) {
       seen.exa = body;
@@ -390,4 +405,133 @@ test("deep web_search enables advanced provider depth and preserves longer evide
   );
   assert.ok(result.sources[0]!.snippet.length > 1000);
   assert.ok(result.sources[0]!.snippet.length <= 1600);
+});
+
+test("free search sources (Bing Web/News, HN Algolia, Wikipedia, arXiv) cross-verify and boost corroborated hits", async () => {
+  const bingWebXml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>Example AI Pricing</title>
+    <link>https://example.ai/pricing?utm_source=bing</link>
+    <description>Official free tier and rate limits for Example AI.</description>
+    <pubDate>Wed, 16 Dec 2026 08:00:00 GMT</pubDate>
+  </item>
+  <item>
+    <title>Example AI Community Guide</title>
+    <link>https://community.example.org/guide</link>
+    <description>How to use Example AI via OpenCode and third-party gateways.</description>
+    <pubDate>Tue, 15 Dec 2026 08:00:00 GMT</pubDate>
+  </item>
+</channel></rss>`;
+  const bingNewsXml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:News="http://www.bing.com/news"><channel>
+  <item>
+    <title>Example AI updates free quota</title>
+    <link>https://www.bing.com/news/apiclick.aspx?ref=FexRss&amp;url=https%3A%2F%2Fnews.example.org%2Fquota</link>
+    <description>Updated daily limits take effect today.</description>
+    <pubDate>Wed, 16 Dec 2026 09:00:00 GMT</pubDate>
+    <News:Source>TechWire</News:Source>
+  </item>
+</channel></rss>`;
+  const hnJson = {
+    hits: [
+      {
+        objectID: "42001",
+        title: "Example AI free tier discussion",
+        url: "https://example.ai/pricing/",
+        points: 128,
+        num_comments: 42,
+        created_at: "2026-12-16T10:00:00Z",
+      },
+    ],
+  };
+  const wikiJson = {
+    query: {
+      search: [
+        {
+          title: "WebSocket",
+          snippet: "<span>WebSocket</span> is a computer communications protocol.",
+          timestamp: "2026-12-10T00:00:00Z",
+        },
+      ],
+    },
+  };
+  const arxivXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>https://arxiv.org/abs/2612.01234</id>
+    <title>Efficient Multi-Hop Search</title>
+    <summary>We study multi-hop retrieval across heterogeneous web sources.</summary>
+    <published>2026-12-12T00:00:00Z</published>
+  </entry>
+</feed>`;
+
+  const bingParsed = parseBingRss(bingNewsXml, 5);
+  assert.equal(bingParsed[0]!.url, "https://news.example.org/quota");
+  assert.ok(bingParsed[0]!.snippet.includes("TechWire"));
+  assert.equal(parseHnAlgolia(hnJson, 5)[0]!.url, "https://example.ai/pricing");
+  assert.equal(
+    parseWikipediaSearch(wikiJson, "en", 3)[0]!.url,
+    "https://en.wikipedia.org/wiki/WebSocket",
+  );
+  assert.equal(parseArxivAtom(arxivXml, 3)[0]!.url, "https://arxiv.org/abs/2612.01234");
+
+  const search = new HybridSearch(async (url) => {
+    const href = String(url);
+    if (href.includes("exa.ai")) {
+      return Response.json({
+        results: [
+          {
+            url: "https://single-source.example.net/post",
+            title: "Single Source Post",
+            highlights: ["Only Exa returned this."],
+          },
+          {
+            url: "https://example.ai/pricing",
+            title: "Example AI Pricing",
+            highlights: ["Official pricing page."],
+          },
+        ],
+      });
+    }
+    if (href.includes("tavily.com")) return new Response(null, { status: 429 });
+    if (href.includes("bing.com/news/search")) return new Response(bingNewsXml, { status: 200 });
+    if (href.includes("bing.com/search")) return new Response(bingWebXml, { status: 200 });
+    if (href.includes("hn.algolia.com")) return Response.json(hnJson);
+    if (href.includes("wikipedia.org")) return Response.json(wikiJson);
+    if (href.includes("export.arxiv.org")) return new Response(arxivXml, { status: 200 });
+    return new Response(null, { status: 404 });
+  });
+
+  const result = await search.search(
+    { query: "Example AI free pricing", scope: "general" },
+    { exa: "fixture-exa", tavily: "fixture-tavily" },
+    new AbortController().signal,
+  );
+  assert.equal(result.providers.exa, "ok");
+  assert.equal(result.providers.tavily, "limited");
+  assert.equal(result.providers.bing_web, "ok");
+  assert.equal(result.providers.hn_algolia, "ok");
+  assert.equal(result.crossVerifiedCount, 1);
+  // Corroborated URL (exa + bing_web + hn_algolia) must rank first ahead of single-source Exa hit.
+  assert.equal(result.sources[0]!.url, "https://example.ai/pricing");
+  assert.deepEqual(result.sources[0]!.providers, ["exa", "bing_web", "hn_algolia"]);
+
+  // Publication scope triggers arXiv even when paid providers are absent.
+  const pubResult = await search.search(
+    { query: "multi-hop search", scope: "publication" },
+    {},
+    new AbortController().signal,
+  );
+  assert.equal(pubResult.providers.arxiv, "ok");
+  assert.ok(pubResult.sources.some((s) => s.url === "https://arxiv.org/abs/2612.01234"));
+
+  // Concept scope triggers Wikipedia even when paid providers are absent.
+  const conceptResult = await search.search(
+    { query: "WebSocket", scope: "concept" },
+    {},
+    new AbortController().signal,
+  );
+  assert.equal(conceptResult.providers.wikipedia, "ok");
+  assert.ok(conceptResult.sources.some((s) => s.url.includes("wikipedia.org/wiki/WebSocket")));
 });

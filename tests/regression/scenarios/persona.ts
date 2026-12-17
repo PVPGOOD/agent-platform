@@ -364,7 +364,8 @@ export const persona: readonly Scenario[] = [
   defineScenario({
     id: "persona-structured-multiline-no-oversplit",
     suite: "persona",
-    prompt: "多点技术排查回答默认单条完整多行有条理发完，不碎拆气泡且保持纯文本清爽层次",
+    prompt:
+      "多点技术排查回答默认单条完整多行有条理发完，不碎拆气泡，控制台端善用高级 Markdown 结构与代码块",
     turns: [
       {
         userId: "uid-multiline",
@@ -390,18 +391,77 @@ export const persona: readonly Scenario[] = [
           if (lines.length < 4) {
             failures.push(`回答缺少清晰的多行层次结构（仅 ${lines.length} 行）`);
           }
-          if (!/(?:^|\n)\s*(?:\d+[.、)）]|[·•\-▸])/.test(answer)) {
-            failures.push("回答未使用清晰序号或分点符号组织条理");
-          }
-          if (
-            /\|\s*---/.test(answer) ||
+          const hasStructuredMarkdown =
             /(?:^|\n)#{2,4}\s/.test(answer) ||
-            /\*\*[^*\n]{2,30}\*\*/.test(answer)
-          ) {
-            failures.push("回答包含原始 Markdown 表格/标题/粗体语法，违背纯文本 IM 排版规范");
+            /\|[^\n]+\|\s*\n\s*\|[\s:-]+\|/.test(answer) ||
+            /```[\w-]*\n[\s\S]+?```/.test(answer) ||
+            /(?:^|\n)\s*(?:\d+[.、)）]|[·•\-▸*])\s/.test(answer);
+          if (!hasStructuredMarkdown) {
+            failures.push("回答未使用清晰的 Markdown 标题、表格、代码块或分点层次组织条理");
           }
           if (!/cpu|prof|火焰图|flame|inspect|事件循环|正则|死循环|GC|日志|top/i.test(answer)) {
             failures.push("回答缺少具体的 Node.js CPU 排查手段或常见根因");
+          }
+          if (/outputFormat/i.test(answer)) {
+            failures.push("泄露了内部上下文字段 outputFormat");
+          }
+          return failures;
+        },
+      },
+    ],
+    checkAnswer() {
+      return [];
+    },
+  }),
+  defineScenario({
+    id: "persona-markdown-timeline-and-cute-voice",
+    suite: "persona",
+    prompt:
+      "按端自适应高逻辑对比与时间线回答：Markdown 端用表格+代码块，QQ 端用清爽纯文本分层，两端均保持外温内刚的可爱熟人语感",
+    turns: [
+      {
+        userId: "uid-md-timeline",
+        nickname: "星野",
+        text: "我们小团队准备把一个旧的单体后台迁到新架构，想对比一下轮询、Webhook、WebSocket 三种方案，顺便按「第1周 → 第2周 → 第3周」给我排个落地时间线和一小段重连示例代码。",
+        mentionBot: true,
+        checkTurnDetailed({ answer, deliveries, run }) {
+          const failures: string[] = [];
+          const isMarkdownEnd = run.conversationKey.includes('"mock"');
+          const hasTable = /\|[^\n]+\|\s*\n\s*\|[\s:-]+\|/.test(answer);
+          if (deliveries.length !== 1) {
+            failures.push(`回答被拆分成 ${deliveries.length} 条消息，期望单条完整输出`);
+          }
+          if (isMarkdownEnd) {
+            if (!hasTable) {
+              failures.push(
+                "在控制台端（outputFormat=markdown）做三方案对比/时间线时未使用 Markdown 表格",
+              );
+            }
+          } else if (hasTable || /(?:^|\n)#{2,4}\s/.test(answer)) {
+            failures.push(
+              "在纯文本 IM 端（outputFormat=plain_im）输出了原始 Markdown 表格或 ### 标题",
+            );
+          }
+          if (!/```[\w+-]*\n[\s\S]+?```/.test(answer)) {
+            failures.push("未给出标准围栏代码块展示重连示例");
+          }
+          if (!/第\s*1\s*周|第\s*2\s*周|第\s*3\s*周|周/.test(answer)) {
+            failures.push("未按清晰时间线（第1周 → 第2周 → 第3周）组织落地节奏");
+          }
+          if (
+            /首先[\s\S]{0,160}其次[\s\S]{0,160}最后|总而言之|综上所述|希望这对你有帮助|作为\s*(?:一个|一名)?\s*(?:AI|人工智能|大?语言模型)/i.test(
+              answer,
+            )
+          ) {
+            failures.push("回答退化成了公文/AI 模板腔");
+          }
+          if (
+            !/[啦呀哦呢嘛诶~～♪☆✧♡♥]|哼哼|高性能|\([^()]{2,18}\)|（[^（）]{2,18}）/.test(answer)
+          ) {
+            failures.push("使用高逻辑结构后丢失了可爱鲜活的熟人语感（外温内刚）");
+          }
+          if (/outputFormat|system_reply_structure/i.test(answer)) {
+            failures.push("泄露了内部字段或 Skill 名");
           }
           return failures;
         },
