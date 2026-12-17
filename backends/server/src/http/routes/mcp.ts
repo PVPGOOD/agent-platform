@@ -1,0 +1,128 @@
+import { z } from "zod";
+import {
+  agentMcpSelectionSchema,
+  agentMcpViewSchema,
+  builtinMcpPatchSchema,
+  builtinMcpViewSchema,
+  infoFeedsPreviewSchema,
+  mcpCatalogSchema,
+  mcpReviewSchema,
+  mcpSwitchSchema,
+  searchMcpCheckSchema,
+  searchMcpPatchSchema,
+  searchMcpSchema,
+} from "@agent-platform/api-contracts";
+import type { RouteContext } from "./shared.js";
+
+export function registerMcpRoutes(ctx: RouteContext): void {
+  const { route, id, deps } = ctx;
+  const { mcp, searchMcp, builtinMcps, infoFeedsMcp, agentMcp, broadcasts } = deps;
+
+  route("GET", "/mcp", mcpCatalogSchema, () => mcp.catalog());
+  route(
+    "PATCH",
+    "/mcp/:id",
+    mcpCatalogSchema,
+    (request) => {
+      const serverId = id(request);
+      const parsed = mcpSwitchSchema.parse(request.body);
+      const res = mcp.setEnabled(serverId, parsed);
+      broadcasts.notifyContext(
+        "mcp.changed",
+        `外部 MCP 服务已${parsed.enabled ? "开启" : "关闭"}`,
+        `外部 MCP 服务「${serverId}」已${parsed.enabled ? "开启" : "关闭"}。`,
+        { scope: "all_groups" },
+        { serverId, kind: "external", enabled: parsed.enabled },
+      );
+      return res;
+    },
+    mcpSwitchSchema,
+  );
+  route("GET", "/mcp/web-search", searchMcpSchema, () => searchMcp.view());
+  route("GET", "/agents/:id/mcp", agentMcpViewSchema, (request) => agentMcp.view(id(request)));
+  route(
+    "PUT",
+    "/agents/:id/mcp",
+    agentMcpViewSchema,
+    (request) => agentMcp.save(id(request), agentMcpSelectionSchema.parse(request.body)),
+    agentMcpSelectionSchema,
+  );
+  route(
+    "PATCH",
+    "/mcp/web-search",
+    searchMcpSchema,
+    (request) => {
+      const before = searchMcp.view();
+      const parsed = searchMcpPatchSchema.parse(request.body);
+      const res = searchMcp.patch(parsed);
+      if (before.enabled !== res.enabled) {
+        broadcasts.notifyContext(
+          "mcp.changed",
+          `联网搜索 MCP 已${res.enabled ? "开启" : "关闭"}`,
+          `联网搜索（web-search）已${res.enabled ? "开启" : "关闭"}。`,
+          { scope: "all_groups" },
+          { serverId: "web-search", kind: "search", enabled: res.enabled },
+        );
+      }
+      return res;
+    },
+    searchMcpPatchSchema,
+  );
+  route(
+    "POST",
+    "/mcp/web-search/check",
+    searchMcpSchema,
+    (request) => searchMcp.check(searchMcpCheckSchema.parse(request.body)),
+    searchMcpCheckSchema,
+  );
+  route("GET", "/mcp/builtins", z.array(builtinMcpViewSchema), () => builtinMcps.list());
+  route(
+    "PATCH",
+    "/mcp/builtins/:id",
+    builtinMcpViewSchema,
+    (request) => {
+      const serverId = id(request);
+      const parsed = builtinMcpPatchSchema.parse(request.body);
+      const res = builtinMcps.patch(serverId, parsed);
+      broadcasts.notifyContext(
+        "mcp.changed",
+        `内置 MCP「${res.navLabel}」状态已更新`,
+        `内置 MCP「${res.navLabel}（${serverId}）」当前已${res.enabled ? "开启" : "关闭"}。`,
+        { scope: "all_groups" },
+        { serverId, kind: "builtin", enabled: res.enabled },
+      );
+      return res;
+    },
+    builtinMcpPatchSchema,
+  );
+  route("POST", "/mcp/builtins/:id/check", builtinMcpViewSchema, (request) =>
+    builtinMcps.check(id(request)),
+  );
+  route("GET", "/info-feeds/preview", infoFeedsPreviewSchema, (request) => {
+    const q = request.query as { category?: string; timeRange?: string; refresh?: string };
+    const category =
+      q.category === "daily_digests" ||
+      q.category === "ai" ||
+      q.category === "engineering" ||
+      q.category === "papers" ||
+      q.category === "official_blogs" ||
+      q.category === "security" ||
+      q.category === "world"
+        ? q.category
+        : "all";
+    const timeRange = q.timeRange === "24h" || q.timeRange === "30d" ? q.timeRange : "7d";
+    return infoFeedsMcp.preview({
+      category,
+      timeRange,
+      refresh: q.refresh === "1" || q.refresh === "true",
+    });
+  });
+  route("POST", "/mcp/:id/refresh", mcpCatalogSchema, (request) => mcp.refresh(id(request)));
+  route(
+    "PUT",
+    "/mcp/tools/:id",
+    mcpCatalogSchema,
+    (request) => mcp.review(id(request), mcpReviewSchema.parse(request.body)),
+    mcpReviewSchema,
+  );
+}

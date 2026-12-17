@@ -24,6 +24,7 @@ import {
 import { agentCatalog } from "@agent-platform/domains";
 import { evaluateCacheAlerts, type CacheAlertCall } from "@agent-platform/models";
 import type { PlatformStore } from "@agent-platform/store";
+import { computeCallCost, ModelPricingCatalog } from "./pricing-catalog.js";
 
 interface Accumulator {
   callCount: number;
@@ -43,6 +44,9 @@ interface Accumulator {
   ttftCalls: number;
   speedOutputSum: number;
   speedDecodeMsSum: number;
+  costUsdSum: number;
+  cacheSavedUsdSum: number;
+  pricedCalls: number;
 }
 
 function createAccumulator(): Accumulator {
@@ -64,6 +68,9 @@ function createAccumulator(): Accumulator {
     ttftCalls: 0,
     speedOutputSum: 0,
     speedDecodeMsSum: 0,
+    costUsdSum: 0,
+    cacheSavedUsdSum: 0,
+    pricedCalls: 0,
   };
 }
 
@@ -79,6 +86,8 @@ function addCall(
     durationMs?: number | null;
     hasThinking?: boolean;
     ttftIncludesThinking?: boolean;
+    costUsd?: number | null;
+    cacheSavedUsd?: number | null;
   },
 ): void {
   const hasInput = typeof call.input === "number" && Number.isFinite(call.input);
@@ -131,6 +140,18 @@ function addCall(
         : {}),
     });
   }
+  if (typeof call.costUsd === "number" && Number.isFinite(call.costUsd)) {
+    acc.costUsdSum += Math.max(0, call.costUsd);
+    acc.cacheSavedUsdSum +=
+      typeof call.cacheSavedUsd === "number" && Number.isFinite(call.cacheSavedUsd)
+        ? Math.max(0, call.cacheSavedUsd)
+        : 0;
+    acc.pricedCalls += 1;
+  }
+}
+
+function roundUsd(value: number): number {
+  return Number(value.toFixed(6));
 }
 
 function finalizeMetrics(acc: Accumulator): UsageMetrics {
@@ -149,6 +170,8 @@ function finalizeMetrics(acc: Accumulator): UsageMetrics {
       acc.speedOutputSum > 0 && acc.speedDecodeMsSum > 0
         ? Number((acc.speedOutputSum / (acc.speedDecodeMsSum / 1000)).toFixed(1))
         : null,
+    costUsd: acc.pricedCalls > 0 ? roundUsd(acc.costUsdSum) : null,
+    cacheSavedUsd: acc.pricedCalls > 0 ? roundUsd(acc.cacheSavedUsdSum) : null,
   };
 }
 
@@ -178,6 +201,7 @@ function isSubagentId(agentId: string): boolean {
 
 interface RawRegressionModelCall {
   agentId?: unknown;
+  agentExecutionId?: unknown;
   providerId?: unknown;
   modelId?: unknown;
   remoteModelId?: unknown;
@@ -212,10 +236,15 @@ export function buildUsageSummary(
   mainAgentId: string,
   regressionDir: string | undefined,
   range: UsageRange = "all",
-  catalog?: { providers: readonly ProviderView[]; models: readonly ModelView[] },
+  catalog?: {
+    providers: readonly ProviderView[];
+    models: readonly ModelView[];
+    pricing?: ModelPricingCatalog | undefined;
+  },
 ): UsageSummaryView {
   const nowDate = new Date();
   const sinceIso = rangeSinceIso(range, nowDate.getTime());
+  const pricingCatalog = catalog?.pricing ?? new ModelPricingCatalog(store);
 
   const providerById = new Map((catalog?.providers ?? []).map((p) => [p.id, p] as const));
   const modelById = new Map((catalog?.models ?? []).map((m) => [m.id, m] as const));
@@ -358,6 +387,7 @@ export function buildUsageSummary(
     alertCalls.push({
       agentId: call.agentId,
       runId: call.runId,
+      agentExecutionId: call.agentExecutionId,
       providerId: call.providerId,
       remoteModelId: call.remoteModelId,
       input: call.input,
@@ -370,17 +400,30 @@ export function buildUsageSummary(
       typeof call.input === "number" && typeof call.output === "number"
         ? call.input + call.output
         : null;
+    const modelMeta = resolveModelMeta({
+      providerId: call.providerId,
+      modelId: call.modelId,
+      remoteModelId: call.remoteModelId,
+      simulated: call.simulated,
+    });
+    const callPricing = pricingCatalog.lookup(modelMeta.remoteModelId, modelMeta.simulated);
+    const computedCost = modelMeta.simulated
+      ? { costUsd: 0, cacheSavedUsd: 0 }
+      : computeCallCost(callPricing, call.input, call.output, call.cachedInput);
+    const enrichedCall = computedCost
+      ? { ...call, costUsd: computedCost.costUsd, cacheSavedUsd: computedCost.cacheSavedUsd }
+      : call;
 
-    addCall(overall, call);
-    addCall(runtime, call);
+    addCall(overall, enrichedCall);
+    addCall(runtime, enrichedCall);
     if (isTestCall) {
-      addCall(mockConversations, call);
+      addCall(mockConversations, enrichedCall);
     } else {
-      addCall(production, call);
+      addCall(production, enrichedCall);
     }
 
     const agentBucket = ensureAgent(call.agentId);
-    addCall(agentBucket.acc, call);
+    addCall(agentBucket.acc, enrichedCall);
     recordModelCall(
       {
         providerId: call.providerId,
@@ -388,7 +431,7 @@ export function buildUsageSummary(
         remoteModelId: call.remoteModelId,
         simulated: call.simulated,
       },
-      call,
+      enrichedCall,
       isTestCall,
       totalForCall,
     );
@@ -424,7 +467,7 @@ export function buildUsageSummary(
       convBuckets.set(call.conversationKey, conv);
     }
     if (!call.simulated) conv.allSimulated = false;
-    addCall(conv.acc, call);
+    addCall(conv.acc, enrichedCall);
     if (totalForCall !== null) {
       if (call.agentId === mainAgentId) {
         conv.mainTokens += totalForCall;
@@ -485,14 +528,44 @@ export function buildUsageSummary(
         for (const rawCall of modelCalls as RawRegressionModelCall[]) {
           if (!rawCall || typeof rawCall !== "object") continue;
           const usage = rawCall.usage ?? {};
+          const rawModelMeta = {
+            providerId:
+              typeof rawCall.providerId === "string"
+                ? rawCall.providerId
+                : typeof parsed.binding?.providerId === "string"
+                  ? parsed.binding.providerId
+                  : null,
+            modelId:
+              typeof rawCall.modelId === "string"
+                ? rawCall.modelId
+                : typeof parsed.binding?.modelId === "string"
+                  ? parsed.binding.modelId
+                  : null,
+            remoteModelId:
+              typeof rawCall.remoteModelId === "string"
+                ? rawCall.remoteModelId
+                : typeof parsed.binding?.remoteModelId === "string"
+                  ? parsed.binding.remoteModelId
+                  : null,
+            simulated: rawCall.simulated === true,
+          };
+          const regModelMeta = resolveModelMeta(rawModelMeta);
+          const regRate = pricingCatalog.lookup(regModelMeta.remoteModelId, regModelMeta.simulated);
+          const regInput = typeof usage.input === "number" ? usage.input : null;
+          const regOutput = typeof usage.output === "number" ? usage.output : null;
+          const regCached = typeof usage.cachedInput === "number" ? usage.cachedInput : null;
+          const regCost = regModelMeta.simulated
+            ? { costUsd: 0, cacheSavedUsd: 0 }
+            : computeCallCost(regRate, regInput, regOutput, regCached);
           const call = {
             ...(typeof rawCall.state === "string" ? { state: rawCall.state } : {}),
-            input: typeof usage.input === "number" ? usage.input : null,
-            output: typeof usage.output === "number" ? usage.output : null,
-            cachedInput: typeof usage.cachedInput === "number" ? usage.cachedInput : null,
+            input: regInput,
+            output: regOutput,
+            cachedInput: regCached,
             estimated: Boolean(usage.estimated),
             ttftMs: typeof rawCall.ttftMs === "number" ? rawCall.ttftMs : null,
             durationMs: typeof rawCall.durationMs === "number" ? rawCall.durationMs : null,
+            ...(regCost ? { costUsd: regCost.costUsd, cacheSavedUsd: regCost.cacheSavedUsd } : {}),
           };
           addCall(reportAcc, call);
           addCall(regressionTotal, call);
@@ -502,32 +575,7 @@ export function buildUsageSummary(
             call.input !== null && call.output !== null
               ? Math.max(0, Math.round(call.input)) + Math.max(0, Math.round(call.output))
               : null;
-          recordModelCall(
-            {
-              providerId:
-                typeof rawCall.providerId === "string"
-                  ? rawCall.providerId
-                  : typeof parsed.binding?.providerId === "string"
-                    ? parsed.binding.providerId
-                    : null,
-              modelId:
-                typeof rawCall.modelId === "string"
-                  ? rawCall.modelId
-                  : typeof parsed.binding?.modelId === "string"
-                    ? parsed.binding.modelId
-                    : null,
-              remoteModelId:
-                typeof rawCall.remoteModelId === "string"
-                  ? rawCall.remoteModelId
-                  : typeof parsed.binding?.remoteModelId === "string"
-                    ? parsed.binding.remoteModelId
-                    : null,
-              simulated: rawCall.simulated === true,
-            },
-            call,
-            true,
-            totalForCall,
-          );
+          recordModelCall(rawModelMeta, call, true, totalForCall);
 
           if (typeof rawCall.remoteModelId === "string" && rawCall.remoteModelId) {
             modelsSeen.add(rawCall.remoteModelId);
@@ -540,6 +588,10 @@ export function buildUsageSummary(
           alertCalls.push({
             agentId,
             runId: `${fileName}::${scenarioCount + fileScenarios}`,
+            agentExecutionId:
+              typeof rawCall.agentExecutionId === "string" && rawCall.agentExecutionId
+                ? `${fileName}::${rawCall.agentExecutionId}`
+                : null,
             providerId:
               typeof rawCall.providerId === "string"
                 ? rawCall.providerId
@@ -601,6 +653,7 @@ export function buildUsageSummary(
       ...bucket.meta,
       productionTokens: bucket.hasProduction ? bucket.productionTokens : null,
       testTokens: bucket.hasTest ? bucket.testTokens : null,
+      pricing: pricingCatalog.lookup(bucket.meta.remoteModelId, bucket.meta.simulated),
       ...finalizeMetrics(bucket.acc),
     }))
     .sort((a, b) => (b.totalTokens ?? -1) - (a.totalTokens ?? -1) || b.callCount - a.callCount);
@@ -637,6 +690,7 @@ export function buildUsageSummary(
     byModel,
     byConversation,
     alerts: evaluateCacheAlerts(alertCalls),
+    pricingCatalog: pricingCatalog.meta(),
   };
 }
 

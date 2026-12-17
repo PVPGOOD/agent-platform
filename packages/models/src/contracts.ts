@@ -83,7 +83,7 @@ export const defaultModelConfiguration: ModelConfiguration = {
     {
       modelId: "mock-chat",
       providerId: "mock",
-      contextWindow: 32768,
+      contextWindow: 256_000,
       description: "脚本化 mock，不调用外部模型",
     },
   ],

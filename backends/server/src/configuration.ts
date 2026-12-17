@@ -35,7 +35,7 @@ import {
 import type { PlatformStore } from "@agent-platform/store";
 import { CredentialVault } from "./credentials.js";
 import { HttpError } from "./errors.js";
-import { ProviderDiscovery } from "./provider-discovery.js";
+import { ProviderDiscovery, lookupBuiltinContextWindow } from "./provider-discovery.js";
 
 interface StoredProvider {
   view: ProviderView;
@@ -61,7 +61,8 @@ function isSameBudget(a: AgentBinding["budget"] | undefined, b: AgentBinding["bu
     a.wallMs === b.wallMs &&
     a.maxOutputTokens === b.maxOutputTokens &&
     a.maxOutputCharacters === b.maxOutputCharacters &&
-    (a.maxContextTokens ?? undefined) === (b.maxContextTokens ?? undefined)
+    (a.maxContextTokens ?? undefined) === (b.maxContextTokens ?? undefined) &&
+    (a.softTotalTokens === undefined || a.softTotalTokens === b.softTotalTokens)
   );
 }
 
@@ -99,7 +100,7 @@ export class ConfigurationService {
             name: "Mock Chat",
             connectionId: "mock",
             remoteModelId: "mock-chat",
-            contextWindow: 32768,
+            contextWindow: 256_000,
             revision: 1,
           },
         ],
@@ -119,6 +120,21 @@ export class ConfigurationService {
   private migrateBuiltInDefaults(): void {
     const config = this.read();
     let changed = false;
+    const builtinMock = config.models.find(
+      (model) => model.id === "mock-chat" && model.connectionId === "mock",
+    );
+    if (builtinMock && builtinMock.contextWindow === 32768) {
+      builtinMock.contextWindow = 256_000;
+      changed = true;
+    }
+    for (const model of config.models) {
+      if (model.contextWindow !== 32768 || model.metadata) continue;
+      const knownWindow = lookupBuiltinContextWindow(model.remoteModelId);
+      if (knownWindow && knownWindow !== model.contextWindow) {
+        model.contextWindow = knownWindow;
+        changed = true;
+      }
+    }
     if (
       config.binding.persona &&
       (!config.personaCustom || isBuiltInDefaultPersona(config.binding.persona))
@@ -559,7 +575,7 @@ export class ConfigurationService {
       configRevision: binding.revision,
       budget:
         binding.budget && !isSameBudget(binding.budget, definition.budget)
-          ? binding.budget
+          ? { ...definition.budget, ...binding.budget }
           : definition.budget,
       ...(binding.temperature === null ? {} : { temperature: binding.temperature }),
       ...(effectiveReasoningEffort === undefined
@@ -663,17 +679,23 @@ export class ConfigurationService {
     let updated = 0;
     for (const discovered of result.models ?? []) {
       const saved = existingByRemote.get(discovered.remoteModelId);
-      if (!saved || !discovered.metadata) continue;
+      if (!saved) continue;
       let changed = false;
-      if (!saved.metadata) {
-        saved.metadata = discovered.metadata;
-        changed = true;
+      if (discovered.metadata) {
+        if (!saved.metadata) {
+          saved.metadata = discovered.metadata;
+          changed = true;
+        }
+        if (saved.name === saved.remoteModelId && discovered.name !== discovered.remoteModelId) {
+          saved.name = discovered.name;
+          changed = true;
+        }
       }
-      if (saved.name === saved.remoteModelId && discovered.name !== discovered.remoteModelId) {
-        saved.name = discovered.name;
-        changed = true;
-      }
-      if (saved.contextWindow === 32768 && discovered.contextWindow > 32768) {
+      if (
+        (saved.contextWindow === 32768 ||
+          (saved.contextWindow === 256_000 && (Boolean(discovered.metadata) || !saved.metadata))) &&
+        discovered.contextWindow !== saved.contextWindow
+      ) {
         saved.contextWindow = discovered.contextWindow;
         changed = true;
       }
@@ -693,7 +715,16 @@ export class ConfigurationService {
         updated,
       });
     }
-    return { added: additions.length, gateway: result.gateway };
+    return {
+      added: additions.length,
+      updated,
+      gateway: result.gateway,
+      ...(result.catalogAvailable !== undefined
+        ? { catalogAvailable: result.catalogAvailable }
+        : {}),
+      ...(result.catalogSource ? { catalogSource: result.catalogSource } : {}),
+      ...(result.catalogWarning ? { catalogWarning: result.catalogWarning } : {}),
+    };
   }
   async testProvider(
     id: string,

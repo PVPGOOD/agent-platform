@@ -85,6 +85,13 @@ export const conversationBatchDeleteResultSchema = z.object({
 const tokenCount = z.number().int().nonnegative();
 export const usageRangeSchema = z.enum(["all", "24h", "7d", "30d"]);
 export type UsageRange = z.infer<typeof usageRangeSchema>;
+export const modelPricingSchema = z.object({
+  inputPerMillion: z.number().nonnegative(),
+  cacheReadPerMillion: z.number().nonnegative().nullable(),
+  outputPerMillion: z.number().nonnegative(),
+  source: z.enum(["models.dev", "builtin"]),
+});
+export type ModelPricingView = z.infer<typeof modelPricingSchema>;
 export const usageMetricsSchema = z.object({
   callCount: tokenCount,
   totalTokens: tokenCount.nullable(),
@@ -97,6 +104,8 @@ export const usageMetricsSchema = z.object({
   estimated: z.boolean(),
   avgTtftMs: z.number().nonnegative().nullable().optional(),
   tokensPerSec: z.number().nonnegative().nullable().optional(),
+  costUsd: z.number().nonnegative().nullable().optional(),
+  cacheSavedUsd: z.number().nonnegative().nullable().optional(),
 });
 export type UsageMetrics = z.infer<typeof usageMetricsSchema>;
 export const usageAgentItemSchema = usageMetricsSchema.extend({
@@ -118,6 +127,7 @@ export const usageModelItemSchema = usageMetricsSchema.extend({
   simulated: z.boolean(),
   productionTokens: tokenCount.nullable(),
   testTokens: tokenCount.nullable(),
+  pricing: modelPricingSchema.nullable().optional(),
 });
 export type UsageModelItem = z.infer<typeof usageModelItemSchema>;
 export const usageConversationItemSchema = usageMetricsSchema.extend({
@@ -150,6 +160,12 @@ export const usageCacheAlertSchema = z.object({
   callCount: tokenCount.optional(),
 });
 export type UsageCacheAlert = z.infer<typeof usageCacheAlertSchema>;
+export const pricingCatalogMetaSchema = z.object({
+  source: z.string(),
+  modelCount: tokenCount,
+  syncedAt: z.string().nullable(),
+});
+export type PricingCatalogMeta = z.infer<typeof pricingCatalogMetaSchema>;
 export const usageSummarySchema = z.object({
   range: usageRangeSchema,
   generatedAt: z.string(),
@@ -167,6 +183,7 @@ export const usageSummarySchema = z.object({
   byModel: z.array(usageModelItemSchema),
   byConversation: z.array(usageConversationItemSchema),
   alerts: z.array(usageCacheAlertSchema).default([]),
+  pricingCatalog: pricingCatalogMetaSchema.optional(),
 });
 export type UsageSummaryView = z.infer<typeof usageSummarySchema>;
 export const usageDeleteRequestSchema = z

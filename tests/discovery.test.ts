@@ -12,7 +12,10 @@ import { ProviderDiscovery } from "../backends/server/src/provider-discovery.js"
 test("official DeepSeek discovery verifies a key with the models endpoint and handles rejection", async () => {
   let status = 200;
   const discovery = new ProviderDiscovery(async (url, init) => {
-    if (String(url).startsWith("https://models.loveloli.de/"))
+    if (
+      String(url).startsWith("https://models.loveloli.de/") ||
+      String(url).startsWith("https://models.dev/")
+    )
       return new Response(null, { status: 503 });
     assert.equal(String(url), "https://api.deepseek.com/models");
     assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-key");
@@ -31,6 +34,10 @@ test("official DeepSeek discovery verifies a key with the models endpoint and ha
     result.models?.map(({ remoteModelId }) => remoteModelId),
     ["deepseek-flash"],
   );
+  assert.equal(result.models?.[0]?.contextWindow, 1_000_000);
+  assert.equal(result.catalogAvailable, false);
+  assert.equal(result.catalogSource, "unavailable");
+  assert.ok(result.catalogWarning?.includes("公共模型目录获取失败"));
   assert.equal(modelGroup(result.models![0]!), "DeepSeek");
   status = 401;
   await assert.rejects(() => discovery.probe(input), { code: "PROVIDER_KEY_REJECTED" });
@@ -155,7 +162,8 @@ test("compatible gateway discovery uses the model list and enriches only returne
 
 test("catalog failure does not block model discovery", async () => {
   const discovery = new ProviderDiscovery(async (url) =>
-    String(url).startsWith("https://models.loveloli.de/")
+    String(url).startsWith("https://models.loveloli.de/") ||
+    String(url).startsWith("https://models.dev/")
       ? new Response(null, { status: 503 })
       : Response.json({ data: [{ id: "claude-test" }] }),
   );
@@ -165,7 +173,72 @@ test("catalog failure does not block model discovery", async () => {
     includeModels: true,
   });
   assert.equal(result.catalogAvailable, false);
+  assert.equal(result.catalogSource, "unavailable");
+  assert.ok(result.catalogWarning);
   assert.equal(result.models?.[0]?.remoteModelId, "claude-test");
+});
+
+test("retries primary catalog once and falls back to models.dev nested schema when primary fails", async () => {
+  // 1. Transient primary failure recovers on retry without warning.
+  let primaryCalls = 0;
+  const retryingDiscovery = new ProviderDiscovery(async (url) => {
+    if (String(url).startsWith("https://models.loveloli.de/")) {
+      primaryCalls++;
+      if (primaryCalls === 1) return new Response(null, { status: 503 });
+      return Response.json({
+        "deepseek/deepseek-v4-flash": {
+          id: "deepseek/deepseek-v4-flash",
+          name: "DeepSeek V4 Flash",
+          limit: { context: 1_000_000 },
+          tool_call: true,
+        },
+      });
+    }
+    return Response.json({ data: [{ id: "deepseek-flash" }] });
+  });
+  const retried = await retryingDiscovery.probe({
+    adapter: "deepseek",
+    apiKey: "fixture-key",
+    includeModels: true,
+  });
+  assert.equal(primaryCalls, 2);
+  assert.equal(retried.catalogAvailable, true);
+  assert.equal(retried.catalogSource, "primary");
+  assert.equal(retried.catalogWarning, undefined);
+  assert.equal(retried.models?.[0]?.contextWindow, 1_000_000);
+
+  // 2. Persistent primary failure falls back to models.dev nested schema and surfaces warning.
+  const fallbackDiscovery = new ProviderDiscovery(async (url) => {
+    if (String(url).startsWith("https://models.loveloli.de/")) {
+      return new Response(null, { status: 502 });
+    }
+    if (String(url).startsWith("https://models.dev/")) {
+      return Response.json({
+        deepseek: {
+          models: {
+            "deepseek-v4-flash": {
+              id: "deepseek-v4-flash",
+              name: "DeepSeek V4 Flash",
+              limit: { context: 1_000_000 },
+              tool_call: true,
+              reasoning: true,
+            },
+          },
+        },
+      });
+    }
+    return Response.json({ data: [{ id: "deepseek-flash" }] });
+  });
+  const fallenBack = await fallbackDiscovery.probe({
+    adapter: "deepseek",
+    apiKey: "fixture-key",
+    includeModels: true,
+  });
+  assert.equal(fallenBack.catalogAvailable, true);
+  assert.equal(fallenBack.catalogSource, "fallback");
+  assert.ok(fallenBack.catalogWarning?.includes("models.dev"));
+  assert.equal(fallenBack.models?.[0]?.contextWindow, 1_000_000);
+  assert.equal(fallenBack.models?.[0]?.metadata?.catalogId, "deepseek/deepseek-v4-flash");
 });
 
 test("gateway variants reference a known base without changing the requested ID", async () => {

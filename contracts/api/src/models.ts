@@ -20,7 +20,7 @@ export const modelCreateSchema = z
     name: z.string().trim().min(1).max(100),
     connectionId: z.string().min(1),
     remoteModelId: z.string().trim().min(1).max(200),
-    contextWindow: z.number().int().positive().max(10_000_000).default(32768),
+    contextWindow: z.number().int().positive().max(10_000_000).default(256_000),
     metadata: modelMetadataSchema.optional(),
   })
   .strict();
