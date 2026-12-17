@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import { createApplication } from "../backends/server/src/app.js";
+import { temporaryDirectory, waitFor } from "./helpers.js";
+import { runScenario } from "./regression/run-scenario.js";
+import { scenarios } from "./regression/scenarios.js";
+import { createRegressionConnector } from "./regression/transport.js";
+
+test("QQ regression exercises silent, mentioned and quoted turns through WebSocket; Mock cannot pass quality", async () => {
+  const directory = await temporaryDirectory("regression-transport");
+  const token = crypto.randomUUID();
+  const connector = createRegressionConnector(join(directory, "connector.sqlite"), token, "qq");
+  let application: Awaited<ReturnType<typeof createApplication>> | undefined;
+  try {
+    const address = await connector.listen({ host: "127.0.0.1", port: 0 });
+    const databasePath = join(directory, "platform.sqlite");
+    const active = (application = await createApplication({
+      host: "127.0.0.1",
+      port: 0,
+      connectorUrl: `${address.replace("http:", "ws:")}/ws`,
+      connectorToken: token,
+      databasePath,
+      keyPath: join(directory, "master.key"),
+      apiToken: "",
+      builtinMock: false,
+    }));
+    await active.app.ready();
+    await waitFor(() => active.connector.ready("shirobot-qq-regression"));
+    const scenario = scenarios.find(({ id }) => id === "group-quote-reply-without-mention")!;
+    const result = await runScenario(
+      { ...scenario, checkAnswer: () => [] },
+      { application: active, connector, databasePath, transport: "qq" },
+      false,
+    );
+    const [silent, mentioned, quoted] = result.turns;
+    assert.deepEqual(
+      result.turns.map(({ expected }) => expected),
+      ["silence", "reply", "reply"],
+    );
+    assert.deepEqual(silent!.modelCalls, []);
+    assert.deepEqual(silent!.deliveryStates, []);
+    assert.equal(mentioned!.echoIds.length, 1);
+    assert.equal(quoted!.echoIds.length, 1);
+    const inputs = active.store.archive.messages().filter(({ self }) => !self);
+    assert.deepEqual(
+      inputs.map(({ message }) => message.sender.userId),
+      ["10021", "10022", "10021"],
+    );
+    assert.equal(inputs[0]!.message.conversation.platform, "qq");
+    assert.deepEqual(inputs[2]!.message.segments[0], {
+      type: "quote",
+      messageId: mentioned!.echoIds[0],
+    });
+    const request = active.store.executions.list(quoted!.runId!).find(({ kind }) => kind === "llm");
+    assert.match(
+      JSON.stringify(request?.request),
+      /"messageSource"\s*:\s*"connector"|messageSource\\+":\\+"connector/,
+    );
+    assert.equal(result.passed, false);
+    assert.ok(result.failures.some((failure) => failure.includes("没有成功的真实模型请求")));
+  } finally {
+    await application?.app.close();
+    await connector.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

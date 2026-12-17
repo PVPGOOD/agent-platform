@@ -4,6 +4,7 @@ import type { ExecutionNode, RunRecord } from "@agent-platform/store";
 import { compare, evaluate } from "./regression/report.js";
 import { scenarios } from "./regression/scenarios.js";
 import { parseToolMappings, resolveTool } from "./regression/tools.js";
+import { executionObservations, executionSteps, loadedSkills } from "./regression/trace.js";
 
 const startedAt = "2026-01-01T00:00:00.000Z";
 const run: RunRecord = {
@@ -51,6 +52,8 @@ test("basic regression covers inventory and a self-introduction without tools", 
   assert.equal(evaluate(intro, answer, [root, model], 100).passed, true);
   const casualAnswer = { ...run, output: "我是群里的小帮手，可以帮你查资料，也能陪你闲聊。" };
   assert.equal(evaluate(intro, casualAnswer, [root, model], 100).passed, true);
+  const personaAnswer = { ...run, output: "你好呀，我是亚托莉，你可以找我总结消息或查资料。" };
+  assert.equal(evaluate(intro, personaAnswer, [root, model], 100).passed, true);
   assert.equal(evaluate(intro, { ...answer, output: "你好！" }, [root, model], 100).passed, false);
   const tool: ExecutionNode = {
     ...root,
@@ -60,6 +63,99 @@ test("basic regression covers inventory and a self-introduction without tools", 
     name: "conversation_read",
   };
   assert.equal(evaluate(intro, answer, [root, model, tool], 100).passed, false);
+});
+
+test("quality scenarios allow context reads explicitly; no-tool requests still reject them", () => {
+  const allowed = scenarios.find(({ id }) => id === "group-topic-decay-no-nagging")!;
+  const strict = scenarios.find(({ id }) => id === "tool-discovery")!;
+  const tools = ["memory_recall", "skills_read"].map((name) => ({
+    ...root,
+    id: name,
+    parentId: model.id,
+    kind: "tool" as const,
+    name,
+  }));
+  const result = evaluate(
+    allowed,
+    { ...run, output: "唔，推荐《摇曳露营》，轻松下饭。" },
+    [root, model, ...tools],
+    100,
+  );
+  assert.deepEqual(result.failures, []);
+  assert.deepEqual(
+    result.tools.map(({ name }) => name),
+    ["memory_recall", "skills_read"],
+  );
+  const strictResult = evaluate(
+    strict,
+    { ...run, output: '["math_calculate"]' },
+    [root, model, ...tools],
+    100,
+  );
+  assert.ok(strictResult.failures.includes("调用了非预期工具：skills_read"));
+  assert.ok(strictResult.failures.includes("调用了非预期工具：memory_recall"));
+});
+
+test("the timeline relates model requests and failed tool steps without dumping payloads", () => {
+  const steps = executionSteps([
+    {
+      ...model,
+      durationMs: 300,
+      output: { toolCalls: [{ id: "c1", name: "memory_recall", args: { query: "payload" } }] },
+    },
+    {
+      ...root,
+      id: "tool",
+      parentId: model.id,
+      kind: "tool",
+      name: "memory_recall",
+      state: "failed",
+      durationMs: 12_000,
+      request: { callId: "c1", args: { query: "payload" } },
+      error: "工具请求超时",
+    },
+  ]);
+  assert.deepEqual(steps[0]?.requestedTools, [{ id: "c1", name: "memory_recall" }]);
+  assert.equal(steps[1]?.parentId, model.id);
+  assert.equal(steps[1]?.callId, "c1");
+  assert.equal(JSON.stringify(steps).includes("payload"), false);
+  const observations = executionObservations([{ runId: run.id, steps }], 10_000);
+  assert.deepEqual(
+    observations.slowSteps.map(({ id, durationMs }) => ({ id, durationMs })),
+    [{ id: "tool", durationMs: 12_000 }],
+  );
+  assert.equal(observations.failedSteps[0]?.error, "工具请求超时");
+});
+
+test("Skills checks use returned documents, not requested names or tool counts", () => {
+  const guessing = scenarios.find(({ id }) => id === "skills-guessing-game-start")!;
+  const tool: ExecutionNode = {
+    ...root,
+    kind: "tool",
+    id: "skill",
+    parentId: model.id,
+    name: "skills_read",
+    request: { args: { names: ["guessing-game"] } },
+    output: { missing: ["guessing-game"] },
+  };
+  const answer = { ...run, output: "好呀，你想我来猜，还是我想一个角色来考你？" };
+  assert.ok(
+    evaluate(guessing, answer, [root, model, tool], 100).failures.includes(
+      "没有从执行结果确认已读取 guessing-game 指引",
+    ),
+  );
+  assert.deepEqual(loadedSkills({ ...tool, output: { skills: [{ name: "guessing-game" }] } }), [
+    "guessing-game",
+  ]);
+  assert.equal(
+    evaluate(
+      guessing,
+      answer,
+      [root, model, { ...tool, output: { skills: [{ name: "guessing-game" }] } }],
+      100,
+    ).passed,
+    true,
+  );
 });
 
 test("tool discovery uses the request snapshot and keeps missing TTFT unknown", () => {

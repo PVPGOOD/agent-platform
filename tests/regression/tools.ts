@@ -1,5 +1,5 @@
 import type { AgentMcpView } from "@agent-platform/api-contracts";
-import { capabilities, type Capability } from "./scenarios.js";
+import { capabilities, type Capability } from "./scenario.js";
 
 const builtinTools: Partial<Record<Capability, readonly string[]>> = {
   "web-search": ["web_search", "web_fetch"],

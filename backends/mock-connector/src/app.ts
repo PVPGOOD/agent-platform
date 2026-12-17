@@ -12,9 +12,16 @@ import {
 } from "@agent-platform/protocol";
 import { EventLog } from "./event-log.js";
 
-export function createMockConnector(options: { databasePath: string; token: string }) {
+export function createMockConnector(options: {
+  databasePath: string;
+  token: string;
+  fixture?: Pick<Extract<Frame, { kind: "hello" }>["payload"], "connectorId"> & {
+    maxTextLength: number;
+    segments: Segment["type"][];
+  };
+}) {
   const app = Fastify({ bodyLimit: 32_768 });
-  const log = new EventLog(options.databasePath);
+  const log = new EventLog(options.databasePath, options.fixture?.connectorId);
   const wss = new WebSocketServer({ server: app.server, path: "/ws", maxPayload: 1024 * 1024 });
   const clients = new Set<WebSocket>();
   const send = (socket: WebSocket, frame: Frame) => {
@@ -23,6 +30,7 @@ export function createMockConnector(options: { databasePath: string; token: stri
   const broadcast = (event: MessageEvent) => {
     for (const client of clients) send(client, event);
   };
+  const publishMessage = (message: Message) => broadcast(log.append(message, false));
   wss.on("connection", (socket) => {
     let authenticated = false;
     let resumed = false;
@@ -42,8 +50,8 @@ export function createMockConnector(options: { databasePath: string; token: stri
           typing: false,
           quote: true,
           mention: true,
-          segments: ["text", "mention", "quote"],
-          maxTextLength: 20_000,
+          segments: options.fixture?.segments ?? ["text", "mention", "quote"],
+          maxTextLength: options.fixture?.maxTextLength ?? 20_000,
           historyFetch: false,
         },
       },
@@ -94,7 +102,11 @@ export function createMockConnector(options: { databasePath: string; token: stri
           const message: Message = {
             messageId: crypto.randomUUID(),
             conversation: frame.payload.conversation,
-            sender: { platform: "mock", userId: "bot", nickname: "Agent" },
+            sender: {
+              platform: frame.payload.conversation.platform,
+              userId: "bot",
+              nickname: "Agent",
+            },
             segments: frame.payload.segments,
             sentAt: now(),
           };
@@ -140,7 +152,7 @@ export function createMockConnector(options: { databasePath: string; token: stri
       segments,
       sentAt: now(),
     };
-    broadcast(log.append(message, false));
+    publishMessage(message);
     return reply.code(201).send({ messageId: message.messageId });
   });
   app.addHook("preClose", async () => {
@@ -150,5 +162,6 @@ export function createMockConnector(options: { databasePath: string; token: stri
   app.addHook("onClose", async () => {
     log.close();
   });
-  return app;
+  // In-process fixture entry point; it is not exposed as an HTTP route.
+  return Object.assign(app, { publishMessage });
 }

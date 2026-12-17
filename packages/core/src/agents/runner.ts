@@ -48,6 +48,7 @@ export interface AgentInput {
 export interface AgentResult {
   output: string;
   modelId: string;
+  simulated: boolean;
   deliveredSegments?: number;
   reply?: ToolReply;
 }
@@ -204,6 +205,7 @@ export class AgentRunner {
               text: string;
               calls: ModelToolCall[];
               modelId: string;
+              simulated: boolean;
               nodeId: string;
               deliveredSegments: number;
             }
@@ -309,7 +311,12 @@ export class AgentRunner {
                 input.toolPhases ? undefined : input.onSegment,
                 input.toolPhases ? undefined : input.hasPendingMidRunUpdates,
               );
-              response = { ...result, modelId: model.modelId, nodeId: node.id };
+              response = {
+                ...result,
+                modelId: model.modelId,
+                simulated: provider.simulated ?? false,
+                nodeId: node.id,
+              };
               break;
             } catch (error) {
               signal.throwIfAborted();
@@ -357,7 +364,12 @@ export class AgentRunner {
                     input.toolPhases ? undefined : input.onSegment,
                     input.toolPhases ? undefined : input.hasPendingMidRunUpdates,
                   );
-                  response = { ...result, modelId: model.modelId, nodeId: retryNode.id };
+                  response = {
+                    ...result,
+                    modelId: model.modelId,
+                    simulated: provider.simulated ?? false,
+                    nodeId: retryNode.id,
+                  };
                   break;
                 } catch (retryError) {
                   signal.throwIfAborted();
@@ -454,6 +466,7 @@ export class AgentRunner {
           return {
             output,
             modelId: response.modelId,
+            simulated: response.simulated,
             deliveredSegments: response.deliveredSegments,
           };
         }
@@ -553,7 +566,12 @@ export class AgentRunner {
           root.state = "done";
           root.output = reply.text;
           root.modelId = response.modelId;
-          return { output: reply.text, modelId: response.modelId, reply };
+          return {
+            output: reply.text,
+            modelId: response.modelId,
+            simulated: response.simulated,
+            reply,
+          };
         }
         for (let index = 0; index < response.calls.length; index++) {
           const call = response.calls[index]!;

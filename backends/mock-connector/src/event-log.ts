@@ -6,14 +6,14 @@ import { now, type Message, type MessageEvent } from "@agent-platform/protocol";
 export class EventLog {
   private readonly db: DatabaseSync;
   readonly connectorId: string;
-  constructor(path: string) {
+  constructor(path: string, connectorId = `mock-${crypto.randomUUID()}`) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec(
       "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS actions (id TEXT PRIMARY KEY,message_id TEXT NOT NULL);",
     );
     const existing = this.db.prepare("SELECT value FROM metadata WHERE key='connectorId'").get();
-    this.connectorId = existing ? String(existing.value) : `mock-${crypto.randomUUID()}`;
+    this.connectorId = existing ? String(existing.value) : connectorId;
     if (!existing)
       this.db.prepare("INSERT INTO metadata VALUES ('connectorId',?)").run(this.connectorId);
   }

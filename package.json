@@ -11,15 +11,17 @@
     "dev:console": "corepack pnpm --filter @agent-platform/console dev",
     "dev:server": "corepack pnpm --filter @agent-platform/server dev",
     "dev:connector": "corepack pnpm --filter @agent-platform/mock-connector dev",
-    "build:console": "pnpm --filter @agent-platform/console... build",
-    "build:server": "pnpm --filter @agent-platform/server... build",
-    "build": "pnpm -r --workspace-concurrency=8 build",
-    "typecheck": "pnpm -r --workspace-concurrency=8 typecheck && tsc -p tsconfig.tests.json",
+    "build:console": "corepack pnpm --filter @agent-platform/console... build",
+    "build:server": "corepack pnpm --filter @agent-platform/server... build",
+    "build": "corepack pnpm -r --workspace-concurrency=8 build",
+    "typecheck": "corepack pnpm -r --workspace-concurrency=8 typecheck && tsc -p tsconfig.tests.json",
     "test": "node --conditions=development --import tsx --test tests/*.test.ts",
+    "test:integration": "node --conditions=development --import tsx --test tests/integration.test.ts tests/multi-connector.test.ts tests/recovery.test.ts tests/regression-transport.test.ts",
+    "test:providers": "node --conditions=development --import tsx --test tests/providers.test.ts",
     "test:regression": "node --use-system-ca --conditions=development --import tsx tests/regression/run.ts",
     "format": "prettier --write \"frontends/**/*.{ts,tsx,css,html,json,md}\" \"backends/**/*.{ts,json,md}\" \"contracts/**/*.{ts,json,md}\" \"packages/**/*.{ts,json}\" \"tests/**/*.ts\" \"*.json\" \"*.yaml\" README.md CHANGELOG.md",
     "format:check": "prettier --check \"frontends/**/*.{ts,tsx,css,html,json,md}\" \"backends/**/*.{ts,json,md}\" \"contracts/**/*.{ts,json,md}\" \"packages/**/*.{ts,json}\" \"tests/**/*.ts\" \"*.json\" \"*.yaml\" README.md CHANGELOG.md",
-    "check": "concurrently --kill-others-on-fail -n build,test \"pnpm build && tsc -p tsconfig.tests.json\" \"pnpm test\""
+    "check": "concurrently --kill-others-on-fail -n build,test \"corepack pnpm build && tsc -p tsconfig.tests.json\" \"corepack pnpm test\""
   },
   "devDependencies": {
     "@agent-platform/api-contracts": "workspace:*",

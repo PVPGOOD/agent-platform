@@ -96,6 +96,7 @@ export async function createApplication(
         config.databasePath && config.databasePath !== ":memory:"
           ? resolve(dirname(config.databasePath), "workspace")
           : resolve(projectRoot, ".data", "workspace"),
+        config.sandboxDockerNamespace,
       ),
     )
     .register(infoFeedsMcp);

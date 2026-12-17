@@ -1,7 +1,9 @@
 import type { ExecutionNode, RunRecord } from "@agent-platform/store";
 import type { ModelRequest } from "@agent-platform/models";
-import { checkPersonaVoice, type SamplingTier, type Scenario } from "./scenarios.js";
+import { isContextRead, type SamplingTier, type Scenario } from "./scenario.js";
+import { checkPersonaVoice } from "./scenarios/checks.js";
 import type { ToolTarget } from "./tools.js";
+import { loadedSkills } from "./trace.js";
 
 function extractSamplingTier(run: RunRecord): SamplingTier | null {
   const entry = run.trace?.find(({ stage }) => stage === "sampling.route");
@@ -184,9 +186,9 @@ export function evaluate(
   const answer = run.output ?? null;
   const failures: string[] = [];
   if (run.state !== "done" || !answer || deliveryMs === null)
-    failures.push("未完成回答及 Mock 连接器投递");
+    failures.push("未完成回答及连接器投递回显");
   if (root?.agentId !== scenario.agentId) failures.push("未执行目标 Agent");
-  if (!calls.some((call) => call.state === "done" && call.simulated === false))
+  if (!mainCalls.some((call) => call.state === "done" && call.simulated === false))
     failures.push("没有成功的真实模型请求");
   if (calls.some((call) => call.simulated !== false)) failures.push("执行使用了 Mock 或来源未记录");
   const required = scenario.mustUse.map((name) => [name]);
@@ -205,7 +207,10 @@ export function evaluate(
   }
   if (scenario.forbidOtherTools) {
     for (const tool of tools)
-      if (!evidenceTools.includes(tool.name) && tool.name !== "skills_read")
+      if (
+        !evidenceTools.includes(tool.name) &&
+        !(scenario.forbidOtherTools === "except-context-reads" && isContextRead(tool.name))
+      )
         failures.push(`调用了非预期工具：${tool.name}`);
   }
   const maxCalls = scenario.toolPolicy?.maxCalls ?? scenario.maxToolCalls;
@@ -248,6 +253,7 @@ export function evaluate(
       ...scenario.checkAnswer(answer, {
         visibleTools,
         toolCalls: tools.map(({ name, state }) => ({ name, state })),
+        skillReads: [...new Set(nodes.flatMap(loadedSkills))],
         samplingTier,
         ...(research
           ? { discoverySources: research.discoverySources, digResults: research.digResults }

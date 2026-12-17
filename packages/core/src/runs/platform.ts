@@ -386,10 +386,12 @@ export class AgentPlatform {
   private scheduleMemoryJob(archived: ArchivedMessage): void {
     if (this.abort.signal.aborted) return;
     if (!this.router().options("memory", memoryAgent.id).length) return;
+    const startedAt = now();
+    const started = performance.now();
     const job = (async () => {
       try {
         const configuredMemory = this.configure(memoryAgent);
-        const accepted = await this.memory.organize(
+        const result = await this.memory.organize(
           this.runner,
           configuredMemory,
           archived,
@@ -397,7 +399,9 @@ export class AgentPlatform {
         );
         this.store.settings.audit("memory.organized", {
           messageId: archived.id,
-          accepted,
+          startedAt,
+          durationMs: Math.round(performance.now() - started),
+          ...result,
         });
       } catch (error) {
         if (!this.abort.signal.aborted) {
@@ -406,6 +410,8 @@ export class AgentPlatform {
             .slice(0, 200);
           this.store.settings.audit("memory.organize_failed", {
             messageId: archived.id,
+            startedAt,
+            durationMs: Math.round(performance.now() - started),
             error: reason,
           });
         }

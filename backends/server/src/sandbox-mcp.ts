@@ -181,6 +181,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
     private readonly resolveMedia?: (conversationKey: string) => SandboxMediaBridge | undefined,
     private readonly resolveGit?: () => SandboxGitBridge | undefined,
     private readonly defaultWorkspaceDir = resolve(process.cwd(), ".data", "workspace"),
+    private readonly dockerNamespace?: string,
   ) {}
 
   private read(): State {
@@ -216,8 +217,8 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
       mode: this.resolveMode(state),
       workspaceDir: this.resolveWorkspaceDir(state),
       image: state.image || "agent-platform-sandbox:alpine",
-      containerName: CONTAINER_NAME,
-      volumeName: VOLUME_NAME,
+      containerName: this.dockerNamespace ?? CONTAINER_NAME,
+      volumeName: this.dockerNamespace ?? VOLUME_NAME,
       cpus: state.cpus || "1",
       memoryMb: Math.min(4096, Math.max(256, state.memoryMb || 1024)),
       ...(state.proxyUrl.trim() ? { proxyUrl: state.proxyUrl.trim() } : {}),

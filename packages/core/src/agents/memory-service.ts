@@ -257,7 +257,7 @@ export class MemoryService {
     agent: AgentDefinition,
     current: ArchivedMessage,
     signal: AbortSignal,
-  ): Promise<number> {
+  ) {
     return organizeMemory(this.store, runner, agent, current, signal);
   }
 
