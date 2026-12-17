@@ -56,7 +56,8 @@ const organizerItemSchema = z.object({
     .transform((arr) => (arr ? arr.slice(0, 8) : undefined)),
   evidence: z
     .array(z.string().trim().min(1))
-    .min(1)
+    .optional()
+    .default([])
     .transform((arr) => arr.slice(0, 12)),
   supersedes: z
     .array(
@@ -318,6 +319,7 @@ export async function organizeMemory(
   const currentMs = Date.parse(current.message.sentAt);
   const userRecent = recentAll.filter((message) => !message.self);
   const assistantIds = new Set(recentAll.filter((message) => message.self).map((item) => item.id));
+  const externalToArchiveId = new Map(userRecent.map((item) => [item.message.messageId, item.id]));
   const evidence = new Map(
     userRecent.map((item) => [item.id, store.users.resolveMessageUserId(item)]),
   );
@@ -390,11 +392,20 @@ export async function organizeMemory(
   for (const item of items) {
     // Summaries belong exclusively to compact flows, never per-message organizer.
     if (item.kind === "summary") continue;
-    // Strip any accidental assistant IDs while still rejecting fabricated/unknown IDs.
-    const rawIds = [...new Set(item.evidence.filter((id) => !assistantIds.has(id)))];
-    if (!rawIds.length || !rawIds.includes(current.id)) continue;
-    if (rawIds.some((id) => !evidence.has(id))) continue;
+    // Strip any accidental assistant IDs, map external messageIds to archive IDs,
+    // and reject fabricated/unknown IDs while anchoring single-speaker/background items to trigger.
+    const mappedIds = [
+      ...new Set(
+        item.evidence
+          .map((id) => (evidence.has(id) ? id : (externalToArchiveId.get(id) ?? id)))
+          .filter((id) => !assistantIds.has(id)),
+      ),
+    ];
+    if (mappedIds.some((id) => !evidence.has(id))) continue;
     const multiParty = item.kind === "consensus" || item.kind === "decision";
+    const rawIds =
+      !multiParty && !mappedIds.includes(current.id) ? [...mappedIds, current.id] : mappedIds;
+    if (!rawIds.length || !rawIds.includes(current.id)) continue;
     if (multiParty) {
       if (new Set(rawIds.map((id) => evidence.get(id))).size < 2) continue;
     } else if (item.kind !== "background") {

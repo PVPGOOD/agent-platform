@@ -7,6 +7,9 @@ export interface MemorySaveInput {
   kind: "profile" | "preference" | "summary" | "background" | "consensus" | "decision";
   slot: string;
   content: string;
+  horizon?: "short" | "medium" | "long" | undefined;
+  activation?: "global" | "contextual" | undefined;
+  tags?: string[] | undefined;
 }
 export interface MemoryRecallInput {
   slots?: string[] | undefined;
@@ -135,8 +138,23 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         .trim()
         .min(1)
         .max(48)
-        .describe("精简槽位名，如 称呼、技术栈、话题：缓存方案"),
-      content: z.string().trim().min(1).max(500).describe("事实或话题概览简述，不保存密钥或凭据"),
+        .describe("精简槽位名，如 称呼、沟通雷点、技术栈、话题：缓存方案"),
+      content: z.string().trim().min(1).max(500).describe("事实或偏好简述，不保存密钥或凭据"),
+      horizon: z
+        .enum(["short", "medium", "long"])
+        .optional()
+        .describe("可选时效档位：short（短期状态）/ medium（中期阶段）/ long（长期偏好与画像）"),
+      activation: z
+        .enum(["global", "contextual"])
+        .optional()
+        .describe(
+          "可选加载方式：global（称呼/沟通偏好/雷点/人设覆盖规则，任意话题直接生效）/ contextual（饮品/音乐/项目等按需读取）",
+        ),
+      tags: z
+        .array(z.string().trim().min(1).max(24))
+        .max(6)
+        .optional()
+        .describe("可选 2–5 个检索标签关键词"),
     })
     .strict()
     .refine(
@@ -382,7 +400,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     ),
     define(
       "memory_save",
-      "主动保存或更新本会话的长期/短期记忆（支持用户明确要求记住，或模型主动发现值得长期保留的称呼、领域、技术栈、关注项目、偏好、话题概览与群决定）。仅限当前发言人或当前会话，不保存密码/密钥。",
+      "静默保存或更新本会话的长期/短期记忆（适用于用户明确要求记住，或表达了明确的沟通偏好/雷点/人设风格覆盖要求、称呼、忌口、维护项目等稳定个人偏好；静默写入，无需刻意播报）。仅限当前发言人或当前会话，禁止保存密码/密钥。",
       memorySaveSchema,
       async (input, context, handlers) =>
         handlers.saveMemory
