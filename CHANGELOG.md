@@ -2,6 +2,37 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.10.0] - 2026-12-18
+
+### 新增
+
+- **统一 `ToolHub`、懒加载 MCP 运行时与默认落盘**：在 `@agent-platform/tools` 新增 `ToolHub`、`LazyToolRuntime` 与统一工具注释提取（`annotateToolEntry`）；外部 / 调研 / 沙箱 / 平台控制工具按需通过 `tool_discover`、`tool_call`、`tool_exec` 暴露，并将 MCP 与大体积响应默认落盘为紧凑 JSON Schema + `artifactId`，按需配合 `artifact_grep` / `artifact_read` 检索。
+- **运行级 `PayloadRefTable` 引用压缩（`$rN`）**：自动识别工具响应中重复出现的 URL、路径/命名空间前缀及高频长字面量，在模型侧以 `$r1`/`$r2` 占位节省 Token，同时在工具入参与面向用户的最终/流式输出边界自动还原；磁盘归档始终保留原始未压缩内容。
+- **项目速览与调用链拓扑工具**：新增 `github_repo_digest`（单次汇总仓库概况、近期提交与发版动态）、`sandbox_call_graph`（生成源码调用链与 ASCII 拓扑图）及 `sandbox_code_inspect` 快速拓扑视图。
+- **模块化渐进式 Skills 与多话题意图拆分**：将各 Agent 核心指令外置至 `packages/domains/skills/system/*.md`，新增 `github-api-guide`、`platform-ops`、`workspace-coding`、`research-followup` 及分层 `references/`；新增每轮意图与话题切换分析器（`turn-intent.ts`），精准识别话题岔开、歧义追问与上下文指代。
+- **模型价格目录与 USD 成本核算**：新增 `ModelPricingCatalog`，支持从 `models.dev` 同步模型单价并内置 DeepSeek 离线费率回退；控制台 `#usage` 新增总成本、缓存节省金额、分模型费率展示与一键刷新价格目录。
+- **工作台双栏分屏执行检查器**：重构右侧检查器为可展开宽度的左右分屏布局（左栏执行树 + 右栏节点详情），支持默认自动跟随最新 Run、展示 Subagent 派发卡片与嵌套 `tool_exec` 工具链、每步标注 `+Xk tok` / `出 +Xk tok` 增量，并区分「LLM 读到的」与「真实落盘原件」双视图。
+
+### 变更
+
+- **默认上下文窗口升级至 256K 与供应商目录发现容错**：将默认模型上下文窗口与预算上限提升至 `256,000` 并自动修复旧版无元数据的 32K 配置；`ProviderDiscovery` 增加目录抓取重试、自动回退 `models.dev/api.json` 与内置窗口表（含 `deepseek-flash`/`pro` 1M 窗口），并在供应商编辑页展示目录来源、告警与「重试目录」按钮。
+- **核心内置与 GitHub 工具输出瘦身**：精简 `memory_recall`、`memory_save`、`conversation_read`、`research_search`、`research_read` 与 `github_*` 工具响应，剥离内部 UUID、打分、冗余 commit hash 与发行版附件直链噪声（保留按需查询完整详情的工具入口）。
+- **全栈按领域拆分上帝类与大文件**：将 `@agent-platform/tools` 按 `artifacts/`、`core/`、`github/`、`hub/`、`sandbox/`、`web/` 重组目录；将 `@agent-platform/core` 拆出 `tool-pipeline.ts`、`run-coordinator.ts`、`memory-scheduler.ts`；将服务端 `routes.ts`、`platform-controls.ts` 与控制台 `Memory.tsx`、`Usage.tsx` 拆分为独立领域子模块。
+- **Prompt Cache 锚点与并发子 Agent 序列隔离**：`compilePromptCacheFrame` 支持 `activeUserIndex` 稳定锚点；`evaluateCacheAlerts` 按 `agentExecutionId` 维度独立追踪缓存序列，避免并发子 Agent 互相误报缓存击穿。
+
+### 修复
+
+- **修复 Skills 重复阅读与作用域越界**：在同一轮 Run 内对 `skills_read` 去重并返回 `alreadyLoaded`，收紧 `github-api-guide` 与 `workspace-coding` 的 Agent 可见范围。
+- **修复工具参数猜错与 JSONPath 引号键解析**：在 `availableTools` 索引中暴露紧凑参数签名并在 Zod 校验报错时附带签名提示；修复 `artifact_read` 无法解析 `result["owner/repo"]` 等带引号方括号路径的问题。
+- **修复并发子 Agent 展示缺失与已完成 Run 无效轮询**：修正执行树仅取首个子 Agent 导致并发派发漏显的问题，并在 Run 结束后自动停掉 1.5s 轮询。
+- **修复意图路由误触发与回归校验偏差**：收紧 `turn-intent.ts` 对通用术语及平台版本查询的误判，修正回归套件中 `forbidOtherTools` 对 `tool_call` 的误报。
+
+### 移除
+
+- 移除工作台消息气泡内冗余的 `MessageToolsSummary.tsx` 组件（统一收束至右侧执行检查器与气泡底部精简指标条）。
+- 移除 `packages/tools/src/` 根目录下散落的旧平铺源文件（统一迁入按领域划分的子目录结构）。
+- 移除代码中硬编码的各 Agent 大段内联 `instruction` 文本（统一收束至 `packages/domains/skills/system/*.md`）。
+
 ## [v0.9.0] - 2026-12-17
 
 ### 新增
