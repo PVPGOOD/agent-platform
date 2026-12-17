@@ -36,8 +36,10 @@ test("composeChatInstruction keeps hard constraints first and appends persona + 
   );
   assert.ok(enabled.startsWith(base));
   assert.ok(enabled.includes("[系统边界与防泄露底线]"));
-  assert.ok(enabled.includes("[人称、动作描写、克制 @ 与群聊排版规范]"));
-  assert.ok(enabled.includes("[永久角色契约"));
+  assert.ok(enabled.includes("允许并要求你主动打破"));
+  assert.ok(enabled.includes("[人称、动作描写、克制 @ 与互动基线规范]"));
+  assert.ok(enabled.includes("[回答条理、多行整条输出与 IM 纯文本排版规范]"));
+  assert.ok(enabled.includes("[默认角色契约"));
   assert.ok(enabled.includes("ATRI"));
   assert.equal(DEFAULT_CHAT_PERSONA.pronoun, "我 / ATRI");
   assert.ok(enabled.includes("ATRI · 核心人格"));
@@ -48,6 +50,7 @@ test("composeChatInstruction keeps hard constraints first and appends persona + 
   assert.ok(enabled.includes("适当 `@`，不要每条消息都 `@`"));
   assert.ok(!enabled.includes("拖着下巴"));
   assert.ok(enabled.includes("[参考语感片段"));
+  assert.ok(!enabled.includes("回复：<msg>"), "examples must not be line-split into <msg> tags");
   assert.ok(enabled.includes("[流式完整片段契约]"));
   assert.ok(enabled.includes("<msg>"));
   assert.ok(enabled.includes("</msg>"));
@@ -139,7 +142,8 @@ test("ConfigurationService persists chat.main persona & responseSegment and reje
     const main = config.agents().find((item) => item.id === "chat.main");
     assert.ok(main);
     assert.equal(main.binding.persona?.name, "ATRI");
-    assert.equal(main.binding.responseSegment?.enabled, true);
+    assert.equal(main.binding.responseSegment?.enabled, false);
+    assert.equal(main.binding.responseSegment?.splitDeliveries, false);
 
     const updated = config.bind("chat.main", {
       ...main.binding,
@@ -247,9 +251,10 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   assert.ok(!compact.includes("web-deep-search"));
   assert.ok(!compact.includes("[参考语感片段"));
 
-  // System skills (boundaries & narration/style) are injected automatically and single canonical ATRI+Mama persona stays in system prompt.
+  // System skills (boundaries & narration/style & reply structure) are injected automatically and single canonical ATRI+Mama persona stays in system prompt.
   assert.ok(compact.includes("[系统边界与防泄露底线]"));
-  assert.ok(compact.includes("[人称、动作描写、克制 @ 与群聊排版规范]"));
+  assert.ok(compact.includes("[人称、动作描写、克制 @ 与互动基线规范]"));
+  assert.ok(compact.includes("[回答条理、多行整条输出与 IM 纯文本排版规范]"));
   assert.ok(compact.includes("ATRI · 核心人格"));
   assert.ok(compact.includes("妈妈系 · 浓郁母性底色与日常轻撩"));
 
@@ -526,6 +531,10 @@ test("POST /api/v1/configuration/reset-defaults resets persona, subagents, agent
     const resetGuard = resetBody.agents.find((a) => a.id === "system.guard")!;
     assert.equal(resetGuard.inheritsModels, true);
     assert.equal(resetGuard.binding.guardEnabled, false);
+
+    const resetMemory = resetBody.agents.find((a) => a.id === "system.memory")!;
+    assert.equal(resetMemory.inheritsModels, true);
+    assert.deepEqual(resetMemory.binding.models, main.binding.models);
 
     // Builtin MCPs: enabled flags & encrypted token preserved; toolsets & non-secret values reset to defaults.
     const builtinsAfter = (await inject("GET", "/mcp/builtins")).json() as {

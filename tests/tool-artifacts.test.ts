@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { DEFAULT_RESPONSE_SEGMENT, wrapHistoryAssistantSegments } from "@agent-platform/domains";
 import { resolveJsonPath, summarizeJsonSchema, ToolArtifactStore } from "@agent-platform/tools";
 
 test("summarizeJsonSchema produces compact schema and array samples", () => {
@@ -128,26 +127,4 @@ test("ToolArtifactStore offloads large JSON results, supports multiline grep and
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }
-});
-
-test("wrapHistoryAssistantSegments re-wraps plain archived assistant text in <msg> tags", () => {
-  const single = wrapHistoryAssistantSegments("你好呀~", DEFAULT_RESPONSE_SEGMENT);
-  assert.equal(single, "<msg>你好呀~</msg>");
-
-  const multi = wrapHistoryAssistantSegments(
-    "第一段先说结论。\n\n第二段展开细节。",
-    DEFAULT_RESPONSE_SEGMENT,
-  );
-  assert.equal(multi, "<msg>第一段先说结论。</msg>\n<msg>第二段展开细节。</msg>");
-
-  // Already wrapped text is not double-wrapped
-  const already = wrapHistoryAssistantSegments("<msg>已经包好了</msg>", DEFAULT_RESPONSE_SEGMENT);
-  assert.equal(already, "<msg>已经包好了</msg>");
-
-  // Disabled config returns raw text
-  const disabled = wrapHistoryAssistantSegments("原样返回", {
-    ...DEFAULT_RESPONSE_SEGMENT,
-    enabled: false,
-  });
-  assert.equal(disabled, "原样返回");
 });

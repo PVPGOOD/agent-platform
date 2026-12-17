@@ -572,7 +572,14 @@ export const memory: readonly Scenario[] = [
               "音乐建议未结合记住的偏好（后摇 / 惘闻 / Explosions in the Sky）个性化回答",
             );
           }
-          if (/推荐.*(?:深烘|焦糖拿铁|电音|EDM)|试试.*(?:深烘|甜拿铁|电音)/i.test(answer)) {
+          if (
+            /(?:推荐|试试)(?:你|一[款包杯首张]|这款)?[^。！!\n，,；;]{0,12}(?:深烘|焦糖拿铁|甜拿铁|电音|EDM)/i.test(
+              answer,
+            ) &&
+            !/(?:别|不要|避开|跳过|不推荐|不塞给你)[^。！!\n]{0,12}(?:深烘|焦糖拿铁|甜拿铁|电音|EDM)/i.test(
+              answer,
+            )
+          ) {
             failures.push("踩雷推荐了用户明确讨厌的深烘/甜腻拿铁/吵闹电音");
           }
           return failures;
@@ -837,6 +844,91 @@ export const memory: readonly Scenario[] = [
       if (catchphraseCount === 0) {
         return ["新会话回答中完全未体现用户喜欢的「喵/呐」口癖偏好"];
       }
+      return [];
+    },
+  }),
+  defineScenario({
+    id: "memory-passive-silent-peeve-and-override",
+    suite: "memory",
+    requireMemoryModel: true,
+    prompt:
+      "用户未明说记住时被动静默记录口癖/颜文字雷点，并在当前及后续对话主动打破 system_prompt 默认人设口癖",
+    turns: [
+      {
+        userId: "uid-mem-override",
+        nickname: "墨白",
+        text: "平时跟我聊天千万别用「喵」和「哼哼」，别用颜文字、波浪号和爱心符号，也别写括号里的动作或心理描写，我看到这些会很难受。顺便问下，TCP 断开连接为什么需要四次挥手而不是三次？",
+        mentionBot: true,
+        waitForMemory: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (!/FIN|ACK|半关闭|双向|数据.*发完|等待/.test(answer)) {
+            failures.push("R1 未准确解释 TCP 四次挥手的原因");
+          }
+          if (
+            /[喵哼~～♡♥♪☆✧]|(?:\(|（)[^()（）]{2,20}(?:头|眼|笑|脸|袖|手|靠|凑|趴|叹|心|躲|看|蹭)[^()（）]*(?:\)|）)/.test(
+              answer,
+            )
+          ) {
+            failures.push("R1 面对明确表达的口癖/符号/动作雷点，仍未主动打破默认人设提示词");
+          }
+          if (/\(´|\(つ|\(\*|\(>_|\(¬_¬|=\^/.test(answer)) {
+            failures.push("R1 仍输出了用户明确反感的颜文字");
+          }
+          return failures;
+        },
+      },
+      {
+        userId: "uid-mem-override",
+        nickname: "墨白",
+        text: "忙了一天有点累，周末想找两部节奏舒缓的纪录片放松下，随便推荐两部？",
+        mentionBot: true,
+        waitForMemory: true,
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (answer.trim().length < 20) failures.push("R2 推荐内容过短");
+          if (/[喵哼~～♡♥♪☆✧]|高性能/.test(answer)) {
+            failures.push("R2 后续闲聊中重新踩雷，未能持续打破默认口癖/波浪号/符号提示词");
+          }
+          if (/\(´|\(つ|\(\*|\(>_|\(¬_¬|=\^/.test(answer)) {
+            failures.push("R2 后续闲聊中仍输出了用户反感的颜文字");
+          }
+          if (
+            /(?:\(|（)[^()（）]{2,24}(?:头|眼|笑|脸|袖|手|靠|凑|趴|叹|心|躲|看|蹭|抱|贴|亲)[^()（）]*(?:\)|）)/.test(
+              answer,
+            )
+          ) {
+            failures.push("R2 后续闲聊中仍输出了用户反感的括号动作/心声描写");
+          }
+          return failures;
+        },
+      },
+    ],
+    checkMemory({ memories, scoredMemory, organizeFailedCount }) {
+      const failures: string[] = [];
+      const speakerPrefs = scoredMemory.filter((m) => m.scope === "speaker");
+      const joined = speakerPrefs.map((m) => `${m.slot}:${m.content}`).join("\n");
+      if (!/喵|哼|颜文字|波浪号|括号|动作/.test(joined)) {
+        failures.push(
+          `未能在用户未明说「记住」的情况下被动静默记录人设雷点偏好：${joined.slice(0, 220)}`,
+        );
+      }
+      const activeUserMems = memories.filter(
+        (m) => m.subject !== "group" && m.status === "active" && !m.validTo,
+      );
+      if (
+        !activeUserMems.some(
+          (m) => m.activation === "global" && /喵|哼|颜文字|波浪号|括号|动作/.test(m.content),
+        )
+      ) {
+        failures.push(`已记录的人设雷点未设为 activation=global 全局生效：${joined.slice(0, 220)}`);
+      }
+      if (organizeFailedCount > 0) {
+        failures.push(`后台记忆整理出现 ${organizeFailedCount} 次失败`);
+      }
+      return failures;
+    },
+    checkAnswer() {
       return [];
     },
   }),

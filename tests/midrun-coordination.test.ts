@@ -546,7 +546,10 @@ test("mid-stream draft suppression holds stale unsent bubble when same-user appe
       },
     },
     "bot",
-    () => ({ ...chatAgent, responseSegment: DEFAULT_RESPONSE_SEGMENT }),
+    () => ({
+      ...chatAgent,
+      responseSegment: { ...DEFAULT_RESPONSE_SEGMENT, enabled: true, splitDeliveries: true },
+    }),
     agentToolCatalog,
     (d) => d,
     () => false,
