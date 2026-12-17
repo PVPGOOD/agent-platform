@@ -28,6 +28,24 @@ export const messageAttachmentSchema = z.object({
   downloadUrl: z.string().optional(),
 });
 export type MessageAttachmentView = z.infer<typeof messageAttachmentSchema>;
+export const messageMemoryCapturedItemSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["profile", "preference", "summary", "consensus", "background", "decision"]),
+  slot: z.string(),
+  content: z.string(),
+  activation: z.enum(["global", "contextual"]),
+  horizon: z.enum(["short", "medium", "long"]),
+  subjectName: z.string().nullable().optional(),
+});
+export type MessageMemoryCapturedItemView = z.infer<typeof messageMemoryCapturedItemSchema>;
+export const messageMemoryCaptureSchema = z.object({
+  status: z.enum(["organizing", "captured", "none", "failed"]),
+  accepted: z.number().int().nonnegative(),
+  durationMs: z.number().int().nonnegative().optional(),
+  error: z.string().optional(),
+  items: z.array(messageMemoryCapturedItemSchema).default([]),
+});
+export type MessageMemoryCaptureView = z.infer<typeof messageMemoryCaptureSchema>;
 export const messageViewSchema = z.object({
   id: z.string(),
   externalId: z.string(),
@@ -38,6 +56,7 @@ export const messageViewSchema = z.object({
   sentAt: z.string(),
   runId: z.string().optional(),
   attachments: z.array(messageAttachmentSchema).optional(),
+  memoryCapture: messageMemoryCaptureSchema.optional(),
 });
 export const conversationViewSchema = z.object({
   id: z.string(),

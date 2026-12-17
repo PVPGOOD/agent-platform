@@ -22,7 +22,7 @@ import { AgentMcp } from "./agent-mcp.js";
 import { assertApiAccessConfig, projectRoot, type ServerConfig } from "./config.js";
 import type { UpdateControl } from "./updates.js";
 import { PlatformControls } from "./platform-controls.js";
-import { UpdateNotices } from "./update-notices.js";
+import { SystemBroadcastService } from "./system-broadcast.js";
 
 export async function createApplication(
   config: ServerConfig,
@@ -43,7 +43,7 @@ export async function createApplication(
     replayComplete: (id) => platform.completeReplay(id),
     ready: async (id) => {
       await platform.flush(id);
-      notices?.online(id);
+      broadcasts.online(id);
     },
   });
   const githubMcp = new GitHubMcpConfiguration(store, vault);
@@ -103,6 +103,16 @@ export async function createApplication(
   const mcp = new McpExtensions(store, config.mcpEndpoints ?? {});
   const agentMcp = new AgentMcp(store, mcp, searchMcp, builtinMcps);
   store.groups.seedUpdateNoticeDefaults(config.updateNoticeGroups ?? []);
+  const regressionDir =
+    config.databasePath && config.databasePath !== ":memory:"
+      ? resolve(dirname(config.databasePath), "regression")
+      : undefined;
+  const broadcasts = new SystemBroadcastService(
+    store,
+    configuration,
+    connector,
+    deployment?.updates,
+  );
   const controls = new PlatformControls(
     store,
     configuration,
@@ -114,10 +124,15 @@ export async function createApplication(
       compact: (conversationKey, currentMessageId, signal, options) =>
         platform.compactConversation(conversationKey, currentMessageId, signal, options),
     },
+    {
+      mcp,
+      searchMcp,
+      builtinMcps,
+      agentMcp,
+      broadcasts,
+      regressionDir,
+    },
   );
-  const notices = deployment
-    ? new UpdateNotices(store, configuration, connector, deployment.updates)
-    : undefined;
   const tools: typeof agentToolCatalog = (id) => [
     ...agentToolCatalog(id),
     ...controls.tools(id),
@@ -138,6 +153,7 @@ export async function createApplication(
         return endpoint.token;
     },
     (archived, run) => controls.command(archived, run),
+    (conversationKey) => broadcasts.contextEventsFor(conversationKey),
   );
   const localHosts = new Set(["127.0.0.1", "localhost", "[::1]", config.host]);
   let serving = !deployment?.trial;
@@ -209,10 +225,8 @@ export async function createApplication(
     infoFeedsMcp,
     agentMcp,
     updates: deployment?.updates,
-    regressionDir:
-      config.databasePath && config.databasePath !== ":memory:"
-        ? resolve(dirname(config.databasePath), "regression")
-        : undefined,
+    broadcasts,
+    regressionDir,
   });
   const consoleDist = resolve(projectRoot, "frontends/console/dist");
   if (existsSync(consoleDist)) await app.register(fastifyStatic, { root: consoleDist });
@@ -229,7 +243,7 @@ export async function createApplication(
   });
   app.addHook("onClose", async () => {
     connector.stop();
-    await notices?.stop();
+    await broadcasts.stop();
     await platform.stop();
     store.close();
   });
@@ -239,15 +253,16 @@ export async function createApplication(
     store,
     connector,
     configuration,
+    broadcasts,
     async readyForUpdate() {
       if (!platform.isIdle()) return false;
-      if (serving && notices && !(await notices.ready())) return false;
+      if (serving && deployment && !(await broadcasts.readyForUpdate())) return false;
       return platform.isIdle();
     },
     activate(version: string) {
       if (serving) return;
       serving = true;
-      notices?.activate(version);
+      broadcasts.activate(version);
       connector.start();
     },
   };

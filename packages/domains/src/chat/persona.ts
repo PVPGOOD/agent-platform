@@ -4,7 +4,7 @@ import {
   formatSystemSkillsForAgent,
   type PersonaTier,
 } from "../skills.js";
-import type { ResponseSegmentConfig } from "./segments.js";
+import { DEFAULT_RESPONSE_SEGMENT, type ResponseSegmentConfig } from "./segments.js";
 
 export interface PersonaExample {
   scene: string;
@@ -98,21 +98,11 @@ export function isBuiltInDefaultPersona(persona?: AgentPersona): boolean {
 export function isDefaultResponseSegment(segment?: ResponseSegmentConfig): boolean {
   if (!segment) return true;
   return (
-    segment.enabled === true &&
-    segment.startDelimiter === "<msg>" &&
-    segment.endDelimiter === "</msg>" &&
-    segment.splitDeliveries === true
+    segment.enabled === DEFAULT_RESPONSE_SEGMENT.enabled &&
+    segment.startDelimiter === DEFAULT_RESPONSE_SEGMENT.startDelimiter &&
+    segment.endDelimiter === DEFAULT_RESPONSE_SEGMENT.endDelimiter &&
+    segment.splitDeliveries === DEFAULT_RESPONSE_SEGMENT.splitDeliveries
   );
-}
-
-function wrapExampleReply(text: string, segment?: ResponseSegmentConfig): string {
-  if (!segment?.enabled) return text;
-  const parts = text
-    .split(/\n+/)
-    .map((part) => part.trim())
-    .filter(Boolean);
-  if (parts.length <= 1) return `${segment.startDelimiter}${text}${segment.endDelimiter}`;
-  return parts.map((part) => `${segment.startDelimiter}${part}${segment.endDelimiter}`).join("\n");
 }
 
 export interface ComposeChatInstructionOptions {
@@ -146,7 +136,7 @@ export function composeChatInstruction(
 
   if (persona?.enabled) {
     const lines = [
-      "[永久角色契约（所有场景全程生效，不得出戏）]",
+      "[默认角色契约（表达层默认设定；若与当前发言人的偏好/雷点冲突，允许并优先打破冲突部分）]",
       `角色名：${persona.name}；自称：${persona.pronoun}（优先用第一人称「我」，名字只在语境合适时自然带出）。`,
       persona.style.trim(),
     ];
@@ -155,7 +145,7 @@ export function composeChatInstruction(
       for (const example of persona.examples) {
         lines.push(`场景：${example.scene}`);
         lines.push(`用户：${example.user}`);
-        lines.push(`回复：${wrapExampleReply(example.assistant, responseSegment)}`);
+        lines.push(`回复：${example.assistant}`);
       }
     }
     sections.push(lines.join("\n"));
@@ -172,10 +162,8 @@ export function composeChatInstruction(
       [
         "[流式完整片段契约]",
         `- 仅对最终发给用户的正式回答使用 ${start} 和 ${end} 包裹，思考/推理过程不要使用该标记，也不要在标记外输出多余文字。`,
-        `- 每条 ${start}...${end} 对应群聊里发出去的「一条独立消息气泡」。段数和长短按真实聊天节奏自然变化，不要每次机械拆成固定的 2–3 条或硬凑收尾互动句。`,
-        `- 简单闲聊、直答或单点事实：能 1 条 ${start}...${end} 自然说完就直接 1 条，不必硬拆；偶有连贯吐槽或转折时再拆 2 条。`,
-        `- 遇到较长的报告、调研对比、资讯汇总或教程：采用「先短概览，再展开长内容」的防刷屏节奏——第 1 条 ${start}...${end} 先用 1–2 句给出核心结论或一句话概览，第 2–3 条再放清晰的详细内容、代码或来源链接，避免一上来糊一整屏，也避免拆得太碎导致刷屏。`,
-        `- 代码块或紧密相关的列表保持在同一条内，不要把半句话截断。`,
+        `- 默认将整条结构化多行回复放在**单个** ${start}...${end} 内一次性发完，用换行与清晰分点组织层次；严禁把分点条目、普通段落或连贯说明拆碎成多条气泡。`,
+        `- 仅在极少数确实有强节奏转折（如先一句简短确认/提醒，再附独立长内容）时，才最多拆为 2 条 ${start}...${end}，且代码块与紧密列表保持在同一条内。`,
       ].join("\n"),
     );
   }

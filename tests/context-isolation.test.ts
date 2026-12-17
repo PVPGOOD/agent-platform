@@ -1382,3 +1382,94 @@ test("Platform Users & Groups unify cross-group qq-official OpenIDs, roles, and 
     store.close();
   }
 });
+
+test("organizeMemory anchors omitted/external evidence for speaker preferences while enforcing safety checks", async () => {
+  const store = new PlatformStore(":memory:");
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    async health() {
+      return { ok: true };
+    },
+    async *stream(request) {
+      if (request.purpose === "memory") {
+        const parsed = JSON.parse(request.input) as { trigger: string };
+        yield {
+          type: "text_delta",
+          text: JSON.stringify({
+            items: [
+              {
+                kind: "preference",
+                slot: "沟通雷点",
+                content: "反感「喵」口癖和颜文字，要求主动屏蔽",
+                horizon: "long",
+                activation: "global",
+                tags: ["沟通雷点", "人设覆盖"],
+              },
+              {
+                kind: "preference",
+                slot: "外部ID引用",
+                content: "通过外部 messageId 也能被映射保存",
+                horizon: "long",
+                activation: "global",
+                evidence: ["ext-msg-101"],
+              },
+              {
+                kind: "preference",
+                slot: "伪造ID应被拒",
+                content: "不应该写入",
+                evidence: ["fabricated-id-999"],
+              },
+              {
+                kind: "consensus",
+                slot: "单人共识应被拒",
+                content: "单人不能形成群共识",
+                evidence: [parsed.trigger],
+              },
+            ],
+          }),
+        };
+      } else {
+        yield { type: "text_delta", text: "好的。" };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const platform = new AgentPlatform(
+    store,
+    () =>
+      new ModelRouter(new Map([["mock", provider]]), {
+        ...defaultModelConfiguration,
+        routes: {
+          ...defaultModelConfiguration.routes,
+          memory: defaultModelConfiguration.routes.synth ?? [],
+        },
+      }),
+    { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
+  );
+  try {
+    platform.receive("mock", {
+      ...event(1, "平时别对我用喵和颜文字，我看着难受", false),
+      payload: {
+        ...event(1, "平时别对我用喵和颜文字，我看着难受", false).payload,
+        message: {
+          ...event(1, "平时别对我用喵和颜文字，我看着难受", false).payload.message,
+          messageId: "ext-msg-101",
+          sender: { platform: "mock", userId: "u1", nickname: "墨白" },
+        },
+      },
+    });
+    await platform.idle();
+    const convKey = store.archive.messages()[0]!.conversationKey;
+    const active = store.memory.list(convKey);
+    assert.ok(active.some((m) => m.slot === "沟通雷点" && m.activation === "global"));
+    assert.ok(active.some((m) => m.slot === "外部ID引用"));
+    assert.equal(
+      active.some((m) => m.slot === "伪造ID应被拒" || m.slot === "单人共识应被拒"),
+      false,
+    );
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});

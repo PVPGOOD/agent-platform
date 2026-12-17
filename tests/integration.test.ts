@@ -382,10 +382,22 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
       200,
     );
     assert.equal(instance.configuration.guardEnabled(), false);
-    const organizer = (await call("GET", "/agents"))
-      .json()
-      .find((entry: { id: string }) => entry.id === "system.memory");
-    assert.deepEqual(organizer.binding.models, []);
+    const allAgents = (await call("GET", "/agents")).json() as {
+      id: string;
+      inheritsModels?: boolean;
+      binding: { revision: number; models: string[]; temperature: number | null; budget: unknown };
+    }[];
+    const mainAgent = allAgents.find((entry) => entry.id === "chat.main")!;
+    const organizer = allAgents.find((entry) => entry.id === "system.memory")!;
+    assert.equal(organizer.inheritsModels, true);
+    assert.deepEqual(organizer.binding.models, mainAgent.binding.models);
+    const organizerCustom = await call("PUT", "/agents/system.memory/model-binding", {
+      ...organizer.binding,
+      models: [mainAgent.binding.models[0]!],
+    });
+    assert.equal(organizerCustom.statusCode, 200);
+    assert.deepEqual(organizerCustom.json().binding.models, [mainAgent.binding.models[0]!]);
+    assert.equal(organizerCustom.json().inheritsModels, false);
     const [alice] = (await call("GET", "/users")).json();
     assert.equal(alice.displayName, "Alice");
     assert.equal(alice.role, "member");

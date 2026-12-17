@@ -33,6 +33,14 @@ export interface MemorySubjectSummary {
   latestAt: string | null;
 }
 
+export interface MessageMemoryCaptureSummary {
+  status: "captured" | "none" | "failed";
+  accepted: number;
+  durationMs?: number;
+  error?: string;
+  items: MemoryEntry[];
+}
+
 type Status = "active" | "disputed";
 type Key = { subject: string; kind: MemoryKind; slot: string };
 type Version = {
@@ -72,7 +80,7 @@ const EPISODIC_SLOT_RE =
   /^(?:近期|临时|当前|短期|状态|近日|最近)(?:[：:\s]|健康|睡眠|身体|心情|日程|计划|动态|病况|状况|作息|失眠)/;
 const MEDIUM_SLOT_RE = /^(?:阶段|在追|在打|关注|项目|生态|仓库|研发|维护|研究|学习)/;
 const GLOBAL_SLOT_RE =
-  /^(?:称呼|身份|背景|居住|所在|性格|口癖|说话|风格|沟通|回答|表达|雷点|边界|忌口|作息|健康|近期|临时|状态)/;
+  /^(?:称呼|称谓|身份|背景|居住|所在|性格|口癖|说话|风格|沟通|回答|表达|人设|语气|雷点|边界|忌口|作息|健康|近期|临时|状态)/;
 
 function parseHorizon(
   raw: string | null | undefined,
@@ -239,6 +247,88 @@ export class MemoryRepository {
         )
         .all(conversation) as RawEntry[]
     ).map(hydrate);
+  }
+
+  captureSummaryForMessages(
+    messageIds: readonly string[],
+  ): Map<string, MessageMemoryCaptureSummary> {
+    const unique = [...new Set(messageIds.filter(Boolean))];
+    const out = new Map<string, MessageMemoryCaptureSummary>();
+    if (!unique.length) return out;
+    const placeholders = unique.map(() => "?").join(",");
+
+    const itemsByMsg = new Map<string, MemoryEntry[]>();
+    const rawItems = this.db.sql
+      .prepare(
+        `${entries} WHERE v.evidence_id IN (${placeholders}) AND v.valid_to IS NULL
+         ORDER BY v.valid_from DESC, m.id`,
+      )
+      .all(...unique) as RawEntry[];
+    for (const raw of rawItems) {
+      const entry = hydrate(raw);
+      if (!entry.evidenceId) continue;
+      const list = itemsByMsg.get(entry.evidenceId) ?? [];
+      list.push(entry);
+      itemsByMsg.set(entry.evidenceId, list);
+    }
+
+    const auditByMsg = new Map<
+      string,
+      { kind: string; accepted?: number; durationMs?: number; error?: string }
+    >();
+    const auditRows = this.db.sql
+      .prepare(
+        `SELECT kind, data FROM audit_events
+         WHERE kind IN ('memory.organized', 'memory.organize_failed')
+           AND json_extract(data, '$.messageId') IN (${placeholders})
+         ORDER BY id DESC`,
+      )
+      .all(...unique) as { kind: string; data: string }[];
+    for (const row of auditRows) {
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(String(row.data)) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const messageId = typeof parsed.messageId === "string" ? parsed.messageId : "";
+      if (!messageId || auditByMsg.has(messageId)) continue;
+      auditByMsg.set(messageId, {
+        kind: row.kind,
+        ...(typeof parsed.accepted === "number" ? { accepted: parsed.accepted } : {}),
+        ...(typeof parsed.durationMs === "number" ? { durationMs: parsed.durationMs } : {}),
+        ...(typeof parsed.error === "string" ? { error: parsed.error } : {}),
+      });
+    }
+
+    for (const messageId of unique) {
+      const items = itemsByMsg.get(messageId) ?? [];
+      const audit = auditByMsg.get(messageId);
+      if (items.length > 0 || (audit?.kind === "memory.organized" && (audit.accepted ?? 0) > 0)) {
+        out.set(messageId, {
+          status: "captured",
+          accepted: Math.max(items.length, audit?.accepted ?? 0),
+          ...(audit?.durationMs !== undefined ? { durationMs: audit.durationMs } : {}),
+          items,
+        });
+      } else if (audit?.kind === "memory.organize_failed") {
+        out.set(messageId, {
+          status: "failed",
+          accepted: 0,
+          ...(audit.durationMs !== undefined ? { durationMs: audit.durationMs } : {}),
+          ...(audit.error ? { error: audit.error } : {}),
+          items: [],
+        });
+      } else if (audit?.kind === "memory.organized") {
+        out.set(messageId, {
+          status: "none",
+          accepted: 0,
+          ...(audit.durationMs !== undefined ? { durationMs: audit.durationMs } : {}),
+          items: [],
+        });
+      }
+    }
+    return out;
   }
 
   listSubjects(): MemorySubjectSummary[] {

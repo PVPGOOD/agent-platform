@@ -10,6 +10,7 @@ export {
   type ContextWindowSummary,
   type MemoryIndexEntry,
   type PartitionedHistory,
+  type SystemEventContextItem,
 } from "./agents/context.js";
 export {
   MemoryService,
@@ -47,7 +48,7 @@ export {
 } from "./agents/memory.js";
 export { loadConversationMedia, type LoadedConversationMedia } from "./agents/media.js";
 export { agentToolCatalog } from "./agents/tool-catalog.js";
-export type { AgentInput, AgentResult, TraceSink } from "./agents/runner.js";
+export type { AgentInput, AgentResult, ExecutionEnvironment, TraceSink } from "./agents/runner.js";
 export { decideScene } from "./scene/decide.js";
 export {
   buildOutboundSegments,

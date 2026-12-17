@@ -78,6 +78,12 @@ import {
   agentMcpSelectionSchema,
   agentMcpViewSchema,
   mcpReviewSchema,
+  systemBroadcastCreateSchema,
+  systemBroadcastRecordSchema,
+  systemContextEventSchema,
+  systemEventKindSchema,
+  updateEvaluateRequestSchema,
+  updateEvaluateResultSchema,
 } from "@agent-platform/api-contracts";
 import { messageText } from "@agent-platform/protocol";
 import {
@@ -99,6 +105,7 @@ import type { BuiltinMcpRegistry } from "../builtin-mcp.js";
 import type { InfoFeedsMcpConfiguration } from "../info-feeds-mcp.js";
 import type { AgentMcp } from "../agent-mcp.js";
 import type { UpdateControl } from "../updates.js";
+import type { SystemBroadcastService } from "../system-broadcast.js";
 import { buildUsageSummary } from "../usage-analytics.js";
 import { LegacyMaintenanceService } from "../maintenance.js";
 
@@ -117,6 +124,7 @@ export function registerRoutes(
     infoFeedsMcp: InfoFeedsMcpConfiguration;
     agentMcp: AgentMcp;
     updates: UpdateControl | undefined;
+    broadcasts: SystemBroadcastService;
     regressionDir?: string | undefined;
   },
 ): void {
@@ -132,6 +140,7 @@ export function registerRoutes(
     infoFeedsMcp,
     agentMcp,
     updates,
+    broadcasts,
   } = dependencies;
   const maintenance = new LegacyMaintenanceService(
     store,
@@ -287,6 +296,49 @@ export function registerRoutes(
       return store.groups.setUpdateNoticeGroups(parsed).map((g) => g.conversationKey);
     },
     updateNoticeGroupsSchema,
+  );
+  route("GET", "/system/broadcasts", z.array(systemBroadcastRecordSchema), (request) => {
+    const q = z
+      .object({
+        limit: z.coerce.number().int().min(1).max(100).optional(),
+        kind: systemEventKindSchema.optional(),
+      })
+      .parse(request.query);
+    return broadcasts.list({ limit: q.limit, kind: q.kind });
+  });
+  route(
+    "POST",
+    "/system/broadcasts",
+    systemBroadcastRecordSchema,
+    (request) => {
+      const input = systemBroadcastCreateSchema.parse(request.body);
+      return broadcasts.emit({
+        kind: input.kind,
+        mode: input.mode,
+        title: input.title,
+        content: input.content,
+        target: input.target,
+        ...(input.payload ? { payload: input.payload } : {}),
+        ...(input.dedupKey ? { dedupKey: input.dedupKey } : {}),
+      });
+    },
+    systemBroadcastCreateSchema,
+  );
+  route("GET", "/conversations/:id/system-events", z.array(systemContextEventSchema), (request) =>
+    broadcasts.contextEventsFor(id(request)),
+  );
+  route(
+    "POST",
+    "/system/updates/evaluate",
+    updateEvaluateResultSchema,
+    (request) => {
+      const input = updateEvaluateRequestSchema.parse(request.body ?? {});
+      return broadcasts.evaluateUpdate({
+        autoApply: input.autoApply,
+        allowBroadcast: input.allowBroadcast,
+      });
+    },
+    updateEvaluateRequestSchema,
   );
   route("GET", "/health", healthSchema, () => ({
     ok: true,
@@ -444,8 +496,10 @@ export function registerRoutes(
     "/users/:id",
     platformUserSchema,
     (request) => {
+      const userId = id(request);
+      const before = store.users.get(userId);
       const { revision, displayName, role, notes } = platformUserPatchSchema.parse(request.body);
-      const updated = store.users.update(id(request), revision, { displayName, role, notes });
+      const updated = store.users.update(userId, revision, { displayName, role, notes });
       if (updated === "missing") throw new HttpError(404, "NOT_FOUND", "找不到平台用户");
       if (updated === "conflict")
         throw new HttpError(409, "REVISION_CONFLICT", "用户记录已变化，请刷新后再试");
@@ -454,6 +508,20 @@ export function registerRoutes(
           409,
           "DUPLICATE_USER_NAME",
           "已存在同名平台身份，请使用唯一名称或直接合并账号",
+        );
+      }
+      if (before && before.role !== updated.role) {
+        broadcasts.notifyContext(
+          "identity.role_changed",
+          "成员平台角色变动",
+          `成员 ${updated.displayName} 的平台角色已由 ${before.role} 变更为 ${updated.role}。`,
+          { scope: "user_groups", userId: updated.id },
+          {
+            userId: updated.id,
+            displayName: updated.displayName,
+            previousRole: before.role,
+            newRole: updated.role,
+          },
         );
       }
       return updated;
@@ -471,6 +539,17 @@ export function registerRoutes(
     if (undone === "missing") throw new HttpError(404, "NOT_FOUND", "找不到该合并记录");
     if (undone === "already_undone")
       throw new HttpError(409, "MERGE_ALREADY_UNDONE", "该合并记录已经撤回");
+    broadcasts.notifyContext(
+      "identity.merge_undone",
+      "成员身份合并已撤回",
+      `成员 ${undone.restoredUser.displayName} 的跨账号合并已被撤回，已恢复原独立身份与记忆。`,
+      { scope: "user_groups", userId: undone.restoredUser.id },
+      {
+        mergeId,
+        restoredUserId: undone.restoredUser.id,
+        restoredMemoryCount: undone.restoredMemoryCount,
+      },
+    );
     return undone;
   });
   route(
@@ -496,9 +575,24 @@ export function registerRoutes(
           consolidation = null;
         }
       }
+      const finalUser = store.users.get(targetId) ?? bound.user;
+      if (bound.previousUserId) {
+        broadcasts.notifyContext(
+          "identity.merged",
+          "成员身份组已合并",
+          `成员 ${finalUser.displayName} 已合并关联账号（迁移记忆 ${bound.migratedMemoryCount} 条），现统一使用该平台身份与权限。`,
+          { scope: "user_groups", userId: targetId },
+          {
+            userId: targetId,
+            displayName: finalUser.displayName,
+            previousUserId: bound.previousUserId,
+            migratedMemoryCount: bound.migratedMemoryCount,
+          },
+        );
+      }
       return {
         mergeId: bound.mergeId,
-        user: store.users.get(targetId) ?? bound.user,
+        user: finalUser,
         previousUserId: bound.previousUserId,
         migratedMemoryCount: bound.migratedMemoryCount,
         consolidation,
@@ -832,6 +926,8 @@ export function registerRoutes(
   });
   route("GET", "/conversations/:id/messages", pageSchema(messageViewSchema), (request) => {
     const page = store.archive.page(id(request), cursor(request));
+    const humanMessageIds = page.items.filter((item) => !item.self).map((item) => item.id);
+    const captureMap = store.memory.captureSummaryForMessages(humanMessageIds);
     return {
       ...page,
       items: page.items.map((item) => ({
@@ -882,6 +978,37 @@ export function registerRoutes(
               )
             : store.runs.forMessage(item.id)?.id;
           return runId ? { runId } : {};
+        })(),
+        ...(() => {
+          if (item.self) return {};
+          if (platform.isOrganizingMemory(item.id)) {
+            return {
+              memoryCapture: {
+                status: "organizing" as const,
+                accepted: 0,
+                items: [],
+              },
+            };
+          }
+          const summary = captureMap.get(item.id);
+          if (!summary) return {};
+          return {
+            memoryCapture: {
+              status: summary.status,
+              accepted: summary.accepted,
+              ...(summary.durationMs !== undefined ? { durationMs: summary.durationMs } : {}),
+              ...(summary.error ? { error: summary.error } : {}),
+              items: summary.items.map((mem) => ({
+                id: mem.id,
+                kind: mem.kind,
+                slot: mem.slot,
+                content: mem.content,
+                activation: mem.activation,
+                horizon: mem.horizon,
+                subjectName: mem.subjectName,
+              })),
+            },
+          };
         })(),
       })),
     };
@@ -956,7 +1083,19 @@ export function registerRoutes(
     "PATCH",
     "/mcp/:id",
     mcpCatalogSchema,
-    (request) => mcp.setEnabled(id(request), mcpSwitchSchema.parse(request.body)),
+    (request) => {
+      const serverId = id(request);
+      const parsed = mcpSwitchSchema.parse(request.body);
+      const res = mcp.setEnabled(serverId, parsed);
+      broadcasts.notifyContext(
+        "mcp.changed",
+        `外部 MCP 服务已${parsed.enabled ? "开启" : "关闭"}`,
+        `外部 MCP 服务「${serverId}」已${parsed.enabled ? "开启" : "关闭"}。`,
+        { scope: "all_groups" },
+        { serverId, kind: "external", enabled: parsed.enabled },
+      );
+      return res;
+    },
     mcpSwitchSchema,
   );
   route("GET", "/mcp/web-search", searchMcpSchema, () => searchMcp.view());
@@ -972,7 +1111,21 @@ export function registerRoutes(
     "PATCH",
     "/mcp/web-search",
     searchMcpSchema,
-    (request) => searchMcp.patch(searchMcpPatchSchema.parse(request.body)),
+    (request) => {
+      const before = searchMcp.view();
+      const parsed = searchMcpPatchSchema.parse(request.body);
+      const res = searchMcp.patch(parsed);
+      if (before.enabled !== res.enabled) {
+        broadcasts.notifyContext(
+          "mcp.changed",
+          `联网搜索 MCP 已${res.enabled ? "开启" : "关闭"}`,
+          `联网搜索（web-search）已${res.enabled ? "开启" : "关闭"}。`,
+          { scope: "all_groups" },
+          { serverId: "web-search", kind: "search", enabled: res.enabled },
+        );
+      }
+      return res;
+    },
     searchMcpPatchSchema,
   );
   route(
@@ -987,7 +1140,19 @@ export function registerRoutes(
     "PATCH",
     "/mcp/builtins/:id",
     builtinMcpViewSchema,
-    (request) => builtinMcps.patch(id(request), builtinMcpPatchSchema.parse(request.body)),
+    (request) => {
+      const serverId = id(request);
+      const parsed = builtinMcpPatchSchema.parse(request.body);
+      const res = builtinMcps.patch(serverId, parsed);
+      broadcasts.notifyContext(
+        "mcp.changed",
+        `内置 MCP「${res.navLabel}」状态已更新`,
+        `内置 MCP「${res.navLabel}（${serverId}）」当前已${res.enabled ? "开启" : "关闭"}。`,
+        { scope: "all_groups" },
+        { serverId, kind: "builtin", enabled: res.enabled },
+      );
+      return res;
+    },
     builtinMcpPatchSchema,
   );
   route("POST", "/mcp/builtins/:id/check", builtinMcpViewSchema, (request) =>

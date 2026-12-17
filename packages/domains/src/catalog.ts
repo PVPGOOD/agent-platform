@@ -82,7 +82,7 @@ export const agentCatalog = [
     agent: memoryAgent,
     configuration: {
       name: "记忆整理员",
-      description: "保存独立模型绑定后启用。异步整理会话记忆，不调用工具。",
+      description: "默认继承主 Agent 模型异步静默整理记忆，也可单独绑定更轻量的独立模型。",
     },
   },
 ] as const;

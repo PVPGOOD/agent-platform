@@ -7,9 +7,10 @@ export const memoryAgent: AgentDefinition = {
   purpose: "memory",
   instruction: composeMemoryInstruction(),
   allowedTools: [],
+  reasoningEffort: "none",
   budget: {
     wallMs: 60_000,
-    maxOutputTokens: 2_048,
-    maxOutputCharacters: 8_000,
+    maxOutputTokens: 4_096,
+    maxOutputCharacters: 12_000,
   },
 };

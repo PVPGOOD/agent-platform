@@ -168,7 +168,6 @@ export class ConfigurationService {
           changed = true;
         }
         if (
-          spec.kind !== "background" &&
           sameStringArray(entry.models, config.binding.models) &&
           entry.temperature === null &&
           (entry.reasoningEffort ?? null) === null &&
@@ -225,7 +224,7 @@ export class ConfigurationService {
         binding: {
           ...(binding ?? {
             revision: 1,
-            models: kind === "background" ? [] : config.binding.models,
+            models: config.binding.models,
             temperature: null,
             reasoningEffort: null,
           }),
@@ -421,7 +420,6 @@ export class ConfigurationService {
       else delete config.budgetCustom;
     } else {
       const matchesInheritedDefault =
-        entry.kind !== "background" &&
         sameStringArray(binding.models, config.binding.models) &&
         binding.temperature === null &&
         (binding.reasoningEffort ?? null) === null &&
@@ -587,6 +585,7 @@ export class ConfigurationService {
         extract: config.binding.models,
         guard: config.binding.models,
         math: config.binding.models,
+        memory: config.binding.models,
       },
       agentRoutes: Object.fromEntries(
         configurableAgents

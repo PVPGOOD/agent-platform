@@ -59,6 +59,14 @@ import {
   type SearchMcpCheck,
 } from "./mcp.js";
 import {
+  systemBroadcastRecordSchema,
+  systemContextEventSchema,
+  updateEvaluateResultSchema,
+  type SystemBroadcastCreate,
+  type SystemEventKind,
+  type UpdateEvaluateRequest,
+} from "./broadcast.js";
+import {
   conversationViewSchema,
   conversationPatchSchema,
   conversationUsageSchema,
@@ -502,5 +510,29 @@ export class ApiClient {
   }
   simulate(input: SimulatorMessage) {
     return this.request("/simulator/messages", simulatorResultSchema, "POST", input);
+  }
+  systemBroadcasts(params?: { limit?: number; kind?: SystemEventKind }) {
+    const query = new URLSearchParams();
+    if (params?.limit !== undefined) query.set("limit", String(params.limit));
+    if (params?.kind) query.set("kind", params.kind);
+    const suffix = query.size ? `?${query}` : "";
+    return this.request(`/system/broadcasts${suffix}`, z.array(systemBroadcastRecordSchema));
+  }
+  sendSystemBroadcast(input: SystemBroadcastCreate) {
+    return this.request("/system/broadcasts", systemBroadcastRecordSchema, "POST", input);
+  }
+  conversationSystemEvents(conversation: string) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversation)}/system-events`,
+      z.array(systemContextEventSchema),
+    );
+  }
+  evaluateSystemUpdate(input?: Partial<UpdateEvaluateRequest>) {
+    return this.request(
+      "/system/updates/evaluate",
+      updateEvaluateResultSchema,
+      "POST",
+      input ?? {},
+    );
   }
 }

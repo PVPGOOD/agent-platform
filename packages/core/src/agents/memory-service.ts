@@ -149,9 +149,18 @@ export class MemoryService {
   }
 
   saveForTool(archived: ArchivedMessage, input: MemorySaveInput) {
-    const saved = this.store.memory.capture(archived, input.kind, input.slot, input.content, [
-      archived.id,
-    ]);
+    const saved = this.store.memory.capture(
+      archived,
+      input.kind,
+      input.slot,
+      input.content,
+      [archived.id],
+      {
+        ...(input.horizon ? { horizon: input.horizon } : {}),
+        ...(input.activation ? { activation: input.activation } : {}),
+        ...(input.tags ? { tags: input.tags } : {}),
+      },
+    );
     return {
       saved,
       scope: input.scope,

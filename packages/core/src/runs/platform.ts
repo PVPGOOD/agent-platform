@@ -4,7 +4,6 @@ import {
   computePromptContractVersion,
   finalizeSegments,
   memoryAgent,
-  wrapHistoryAssistantSegments,
   type AgentDefinition,
 } from "@agent-platform/domains";
 import type { ModelRouter } from "@agent-platform/models";
@@ -23,6 +22,7 @@ import {
   formatLocalTime,
   mentionLabel,
   partitionGroupHistory,
+  type SystemEventContextItem,
 } from "../agents/context.js";
 import { loadConversationMedia } from "../agents/media.js";
 import {
@@ -74,6 +74,8 @@ interface ExecuteOptions {
 export class AgentPlatform {
   private readonly active = new Set<Promise<void>>();
   private readonly backgroundTasks = new Set<Promise<void>>();
+  private readonly memoryJobs = new Map<string, Promise<void>>();
+  private readonly organizingMemoryIds = new Set<string>();
   private readonly compactJobs = new Map<string, Promise<void>>();
   private readonly activeRuns = new Map<string, ActiveRunState>();
   private readonly deferredByActor = new Map<
@@ -105,6 +107,9 @@ export class AgentPlatform {
       message: ArchivedMessage,
       run: RunRecord,
     ) => string | undefined,
+    private readonly systemEventsFor?: (
+      conversationKey: string,
+    ) => readonly SystemEventContextItem[],
   ) {
     this.runner = new AgentRunner(router);
     this.delivery = new DeliveryQueue(store, transport);
@@ -383,13 +388,21 @@ export class AgentPlatform {
       !this.queued.size && !this.active.size && !this.backgroundTasks.size && this.delivery.isIdle()
     );
   }
+  isOrganizingMemory(messageId: string): boolean {
+    return this.organizingMemoryIds.has(messageId);
+  }
   private scheduleMemoryJob(archived: ArchivedMessage): void {
     if (this.abort.signal.aborted) return;
     if (!this.router().options("memory", memoryAgent.id).length) return;
-    const startedAt = now();
-    const started = performance.now();
-    const job = (async () => {
-      try {
+    const key = archived.conversationKey;
+    this.organizingMemoryIds.add(archived.id);
+    let startedAt = now();
+    let started = performance.now();
+    const job = (this.memoryJobs.get(key) ?? Promise.resolve())
+      .then(async () => {
+        if (this.abort.signal.aborted) return;
+        startedAt = now();
+        started = performance.now();
         const configuredMemory = this.configure(memoryAgent);
         const result = await this.memory.organize(
           this.runner,
@@ -403,7 +416,8 @@ export class AgentPlatform {
           durationMs: Math.round(performance.now() - started),
           ...result,
         });
-      } catch (error) {
+      })
+      .catch((error) => {
         if (!this.abort.signal.aborted) {
           const reason = (error instanceof Error ? error.message : String(error))
             .replace(/(?:Bearer|token|key|secret|password)\s*[:=]?\s*\S+/gi, "[REDACTED]")
@@ -415,10 +429,13 @@ export class AgentPlatform {
             error: reason,
           });
         }
-      }
-    })().finally(() => {
-      this.backgroundTasks.delete(job);
-    });
+      })
+      .finally(() => {
+        this.organizingMemoryIds.delete(archived.id);
+        if (this.memoryJobs.get(key) === job) this.memoryJobs.delete(key);
+        this.backgroundTasks.delete(job);
+      });
+    this.memoryJobs.set(key, job);
     this.backgroundTasks.add(job);
   }
   async consolidateUserMemories(
@@ -913,7 +930,7 @@ export class AgentPlatform {
         run.actorId;
       const currentSpeaker = currentName;
       const personaAnchor = agent.personaName
-        ? `以 ${agent.personaName} 自己的口吻回应，遵循互动原则，先完成邀请，再自然发挥。`
+        ? `以 ${agent.personaName} 自己的活人熟人口吻自然回应（若对方在 memory 或本轮有明确风格偏好或雷点，优先顺着对方调整）。`
         : "";
       const quoteHint = quoted[0]
         ? `\n（引用 ${quoted[0].self ? "你" : formatSpeaker(quoted[0])}：「${contextualMessageText(quoted[0].message, this.botUserId).replace(/\s+/g, " ").trim().slice(0, 120)}」）`
@@ -950,19 +967,13 @@ export class AgentPlatform {
               : "";
             historyMessages.push({
               role: "assistant",
-              content: wrapHistoryAssistantSegments(
-                `[已压缩联网调研回复${refs}] ${compacted.summary}（如需细节请用 research_read / research_search 回查本地原文）`,
-                segmentConfig,
-              ),
+              content: `[已压缩联网调研回复${refs}] ${compacted.summary}（如需细节请用 research_read / research_search 回查本地原文）`,
             });
             continue;
           }
           historyMessages.push({
             role: "assistant",
-            content: wrapHistoryAssistantSegments(
-              contextualMessageText(item.message, this.botUserId),
-              segmentConfig,
-            ),
+            content: contextualMessageText(item.message, this.botUserId),
           });
         } else {
           historyMessages.push({
@@ -991,6 +1002,9 @@ export class AgentPlatform {
           : null,
         activeSummaryCount,
       };
+      const systemEvents = recoveryReply
+        ? undefined
+        : this.systemEventsFor?.(archived.conversationKey);
       const fullContext = assembleContext(
         archived,
         recent,
@@ -1006,6 +1020,7 @@ export class AgentPlatform {
         partitioned.activeThread,
         undefined,
         platformIdentity,
+        systemEvents,
       );
       const currentContext = () => {
         const currentRole = this.store.settings.roleFor(run.actorId);

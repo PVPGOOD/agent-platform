@@ -366,6 +366,15 @@ export function messageSource(archived: ArchivedMessage): "simulator" | "connect
     : "connector";
 }
 
+export interface SystemEventContextItem {
+  id: string;
+  kind: string;
+  title: string;
+  summary: string;
+  at: string;
+  payload?: Record<string, unknown> | undefined;
+}
+
 export interface ContextWindowSummary {
   uncompactedMessages: number;
   loadedHistoryMessages: number;
@@ -391,6 +400,7 @@ export function assembleContext(
   activeGroupThread?: readonly ActiveThreadEntry[],
   topicDecay?: ConversationDecayContext,
   identity?: PlatformIdentityResolver,
+  systemEvents?: readonly SystemEventContextItem[],
 ): string {
   const currentIso = now();
   const localTime = formatLocalTime(currentIso);
@@ -499,6 +509,7 @@ export function assembleContext(
     ...(computedDecay ? { topicDecay: computedDecay } : {}),
     ...(activeMemory.length ? { memory: activeMemory } : {}),
     ...(memoryIndex.length ? { memoryIndex } : {}),
+    ...(systemEvents?.length ? { systemEvents } : {}),
     ...(quoted.length
       ? {
           quotedMessages: quoted.slice(0, quoteLimit).map((q) => {
