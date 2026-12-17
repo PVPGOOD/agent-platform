@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { computeDecodeDurationMs } from "@agent-platform/api-contracts";
 import { createApplication } from "../backends/server/src/app.js";
 import { temporaryDirectory } from "./helpers.js";
 
@@ -571,4 +572,44 @@ test("legacy maintenance scans and cleans removed agent executions/regression ca
     await instance.app.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("computeDecodeDurationMs prevents inflated tok/s on legacy thinking and buffered tail bursts", () => {
+  // Legacy thinking node: ttftMs was stamped AFTER 21s of thinking, leaving only 589ms.
+  // Must fall back to full durationMs (22854ms -> ~303 tok/s) instead of 589ms (~11760 tok/s).
+  assert.equal(
+    computeDecodeDurationMs(22_854, 22_265, 6927, {
+      hasThinking: true,
+      ttftIncludesThinking: false,
+    }),
+    22_854,
+  );
+
+  // New thinking node: first_token fired at the start of thinking_delta (prefill=1200ms).
+  // Must use exact decode window durationMs - ttftMs (21654ms).
+  assert.equal(
+    computeDecodeDurationMs(22_854, 1_200, 6927, {
+      hasThinking: true,
+      ttftIncludesThinking: true,
+    }),
+    21_654,
+  );
+
+  // Buffered gateway burst: 282 tokens flushed in 116ms at end of a 2557ms call.
+  assert.equal(
+    computeDecodeDurationMs(2_557, 2_441, 282, {
+      hasThinking: false,
+      ttftIncludesThinking: true,
+    }),
+    2_557,
+  );
+
+  // Normal streaming non-thinking call: exact decode window durationMs - ttftMs.
+  assert.equal(
+    computeDecodeDurationMs(4_000, 1_000, 300, {
+      hasThinking: false,
+      ttftIncludesThinking: true,
+    }),
+    3_000,
+  );
 });
