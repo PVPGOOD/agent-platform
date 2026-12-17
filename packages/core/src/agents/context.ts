@@ -2,6 +2,7 @@ import { messageText, now, type Message, type Role, type UserRef } from "@agent-
 import type { ArchivedMessage, PlatformStore } from "@agent-platform/store";
 import {
   buildConversationDecay,
+  EPISODIC_L1_MIN_WEIGHT,
   scoreAndSortMemory,
   type ConversationDecayContext,
 } from "./decay.js";
@@ -37,27 +38,90 @@ export function formatLocalTime(iso: string, timeZone = defaultTimeZone): string
   }).format(date);
 }
 
+export interface MemoryIndexEntry {
+  slot: string;
+  kind: string;
+  horizon: string;
+  heat: string;
+  weight: number;
+  ageLabel: string;
+  tags: string[];
+}
+
 /**
- * L1 lightweight memory card (~150-250 tokens) for the turn router and persona-free execution
- * layer so search / repo / research workers know the speaker's stack, active projects, and
- * identity without loading the full L2 memory store.
+ * Task-scoped progressive memory card for subagents (`coding` / `research`) so they can
+ * personalize research focus, tech stack, maintained projects, and communication style
+ * without leaking unrelated lifestyle/private health memories.
  */
-export function extractLightMemoryCard(memory: RecalledMemory): string {
-  if (!memory.length) return "";
-  const sorted = [...memory].sort((a, b) => {
-    const aSpeaker = a.subject !== "group" ? 0 : 1;
-    const bSpeaker = b.subject !== "group" ? 0 : 1;
-    return aSpeaker - bSpeaker;
-  });
-  return sorted
-    .slice(0, 6)
-    .map((item) => {
-      const scope = item.subject === "group" ? "群背景" : "用户";
-      const label = item.slot || item.kind;
-      const text = item.content.replace(/\s+/g, " ").trim().slice(0, 120);
-      return `- [${scope}/${label}] ${text}`;
-    })
-    .join("\n");
+export function extractSubagentMemoryCard(
+  memory: RecalledMemory,
+  template: string,
+  tasks: readonly string[],
+  nowIso = now(),
+): {
+  communicationStyle: string[];
+  relevantMemory: {
+    slot: string;
+    kind: string;
+    horizon: string;
+    ageLabel: string;
+    content: string;
+  }[];
+} | null {
+  if (!memory.length) return null;
+  const scored = scoreAndSortMemory(memory, nowIso, []).filter(
+    (item) => !(item.horizon === "short" && item.weight < EPISODIC_L1_MIN_WEIGHT),
+  );
+  const taskText = tasks.join(" ").toLowerCase();
+  const codingHint =
+    /项目|生态|仓库|技术|代码|语言|框架|开发|工具|环境|设备|系统|架构|运维|维护|github|git|pr|编程|前端|后端|agent/i;
+  const communicationHint = /沟通|表达|回答|风格|雷点|边界|偏好|结论|篇幅/;
+
+  const communicationStyle: string[] = [];
+  const relevantMemory: {
+    slot: string;
+    kind: string;
+    horizon: string;
+    ageLabel: string;
+    content: string;
+  }[] = [];
+
+  for (const item of scored) {
+    if (item.scope !== "speaker") continue;
+    const hay = `${item.slot} ${item.tags.join(" ")} ${item.content}`;
+    if (item.activation === "global" && item.kind === "preference" && communicationHint.test(hay)) {
+      communicationStyle.push(`[${item.slot}] ${item.content.slice(0, 180)}`);
+      continue;
+    }
+    if (item.horizon === "short") continue;
+    const tagMatched = item.tags.some((tag) => {
+      const lower = tag.toLowerCase();
+      return lower.length >= 2 && taskText.includes(lower);
+    });
+    const slotStem = item.slot
+      .replace(/^(?:项目|生态|关注|阶段|偏好|喜好)[：:\s]+/, "")
+      .trim()
+      .toLowerCase();
+    const slotMatched = slotStem.length >= 2 && taskText.includes(slotStem);
+    const domainMatched =
+      template === "coding"
+        ? codingHint.test(hay)
+        : item.horizon === "medium" || codingHint.test(hay);
+    if (tagMatched || slotMatched || domainMatched) {
+      relevantMemory.push({
+        slot: item.slot,
+        kind: item.kind,
+        horizon: item.horizon,
+        ageLabel: item.ageLabel,
+        content: item.content.slice(0, 260),
+      });
+    }
+  }
+
+  const trimmedStyle = communicationStyle.slice(0, 4);
+  const trimmedRelevant = relevantMemory.slice(0, 6);
+  if (!trimmedStyle.length && !trimmedRelevant.length) return null;
+  return { communicationStyle: trimmedStyle, relevantMemory: trimmedRelevant };
 }
 
 export interface ActiveThreadEntry {
@@ -88,17 +152,37 @@ export interface PartitionedHistory {
  *    preserving continuity when a group member joins an ongoing conversation with the assistant.
  * 3) `ambient`: unrelated bystander chatter between other members (short snippets).
  */
+const speakerKeyOf = (item: ArchivedMessage) => item.userId ?? item.message.sender.userId;
+
+export interface PlatformIdentityResolver {
+  userIdFor(archived: ArchivedMessage): string;
+  displayNameFor(userId: string): string | null;
+  groupNameFor?(conversationKey: string): string | null;
+}
+
 export function partitionGroupHistory(
   recent: readonly ArchivedMessage[],
   current: ArchivedMessage,
   quoted: readonly ArchivedMessage[],
   botUserId = "bot",
+  identity?: PlatformIdentityResolver,
 ): PartitionedHistory {
   const previous = recent.filter((item) => item.id !== current.id);
   if (current.message.conversation.kind === "private") {
     return { direct: [...previous], activeThread: [], ambient: [] };
   }
-  const speakerId = current.message.sender.userId;
+  const keyOf = (item: ArchivedMessage) =>
+    item.self ? "__bot__" : identity ? identity.userIdFor(item) : speakerKeyOf(item);
+  const nameOf = (item: ArchivedMessage) => {
+    if (item.self) return "Agent";
+    const key = keyOf(item);
+    return (
+      (identity ? identity.displayNameFor(key) : null) ||
+      item.message.sender.nickname?.trim() ||
+      item.message.sender.userId
+    );
+  };
+  const speakerId = keyOf(current);
   const quotedIds = new Set(quoted.map((item) => item.id));
   const messageByExternalId = new Map(previous.map((item) => [item.message.messageId, item]));
   const currentMs = Date.parse(current.message.sentAt);
@@ -107,6 +191,7 @@ export function partitionGroupHistory(
   const assistantTargetById = new Map<string, { userId: string | null; name: string | null }>();
   const activeOtherMessageIds = new Set<string>();
   const lastHumanByUserId = new Map<string, ArchivedMessage>();
+  const lastHumanByExternalId = new Map<string, ArchivedMessage>();
   let lastHuman: ArchivedMessage | null = null;
   let lastSelfTarget: { userId: string | null; name: string | null } = {
     userId: null,
@@ -117,9 +202,11 @@ export function partitionGroupHistory(
   for (const item of previous) {
     if (!item.self) {
       lastHuman = item;
-      lastHumanByUserId.set(item.message.sender.userId, item);
+      const itemSpeaker = keyOf(item);
+      lastHumanByUserId.set(itemSpeaker, item);
+      lastHumanByExternalId.set(item.message.sender.userId, item);
       // Other member explicitly @mentioning bot or quoting bot belongs to an active bot thread.
-      if (item.message.sender.userId !== speakerId && !quotedIds.has(item.id)) {
+      if (itemSpeaker !== speakerId && !quotedIds.has(item.id)) {
         const mentionsBot = item.message.segments.some(
           (seg) => seg.type === "mention" && seg.user.userId === botUserId,
         );
@@ -139,7 +226,9 @@ export function partitionGroupHistory(
           seg.type === "mention" && seg.user.userId !== botUserId ? [seg.user] : [],
         )[0]
       : undefined;
-    const mentionedTarget = mentionUser ? lastHumanByUserId.get(mentionUser.userId) : undefined;
+    const mentionedTarget = mentionUser
+      ? (lastHumanByUserId.get(mentionUser.userId) ?? lastHumanByExternalId.get(mentionUser.userId))
+      : undefined;
     const sentAtMs = Date.parse(item.message.sentAt);
     const isContinuationBubble: boolean =
       !quoteSeg &&
@@ -155,15 +244,15 @@ export function partitionGroupHistory(
         : isContinuationBubble
           ? lastHumanByUserId.get(lastSelfTarget.userId!)
           : lastHuman;
-    const targetUserId = quotedTarget
-      ? quotedTarget.message.sender.userId
+    const targetUserId = targetMsg
+      ? keyOf(targetMsg)
       : mentionUser
         ? mentionUser.userId
         : isContinuationBubble
           ? lastSelfTarget.userId
-          : (lastHuman?.message.sender.userId ?? null);
+          : null;
     const targetName = targetMsg
-      ? targetMsg.message.sender.nickname?.trim() || targetMsg.message.sender.userId
+      ? nameOf(targetMsg)
       : (mentionUser?.nickname?.trim() ?? mentionUser?.userId ?? lastSelfTarget.name);
     lastSelfTarget = { userId: targetUserId, name: targetName };
     if (Number.isFinite(sentAtMs)) lastSelfSentAtMs = sentAtMs;
@@ -173,11 +262,7 @@ export function partitionGroupHistory(
       quotedIds.has(item.id) || targetUserId === speakerId || targetUserId === null;
     if (!addressedToSpeaker) {
       activeOtherMessageIds.add(item.id);
-      if (
-        targetMsg &&
-        targetMsg.message.sender.userId !== speakerId &&
-        !quotedIds.has(targetMsg.id)
-      ) {
+      if (targetMsg && keyOf(targetMsg) !== speakerId && !quotedIds.has(targetMsg.id)) {
         activeOtherMessageIds.add(targetMsg.id);
       }
     }
@@ -196,10 +281,10 @@ export function partitionGroupHistory(
       Math.max(0, currentMs - itemMs) <= ACTIVE_THREAD_WINDOW_MS;
 
     if (!item.self) {
-      if (item.message.sender.userId === speakerId || quotedIds.has(item.id)) {
+      if (keyOf(item) === speakerId || quotedIds.has(item.id)) {
         direct.push(item);
       } else if (activeOtherMessageIds.has(item.id) && withinActiveWindow) {
-        const who = item.message.sender.nickname?.trim() || item.message.sender.userId;
+        const who = nameOf(item);
         const text = contextualMessageText(item.message, botUserId)
           .replace(/\s+/g, " ")
           .trim()
@@ -213,7 +298,7 @@ export function partitionGroupHistory(
           });
         }
       } else {
-        const who = item.message.sender.nickname?.trim() || item.message.sender.userId;
+        const who = nameOf(item);
         const snippet = contextualMessageText(item.message, botUserId)
           .replace(/\s+/g, " ")
           .trim()
@@ -258,7 +343,20 @@ export function partitionGroupHistory(
   };
 }
 
-export function actorContext({ platformRole, ...sender }: UserRef, role: Role) {
+export function actorContext(
+  { platformRole, ...sender }: UserRef,
+  role: Role,
+  canonical?: { userId: string; displayName: string | null },
+) {
+  if (canonical) {
+    return {
+      userId: canonical.userId,
+      nickname: canonical.displayName || sender.nickname || canonical.userId,
+      ...(sender.avatarUrl ? { avatarUrl: sender.avatarUrl } : {}),
+      role,
+      ...(platformRole ? { groupRole: platformRole } : {}),
+    };
+  }
   return { ...sender, role, ...(platformRole ? { groupRole: platformRole } : {}) };
 }
 
@@ -292,10 +390,20 @@ export function assembleContext(
   contextWindow?: ContextWindowSummary,
   activeGroupThread?: readonly ActiveThreadEntry[],
   topicDecay?: ConversationDecayContext,
+  identity?: PlatformIdentityResolver,
 ): string {
   const currentIso = now();
   const localTime = formatLocalTime(currentIso);
-  const members = new Map<string, Omit<UserRef, "platformRole"> & { groupRole?: string }>();
+  const members = new Map<
+    string,
+    {
+      platform?: string | undefined;
+      userId: string;
+      nickname?: string | undefined;
+      avatarUrl?: string | undefined;
+      groupRole?: string | undefined;
+    }
+  >();
   if (current.message.conversation.kind !== "private") {
     const observed = history
       .filter(
@@ -309,23 +417,77 @@ export function assembleContext(
     for (const item of [...observed, current]) {
       if (item.self) continue;
       const { platformRole, ...sender } = item.message.sender;
-      members.set(`${sender.platform}:${sender.userId}`, {
-        ...sender,
-        ...(platformRole ? { groupRole: platformRole } : {}),
-      });
+      if (identity) {
+        const canonicalId = identity.userIdFor(item);
+        const canonicalName =
+          identity.displayNameFor(canonicalId) || sender.nickname || canonicalId;
+        members.set(canonicalId, {
+          userId: canonicalId,
+          nickname: canonicalName,
+          ...(sender.avatarUrl ? { avatarUrl: sender.avatarUrl } : {}),
+          ...(platformRole ? { groupRole: platformRole } : {}),
+        });
+      } else {
+        members.set(`${sender.platform}:${sender.userId}`, {
+          ...sender,
+          ...(platformRole ? { groupRole: platformRole } : {}),
+        });
+      }
     }
   }
-  const scoredMemory = memory.length ? scoreAndSortMemory(memory, currentIso, history) : [];
+  const allScored = memory.length
+    ? scoreAndSortMemory(memory, currentIso, history).filter(
+        (item) => !(item.horizon === "short" && item.weight < EPISODIC_L1_MIN_WEIGHT),
+      )
+    : [];
+  // Progressive memory exposure:
+  // - `memory` carries always-on global user core (identity, personality/style, boundaries, hot/warm short states) + active group memories.
+  // - `memoryIndex` carries compact 1-line directory entries for contextual domain memories (coffee, music, pets, projects, etc.)
+  //   so the agent proactively reads relevant slots via `memory_recall` BEFORE answering or dispatching subagents, without cross-domain pollution.
+  const activeMemory = allScored.filter(
+    (item) => item.scope === "conversation" || item.activation === "global",
+  );
+  const memoryIndex: MemoryIndexEntry[] = allScored
+    .filter((item) => item.scope === "speaker" && item.activation === "contextual")
+    .map((item) => ({
+      slot: item.slot,
+      kind: item.kind,
+      horizon: item.horizon,
+      heat: item.heat,
+      weight: item.weight,
+      ageLabel: item.ageLabel,
+      tags: item.tags,
+    }));
   const computedDecay =
     topicDecay ?? buildConversationDecay(current, history, memory, currentIso, botUserId);
 
+  const canonicalActor = identity
+    ? (() => {
+        const userId = identity.userIdFor(current);
+        return { userId, displayName: identity.displayNameFor(userId) };
+      })()
+    : undefined;
+  const resolvedConversation = identity
+    ? {
+        id: current.conversationKey,
+        kind: current.message.conversation.kind,
+        name:
+          identity.groupNameFor?.(current.conversationKey) ||
+          current.message.conversation.name ||
+          current.message.conversation.conversationId,
+        ...(current.message.conversation.memberCount !== undefined
+          ? { memberCount: current.message.conversation.memberCount }
+          : {}),
+      }
+    : current.message.conversation;
+
   // Stable instructions stay in system; dynamic data is passed separately at the end.
   return JSON.stringify({
-    conversation: current.message.conversation,
+    conversation: resolvedConversation,
     messageSource: messageSource(current),
     historyMessageCount: history.length,
     ...(contextWindow ? { contextWindow } : {}),
-    actor: actorContext(current.message.sender, role),
+    actor: actorContext(current.message.sender, role, canonicalActor),
     ...(members.size ? { observedGroupMembers: [...members.values()] } : {}),
     time: currentIso,
     date: localTime.slice(0, 10),
@@ -335,14 +497,23 @@ export function assembleContext(
     ...(activeGroupThread?.length ? { activeGroupThread } : {}),
     ...(ambientChatter?.length ? { ambientGroupContext: ambientChatter } : {}),
     ...(computedDecay ? { topicDecay: computedDecay } : {}),
-    ...(scoredMemory.length ? { memory: scoredMemory } : {}),
+    ...(activeMemory.length ? { memory: activeMemory } : {}),
+    ...(memoryIndex.length ? { memoryIndex } : {}),
     ...(quoted.length
       ? {
-          quotedMessages: quoted.slice(0, quoteLimit).map(({ id, message, self }) => {
+          quotedMessages: quoted.slice(0, quoteLimit).map((q) => {
+            const { id, message, self } = q;
             const text = Array.from(contextualMessageText(message, botUserId));
+            const senderLabel = self
+              ? (message.sender.nickname ?? message.sender.userId)
+              : identity
+                ? identity.displayNameFor(identity.userIdFor(q)) ||
+                  message.sender.nickname ||
+                  message.sender.userId
+                : (message.sender.nickname ?? message.sender.userId);
             return {
               archiveId: id,
-              sender: message.sender.nickname ?? message.sender.userId,
+              sender: senderLabel,
               sentAt: message.sentAt,
               fromAssistant: self,
               excerpt: text.slice(0, quoteTextLimit).join(""),

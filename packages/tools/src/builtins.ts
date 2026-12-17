@@ -9,6 +9,7 @@ export interface MemorySaveInput {
   content: string;
 }
 export interface MemoryRecallInput {
+  slots?: string[] | undefined;
   query?: string | undefined;
   speaker?: string | undefined;
   kind?: "profile" | "preference" | "summary" | "background" | "consensus" | "decision" | undefined;
@@ -147,13 +148,23 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     );
   const memoryRecallSchema = z
     .object({
+      slots: z
+        .array(z.string().trim().min(1).max(48))
+        .min(1)
+        .max(8)
+        .optional()
+        .describe(
+          "按需精准读取 memoryIndex 中的记忆槽位名或标签列表（如 ['饮品与咖啡', '项目与技术栈']）；类似 skills_read，回答或派发调研前优先按需读取相关槽位",
+        ),
       query: z
         .string()
         .trim()
         .min(1)
         .max(200)
         .optional()
-        .describe("检索关键词（支持空格分隔多词，匹配记忆槽位、内容与归档原文），留空返回最近记忆"),
+        .describe(
+          "检索关键词（支持空格分隔多词，匹配记忆槽位、标签、内容与归档原文），留空返回最近记忆",
+        ),
       speaker: z
         .string()
         .trim()

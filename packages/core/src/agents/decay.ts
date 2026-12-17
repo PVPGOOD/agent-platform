@@ -1,8 +1,14 @@
 import { messageText } from "@agent-platform/protocol";
-import type { ArchivedMessage } from "@agent-platform/store";
+import type {
+  ArchivedMessage,
+  MemoryActivation,
+  MemoryHorizon,
+  MemoryScopeMode,
+} from "@agent-platform/store";
 import { formatLocalTime, type RecalledMemory } from "./context.js";
 
 export type HeatTier = "hot" | "warm" | "cooling" | "cold";
+export type DecayHorizon = MemoryHorizon | "short_summary";
 
 export interface DecayMetrics {
   weight: number;
@@ -48,22 +54,70 @@ export interface ScoredMemoryItem {
   id: string;
   scope: "conversation" | "speaker";
   tier: "user_long" | "group_short" | "group_long";
+  horizon: DecayHorizon;
+  activation: MemoryActivation;
+  scopeMode: MemoryScopeMode;
+  tags: string[];
   kind: string;
   slot: string;
   content: string;
   validFrom: string;
+  recordedAt: string;
+  ageLabel: string;
   evidenceId: string | null;
   repeatCount: number;
   elapsedMinutes: number;
   weight: number;
   heat: HeatTier;
+  doNotChase?: boolean;
 }
 
 export const TOPIC_TIME_HALF_LIFE_MINUTES = 25;
 export const TOPIC_MESSAGE_HALF_LIFE = 10;
 export const QUESTION_TIME_HALF_LIFE_MINUTES = 10;
 export const QUESTION_MESSAGE_HALF_LIFE = 5;
-export const LONG_MEMORY_HALF_LIFE_MINUTES = 30 * 24 * 60; // 30 days
+export const SHORT_MEMORY_HALF_LIFE_MINUTES = 48 * 60; // 48 hours: transient health/sleep/recent states
+export const MEDIUM_MEMORY_HALF_LIFE_MINUTES = 14 * 24 * 60; // 14 days: current projects/games/focus areas
+export const LONG_MEMORY_HALF_LIFE_MINUTES = 30 * 24 * 60; // 30 days: durable group memory
+export const DURABLE_USER_MEMORY_HALF_LIFE_MINUTES = 60 * 24 * 60; // 60 days: durable user identity/preferences
+export const EPISODIC_MEMORY_HALF_LIFE_MINUTES = SHORT_MEMORY_HALF_LIFE_MINUTES;
+export const EPISODIC_L1_MIN_WEIGHT = 0.12; // ~6 days; older cold short-horizon states exit default L1 but stay in DB/memory_recall
+
+const SHORT_SLOT_PATTERN =
+  /^(?:近期|临时|当前|短期|状态|近日|最近)(?:[：:\s]|健康|睡眠|身体|心情|日程|计划|动态|病况|状况|作息|失眠)/;
+const MEDIUM_SLOT_PATTERN = /^(?:阶段|在追|在打|关注|项目|生态|仓库|研发|维护|研究|学习)/;
+
+export function classifyMemoryHorizon(item: {
+  subject: string;
+  kind: string;
+  slot: string;
+  horizon?: MemoryHorizon | undefined;
+  legacy?: boolean | undefined;
+}): DecayHorizon {
+  if (item.subject === "group" && item.kind === "summary") return "short_summary";
+  if (
+    !item.legacy &&
+    (item.horizon === "short" || item.horizon === "medium" || item.horizon === "long")
+  ) {
+    return item.horizon;
+  }
+  if (item.subject !== "group") {
+    const trimmed = item.slot.trim();
+    if (SHORT_SLOT_PATTERN.test(trimmed)) return "short";
+    if (MEDIUM_SLOT_PATTERN.test(trimmed)) return "medium";
+  }
+  return "long";
+}
+
+export function formatAgeLabel(elapsedMinutes: number): string {
+  const mins = Math.max(0, Math.round(elapsedMinutes));
+  if (mins < 5) return "刚刚";
+  if (mins < 60) return `${mins}分钟前`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours}小时前`;
+  const days = Math.round(mins / (24 * 60));
+  return `${days}天前`;
+}
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
@@ -150,14 +204,15 @@ export function scoreAndSortMemory(
       Number.isFinite(nowMs) && Number.isFinite(validMs)
         ? Math.max(0, (nowMs - validMs) / 60_000)
         : 0;
-    const isShort = item.subject === "group" && item.kind === "summary";
+    const horizon = classifyMemoryHorizon(item);
+    const isShort = horizon === "short_summary";
     const evIdx = item.evidenceId ? indexById.get(item.evidenceId) : undefined;
     const messagesSince =
       evIdx !== undefined ? Math.max(0, totalHistory - 1 - evIdx) : isShort ? 12 : 0;
     const repeatCount = Math.max(1, item.revision);
 
     let weight: number;
-    if (isShort) {
+    if (horizon === "short_summary") {
       weight = computeDecay({
         elapsedMinutes,
         messagesSince,
@@ -165,13 +220,28 @@ export function scoreAndSortMemory(
         timeHalfLifeMinutes: 90,
         messageHalfLife: 24,
       }).weight;
+    } else if (horizon === "short") {
+      const timeFactor = 0.5 ** (elapsedMinutes / SHORT_MEMORY_HALF_LIFE_MINUTES);
+      // Transient health/sleep/schedule states decay rapidly (48h half-life) down to a 0.02 cold floor.
+      weight = round2(Math.max(0.02, Math.min(1, timeFactor)));
+    } else if (horizon === "medium") {
+      const timeFactor = 0.5 ** (elapsedMinutes / MEDIUM_MEMORY_HALF_LIFE_MINUTES);
+      // Medium-term projects/focus areas decay over 14d half-life and reheat on repeated mention.
+      const reinforcement = Math.min(1.18, 1 + (repeatCount - 1) * 0.06);
+      weight = round2(Math.max(0.1, Math.min(1, timeFactor * reinforcement)));
     } else {
-      const timeFactor = 0.5 ** (elapsedMinutes / LONG_MEMORY_HALF_LIFE_MINUTES);
+      const halfLife =
+        item.subject !== "group"
+          ? DURABLE_USER_MEMORY_HALF_LIFE_MINUTES
+          : LONG_MEMORY_HALF_LIFE_MINUTES;
+      const timeFactor = 0.5 ** (elapsedMinutes / halfLife);
       // Repeated reinforcement gently boosts long-term user/group facts, capped at 1.0.
       const reinforcement = Math.min(1.25, 1 + (repeatCount - 1) * 0.08);
       // Keep a floor of 0.15 so durable facts stay readable even after months.
       weight = round2(Math.max(0.15, Math.min(1, timeFactor * reinforcement)));
     }
+    const heat = heatFromWeight(weight);
+    const doNotChase = horizon === "short" && (heat === "cooling" || heat === "cold");
 
     return {
       id: item.id,
@@ -182,15 +252,22 @@ export function scoreAndSortMemory(
           : item.kind === "summary"
             ? "group_short"
             : "group_long",
+      horizon,
+      activation: item.activation ?? (item.subject === "group" ? "global" : "contextual"),
+      scopeMode: item.scopeMode ?? (item.subject === "group" ? "conversation" : "global"),
+      tags: item.tags ?? [],
       kind: item.kind,
       slot: item.slot,
       content: item.content,
       validFrom: item.validFrom,
+      recordedAt: formatLocalTime(item.validFrom),
+      ageLabel: formatAgeLabel(elapsedMinutes),
       evidenceId: item.evidenceId,
       repeatCount,
       elapsedMinutes: Math.round(elapsedMinutes),
       weight,
-      heat: heatFromWeight(weight),
+      heat,
+      ...(doNotChase ? { doNotChase: true } : {}),
     };
   });
 
