@@ -219,7 +219,13 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
   const delegateSchema = z
     .object({
       template: z.enum(templates),
-      tasks: z.array(z.string().min(1).max(4000)).min(1).max(4),
+      tasks: z
+        .array(z.string().min(1).max(4000))
+        .min(1)
+        .max(4)
+        .describe(
+          "要派发的子任务列表（1–4 项并发执行）。做多渠道/同领域对比扩源时，可在第 1 轮摸底后并发派发 2–3 个正交互斥的 research 子任务（每项写清专属渠道/对比维度并跳过已查领域，严禁重复搜索相同主题）",
+        ),
       maxToolCalls: z
         .number()
         .int()

@@ -117,6 +117,10 @@ export function createExecution(
   parent?: { ledger: ExecutionLedger; id: string | null; artifacts?: ToolArtifactStore },
 ): ExecutionEnvironment {
   const artifacts = parent?.artifacts ?? new ToolArtifactStore(runId);
+  const runResearchUrls = new Set<string>();
+  const runResearchQueries = new Set<string>();
+  const runResearchRecords: { recordId: string; tool: string; query: string; urls: string[] }[] =
+    [];
   if (!parent && Date.now() - lastArtifactPruneAt > 60 * 60 * 1000) {
     lastArtifactPruneAt = Date.now();
     ToolArtifactStore.pruneExpired(artifacts.baseDir);
@@ -252,11 +256,59 @@ export function createExecution(
       }
       const currentLocalTime = formatLocalTime(now());
       const defaultCommand = childCatalog.find((entry) => entry.defaultWorkspaceCommand)?.contract;
-      const subagentMemoryCard = memoryService.buildSubagentCard(archived, name, tasks);
-      const childContext = () => {
+      // Deduplicate near-identical tasks within the same dispatch batch so sibling workers never repeat work.
+      const uniqueTasks: string[] = [];
+      const seenTaskNorm = new Set<string>();
+      for (const rawTask of tasks) {
+        const norm = rawTask.replace(/\s+/g, " ").trim().toLowerCase();
+        if (!norm || seenTaskNorm.has(norm)) continue;
+        seenTaskNorm.add(norm);
+        uniqueTasks.push(rawTask);
+      }
+      const effectiveTasks = uniqueTasks.length ? uniqueTasks : tasks.slice(0, 1);
+      const subagentMemoryCard = memoryService.buildSubagentCard(archived, name, effectiveTasks);
+      const priorResearchSnapshot =
+        name === "research"
+          ? (() => {
+              const recent = store.research
+                .search({ conversationKey: archived.conversationKey, limit: 12 })
+                .filter(
+                  (rec) =>
+                    rec.urls.some((u) => runResearchUrls.has(u)) ||
+                    runResearchRecords.some((r) => r.recordId === rec.recordId),
+                );
+              const merged = recent.length ? recent : runResearchRecords;
+              if (!merged.length && !runResearchQueries.size) return null;
+              return {
+                queries: [...runResearchQueries].slice(-12),
+                urls: [...runResearchUrls].slice(-16),
+                records: merged.slice(-8).map((r) => ({
+                  recordId: r.recordId,
+                  tool: r.tool,
+                  query: r.query.slice(0, 120),
+                  urls: r.urls.slice(0, 3),
+                })),
+              };
+            })()
+          : null;
+      const childContextFor = (taskIndex: number) => () => {
         const base: Record<string, unknown> = {
           ...(subagentMemoryCard ? { userMemory: subagentMemoryCard } : {}),
         };
+        if (name === "research") {
+          const siblings = effectiveTasks
+            .filter((_, idx) => idx !== taskIndex)
+            .map((t) => t.replace(/\s+/g, " ").trim().slice(0, 180));
+          if (siblings.length > 0 || priorResearchSnapshot) {
+            base.researchScope = {
+              workerIndex: taskIndex + 1,
+              totalWorkers: effectiveTasks.length,
+              ...(siblings.length ? { siblingTasks: siblings } : {}),
+              ...(priorResearchSnapshot ? { alreadyCovered: priorResearchSnapshot } : {}),
+              rule: "严格只调研你认领的专属维度或渠道，绝不重复搜索 alreadyCovered 或 siblingTasks 已覆盖的相同主题/URL；如需参考已落盘详情请用 research_read。",
+            };
+          }
+        }
         if (policy.requiredToolCategory === "sandbox") {
           const role = context.role;
           base.messageSource = messageSource(archived);
@@ -278,7 +330,14 @@ export function createExecution(
       const subagentSkillsIndex = formatSkillsIndexForAgent(definition.id);
       const maxCallsCeiling = definition.maxToolCalls ?? 30;
       const maxRoundsCeiling = definition.maxToolRounds ?? 10;
-      const defaultCalls = Math.min(maxCallsCeiling, name === "research" ? 14 : 18);
+      const defaultCalls = Math.min(
+        maxCallsCeiling,
+        name === "research"
+          ? effectiveTasks.length >= 2
+            ? Math.max(6, Math.floor(16 / effectiveTasks.length))
+            : 12
+          : 18,
+      );
       const effectiveToolCalls = Math.min(
         maxCallsCeiling,
         Math.max(2, requestedBudget?.maxToolCalls ?? defaultCalls),
@@ -304,7 +363,7 @@ export function createExecution(
           definition.instruction,
           ...(subagentSystemSkills ? [subagentSystemSkills] : []),
           ...(subagentSkillsIndex ? [subagentSkillsIndex] : []),
-          `本次子任务动态预算：约 ${calls} 次工具调用 / ${rounds} 轮（平台硬上限不可突破）。易发散的开放网页检索请尽早收敛，明确清单类任务（多仓 API / 近期 diff）尽量并行拿齐；每轮后会收到剩余预算提示，临近上限时主动汇总已有实证并标注缺口，不要盲撞边界。`,
+          `本次子任务动态预算：约 ${calls} 次工具调用 / ${rounds} 轮（平台硬上限不可突破）。多跳关联检索围绕核心实体与关键渠道递进核实，拿到确凿结论后及时收敛，不做同义词重复空转；明确清单类任务（多仓 API / 近期 diff）尽量并行拿齐；每轮后会收到剩余预算提示，临近上限时主动汇总已有实证并标注缺口，不要盲撞边界。`,
           ...(retryNote ? [retryNote] : []),
           `当前基准时间：${currentLocalTime}（Asia/Shanghai）。`,
         ].join("\n\n"),
@@ -325,19 +384,20 @@ export function createExecution(
         "subagent.dispatch",
         JSON.stringify({
           template: name,
-          count: tasks.length,
+          count: effectiveTasks.length,
           maxToolCalls: effectiveToolCalls,
           maxToolRounds: effectiveToolRounds,
         }),
       );
-      const runSingleTask = async (task: string) => {
+      const runSingleTask = async (task: string, taskIndex: number) => {
+        const contextGetter = childContextFor(taskIndex);
         try {
           return await runner.run(
             child,
             {
               input: task,
               get context() {
-                return childContext();
+                return contextGetter();
               },
               signal: toolContext.signal,
               execution: createExecution(
@@ -388,7 +448,7 @@ export function createExecution(
             {
               input: task,
               get context() {
-                return childContext();
+                return contextGetter();
               },
               signal: toolContext.signal,
               execution: createExecution(
@@ -410,8 +470,29 @@ export function createExecution(
         }
       };
       const outcomes = await options.background(() =>
-        Promise.allSettled(tasks.map((task) => runSingleTask(task))),
+        Promise.allSettled(effectiveTasks.map((task, idx) => runSingleTask(task, idx))),
       );
+      if (name === "research") {
+        for (const task of effectiveTasks) {
+          runResearchQueries.add(task.replace(/\s+/g, " ").trim().slice(0, 140));
+        }
+        for (const rec of store.research.search({
+          conversationKey: archived.conversationKey,
+          limit: 16,
+        })) {
+          if (rec.runId !== runId) continue;
+          if (rec.query) runResearchQueries.add(rec.query.slice(0, 140));
+          for (const u of rec.urls) runResearchUrls.add(u);
+          if (!runResearchRecords.some((r) => r.recordId === rec.recordId)) {
+            runResearchRecords.push({
+              recordId: rec.recordId,
+              tool: rec.tool,
+              query: rec.query,
+              urls: rec.urls,
+            });
+          }
+        }
+      }
       toolContext.signal.throwIfAborted();
       const ledgerExhausted =
         ledger.modelCalls >= ledger.maxModelCalls ||
