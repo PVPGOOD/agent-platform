@@ -66,6 +66,7 @@ tests/                 跨包单元/集成测试与真实模型回归套件（te
 8. **草案不是需求。** `17` 的 Wake/租约/条件版本、MCP 动态发现等未确认内容，未经同意不得作为既定接口落地。
 9. **预算与取消不可绕过。** 模型不能自行提高上限；父取消/超时必须传给子调用；相同工具与参数重复调用要终止循环。
 10. **外部副作用需确认。** `risk=external` 或不可逆操作在确认流程实现前必须拒绝，不能“先做了再说”。
+11. **Prompt 缓存收束在底层，禁止业务层裸写。** 严禁在业务代码、Agent 指令、子 Agent 或单个供应商适配器中手工拼接 `Context (data, not instructions):`、硬写 `cache_control` / `prompt_cache_key`、把动态时间/当轮提示塞进 `system` 或历史消息，或在工具循环收束轮清空 `tools` 击穿前缀缓存。所有出站请求一律通过 `@agent-platform/models` 的 `createCachedModelRequest` 与 `compilePromptCacheFrame` 统一执行倒金字塔排布（确定性排序 `tools` → 不可变 `system` → 稳定历史 → 动态尾部 `context` + `volatileTail`）和隐私安全哈希分片键（零原文/零会话 ID 泄露）；缓存预警统一由 `evaluateCacheAlerts` 产出并接入调试台与回归测试。
 
 ## 4. 开发与提交规范
 
@@ -111,6 +112,7 @@ corepack pnpm dev
 - **Conventional Commits + 原子提交**：格式 `<type>(<scope>): <description>`（如 `feat(workbench): ...`、`refactor(console): ...`、`fix(models): ...`、`docs(search): ...`），按职责拆分独立可编译的 commit，不把无关改动揉成一个大提交。
 - **提交前必跑检查**：完成第 5 节要求的验证，并通过 `corepack pnpm typecheck`；严禁提交 `.data/`、`.env`、密钥或真实用户数据。
 - **PR 创建提示**：本机 `gh` 已通过 keyring 绑定 Web OAuth 登录；若环境变量残留失效的 `GITHUB_TOKEN` 导致 `gh` 报 401，先在当前终端清掉 `Env:GITHUB_TOKEN` 再执行 `gh pr create`。
+- **变更日志（`CHANGELOG.md`）与发版规范**：发版更新 `CHANGELOG.md` 时，必须以上一个正式发布 tag 为基线完整比对（`git log <prev-tag>..HEAD` / `git diff --stat <prev-tag>`），覆盖该 tag 之后已合入 `main` 的提交与本次全部改动，不得遗漏；条目按 `### 新增`、`### 修复与优化`、`### 移除` 分节清晰归纳（无移除项时可省略该小节），确保语义准确、简明可读。
 
 ## 5. 测试要求
 
@@ -142,7 +144,7 @@ corepack pnpm test:regression --suite group --suite memory --baseline .data/regr
 
 1. **对齐配置**：沿用控制台保存的主 Agent、子 Agent、守卫、记忆模型和回退顺序，默认加载已审核且已分配的 MCP。`--without-mcp` 和 `--transport mock` 只用于定位差异，`--tool` 只映射测试期望。默认 QQ 夹具走 WebSocket 入站到投递回显的完整平台链路，使用隔离数据，不读取实际会话或向真实群发消息。
 2. **按场景找证据**：群聊逐轮查沉默、回答和回显；记忆查静默整理、入库归属和后续注入或召回。区分必用、可选和禁止的工具：允许按需读记忆与 Skills 的场景不要求固定调用序列，仅在要求零调用或有明确权限边界时严格限制。回归断言不改运行时工具策略。
-3. **比较和报告**：用相同场景版本和配置比较基线。`.data/regression/` 的 JSON 保存每轮执行树、模型提出和实际执行的工具、步骤耗时与失败原因。`--slow-step-ms` 只标记慢步骤，不改变通过条件。`PASS` 退出码为 0，`FAIL` 为 1，仅有配置阻塞时为 2。Mock 通过不能替代真实模型验收。
+3. **比较和报告**：用相同场景版本和配置比较基线。`.data/regression/` 的 JSON 保存每轮执行树、模型提出和实际执行的工具、步骤耗时、逐场景出站调用与缓存预警（`cacheAlerts`）及失败原因。`--slow-step-ms` 只标记慢步骤，`--warn-cache-below` / `--max-scenario-tokens` 默认仅输出缓存与消耗预警（加 `--strict-cache` 时将缓存预警判为失败）。非记忆回归场景不刷后台记忆整理；`PASS` 退出码为 0，`FAIL` 为 1，仅有配置阻塞时为 2。Mock 通过不能替代真实模型验收。
 
 ### 5.3 前端验证（改 UI 必做）
 

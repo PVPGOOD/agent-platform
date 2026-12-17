@@ -2,6 +2,27 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.9.0] - 2026-12-17
+
+### 新增
+
+- **底层 Prompt Cache 框架与统一缓存预警**：在 `@agent-platform/models` 封装唯一缓存编译层（工具字典排序、静态前缀与动态尾段隔离、不透明 `promptCacheKey`、Anthropic 显式断点与 OpenAI/DeepSeek 工具收尾轮防击穿），并在 `AGENTS.md` 固化禁止上层裸写缓存与泄露隐私的边界契约。
+- **控制台与回归测试缓存预警**：在控制台 `#usage` 与回归 CLI（新增 `--warn-cache-below`、`--max-scenario-tokens`、`--strict-cache`）统一监测并提示 KV Cache 击穿、低缓存命中率、后台组件思考输出膨胀与单场景 Token 超阈。
+- **全量出站 Token 账本与按项清理**：新增 `llm_usage_events` 独立 SQLite 账本，完整记录主对话、子 Agent、记忆整理、压缩、路由与播报的全部真实出站调用；新增 `POST /api/v1/usage/delete`，控制台 `#usage` 支持按模型、Agent、会话、回归报告单独删除或按时间范围一键清空，不触碰聊天记录、记忆与执行追踪。
+- **网页正文净化与按需 `rawData` 落盘**：在 `@agent-platform/tools` 引入 `defuddle` + `linkedom` 统一内容净化器，自动剥离 HTML/CSS/导航噪声并将 HTML 及 `text/markdown` 内嵌表格压为紧凑 Markdown 表格；原始未清洗或未截断响应通过内部侧通道自动落盘为 `rawArtifactId`，按需使用现有 `artifact_grep` / `artifact_read` 读取。
+
+### 修复与优化
+
+- **修复思考流 TTFT 与解码速率虚高（#37）**：Anthropic、Google、OpenAI/DeepSeek 流式思考阶段即上报 `first_token`；统一 `computeDecodeDurationMs` 逻辑，修正带思考内容及缓冲突发场景下 `tok/s` 虚高的问题，并同步覆盖 `llm_usage_events` 账本。
+- **记忆整理降频与低开销默认配置**：合批整理放宽至 15 条 / 2,400 tokens / 60s 防抖 / 5 分钟上限，并在会话压缩前自动刷完待整理批次；默认关闭 `system.memory` 思考（`reasoningEffort: "none"`）并同步至配置视图与默认重置，收紧整理默认上下文与输出预算，消除思考模型输出截断风险。
+- **前缀与工具开销无损精简**：压缩内置工具与按需 Skills 索引描述（工具 Schema 约减 40%），将每轮动态锚点移入 `volatileTail` 保稳定前缀；修复 `web_search` 与资讯源残留数字/十六进制 HTML 实体（如 `&#039;`）。
+- **回归测试默认关闭后台记忆整理**：回归环境默认关闭 `system.memory` 后台整理（仅记忆回归场景自动开启并合批静默消息），大幅降低日常回归开销；优化默认配置升级同步、回复格式与搜索校验。
+
+### 移除
+
+- 移除各模型 Provider 内旧的裸 `messages()` 拼接入口（统一收束至 `compilePromptCacheFrame`）。
+- 移除 `web_fetch`、`web_search` 与资讯源内多份重复的 HTML/XML 实体解析实现（统一收束至 `content-sanitizer.ts`）。
+
 ## [v0.8.0] - 2026-12-17
 
 - **按端适配回复格式**：控制台支持结构化 Markdown，优化代码块、表格和引用展示；QQ 等纯文本会话使用适合聊天的分层排版。
