@@ -11,6 +11,12 @@ export type Purpose =
   | "guard"
   | "judge";
 export type ReasoningEffort = "none" | "low" | "medium" | "high";
+export interface PromptCacheOptions {
+  /** Opaque logical scope key hashed inside the models layer; never sent raw to providers. */
+  scopeKey?: string;
+  /** Volatile per-turn guidance placed in the dynamic tail so stable history stays cacheable. */
+  volatileTail?: string;
+}
 export interface ModelRequest {
   modelId: string;
   purpose: Purpose;
@@ -23,6 +29,7 @@ export interface ModelRequest {
   messages?: ModelMessage[];
   tools?: ModelTool[];
   toolChoice?: "auto" | "none" | "required";
+  cache?: PromptCacheOptions;
 }
 export interface ModelTool {
   name: string;

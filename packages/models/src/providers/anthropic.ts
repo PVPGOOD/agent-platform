@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { ANTHROPIC_EPHEMERAL_CACHE, compilePromptCacheFrame } from "../cache.js";
 import type { ModelEvent, ModelProvider, ModelRequest } from "../contracts.js";
-import { messages, parseArguments, start, type ConnectionOptions } from "./shared.js";
+import { parseArguments, start, type ConnectionOptions } from "./shared.js";
 
 export class AnthropicProvider implements ModelProvider {
   readonly id: string;
@@ -20,29 +21,42 @@ export class AnthropicProvider implements ModelProvider {
   }
   async *stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelEvent> {
     yield start();
-    const history: Anthropic.MessageParam[] = messages(request).map((message) => {
+    const frame = compilePromptCacheFrame(request);
+    const cacheControl = ANTHROPIC_EPHEMERAL_CACHE;
+    const history: Anthropic.MessageParam[] = frame.messages.map((message, index) => {
+      const markCache = index === frame.stableBoundaryIndex;
       if (message.role === "tool")
         return {
           role: "user",
           content: [
-            { type: "tool_result", tool_use_id: message.toolCallId, content: message.content },
+            {
+              type: "tool_result",
+              tool_use_id: message.toolCallId,
+              content: message.content,
+              ...(markCache ? { cache_control: cacheControl } : {}),
+            },
           ],
         };
-      if (message.role === "assistant")
-        return {
-          role: "assistant",
-          content: [
-            ...(message.content ? [{ type: "text" as const, text: message.content }] : []),
-            ...(message.toolCalls ?? []).map((call) => ({
-              type: "tool_use" as const,
-              id: call.id,
-              name: call.name,
-              input: call.args as Record<string, unknown>,
-            })),
-          ],
-        };
+      if (message.role === "assistant") {
+        const blocks: (Anthropic.TextBlockParam | Anthropic.ToolUseBlockParam)[] = [
+          ...(message.content ? [{ type: "text" as const, text: message.content }] : []),
+          ...(message.toolCalls ?? []).map((call) => ({
+            type: "tool_use" as const,
+            id: call.id,
+            name: call.name,
+            input: call.args as Record<string, unknown>,
+          })),
+        ];
+        if (markCache && blocks.length) {
+          const last = blocks[blocks.length - 1]!;
+          blocks[blocks.length - 1] = { ...last, cache_control: cacheControl };
+        }
+        return { role: "assistant", content: blocks };
+      }
       if (message.attachments?.length) {
-        const blocks: Anthropic.ContentBlockParam[] = [];
+        const blocks: (
+          Anthropic.TextBlockParam | Anthropic.ImageBlockParam | Anthropic.DocumentBlockParam
+        )[] = [];
         if (message.content) blocks.push({ type: "text", text: message.content });
         for (const att of message.attachments) {
           if (att.kind === "image") {
@@ -62,23 +76,37 @@ export class AnthropicProvider implements ModelProvider {
             });
           }
         }
+        if (markCache && blocks.length) {
+          const last = blocks[blocks.length - 1]!;
+          blocks[blocks.length - 1] = { ...last, cache_control: cacheControl };
+        }
         return { role: "user", content: blocks };
+      }
+      if (markCache) {
+        return {
+          role: "user",
+          content: [{ type: "text", text: message.content, cache_control: cacheControl }],
+        };
       }
       return { role: "user", content: message.content };
     });
+    const systemBlocks: Anthropic.TextBlockParam[] | undefined = frame.system
+      ? [{ type: "text", text: frame.system, cache_control: cacheControl }]
+      : undefined;
     const stream = await this.client.messages.create(
       {
         model: request.modelId,
-        system: request.system,
+        ...(systemBlocks ? { system: systemBlocks } : {}),
         messages: history,
         max_tokens: request.maxOutputTokens,
         stream: true,
-        ...(request.tools?.length
+        ...(frame.tools.length
           ? {
-              tools: request.tools.map((tool) => ({
+              tools: frame.tools.map((tool, index) => ({
                 name: tool.name,
                 description: tool.description,
                 input_schema: tool.inputSchema as Anthropic.Tool.InputSchema,
+                ...(index === frame.tools.length - 1 ? { cache_control: cacheControl } : {}),
               })),
               ...(request.toolChoice
                 ? {

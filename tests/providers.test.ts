@@ -4,7 +4,10 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import {
   AnthropicProvider,
+  compilePromptCacheFrame,
+  createCachedModelRequest,
   DeepSeekProvider,
+  evaluateCacheAlerts,
   GoogleProvider,
   OpenAIProvider,
   type ModelProvider,
@@ -495,5 +498,202 @@ test("Google tool calls retain thought signatures without exposing credentials",
       assert.equal(body.contents[1]?.parts[0]?.thoughtSignature, "fixture-signature");
       assert.ok(!JSON.stringify(body).includes("fixture-not-a-real-key"));
     },
+  );
+});
+
+test("PromptCache framework compiles deterministic prefixes, attaches Anthropic cache_control & opaque OpenAI prompt_cache_key, and flags cache alerts", async () => {
+  const multiTurnReq = createCachedModelRequest({
+    modelId: "fixture-model",
+    purpose: "synth",
+    system: "Stable system instruction",
+    input: "Current question",
+    context: '{"time":"2026-12-17T21:00:00Z"}',
+    volatileTail: "Focus on current speaker",
+    cacheScopeKey: "chat.main:secret-conv-id-123",
+    maxOutputTokens: 256,
+    messages: [
+      { role: "user", content: "Turn 1 user" },
+      { role: "assistant", content: "Turn 1 assistant" },
+      { role: "user", content: "Turn 2 user" },
+    ],
+    tools: [
+      { name: "z_tool", description: "z", inputSchema: { type: "object", properties: {} } },
+      { name: "a_tool", description: "a", inputSchema: { type: "object", properties: {} } },
+    ],
+  });
+
+  // 1. Frame determinism & zero raw scope leakage
+  const frame = compilePromptCacheFrame(multiTurnReq);
+  assert.deepEqual(
+    frame.tools.map((t) => t.name),
+    ["a_tool", "z_tool"],
+  );
+  assert.equal(frame.stableBoundaryIndex, 1);
+  assert.equal(frame.dynamicTailIndex, 2);
+  assert.ok(frame.promptCacheKey?.startsWith("ap_v1_"));
+  assert.ok(!frame.promptCacheKey!.includes("secret-conv-id-123"));
+
+  // 2. Anthropic provider attaches ephemeral cache_control on system, last tool, and stable history boundary
+  await fixture(
+    [
+      {
+        type: "message_start",
+        message: {
+          id: "msg-cache",
+          role: "assistant",
+          usage: {
+            input_tokens: 100,
+            output_tokens: 0,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 2000,
+          },
+        },
+      },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 4 } },
+      { type: "message_stop" },
+    ],
+    async (url, bodies) => {
+      await collect(
+        new AnthropicProvider({ id: "test", apiKey: "fixture-key", baseUrl: url }),
+        multiTurnReq,
+      );
+      const sent = bodies[0] as {
+        system: { text: string; cache_control?: { type: string } }[];
+        tools: { name: string; cache_control?: { type: string } }[];
+        messages: { role: string; content: unknown }[];
+      };
+      assert.deepEqual(sent.system[0]?.cache_control, { type: "ephemeral" });
+      assert.deepEqual(
+        sent.tools.map((t) => t.name),
+        ["a_tool", "z_tool"],
+      );
+      assert.equal(sent.tools[0]?.cache_control, undefined);
+      assert.deepEqual(sent.tools[1]?.cache_control, { type: "ephemeral" });
+      const stableBlocks = sent.messages[1]?.content as { cache_control?: { type: string } }[];
+      assert.deepEqual(stableBlocks.at(-1)?.cache_control, { type: "ephemeral" });
+      assert.match(String(sent.messages[2]?.content), /Turn guidance:\nFocus on current speaker/);
+    },
+  );
+
+  // 3. OpenAI Responses sends opaque prompt_cache_key (never leaking raw scope) & sorted tools
+  await fixture(
+    [
+      { type: "response.output_text.delta", delta: "ok" },
+      {
+        type: "response.completed",
+        response: {
+          id: "resp-cache",
+          status: "completed",
+          usage: {
+            input_tokens: 2100,
+            output_tokens: 10,
+            input_tokens_details: { cached_tokens: 2000 },
+          },
+        },
+      },
+    ],
+    async (url, bodies) => {
+      await collect(
+        new OpenAIProvider({ id: "test", apiKey: "fixture-key", baseUrl: url }),
+        multiTurnReq,
+      );
+      const sent = bodies[0] as {
+        prompt_cache_key?: string;
+        tools?: { name: string }[];
+      };
+      assert.equal(sent.prompt_cache_key, frame.promptCacheKey);
+      assert.ok(!JSON.stringify(sent.prompt_cache_key).includes("secret-conv-id-123"));
+      assert.deepEqual(
+        sent.tools?.map((t) => t.name),
+        ["a_tool", "z_tool"],
+      );
+    },
+  );
+
+  // 4. Unified cache alert detector catches cache bust, low hit rate, background output bloat & heavy uncached spikes
+  const alerts = evaluateCacheAlerts(
+    [
+      {
+        agentId: "research.agent",
+        runId: "r1",
+        providerId: "p1",
+        remoteModelId: "m1",
+        input: 18_000,
+        output: 400,
+        cachedInput: 17_000,
+      },
+      {
+        agentId: "research.agent",
+        runId: "r1",
+        providerId: "p1",
+        remoteModelId: "m1",
+        input: 18_500,
+        output: 500,
+        cachedInput: 2_000,
+      },
+      {
+        agentId: "system.memory",
+        runId: null,
+        providerId: "p1",
+        remoteModelId: "m1",
+        input: 3_000,
+        output: 1_800,
+        cachedInput: 500,
+      },
+      {
+        agentId: "system.memory",
+        runId: null,
+        providerId: "p1",
+        remoteModelId: "m1",
+        input: 3_000,
+        output: 900,
+        cachedInput: 600,
+      },
+    ],
+    { minCacheHitRate: 0.6, maxScenarioTokens: 40_000 },
+  );
+  assert.ok(alerts.some((a) => a.code === "cache_bust" && a.severity === "critical"));
+  assert.ok(alerts.some((a) => a.code === "cache_hit_low" && a.agentId === "system.memory"));
+  assert.ok(
+    alerts.some((a) => a.code === "background_output_bloat" && a.agentId === "system.memory"),
+  );
+  assert.ok(alerts.some((a) => a.code === "uncached_input_heavy"));
+
+  // Short auxiliary calls (< minInputTokens) must not trigger false-positive cache_bust alerts
+  const noFalseBust = evaluateCacheAlerts([
+    {
+      agentId: "system.memory",
+      runId: null,
+      providerId: "p1",
+      remoteModelId: "m1",
+      input: 3_200,
+      output: 400,
+      cachedInput: 2_048,
+    },
+    {
+      agentId: "system.memory",
+      runId: null,
+      providerId: "p1",
+      remoteModelId: "m1",
+      input: 891,
+      output: 180,
+      cachedInput: 0,
+    },
+    {
+      agentId: "system.memory",
+      runId: null,
+      providerId: "p1",
+      remoteModelId: "m1",
+      input: 3_700,
+      output: 420,
+      cachedInput: 2_048,
+    },
+  ]);
+  assert.equal(
+    noFalseBust.some((a) => a.code === "cache_bust"),
+    false,
   );
 });
