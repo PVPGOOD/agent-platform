@@ -17,10 +17,10 @@ const EMPTY_PERSONA: AgentPersona = {
 };
 
 const DEFAULT_SEGMENT: ResponseSegmentConfig = {
-  enabled: true,
+  enabled: false,
   startDelimiter: "<msg>",
   endDelimiter: "</msg>",
-  splitDeliveries: true,
+  splitDeliveries: false,
 };
 
 export function PersonaSection({
