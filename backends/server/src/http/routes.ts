@@ -17,11 +17,6 @@ import {
   legacyCleanupRequestSchema,
   legacyCleanupResultSchema,
   recentDiagnosticsSchema,
-  identityRolePatchSchema,
-  identityUpsertSchema,
-  identityPatchSchema,
-  identityDeleteResultSchema,
-  identityViewSchema,
   deliveryViewSchema,
   errorSchema,
   healthSchema,
@@ -29,16 +24,29 @@ import {
   updateCheckSchema,
   updateNoticeGroupsSchema,
   updateStatusSchema,
-  type UpdateNoticeGroup,
   messageViewSchema,
   memoryCreateSchema,
   memoryBatchDeleteResultSchema,
   memoryBatchDeleteSchema,
   memoryDeleteResultSchema,
+  memoryMigrateResultSchema,
+  memoryMigrationStatusSchema,
   memoryParticipantSchema,
   memoryPatchSchema,
+  memorySubjectSummarySchema,
   memoryVersionSchema,
   memoryViewSchema,
+  platformGroupPatchSchema,
+  platformGroupSchema,
+  platformUserBindAccountSchema,
+  platformUserBindResultSchema,
+  platformUserCreateSchema,
+  platformUserDeleteResultSchema,
+  platformUserPatchSchema,
+  platformUserSchema,
+  userConsolidationResultSchema,
+  userMergeRecordSchema,
+  userMergeUndoResultSchema,
   modelCreateSchema,
   modelPatchSchema,
   modelViewSchema,
@@ -72,7 +80,11 @@ import {
   mcpReviewSchema,
 } from "@agent-platform/api-contracts";
 import { messageText } from "@agent-platform/protocol";
-import { resolveContextBudget, type agentToolCatalog } from "@agent-platform/core";
+import {
+  resolveContextBudget,
+  type AgentPlatform,
+  type agentToolCatalog,
+} from "@agent-platform/core";
 import type { PlatformStore } from "@agent-platform/store";
 import type { ConfigurationService } from "../configuration.js";
 import {
@@ -94,6 +106,7 @@ export function registerRoutes(
   app: FastifyInstance,
   dependencies: {
     store: PlatformStore;
+    platform: AgentPlatform;
     build: BuildInfo | undefined;
     configuration: ConfigurationService;
     connector: ConnectorManager;
@@ -104,12 +117,12 @@ export function registerRoutes(
     infoFeedsMcp: InfoFeedsMcpConfiguration;
     agentMcp: AgentMcp;
     updates: UpdateControl | undefined;
-    defaultUpdateNoticeGroups?: UpdateNoticeGroup[] | undefined;
     regressionDir?: string | undefined;
   },
 ): void {
   const {
     store,
+    platform,
     configuration,
     connector,
     tools,
@@ -119,7 +132,6 @@ export function registerRoutes(
     infoFeedsMcp,
     agentMcp,
     updates,
-    defaultUpdateNoticeGroups,
   } = dependencies;
   const maintenance = new LegacyMaintenanceService(
     store,
@@ -263,14 +275,8 @@ export function registerRoutes(
       throw new HttpError(409, "UPDATE_UNAVAILABLE", "当前服务未连接到更新器");
     return { queued: true };
   });
-  route(
-    "GET",
-    "/updates/notice-groups",
-    updateNoticeGroupsSchema,
-    () =>
-      store.settings.get<UpdateNoticeGroup[]>("update_notice_groups") ??
-      defaultUpdateNoticeGroups ??
-      [],
+  route("GET", "/updates/notice-groups", updateNoticeGroupsSchema, () =>
+    store.groups.updateNoticeTargets().map((g) => g.conversationKey),
   );
   route(
     "PUT",
@@ -278,17 +284,7 @@ export function registerRoutes(
     updateNoticeGroupsSchema,
     (request) => {
       const parsed = updateNoticeGroupsSchema.parse(request.body);
-      const seen = new Set<string>();
-      const deduped: UpdateNoticeGroup[] = [];
-      for (const item of parsed) {
-        const key = JSON.stringify([item.connectorId, item.platform, item.conversationId]);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        deduped.push(item);
-      }
-      store.settings.set("update_notice_groups", deduped);
-      store.settings.audit("update.notice_groups.updated", { count: deduped.length });
-      return deduped;
+      return store.groups.setUpdateNoticeGroups(parsed).map((g) => g.conversationKey);
     },
     updateNoticeGroupsSchema,
   );
@@ -298,56 +294,6 @@ export function registerRoutes(
     connector: connector.status(),
     connectors: connector.statuses(),
   }));
-  route("GET", "/identities", z.array(identityViewSchema), () => store.settings.identities());
-  route(
-    "POST",
-    "/identities",
-    identityViewSchema,
-    (request) => {
-      const { platform, userId, nickname, role } = identityUpsertSchema.parse(request.body);
-      return store.settings.upsertIdentity(platform, userId, nickname, role);
-    },
-    identityUpsertSchema,
-  );
-  route(
-    "PATCH",
-    "/identities/:id",
-    identityViewSchema,
-    (request) => {
-      const { revision, ...patch } = identityPatchSchema.parse(request.body);
-      const result = store.settings.updateIdentity(id(request), revision, patch);
-      if (result === "missing") throw new HttpError(404, "NOT_FOUND", "连接器尚未上报这个用户");
-      if (result === "conflict") throw new HttpError(409, "REVISION_CONFLICT", "身份信息已变化");
-      if (result === "invalid_link")
-        throw new HttpError(
-          400,
-          "INVALID_IDENTITY_LINK",
-          "请选择同平台的独立身份；若该记录已有其他身份关联，请先解除这些关联",
-        );
-      return result;
-    },
-    identityPatchSchema,
-  );
-  route("DELETE", "/identities/:id", identityDeleteResultSchema, (request) => {
-    if (!store.settings.deleteIdentity(id(request)))
-      throw new HttpError(404, "NOT_FOUND", "身份记录不存在");
-    return { deleted: true as const };
-  });
-  route(
-    "PUT",
-    "/identities/:id/role",
-    identityViewSchema,
-    (request) => {
-      const { revision, role } = identityRolePatchSchema.parse(request.body);
-      const result = store.settings.updateIdentityRole(id(request), revision, role);
-      if (result === "missing") throw new HttpError(404, "NOT_FOUND", "连接器尚未上报这个用户");
-      if (result === "conflict") throw new HttpError(409, "REVISION_CONFLICT", "身份角色已变化");
-      if (result === "invalid_link")
-        throw new HttpError(400, "INVALID_IDENTITY_LINK", "身份关联无效");
-      return result;
-    },
-    identityRolePatchSchema,
-  );
   route("GET", "/providers", z.array(providerViewSchema), () => configuration.providers());
   route(
     "POST",
@@ -457,8 +403,157 @@ export function registerRoutes(
       throw new HttpError(409, "REVISION_CONFLICT", "记忆已更新或已存在，请刷新后再试");
     return result;
   };
+  const enrichMemory = <T extends Parameters<typeof platform.memory.scoreEntry>[0]>(entry: T) => ({
+    ...entry,
+    ...platform.memory.scoreEntry(entry),
+  });
+  const includeRetiredQuery = (request: FastifyRequest) =>
+    z.object({ includeRetired: z.enum(["true", "false"]).optional() }).parse(request.query)
+      .includeRetired === "true";
+  const subjectParam = (request: FastifyRequest) =>
+    z.object({ subject: z.string().min(1).max(1024) }).parse(request.params).subject;
+  const accountIdParam = (request: FastifyRequest) =>
+    z.object({ accountId: z.string().min(1).max(1024) }).parse(request.params).accountId;
+
+  // ── Canonical Platform Users & Groups management ──
+  route("GET", "/users", z.array(platformUserSchema), () => store.users.list());
+  route(
+    "POST",
+    "/users",
+    platformUserSchema,
+    (request) => {
+      const input = platformUserCreateSchema.parse(request.body);
+      const created = store.users.create({
+        displayName: input.displayName,
+        ...(input.role ? { role: input.role } : {}),
+        ...(input.notes !== undefined ? { notes: input.notes } : {}),
+      });
+      if (created === "duplicate_name") {
+        throw new HttpError(
+          409,
+          "DUPLICATE_USER_NAME",
+          "已存在同名平台身份，请使用唯一名称或直接合并账号",
+        );
+      }
+      return created;
+    },
+    platformUserCreateSchema,
+  );
+  route(
+    "PATCH",
+    "/users/:id",
+    platformUserSchema,
+    (request) => {
+      const { revision, displayName, role, notes } = platformUserPatchSchema.parse(request.body);
+      const updated = store.users.update(id(request), revision, { displayName, role, notes });
+      if (updated === "missing") throw new HttpError(404, "NOT_FOUND", "找不到平台用户");
+      if (updated === "conflict")
+        throw new HttpError(409, "REVISION_CONFLICT", "用户记录已变化，请刷新后再试");
+      if (updated === "duplicate_name") {
+        throw new HttpError(
+          409,
+          "DUPLICATE_USER_NAME",
+          "已存在同名平台身份，请使用唯一名称或直接合并账号",
+        );
+      }
+      return updated;
+    },
+    platformUserPatchSchema,
+  );
+  route("DELETE", "/users/:id", platformUserDeleteResultSchema, (request) => {
+    if (!store.users.remove(id(request))) throw new HttpError(404, "NOT_FOUND", "找不到平台用户");
+    return { deleted: true };
+  });
+  route("GET", "/users/merges", z.array(userMergeRecordSchema), () => store.users.recentMerges());
+  route("POST", "/users/merges/:mergeId/undo", userMergeUndoResultSchema, (request) => {
+    const { mergeId } = z.object({ mergeId: z.string().min(1) }).parse(request.params);
+    const undone = store.users.undoMerge(mergeId);
+    if (undone === "missing") throw new HttpError(404, "NOT_FOUND", "找不到该合并记录");
+    if (undone === "already_undone")
+      throw new HttpError(409, "MERGE_ALREADY_UNDONE", "该合并记录已经撤回");
+    return undone;
+  });
+  route(
+    "POST",
+    "/users/:id/accounts",
+    platformUserBindResultSchema,
+    async (request) => {
+      const { accountId, consolidateMemory } = platformUserBindAccountSchema.parse(request.body);
+      const targetId = id(request);
+      const bound = store.users.bindAccount(targetId, accountId);
+      if (bound === "missing_user") throw new HttpError(404, "NOT_FOUND", "找不到目标平台用户");
+      if (bound === "missing_account")
+        throw new HttpError(404, "NOT_FOUND", "找不到待绑定的连接器账号");
+      let consolidation = null;
+      if (consolidateMemory !== false && bound.needsConsolidation) {
+        try {
+          consolidation = await platform.consolidateUserMemories(
+            targetId,
+            undefined,
+            bound.mergeId,
+          );
+        } catch {
+          consolidation = null;
+        }
+      }
+      return {
+        mergeId: bound.mergeId,
+        user: store.users.get(targetId) ?? bound.user,
+        previousUserId: bound.previousUserId,
+        migratedMemoryCount: bound.migratedMemoryCount,
+        consolidation,
+      };
+    },
+    platformUserBindAccountSchema,
+  );
+  route("DELETE", "/users/accounts/:accountId", platformUserSchema, (request) => {
+    const res = store.users.unbindAccount(accountIdParam(request));
+    if (res === "missing") throw new HttpError(404, "NOT_FOUND", "找不到连接器账号");
+    if (res === "last_account")
+      throw new HttpError(409, "LAST_ACCOUNT", "该用户仅剩一个绑定账号，无法继续解绑");
+    return res;
+  });
+  route("POST", "/users/:id/consolidate-memory", userConsolidationResultSchema, async (request) => {
+    const userId = id(request);
+    if (!store.users.get(userId)) throw new HttpError(404, "NOT_FOUND", "找不到平台用户");
+    return await platform.consolidateUserMemories(userId);
+  });
+  route("GET", "/groups", z.array(platformGroupSchema), (request) => {
+    const kind = z
+      .object({ kind: z.enum(["group", "private"]).optional() })
+      .parse(request.query).kind;
+    return store.groups.list(kind);
+  });
+  route(
+    "PATCH",
+    "/groups/:id",
+    platformGroupSchema,
+    (request) => {
+      const { revision, name, notes, updateNotices } = platformGroupPatchSchema.parse(request.body);
+      const updated = store.groups.update(id(request), revision, { name, notes, updateNotices });
+      if (updated === "missing") throw new HttpError(404, "NOT_FOUND", "找不到群聊或会话");
+      if (updated === "conflict")
+        throw new HttpError(409, "REVISION_CONFLICT", "群信息已变化，请刷新后再试");
+      return updated;
+    },
+    platformGroupPatchSchema,
+  );
+
+  // ── Consolidated Memory API (enriched with server-side MemoryService time weights) ──
+  route("GET", "/memory/subjects", z.array(memorySubjectSummarySchema), () =>
+    store.memory.listSubjects(),
+  );
+  route("GET", "/memory/subjects/:subject", z.array(memoryViewSchema), (request) =>
+    platform.memory.enrichViews(
+      store.memory.listBySubject(subjectParam(request), includeRetiredQuery(request)),
+    ),
+  );
+  route("GET", "/memory/migration-status", memoryMigrationStatusSchema, () => ({
+    legacyCount: store.memory.legacyCount(),
+  }));
+  route("POST", "/memory/migrate", memoryMigrateResultSchema, () => store.memory.migrateLegacy());
   route("GET", "/conversations/:id/memory", z.array(memoryViewSchema), (request) =>
-    store.memory.list(id(request)),
+    platform.memory.enrichViews(store.memory.list(id(request), includeRetiredQuery(request))),
   );
   route(
     "GET",
@@ -474,7 +569,7 @@ export function registerRoutes(
       const evidenceIds = store.memory.evidence(conversation, version.id, version.revision);
       if (!evidenceIds.length && version.evidenceId) evidenceIds.push(version.evidenceId);
       return {
-        ...version,
+        ...enrichMemory(version),
         evidence: evidenceIds.flatMap((id) => {
           const archived = store.archive.messageById(conversation, id);
           if (!archived) return [];
@@ -498,11 +593,20 @@ export function registerRoutes(
     (request) => {
       const input = memoryCreateSchema.parse(request.body);
       const subject = input.scope === "member" ? input.subject : "group";
-      return memoryResult(
-        store.memory.create(
-          id(request),
-          { subject, kind: input.kind, slot: input.slot },
-          input.content,
+      const meta = {
+        ...(input.horizon ? { horizon: input.horizon } : {}),
+        ...(input.activation ? { activation: input.activation } : {}),
+        ...(input.scope === "member" && input.scopeMode ? { scopeMode: input.scopeMode } : {}),
+        ...(input.tags ? { tags: input.tags } : {}),
+      };
+      return enrichMemory(
+        memoryResult(
+          store.memory.create(
+            id(request),
+            { subject, kind: input.kind, slot: input.slot },
+            input.content,
+            meta,
+          ),
         ),
       );
     },
@@ -513,12 +617,24 @@ export function registerRoutes(
     "/conversations/:id/memory/:memoryId",
     memoryViewSchema,
     (request) => {
-      const { revision, content, status } = memoryPatchSchema.parse(request.body);
-      return memoryResult(
-        store.memory.revise(id(request), memoryId(request), revision, content, status),
+      const { revision, content, status, horizon, activation, scopeMode, tags } =
+        memoryPatchSchema.parse(request.body);
+      const meta = {
+        ...(horizon ? { horizon } : {}),
+        ...(activation ? { activation } : {}),
+        ...(scopeMode ? { scopeMode } : {}),
+        ...(tags !== undefined ? { tags } : {}),
+      };
+      return enrichMemory(
+        memoryResult(
+          store.memory.revise(id(request), memoryId(request), revision, content, status, meta),
+        ),
       );
     },
     memoryPatchSchema,
+  );
+  route("POST", "/conversations/:id/memory/:memoryId/restore", memoryViewSchema, (request) =>
+    enrichMemory(memoryResult(store.memory.restore(id(request), memoryId(request)))),
   );
   route("DELETE", "/conversations/:id/memory/:memoryId", memoryDeleteResultSchema, (request) => {
     if (!store.memory.remove(id(request), memoryId(request)))

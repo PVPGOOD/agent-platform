@@ -4,7 +4,6 @@ import {
   agentBindingSchema,
   type BuildInfo,
   type ConnectorView,
-  type UpdateNoticeGroup,
 } from "@agent-platform/api-contracts";
 import {
   AUTO_COMPACT_RATIO,
@@ -15,7 +14,7 @@ import {
   type ManualCompactResult,
 } from "@agent-platform/core";
 import { chatAgent, memoryAgent } from "@agent-platform/domains";
-import { hasRole, identityKey } from "@agent-platform/protocol";
+import { hasRole } from "@agent-platform/protocol";
 import type { ArchivedMessage, PlatformStore, RunRecord } from "@agent-platform/store";
 import {
   ToolReply,
@@ -114,7 +113,6 @@ export class PlatformControls {
     private readonly build?: BuildInfo,
     private readonly updates?: UpdateControl,
     private readonly contextControl?: ContextControl,
-    private readonly defaultNoticeGroups: UpdateNoticeGroup[] = [],
   ) {}
 
   private binding() {
@@ -216,16 +214,15 @@ export class PlatformControls {
   private sourceMessage(ctx: ToolContext) {
     const run = this.store.runs.get(ctx.runId);
     const source = run && this.store.archive.messageById(ctx.conversationId, run.messageId);
-    if (!source || identityKey(source.message.sender) !== ctx.actorId)
+    if (!source || this.store.users.resolveMessageUserId(source) !== ctx.actorId)
       throw new ToolPolicyError("无法核实本次发言人");
     return source;
   }
 
   private manageAdmin({ userId, action }: z.infer<typeof manageAdminInput>, ctx: ToolContext) {
-    const { message } = this.sourceMessage(ctx);
-    const { platform } = message.sender;
-    const target = this.store.settings.identity(identityKey({ platform, userId }));
-    if (!target || !this.store.archive.hasSpeaker(ctx.conversationId, platform, userId))
+    this.sourceMessage(ctx);
+    const target = this.store.users.resolveInConversation(ctx.conversationId, userId);
+    if (!target)
       return { changed: false, reason: "当前会话没有这个已识别的用户，请确认精确用户 ID。" };
     if (target.role === "owner")
       return { changed: false, reason: "此操作不能修改平台所有者的角色。" };
@@ -233,14 +230,14 @@ export class PlatformControls {
     const roleLabel = role === "admin" ? "管理员" : "成员";
     if (target.role === role)
       return { changed: false, reason: `目标已是平台${roleLabel}，角色未修改。` };
-    const label = `${target.platform}:${target.userId}`;
+    const label = `${target.displayName}（${target.id}）`;
     return this.propose(
       ctx,
-      `要将 ${label} 设为平台${roleLabel}吗？该用户的关联身份也会变为${roleLabel}。`,
+      `要将 ${label} 设为平台${roleLabel}吗？该平台用户的所有绑定账号都会生效。`,
       () => {
-        if (!this.store.archive.hasSpeaker(ctx.conversationId, platform, userId))
+        if (!this.store.users.hasMemberInConversation(ctx.conversationId, target.id))
           throw new HttpError(409, "REVISION_CONFLICT", "目标已不在可核实的会话归档中");
-        const result = this.store.settings.changeAdmin(
+        const result = this.store.users.changeAdmin(
           ctx.actorId,
           target.id,
           target.revision,
@@ -540,78 +537,33 @@ export class PlatformControls {
         reason: "仅支持群聊订阅更新通知，私聊不支持订阅。",
       };
     }
-    const target: UpdateNoticeGroup = {
-      connectorId: source.connectorId,
-      platform: source.message.conversation.platform,
-      conversationId: source.message.conversation.conversationId,
-    };
-    const keyOf = (group: UpdateNoticeGroup) =>
-      JSON.stringify([group.connectorId, group.platform, group.conversationId]);
-    const targetKey = keyOf(target);
-    const current =
-      this.store.settings.get<UpdateNoticeGroup[]>("update_notice_groups") ??
-      this.defaultNoticeGroups;
-    const exists = current.some((group) => keyOf(group) === targetKey);
+    const group = this.store.groups.get(ctx.conversationId);
+    if (!group) throw new ToolPolicyError("无法定位当前平台群记录");
     if (input.action === "status") {
       return {
         ok: true,
         action: "status",
-        subscribed: exists,
-        group: target,
-        totalSubscribedGroups: current.length,
+        subscribed: group.updateNotices,
+        group: { id: group.conversationKey, name: group.name },
+        totalSubscribedGroups: this.store.groups.updateNoticeTargets().length,
       };
     }
-    if (input.action === "subscribe") {
-      if (exists) {
-        return {
-          ok: true,
-          action: "subscribe",
-          changed: false,
-          subscribed: true,
-          group: target,
-          totalSubscribedGroups: current.length,
-        };
-      }
-      const next = [...current, target];
-      this.store.settings.set("update_notice_groups", next);
-      this.store.settings.audit("update.notice_groups.updated", {
-        count: next.length,
-        actorId: ctx.actorId,
-        action: "subscribe",
-      });
+    const enabled = input.action === "subscribe";
+    const result = this.store.groups.setUpdateNotice(ctx.conversationId, enabled, ctx.actorId);
+    if (result === "missing" || result === "private") {
       return {
-        ok: true,
-        action: "subscribe",
-        changed: true,
-        subscribed: true,
-        group: target,
-        totalSubscribedGroups: next.length,
-      };
-    }
-    if (!exists) {
-      return {
-        ok: true,
-        action: "unsubscribe",
-        changed: false,
+        ok: false,
         subscribed: false,
-        group: target,
-        totalSubscribedGroups: current.length,
+        reason: "仅支持群聊订阅更新通知，私聊不支持订阅。",
       };
     }
-    const next = current.filter((group) => keyOf(group) !== targetKey);
-    this.store.settings.set("update_notice_groups", next);
-    this.store.settings.audit("update.notice_groups.updated", {
-      count: next.length,
-      actorId: ctx.actorId,
-      action: "unsubscribe",
-    });
     return {
       ok: true,
-      action: "unsubscribe",
-      changed: true,
-      subscribed: false,
-      group: target,
-      totalSubscribedGroups: next.length,
+      action: input.action,
+      changed: result.changed,
+      subscribed: result.group.updateNotices,
+      group: { id: result.group.conversationKey, name: result.group.name },
+      totalSubscribedGroups: result.totalSubscribedGroups,
     };
   }
 
@@ -670,7 +622,10 @@ export class PlatformControls {
         (_, ctx) => {
           const source = this.sourceMessage(ctx);
           return {
-            ...actorContext(source.message.sender, this.store.settings.roleFor(ctx.actorId)),
+            ...actorContext(source.message.sender, this.store.settings.roleFor(ctx.actorId), {
+              userId: ctx.actorId,
+              displayName: this.store.users.displayNameFor(ctx.actorId),
+            }),
             messageSource: messageSource(source),
           };
         },

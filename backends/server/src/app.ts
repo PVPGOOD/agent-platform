@@ -19,12 +19,7 @@ import { SandboxMcpConfiguration } from "./sandbox-mcp.js";
 import { InfoFeedsMcpConfiguration } from "./info-feeds-mcp.js";
 import { BuiltinMcpRegistry } from "./builtin-mcp.js";
 import { AgentMcp } from "./agent-mcp.js";
-import {
-  assertApiAccessConfig,
-  projectRoot,
-  type NoticeGroup,
-  type ServerConfig,
-} from "./config.js";
+import { assertApiAccessConfig, projectRoot, type ServerConfig } from "./config.js";
 import type { UpdateControl } from "./updates.js";
 import { PlatformControls } from "./platform-controls.js";
 import { UpdateNotices } from "./update-notices.js";
@@ -106,6 +101,7 @@ export async function createApplication(
     .register(infoFeedsMcp);
   const mcp = new McpExtensions(store, config.mcpEndpoints ?? {});
   const agentMcp = new AgentMcp(store, mcp, searchMcp, builtinMcps);
+  store.groups.seedUpdateNoticeDefaults(config.updateNoticeGroups ?? []);
   const controls = new PlatformControls(
     store,
     configuration,
@@ -117,12 +113,9 @@ export async function createApplication(
       compact: (conversationKey, currentMessageId, signal, options) =>
         platform.compactConversation(conversationKey, currentMessageId, signal, options),
     },
-    config.updateNoticeGroups ?? [],
   );
-  const noticeGroups = () =>
-    store.settings.get<NoticeGroup[]>("update_notice_groups") ?? config.updateNoticeGroups ?? [];
   const notices = deployment
-    ? new UpdateNotices(noticeGroups, store, configuration, connector, deployment.updates)
+    ? new UpdateNotices(store, configuration, connector, deployment.updates)
     : undefined;
   const tools: typeof agentToolCatalog = (id) => [
     ...agentToolCatalog(id),
@@ -204,6 +197,7 @@ export async function createApplication(
   });
   registerRoutes(app, {
     store,
+    platform,
     build: config.build,
     configuration,
     connector,
@@ -214,7 +208,6 @@ export async function createApplication(
     infoFeedsMcp,
     agentMcp,
     updates: deployment?.updates,
-    defaultUpdateNoticeGroups: config.updateNoticeGroups ?? [],
     regressionDir:
       config.databasePath && config.databasePath !== ":memory:"
         ? resolve(dirname(config.databasePath), "regression")
