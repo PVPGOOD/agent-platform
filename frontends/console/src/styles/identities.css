@@ -33,38 +33,79 @@
 }
 .mapping-account-card {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: var(--space-2);
   padding: var(--space-3);
   border-radius: var(--radius-control);
   border: 1px solid var(--border-subtle);
   background: var(--surface);
-  cursor: grab;
-  transition:
-    border-color var(--motion-fast) ease,
-    background var(--motion-fast) ease,
-    opacity var(--motion-fast) ease;
-}
-.mapping-account-card:hover {
-  border-color: var(--border);
-}
-.mapping-account-card:active {
-  cursor: grabbing;
-}
-.mapping-account-card.is-dragging {
-  opacity: 0.45;
-  border-style: dashed;
 }
 .mapping-account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.mapping-targets {
+  min-inline-size: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.mapping-target-list {
   display: grid;
   gap: var(--space-1);
-  justify-items: end;
+  min-inline-size: 0;
+  max-block-size: clamp(10rem, 42dvh, 24rem);
+  overflow: auto;
+  padding: var(--space-1);
 }
-.mapping-drag-handle {
-  color: var(--text-muted);
-  margin-top: 2px;
-  flex: none;
+.mapping-target {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  cursor: pointer;
+}
+.mapping-target:has(:checked) {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+.mapping-target input {
+  accent-color: var(--accent);
+}
+.mapping-dialog-content {
+  gap: var(--space-3);
+}
+.mapping-dialog-summary {
+  gap: var(--space-1);
+}
+.mapping-independent {
+  margin-inline-end: auto;
+}
+@media (max-width: 600px) {
+  .mapping-target-list {
+    max-block-size: clamp(8rem, 26dvh, 15rem);
+  }
+  .mapping-target {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .mapping-target-counts {
+    grid-column: 2;
+  }
+  .mapping-dialog-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2);
+  }
+  .mapping-independent {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
 }
 .mapping-user-grid {
   display: grid;
@@ -84,37 +125,6 @@
 }
 .mapping-user-card:hover {
   border-color: var(--border);
-}
-.mapping-user-card.is-dragging {
-  opacity: 0.45;
-  border-style: dashed;
-}
-.mapping-user-card.is-drop-ready {
-  border-style: dashed;
-  border-color: var(--border);
-}
-.mapping-user-card.is-drop-target {
-  border: 2px dashed var(--accent);
-  background: var(--accent-subtle);
-}
-.mapping-conflict-empty {
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-5);
-  border-radius: var(--radius-control);
-  border: 1px dashed var(--border-subtle);
-  background: var(--surface-muted);
-  text-align: center;
-  color: var(--text-secondary);
-}
-.mapping-drop-banner {
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-compact);
-  background: var(--surface);
-  border: 1px solid var(--accent);
-  color: var(--accent);
-  font-size: var(--text-xs);
-  font-weight: 500;
 }
 .mapping-undo-strip {
   display: flex;
@@ -155,14 +165,6 @@
   border-radius: var(--radius-compact);
   border: 1px solid var(--border-subtle);
   background: var(--surface-muted);
-}
-.mapping-drop-empty {
-  padding: var(--space-3);
-  border-radius: var(--radius-compact);
-  border: 1px dashed var(--border);
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  text-align: center;
 }
 .mapping-group-list {
   display: grid;
