@@ -131,7 +131,8 @@ class Service {
     });
   }
 
-  latest() {
+  async latest(fresh = false) {
+    if (fresh) return this.releases.artifact(await this.releases.latest({ fresh: true }));
     this.lookup ??= this.releases
       .latest()
       .then(async (release) => {
@@ -207,7 +208,7 @@ class Service {
     if (this.stopping || this.installing) return false;
     if (type === "check-update") {
       if (this.state.paused || this.pauseRequested === true) return false;
-      if (this.phase === "checking" || this.phase === "downloading" || this.staged) return true;
+      if (this.manualChecking || this.phase === "downloading" || this.staged) return true;
       this.manual = true;
       this.nextCheck = 0;
     } else if (type === "cancel-update") {
@@ -464,13 +465,15 @@ class Service {
   async check() {
     const manual = this.manual;
     this.manual = false;
+    this.manualChecking = manual;
     this.nextCheck = Date.now() + 120_000;
     this.retryUntil = 0;
-    this.checkedAt = new Date().toISOString();
     await this.status("checking");
     let release;
     try {
-      release = await this.latest();
+      release = await this.latest(manual);
+      if (this.manual && !manual) return;
+      this.checkedAt = new Date().toISOString();
       this.inspection = undefined;
       this.rateLimitUntil = 0;
       const blocked = this.blocked(release);
@@ -532,6 +535,7 @@ class Service {
       await this.status("retrying", release);
     } finally {
       this.download = undefined;
+      this.manualChecking = false;
     }
   }
 

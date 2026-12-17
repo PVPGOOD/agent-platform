@@ -132,8 +132,8 @@ export class ReleaseClient {
     throw new Error("Too many release redirects");
   }
 
-  async latest() {
-    if (!this.token) {
+  async latest({ fresh = false } = {}) {
+    if (!this.token && !fresh) {
       const base = `${this.releases}/latest/download`;
       const response = await this.request(`${base}/latest.json`, { optional: true });
       if (response) return parseManifest(await metadata(response), this.repository, this.publicKey);
@@ -142,19 +142,27 @@ export class ReleaseClient {
         this.publicKey,
       );
     }
-    const response = await this.request(`${this.api}/releases/latest`, { conditional: true });
+    const response = await this.request(`${this.api}/releases/latest`, { conditional: !fresh });
     if (response.status === 304 && this.#latest) return this.#latest;
     const release = JSON.parse(await metadata(response, 1024 * 1024));
-    if (release.draft || release.prerelease || !versionPattern.test(release.tag_name))
+    if (
+      release.draft ||
+      release.prerelease ||
+      !versionPattern.test(release.tag_name) ||
+      !Array.isArray(release.assets)
+    )
       throw new Error("Latest GitHub release is not a stable vX.Y.Z version");
-    this.#latest = { version: release.tag_name, assets: release.assets };
-    this.#etag = response.headers.get("etag");
-    return this.#latest;
+    const latest = { version: release.tag_name, assets: release.assets };
+    if (!fresh) {
+      this.#latest = latest;
+      this.#etag = response.headers.get("etag");
+    }
+    return latest;
   }
 
   async artifact(release) {
     const preferred = release.file ?? archiveName(release.version, currentPlatformKey());
-    if (!this.token) {
+    if (release.sha256) {
       const file = release.file ?? archiveName(release.version, "macos-x64");
       const url = `${this.releases}/download/${release.version}/${file}`;
       return { ...release, file, url, official: url };
@@ -165,14 +173,19 @@ export class ReleaseClient {
     const info = manifest ?? find("SHA256SUMS");
     if (
       !Number.isSafeInteger(info?.id) ||
+      (info.state && info.state !== "uploaded") ||
       !Number.isSafeInteger(asset?.id) ||
       !Number.isSafeInteger(asset.size) ||
       asset.size <= 0 ||
       asset.size > maxArchiveSize
     )
-      throw new Error("Invalid release assets");
+      throw new Error("Release assets are not available yet");
     const base = `${this.api}/releases/assets`;
-    const text = await metadata(await this.request(`${base}/${info.id}`));
+    const downloads = `${this.releases}/download/${release.version}`;
+    // Public downloads can use the stable tag URL; key it by asset ID when assets are replaced.
+    const publicAsset = (entry) => `${downloads}/${entry.name}?asset_id=${entry.id}`;
+    const infoUrl = this.token ? `${base}/${info.id}` : publicAsset(info);
+    const text = await metadata(await this.request(infoUrl));
     const data = manifest
       ? parseManifest(text, this.repository, this.publicKey)
       : legacyManifest(text, this.publicKey);
@@ -180,10 +193,12 @@ export class ReleaseClient {
     if (
       data.version !== release.version ||
       !Number.isSafeInteger(matchedAsset?.id) ||
+      (matchedAsset.state && matchedAsset.state !== "uploaded") ||
       !Number.isSafeInteger(matchedAsset.size) ||
       matchedAsset.size <= 0 ||
       matchedAsset.size > maxArchiveSize ||
-      (manifest && data.size !== matchedAsset.size)
+      (manifest && data.size !== matchedAsset.size) ||
+      (matchedAsset.digest && matchedAsset.digest !== `sha256:${data.sha256}`)
     )
       throw new Error("Release metadata mismatch");
     const url = `${this.releases}/download/${release.version}/${matchedAsset.name}`;
@@ -192,7 +207,7 @@ export class ReleaseClient {
       file: matchedAsset.name,
       size: matchedAsset.size,
       url,
-      official: `${base}/${matchedAsset.id}`,
+      official: this.token ? `${base}/${matchedAsset.id}` : publicAsset(matchedAsset),
     };
   }
 

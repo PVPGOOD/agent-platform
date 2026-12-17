@@ -123,19 +123,23 @@ for (const mode of ["updated", "rolled_back", "same-tag"] as const) {
         preload,
         `
         import { readFile, writeFile } from "node:fs/promises";
-      const archive = await readFile(new URL(${JSON.stringify(archive)}, import.meta.url));
-      const manifest = ${JSON.stringify(manifest)};
-         globalThis.fetch = async (input, options) => {
+       const archive = await readFile(new URL(${JSON.stringify(archive)}, import.meta.url));
+       const manifest = ${JSON.stringify(manifest)};
+       const publicManifest = async () => {
+         const version = await readFile(new URL("latest", import.meta.url), "utf8");
+         return Response.json({
+           version, repository:"example/platform", commit:await readFile(new URL("commit", import.meta.url), "utf8"), buildTime:new Date().toISOString(),
+           platforms:{"macos-x64":{file:"agent-platform-"+version+"-macos-x64.tar.gz",size:archive.length,sha256:"${digest}"}}
+         });
+       };
+          globalThis.fetch = async (input, options) => {
             const url = String(input);
             const headers = new Headers(options.headers);
             if (url.endsWith("/latest/download/latest.json")) {
               if (headers.has("Authorization")) throw new Error("Unexpected public credentials");
-              const version = await readFile(new URL("latest", import.meta.url), "utf8");
-              return Response.json({
-                 version, repository:"example/platform", commit:await readFile(new URL("commit", import.meta.url), "utf8"), buildTime:new Date().toISOString(),
-                platforms:{"macos-x64":{file:"agent-platform-"+version+"-macos-x64.tar.gz",size:archive.length,sha256:"${digest}"}}
-              });
-            }
+               return publicManifest();
+             }
+            if (url.endsWith("/latest.json?asset_id=4")) return publicManifest();
            if (url.startsWith("https://mirror.invalid/")) {
              if (headers.has("Authorization")) throw new Error("Release mirror received a credential");
              if (!url.endsWith("/asset")) return Response.redirect("https://mirror.invalid/asset");
@@ -168,13 +172,16 @@ for (const mode of ["updated", "rolled_back", "same-tag"] as const) {
            }
           if (!url.endsWith("/releases/latest")) throw new Error("Unexpected release request");
            const eTag = headers.get("If-None-Match");
-          if (eTag) await writeFile(new URL("conditional", import.meta.url), eTag);
+           if (eTag) await writeFile(new URL("conditional", import.meta.url), eTag);
+           else await writeFile(new URL("fresh", import.meta.url), "true");
            const tag = await readFile(new URL("latest", import.meta.url), "utf8");
            return Response.json({
              tag_name: tag,
            assets: [
-             { id: tag === "${version}" ? 3 : 1, name: "SHA256SUMS", size: manifest.length },
-             { id: 2, name: "agent-platform-"+tag+"-macos-x64.tar.gz", size: archive.length },
+             ...(headers.has("Authorization")
+               ? [{ id: tag === "${version}" ? 3 : 1, name: "SHA256SUMS", size: manifest.length }]
+               : [{ id: 4, name: "latest.json", state: "uploaded", size: 200 }]),
+             { id: 2, name: "agent-platform-"+tag+"-macos-x64.tar.gz", state: "uploaded", size: archive.length },
           ],
           }, { headers: { ETag: '"release-fixture"' } });
       };
@@ -216,6 +223,7 @@ for (const mode of ["updated", "rolled_back", "same-tag"] as const) {
       assert.equal(inspection.newer, true);
       assert.equal((await status()).state, "current");
       await assert.rejects(readFile(join(fixture, "mirrored")), { code: "ENOENT" });
+      await rm(join(fixture, "fresh"), { force: true });
       await writeFile(join(root, "check"), "");
       if (mode === "same-tag") {
         const control = (type: string) => writeFile(join(root, "control"), type);
@@ -241,6 +249,7 @@ for (const mode of ["updated", "rolled_back", "same-tag"] as const) {
         await writeFile(join(root, "check"), "");
       }
       await waitFor(async () => (await status())?.state === "waiting", 10_000);
+      assert.equal(await readFile(join(fixture, "fresh"), "utf8"), "true");
       if (outcome === "rolled_back")
         assert.equal(await readFile(join(fixture, "conditional"), "utf8"), '"release-fixture"');
       assert.equal(await readFile(join(fixture, "mirrored"), "utf8"), "true");
@@ -373,6 +382,45 @@ test("public lookup accepts old checksums only on 404, and pinned signatures can
   response = () => new Response("", { status: 404 });
   assert.deepEqual(await client.latest(), { version: "v1.0.0", sha256, file: releaseName });
   await assert.rejects(pinned.latest(), /Signed release manifest required/);
+});
+
+test("manual lookup bypasses the cached release and requires uploaded assets", async (t) => {
+  const { ReleaseClient } = await runtime("release");
+  const client = new ReleaseClient(repository, "test-only", t.signal);
+  let published = false;
+  let freshRequests = 0;
+  t.mock.method(globalThis, "fetch", async (input: URL, options: RequestInit) => {
+    const headers = new Headers(options.headers);
+    if (input.pathname.endsWith("/releases/latest")) {
+      if (headers.has("If-None-Match")) return new Response(null, { status: 304 });
+      freshRequests++;
+      return Response.json(
+        {
+          tag_name: "v1.0.0",
+          assets: [
+            { id: 1, name: "SHA256SUMS", state: "uploaded" },
+            {
+              id: 2,
+              name: releaseName,
+              size: data.length,
+              state: published ? "uploaded" : "starter",
+            },
+          ],
+        },
+        { headers: { ETag: '"cached-release"' } },
+      );
+    }
+    assert.ok(input.pathname.endsWith("/assets/1"));
+    return new Response(`${sha256}  ${releaseName}\n`);
+  });
+
+  const cached = await client.latest();
+  assert.equal(await client.latest(), cached);
+  await assert.rejects(client.artifact(await client.latest({ fresh: true })), /metadata mismatch/);
+  published = true;
+  const fresh = await client.artifact(await client.latest({ fresh: true }));
+  assert.equal(fresh.sha256, sha256);
+  assert.equal(freshRequests, 3);
 });
 
 test("a partial mirror download resumes on GitHub and verifies the entire archive", async (t) => {
