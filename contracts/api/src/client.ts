@@ -75,6 +75,7 @@ import {
   usageDeleteRequestSchema,
   usageDeleteResultSchema,
   usageSummarySchema,
+  pricingCatalogMetaSchema,
   type UsageDeleteRequest,
   legacyScanResultSchema,
   legacyCleanupResultSchema,
@@ -388,6 +389,9 @@ export class ApiClient {
   usageSummary(range?: UsageRange) {
     const query = range && range !== "all" ? `?range=${encodeURIComponent(range)}` : "";
     return this.request(`/usage/summary${query}`, usageSummarySchema);
+  }
+  refreshUsagePricing() {
+    return this.request("/usage/pricing/refresh", pricingCatalogMetaSchema, "POST");
   }
   deleteUsage(input: UsageDeleteRequest) {
     return this.request("/usage/delete", usageDeleteResultSchema, "POST", input);

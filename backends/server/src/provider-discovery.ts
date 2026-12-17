@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   providerModelSchema,
+  type CatalogSource,
   type ProviderModel,
   type ProviderProbe,
   type ProviderProbeResult,
@@ -8,7 +9,90 @@ import {
 import { deepSeekBaseUrl } from "@agent-platform/models";
 import { HttpError } from "./errors.js";
 
-const catalogUrl = "https://models.loveloli.de/models.json";
+const PRIMARY_CATALOG_URL = "https://models.loveloli.de/models.json";
+const FALLBACK_CATALOG_URL = "https://models.dev/api.json";
+const CATALOG_TIMEOUT_MS = 6_000;
+const CATALOG_RETRY_DELAY_MS = 150;
+
+/**
+ * Built-in baseline context windows for well-known frontier models when remote
+ * public catalogs are unreachable or have not indexed a newly released alias yet.
+ */
+export function lookupBuiltinContextWindow(remoteModelId: string): number | undefined {
+  const short = remoteModelId
+    .trim()
+    .toLowerCase()
+    .split("/")
+    .at(-1)!
+    .replace(
+      /(?:-(?:none|minimal|low|medium|high|xhigh|max|thinking|fast|tiered)|\((?:none|minimal|low|medium|high|xhigh|max|thinking|fast|tiered)\))+$/g,
+      "",
+    );
+  if (/^deepseek-(?:v4(?:\.\d+)?-)?(?:flash|pro)(?:[-.]|$)/.test(short)) return 1_000_000;
+  if (/^deepseek-(?:chat|reasoner|r1|v3(?:\.\d+)?)(?:[-.]|$)/.test(short)) return 128_000;
+  if (/^gemini-(?:1\.5|2(?:\.\d+)?|3(?:\.\d+)?)(?:[-.]|$)/.test(short)) return 1_000_000;
+  if (/^claude-(?:3\.[57]|4|opus-4|sonnet-4|haiku-4)(?:[-.]|$)/.test(short)) return 200_000;
+  if (/^gpt-4\.1(?:[-.]|$)/.test(short)) return 1_047_576;
+  if (/^gpt-5(?:[-.]|$)/.test(short)) return 400_000;
+  if (/^o[34](?:[-.]|$)/.test(short)) return 200_000;
+  if (/^gpt-4o(?:[-.]|$)/.test(short)) return 128_000;
+  return undefined;
+}
+
+interface CatalogLoadResult {
+  entries?: CatalogIndex;
+  source: CatalogSource;
+  warning?: string;
+}
+
+function insertCatalogEntry(
+  entries: CatalogIndex,
+  rawEntry: unknown,
+  providerPrefix?: string,
+): void {
+  const result = entrySchema.safeParse(rawEntry);
+  if (!result.success) return;
+  const parsed = result.data;
+  const fullId =
+    providerPrefix && !parsed.id.includes("/") ? `${providerPrefix}/${parsed.id}` : parsed.id;
+  const entry = fullId === parsed.id ? parsed : { ...parsed, id: fullId };
+  const key = entry.id.toLowerCase();
+  entries.set(key, entry);
+  const short = key.split("/").at(-1)!;
+  if (short !== key) entries.set(short, entries.has(short) ? null : entry);
+}
+
+function parseCatalogEntries(raw: Record<string, unknown>): CatalogIndex {
+  const entries: CatalogIndex = new Map();
+  for (const [topKey, value] of Object.entries(raw)) {
+    if (
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      "models" in value &&
+      value.models &&
+      typeof value.models === "object" &&
+      !Array.isArray(value.models)
+    ) {
+      // models.dev nested schema: { [providerId]: { models: { [modelId]: entry } } }
+      for (const nested of Object.values(value.models as Record<string, unknown>)) {
+        insertCatalogEntry(entries, nested, topKey);
+      }
+      continue;
+    }
+    insertCatalogEntry(entries, value);
+  }
+  return entries;
+}
+
+function describeCatalogFailure(error: unknown): string {
+  if (error instanceof Error) {
+    if (error.name === "TimeoutError" || error.name === "AbortError") return "请求超时";
+    if (/^HTTP \d+/.test(error.message)) return error.message;
+    if (error.message === "Empty catalog") return "目录内容为空";
+  }
+  return "网络不可达";
+}
 const entrySchema = z.object({
   id: z.string().max(250),
   name: z.string().trim().min(1).max(100),
@@ -120,8 +204,12 @@ async function readJson(response: Response, limit = 4 * 1024 * 1024): Promise<un
 }
 
 export class ProviderDiscovery {
-  private cached?: { until: number; entries: Map<string, CatalogEntry | null> };
-  private loading?: Promise<Map<string, CatalogEntry | null> | undefined> | undefined;
+  private cached?: {
+    until: number;
+    entries: Map<string, CatalogEntry | null>;
+    source: "primary" | "fallback";
+  };
+  private loading?: Promise<CatalogLoadResult> | undefined;
 
   constructor(private readonly request: typeof fetch = (...args) => fetch(...args)) {}
 
@@ -176,61 +264,100 @@ export class ProviderDiscovery {
     return found.length === 1 ? found[0]! : "unknown";
   }
 
-  private catalog() {
-    if (this.cached && this.cached.until > Date.now()) return Promise.resolve(this.cached.entries);
+  private catalog(): Promise<CatalogLoadResult> {
+    if (this.cached && this.cached.until > Date.now()) {
+      return Promise.resolve({ entries: this.cached.entries, source: this.cached.source });
+    }
     return (this.loading ??= this.loadCatalog().finally(() => {
       this.loading = undefined;
     }));
   }
 
-  private async loadCatalog() {
-    try {
-      const response = await this.request(catalogUrl, {
-        redirect: "error",
-        signal: AbortSignal.timeout(4000),
-      });
-      if (!response.ok) {
-        void response.body?.cancel().catch(() => {});
-        return;
+  private async fetchCatalogWithRetry(url: string, attempts = 2): Promise<CatalogIndex> {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        const response = await this.request(url, {
+          redirect: "error",
+          signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
+        });
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const raw = z
+          .record(z.string(), z.unknown())
+          .parse(await readJson(response, 12 * 1024 * 1024));
+        const entries = parseCatalogEntries(raw);
+        if (!entries.size) throw new Error("Empty catalog");
+        return entries;
+      } catch (error) {
+        lastError = error;
+        if (attempt < attempts) {
+          await new Promise((resolve) => setTimeout(resolve, CATALOG_RETRY_DELAY_MS));
+        }
       }
-      const raw = z.record(z.string(), z.unknown()).parse(await readJson(response));
-      const entries = new Map<string, CatalogEntry | null>();
-      for (const value of Object.values(raw)) {
-        const result = entrySchema.safeParse(value);
-        if (!result.success) continue;
-        const entry = result.data;
-        const key = entry.id.toLowerCase();
-        entries.set(key, entry);
-        const short = key.split("/").at(-1)!;
-        if (short !== key) entries.set(short, entries.has(short) ? null : entry);
-      }
-      if (!entries.size) return;
-      this.cached = { entries, until: Date.now() + 60 * 60_000 };
-      return entries;
-    } catch {
-      return this.cached?.entries;
     }
+    throw lastError;
+  }
+
+  private async loadCatalog(): Promise<CatalogLoadResult> {
+    let primaryReason: string;
+    try {
+      const entries = await this.fetchCatalogWithRetry(PRIMARY_CATALOG_URL, 2);
+      this.cached = { entries, until: Date.now() + 60 * 60_000, source: "primary" };
+      return { entries, source: "primary" };
+    } catch (error) {
+      primaryReason = describeCatalogFailure(error);
+    }
+
+    let fallbackReason: string;
+    try {
+      const entries = await this.fetchCatalogWithRetry(FALLBACK_CATALOG_URL, 2);
+      this.cached = { entries, until: Date.now() + 60 * 60_000, source: "fallback" };
+      return {
+        entries,
+        source: "fallback",
+        warning: `主目录 models.loveloli.de 获取失败（${primaryReason}），已自动回退到备用目录 models.dev。`,
+      };
+    } catch (error) {
+      fallbackReason = describeCatalogFailure(error);
+    }
+
+    if (this.cached?.entries) {
+      return {
+        entries: this.cached.entries,
+        source: "cache",
+        warning: `主目录（${primaryReason}）与备用目录 models.dev（${fallbackReason}）暂不可用，已沿用上次缓存的模型目录。`,
+      };
+    }
+    return {
+      source: "unavailable",
+      warning: `公共模型目录获取失败（主目录：${primaryReason}；备用 models.dev：${fallbackReason}），已回退到内置已知模型规格与默认窗口，可稍后重试。`,
+    };
   }
 
   async probe(input: ProviderProbe): Promise<ProviderProbeResult> {
     const started = performance.now();
     const ids = input.adapter === "mock" ? ["mock-chat"] : await this.list(input);
     const latencyMs = Math.round(performance.now() - started);
-    const [gateway, catalog] = await Promise.all([
+    const [gateway, catalogResult] = await Promise.all([
       input.adapter === "openai-compatible" && input.baseUrl
         ? this.detectGateway(input.baseUrl)
         : undefined,
       input.includeModels && input.adapter !== "mock" ? this.catalog() : undefined,
     ]);
     if (!input.includeModels) return { latencyMs, gateway };
+    const catalog = catalogResult?.entries;
     const models: ProviderModel[] = [];
     for (const id of [...new Set(ids.map((id) => id.trim()).filter(Boolean))].sort()) {
       const match = catalog && matchCatalog(catalog, id);
       const entry = match?.entry;
+      const contextWindow = entry?.limit?.context ?? lookupBuiltinContextWindow(id);
       const model = providerModelSchema.safeParse({
         remoteModelId: id,
         name: entry?.name ?? id.slice(0, 100),
-        contextWindow: entry?.limit?.context,
+        contextWindow,
         ...(entry && {
           metadata: {
             catalogId: entry.id,
@@ -252,7 +379,12 @@ export class ProviderDiscovery {
       latencyMs,
       gateway,
       models,
-      ...(input.adapter !== "mock" && { catalogAvailable: Boolean(catalog) }),
+      ...(input.adapter !== "mock" &&
+        catalogResult && {
+          catalogAvailable: Boolean(catalog),
+          catalogSource: catalogResult.source,
+          ...(catalogResult.warning && { catalogWarning: catalogResult.warning }),
+        }),
     };
   }
 

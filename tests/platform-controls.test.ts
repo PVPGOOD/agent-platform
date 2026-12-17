@@ -630,7 +630,7 @@ test("platform_context_status is public and scoped while platform_compact_contex
     const firstLlm = statusRun.nodes.find((n) => n.kind === "llm")!.request as ModelRequest;
     const dynamicCtx = JSON.parse(firstLlm.context!);
     assert.equal(dynamicCtx.contextWindow.uncompactedMessages, 4);
-    assert.equal(dynamicCtx.contextWindow.contextBudgetTokens, 32768);
+    assert.equal(dynamicCtx.contextWindow.contextBudgetTokens, 256_000);
     assert.equal(dynamicCtx.contextWindow.autoCompactThresholdPercent, 75);
     assert.equal(dynamicCtx.contextWindow.pollutedResearchTurns, 0);
     assert.equal(dynamicCtx.contextWindow.hasCompacted, false);
@@ -638,9 +638,9 @@ test("platform_context_status is public and scoped while platform_compact_contex
       ?.output as Record<string, unknown>;
     assert.equal(statusOut.modelName, "Mock Chat (Mock)");
     assert.equal(statusOut.contextTokens, 1600);
-    assert.equal(statusOut.contextWindow, 32768);
-    assert.equal(statusOut.contextBudget, 32768);
-    assert.equal(statusOut.usagePercent, 4.9);
+    assert.equal(statusOut.contextWindow, 256_000);
+    assert.equal(statusOut.contextBudget, 256_000);
+    assert.equal(statusOut.usagePercent, 0.6);
     assert.equal(statusOut.cacheHitRatePercent, 50);
     assert.equal((statusOut.activeWindow as Record<string, unknown>).uncompactedMessages, 4);
     assert.equal(

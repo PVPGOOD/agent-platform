@@ -48,6 +48,8 @@
 
 `system.guard` 使用同一 Agent 模型配置接口，支持 `guardEnabled`。
 
+Agent 绑定的 `budget.softTotalTokens` 为可选的累计 Token 软预算；旧配置未提供此值时沿用 Agent 默认值。进入收尾时仍保留工具定义。
+
 在仓库根目录安装依赖后，可在本目录运行 `corepack pnpm build` 或 `corepack pnpm typecheck`。新增前端通过 `workspace:*` 依赖本包，不复制一份类型。
 生产发行包：`GET /api/v1/updates` 返回当前版本、目标版本、上次检查时间和更新状态。`POST /api/v1/updates/check` 接受一次异步检查请求，不接收版本、下载地址或安装参数；开发模式返回 `409 UPDATE_UNAVAILABLE`。`GET /api/v1/updates/notice-groups` 与 `PUT /api/v1/updates/notice-groups` 读取和配置更新预告/恢复通知发送的目标群列表。以上接口使用现有 API 鉴权。
 

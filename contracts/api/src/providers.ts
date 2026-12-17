@@ -37,11 +37,15 @@ export const providerProbeSchema = providerConnectionSchema
   .strict()
   .superRefine(validateConnection);
 export const gatewaySchema = z.enum(["cliproxyapi", "sub2api", "newapi", "unknown"]);
+export const catalogSourceSchema = z.enum(["primary", "fallback", "cache", "unavailable"]);
+export type CatalogSource = z.infer<typeof catalogSourceSchema>;
 export const providerProbeResultSchema = z.object({
   latencyMs: z.number().nonnegative(),
   gateway: gatewaySchema.optional(),
   models: z.array(providerModelSchema).optional(),
   catalogAvailable: z.boolean().optional(),
+  catalogSource: catalogSourceSchema.optional(),
+  catalogWarning: z.string().optional(),
 });
 export const providerCreateSchema = z
   .object({
@@ -88,7 +92,11 @@ export const providerDeleteResultSchema = z.object({ deleted: z.literal(true) })
 export const providerRefreshSchema = z.object({ revision: z.number().int().positive() }).strict();
 export const providerRefreshResultSchema = z.object({
   added: z.number().int().nonnegative(),
+  updated: z.number().int().nonnegative().optional(),
   gateway: gatewaySchema.optional(),
+  catalogAvailable: z.boolean().optional(),
+  catalogSource: catalogSourceSchema.optional(),
+  catalogWarning: z.string().optional(),
 });
 export type ProviderDelete = z.infer<typeof providerDeleteSchema>;
 export const providerTestResultSchema = z.object({

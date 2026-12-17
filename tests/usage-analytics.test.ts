@@ -4,6 +4,12 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { computeDecodeDurationMs } from "@agent-platform/api-contracts";
 import { createApplication } from "../backends/server/src/app.js";
+import {
+  computeCallCost,
+  ModelPricingCatalog,
+  parseModelsDevPayload,
+} from "../backends/server/src/pricing-catalog.js";
+import { PlatformStore } from "@agent-platform/store";
 import { temporaryDirectory } from "./helpers.js";
 
 test("usage summary separates production, mock, regression, agent and conversation totals with API-only cache rates", async () => {
@@ -932,5 +938,71 @@ test("outbound LLM usage ledger captures system.memory/router/health and support
   } finally {
     await instance.app.close();
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("model pricing catalog parses models.dev payload, falls back to DeepSeek rates, and computes cost & cache savings", async () => {
+  const parsed = parseModelsDevPayload({
+    reseller: {
+      models: {
+        "deepseek-flash": { cost: { input: 9.99, output: 19.99, cache_read: 5 } },
+      },
+    },
+    deepseek: {
+      models: {
+        "deepseek-flash": { cost: { input: 0.15, output: 0.6, cache_read: 0.003 } },
+        "deepseek-v4-pro": { cost: { input: 0.66, output: 1.98, cache_read: 0.022 } },
+      },
+    },
+  });
+  // Canonical provider (deepseek) must win over reseller
+  assert.deepEqual(parsed["deepseek-flash"], { i: 0.15, c: 0.003, o: 0.6 });
+  assert.deepEqual(parsed["deepseek-v4-pro"], { i: 0.66, c: 0.022, o: 1.98 });
+
+  const store = new PlatformStore(":memory:");
+  try {
+    // Built-in DeepSeek fallback works completely offline + normalizes aliases
+    const offline = new ModelPricingCatalog(store);
+    const flashRate = offline.lookup("deepseek/deepseek-v4.1-flash-thinking");
+    assert.ok(flashRate);
+    assert.equal(flashRate.source, "builtin");
+    assert.equal(flashRate.inputPerMillion, 0.15);
+    assert.equal(flashRate.cacheReadPerMillion, 0.003);
+    assert.equal(flashRate.outputPerMillion, 0.6);
+    assert.equal(offline.lookup("deepseek-flash", true), null);
+
+    // Exact cost & cache savings math:
+    // 100k input (80k cached, 20k uncached), 10k output on deepseek-flash
+    // cost = (20k * 0.15 + 80k * 0.003 + 10k * 0.60) / 1M = (3000 + 240 + 6000)/1M = 0.00924
+    // saved = 80k * (0.15 - 0.003) / 1M = 0.01176
+    const calc = computeCallCost(flashRate, 100_000, 10_000, 80_000);
+    assert.ok(calc);
+    assert.ok(Math.abs(calc.costUsd - 0.00924) < 1e-9);
+    assert.ok(Math.abs(calc.cacheSavedUsd - 0.01176) < 1e-9);
+
+    // Refresh from mocked models.dev persists into SQLite settings and survives reload
+    const mockedFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          openai: {
+            models: {
+              "gpt-5-mini": { cost: { input: 0.25, output: 2.0, cache_read: 0.025 } },
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch;
+    const synced = new ModelPricingCatalog(store, mockedFetch);
+    assert.equal(await synced.refresh(true), true);
+    assert.equal(synced.meta().source, "models.dev");
+
+    const reloaded = new ModelPricingCatalog(store);
+    const gpt5Mini = reloaded.lookup("gpt-5-mini");
+    assert.ok(gpt5Mini);
+    assert.equal(gpt5Mini.source, "models.dev");
+    assert.equal(gpt5Mini.inputPerMillion, 0.25);
+    assert.equal(gpt5Mini.cacheReadPerMillion, 0.025);
+  } finally {
+    store.close();
   }
 });
