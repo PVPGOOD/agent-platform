@@ -366,6 +366,30 @@ export function messageSource(archived: ArchivedMessage): "simulator" | "connect
     : "connector";
 }
 
+const MARKDOWN_PLATFORMS = new Set([
+  "mock",
+  "web",
+  "console",
+  "discord",
+  "feishu",
+  "lark",
+  "slack",
+  "telegram",
+  "matrix",
+  "dingtalk",
+]);
+
+export function messageOutputFormat(archived: ArchivedMessage): "markdown" | "plain_im" {
+  const platform = (
+    archived.message.conversation.platform ||
+    archived.message.sender.platform ||
+    ""
+  )
+    .trim()
+    .toLowerCase();
+  return MARKDOWN_PLATFORMS.has(platform) ? "markdown" : "plain_im";
+}
+
 export interface SystemEventContextItem {
   id: string;
   kind: string;
@@ -495,6 +519,7 @@ export function assembleContext(
   return JSON.stringify({
     conversation: resolvedConversation,
     messageSource: messageSource(current),
+    outputFormat: messageOutputFormat(current),
     historyMessageCount: history.length,
     ...(contextWindow ? { contextWindow } : {}),
     actor: actorContext(current.message.sender, role, canonicalActor),
