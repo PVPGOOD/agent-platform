@@ -85,7 +85,7 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
   try {
     const initial = registry.list().find((item) => item.id === "sandbox")!;
     assert.equal(initial.enabled, false);
-    assert.equal(initial.tools.length, 13);
+    assert.equal(initial.tools.length, 14);
     assert.equal(registry.tools().length, 0);
 
     const enabled = registry.patch("sandbox", {
@@ -94,7 +94,7 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
       values: { useDocker: true, memoryMb: 1024, proxyUrl: "http://host.docker.internal:7897" },
     });
     assert.equal(enabled.enabled, true);
-    assert.equal(registry.tools().length, 13);
+    assert.equal(registry.tools().length, 14);
 
     const checked = await registry.check("sandbox");
     assert.equal(checked.status, "ok");
@@ -307,10 +307,32 @@ test("SANDBOX_GIT_INSIGHTS_SCRIPT reports earliest commit, authors and hotspots"
     );
     const report = JSON.parse(stdout) as {
       totalCommits: number;
-      firstCommit: { date: string; subject: string };
+      firstCommit: { sha: string; date: string; subject: string; email?: string };
+      topAuthors: { author: string; email?: string }[];
       maintenanceSpanDays: number;
     };
     assert.equal(report.totalCommits, 2);
+    assert.ok(report.firstCommit.sha.length <= 12);
+    assert.equal(report.firstCommit.email, undefined);
+    assert.equal(report.topAuthors[0]?.email, undefined);
+
+    // Opt-in includeEmail restores author emails when explicitly requested.
+    const withEmailStdout = execFileSync(
+      process.execPath,
+      [
+        "-e",
+        SANDBOX_GIT_INSIGHTS_SCRIPT,
+        "--",
+        JSON.stringify({ action: "overview", unshallow: false, includeEmail: true }),
+      ],
+      { cwd: dir, encoding: "utf8" },
+    );
+    const withEmail = JSON.parse(withEmailStdout) as {
+      firstCommit: { email?: string };
+      topAuthors: { email?: string }[];
+    };
+    assert.equal(withEmail.firstCommit.email, "alice@example.com");
+    assert.equal(withEmail.topAuthors[0]?.email, "alice@example.com");
     assert.ok(report.firstCommit.date.startsWith("2025-03-01"));
     assert.equal(report.firstCommit.subject, "chore: initial commit");
     assert.ok(report.maintenanceSpanDays >= 100);
@@ -752,5 +774,71 @@ test("Markdown reading supports .md variants in readSkills and fenced/UTF-16/oct
     assert.match(loadedUtf16.textBlocks[0]!, /UTF16 标题/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("SANDBOX_TOPOLOGY_SCRIPT emits asciiTopology/coreModules and SANDBOX_CALLGRAPH_SCRIPT traces ASCII call chains", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { SANDBOX_CALLGRAPH_SCRIPT, SANDBOX_TOPOLOGY_SCRIPT } =
+    await import("@agent-platform/tools");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-platform-callgraph-"));
+  try {
+    fs.mkdirSync(path.join(dir, "packages/core/src"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "packages/app/src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "packages/core/package.json"),
+      JSON.stringify({ name: "@demo/core" }),
+    );
+    fs.writeFileSync(
+      path.join(dir, "packages/app/package.json"),
+      JSON.stringify({ name: "@demo/app", dependencies: { "@demo/core": "workspace:*" } }),
+    );
+    fs.writeFileSync(
+      path.join(dir, "packages/core/src/engine.ts"),
+      `export function runCore() { return computeScore(); }\nfunction computeScore() { return 42; }\n`,
+    );
+    fs.writeFileSync(
+      path.join(dir, "packages/app/src/main.ts"),
+      `import { runCore } from "../../core/src/engine.js";\nexport function bootstrap() { return runCore(); }\n`,
+    );
+
+    const topoOut = JSON.parse(
+      execFileSync(process.execPath, ["-e", SANDBOX_TOPOLOGY_SCRIPT, "--", "4", "100", "true"], {
+        cwd: dir,
+        encoding: "utf8",
+      }),
+    ) as { asciiTopology?: string; coreModules?: { name: string; dependedBy: number }[] };
+    assert.match(topoOut.asciiTopology ?? "", /\[@demo\/app\] ──▶ @demo\/core/);
+    assert.equal(topoOut.coreModules?.[0]?.name, "@demo/core");
+    assert.equal(topoOut.coreModules?.[0]?.dependedBy, 1);
+
+    const moduleGraph = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ["-e", SANDBOX_CALLGRAPH_SCRIPT, "--", JSON.stringify({ direction: "downstream" })],
+        { cwd: dir, encoding: "utf8" },
+      ),
+    ) as { asciiDownstream?: string; coreFiles?: { file: string; importedBy: number }[] };
+    assert.match(moduleGraph.asciiDownstream ?? "", /packages\/app\/src\/main\.ts/);
+    assert.match(moduleGraph.asciiDownstream ?? "", /packages\/core\/src\/engine\.ts/);
+    assert.equal(moduleGraph.coreFiles?.[0]?.file, "packages/core/src/engine.ts");
+
+    const symGraph = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          "-e",
+          SANDBOX_CALLGRAPH_SCRIPT,
+          "--",
+          JSON.stringify({ symbol: "runCore", direction: "both" }),
+        ],
+        { cwd: dir, encoding: "utf8" },
+      ),
+    ) as { found: boolean; asciiDownstream?: string; asciiUpstream?: string };
+    assert.equal(symGraph.found, true);
+    assert.match(symGraph.asciiDownstream ?? "", /computeScore/);
+    assert.match(symGraph.asciiUpstream ?? "", /bootstrap/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

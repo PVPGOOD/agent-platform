@@ -250,7 +250,11 @@ export class GitHubMcpConfiguration implements BuiltinMcpPlugin {
             if (!state.enabled) throw new ToolPolicyError("GitHub MCP 已禁用");
             if (!resolveToolsets(state.toolsets).includes(spec.toolset))
               throw new ToolPolicyError(`GitHub MCP 工具集 ${spec.toolset} 未启用`);
-            return callGitHubMcp(this.client, this.token(state), spec.name, input, context.signal);
+            const token = this.token(state);
+            const { result, rawArtifact } = await this.client.withRawJson((client) =>
+              callGitHubMcp(client, token, spec.name, input, context.signal),
+            );
+            return rawArtifact ? { ...(result as object), __rawArtifact: rawArtifact } : result;
           },
         }),
       }));

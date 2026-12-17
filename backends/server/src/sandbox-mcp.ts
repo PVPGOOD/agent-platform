@@ -4,64 +4,19 @@ import type { PlatformStore } from "@agent-platform/store";
 import {
   callSandboxMcp,
   DockerSandboxClient,
-  sandboxCodeInspectDescription,
-  sandboxCodeInspectInput,
-  sandboxCodeInspectName,
-  sandboxCodeInspectSchema,
-  sandboxExecDescription,
-  sandboxExecInput,
   sandboxExecName,
-  sandboxExecSchema,
-  sandboxExportFileDescription,
-  sandboxExportFileInput,
   sandboxExportFileName,
-  sandboxExportFileSchema,
-  sandboxGitInsightsDescription,
-  sandboxGitInsightsInput,
-  sandboxGitInsightsName,
-  sandboxGitInsightsSchema,
-  sandboxGitPrepareDescription,
-  sandboxGitPrepareInput,
   sandboxGitPrepareName,
-  sandboxGitPrepareSchema,
-  sandboxGitPrDescription,
-  sandboxGitPrInput,
   sandboxGitPrName,
-  sandboxGitPrSchema,
-  sandboxHostExecDescription,
-  sandboxHostExecInput,
   sandboxHostExecName,
-  sandboxHostExecSchema,
-  sandboxImportFileDescription,
-  sandboxImportFileInput,
   sandboxImportFileName,
-  sandboxImportFileSchema,
-  sandboxPatchFileDescription,
-  sandboxPatchFileInput,
-  sandboxPatchFileName,
-  sandboxPatchFileSchema,
-  sandboxReadFileDescription,
-  sandboxReadFileInput,
-  sandboxReadFileName,
-  sandboxReadFileSchema,
-  sandboxRepoTopologyDescription,
-  sandboxRepoTopologyInput,
-  sandboxRepoTopologyName,
-  sandboxRepoTopologySchema,
-  sandboxStatusDescription,
-  sandboxStatusInput,
   sandboxStatusName,
-  sandboxStatusSchema,
-  sandboxWriteFileDescription,
-  sandboxWriteFileInput,
-  sandboxWriteFileName,
-  sandboxWriteFileSchema,
+  sandboxToolSpecs,
   ToolPolicyError,
   type SandboxGitBridge,
   type SandboxMediaBridge,
   type SandboxOptions,
   type SandboxRuntimeMode,
-  type SandboxToolName,
   type ToolCatalogEntry,
 } from "@agent-platform/tools";
 import type { BuiltinMcpPlugin } from "./builtin-mcp.js";
@@ -86,91 +41,7 @@ const setting = "builtin-sandbox:configuration";
 const CONTAINER_NAME = "agent-platform-sandbox";
 const VOLUME_NAME = "agent-platform-sandbox-workspace";
 
-const toolSpecs: readonly {
-  name: SandboxToolName;
-  description: string;
-  schema: Record<string, unknown>;
-  parse: (input: unknown) => unknown;
-}[] = [
-  {
-    name: sandboxExecName,
-    description: sandboxExecDescription,
-    schema: sandboxExecSchema,
-    parse: (input) => sandboxExecInput.parse(input),
-  },
-  {
-    name: sandboxHostExecName,
-    description: sandboxHostExecDescription,
-    schema: sandboxHostExecSchema,
-    parse: (input) => sandboxHostExecInput.parse(input),
-  },
-  {
-    name: sandboxStatusName,
-    description: sandboxStatusDescription,
-    schema: sandboxStatusSchema,
-    parse: (input) => sandboxStatusInput.parse(input),
-  },
-  {
-    name: sandboxReadFileName,
-    description: sandboxReadFileDescription,
-    schema: sandboxReadFileSchema,
-    parse: (input) => sandboxReadFileInput.parse(input),
-  },
-  {
-    name: sandboxWriteFileName,
-    description: sandboxWriteFileDescription,
-    schema: sandboxWriteFileSchema,
-    parse: (input) => sandboxWriteFileInput.parse(input),
-  },
-  {
-    name: sandboxPatchFileName,
-    description: sandboxPatchFileDescription,
-    schema: sandboxPatchFileSchema,
-    parse: (input) => sandboxPatchFileInput.parse(input),
-  },
-  {
-    name: sandboxImportFileName,
-    description: sandboxImportFileDescription,
-    schema: sandboxImportFileSchema,
-    parse: (input) => sandboxImportFileInput.parse(input),
-  },
-  {
-    name: sandboxExportFileName,
-    description: sandboxExportFileDescription,
-    schema: sandboxExportFileSchema,
-    parse: (input) => sandboxExportFileInput.parse(input),
-  },
-  {
-    name: sandboxRepoTopologyName,
-    description: sandboxRepoTopologyDescription,
-    schema: sandboxRepoTopologySchema,
-    parse: (input) => sandboxRepoTopologyInput.parse(input),
-  },
-  {
-    name: sandboxCodeInspectName,
-    description: sandboxCodeInspectDescription,
-    schema: sandboxCodeInspectSchema,
-    parse: (input) => sandboxCodeInspectInput.parse(input),
-  },
-  {
-    name: sandboxGitInsightsName,
-    description: sandboxGitInsightsDescription,
-    schema: sandboxGitInsightsSchema,
-    parse: (input) => sandboxGitInsightsInput.parse(input),
-  },
-  {
-    name: sandboxGitPrepareName,
-    description: sandboxGitPrepareDescription,
-    schema: sandboxGitPrepareSchema,
-    parse: (input) => sandboxGitPrepareInput.parse(input),
-  },
-  {
-    name: sandboxGitPrName,
-    description: sandboxGitPrDescription,
-    schema: sandboxGitPrSchema,
-    parse: (input) => sandboxGitPrInput.parse(input),
-  },
-];
+const toolSpecs = sandboxToolSpecs;
 
 export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
   readonly id = "sandbox";
