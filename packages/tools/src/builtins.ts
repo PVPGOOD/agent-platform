@@ -409,7 +409,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     }),
     define(
       "artifact_grep",
-      "在落盘大结果 JSON（offloaded:true）中按关键词/正则检索，支持 jsonPath。",
+      "在落盘大结果 JSONL（offloaded:true）中按关键词/正则检索，支持 jsonPath。",
       artifactGrepSchema,
       async (input, context, handlers) =>
         handlers.grepArtifact

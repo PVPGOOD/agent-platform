@@ -59,6 +59,9 @@ test("research_search and research_read isolate records per conversation, hide i
       /17:06/,
     );
 
+    // Research archive is persisted as compact .jsonl by default.
+    assert.ok(recA.filePath.endsWith(".jsonl"));
+
     // Conversation A reads its own record without leaking envelope metadata (conversationKey/runId).
     const ownRead = store.research.read({
       recordId: recA.recordId,

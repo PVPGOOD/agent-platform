@@ -1,5 +1,5 @@
 import { now } from "@agent-platform/protocol";
-import { ToolReply } from "@agent-platform/tools";
+import { formatToolMessageContent, ToolReply } from "@agent-platform/tools";
 import { parseStreamingSegments, type AgentDefinition } from "@agent-platform/domains";
 import {
   compilePromptCacheFrame,
@@ -645,7 +645,7 @@ export class AgentRunner {
               }
               resultForJson = rest;
             }
-            const content = JSON.stringify(resultForJson);
+            const content = formatToolMessageContent(resultForJson);
             if (content.length > 64_000)
               throw new ExecutionBudgetError("Tool result exceeded context budget");
             contents[index] = content;

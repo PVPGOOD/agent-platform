@@ -770,7 +770,6 @@ export function createExecution(
         return {
           agentId: child.id,
           status: "done",
-          ...outcome.value,
           output: clamped,
           ...(usedRefs ? { refs: usedRefs } : {}),
         };

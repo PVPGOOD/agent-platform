@@ -3,6 +3,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { now } from "@agent-platform/protocol";
 import type { StoreDatabase } from "./database.js";
+import {
+  extractMatchWindow,
+  parseJsonlValue,
+  serializeValueToJsonl,
+  type JsonlRecordFormat,
+} from "./jsonl.js";
 
 export interface ResearchRecordMeta {
   recordId: string;
@@ -218,26 +224,38 @@ export class ResearchRepository {
     const day = createdAt.slice(0, 10);
     const recordId = `res_${createdAt.slice(0, 10).replace(/-/g, "")}_${crypto.randomUUID().slice(0, 8)}`;
     const normalized = unwrapNestedJson(input.result);
-    const envelope = {
+    const serializedResult = serializeValueToJsonl(normalized);
+    const header = {
       recordId,
       conversationKey: input.conversationKey,
       runId: input.runId,
       tool: input.tool,
       args: input.args,
       createdAt,
-      result: normalized,
+      _jsonlFormat: serializedResult.format,
     };
-    let serialized = JSON.stringify(envelope, null, 2);
+    let allLines = [JSON.stringify(header), ...serializedResult.lines];
+    let serialized = allLines.join("\n");
     const rawBytes = Buffer.byteLength(serialized, "utf8");
     if (rawBytes > MAX_PERSIST_BYTES) {
-      serialized = serialized.slice(0, MAX_PERSIST_BYTES);
+      const truncatedPayload = {
+        _truncatedOnDisk: true,
+        _originalBytes: rawBytes,
+        preview: serializedResult.lines.join("\n").slice(0, 512_000),
+      };
+      const truncatedJsonl = serializeValueToJsonl(truncatedPayload);
+      allLines = [
+        JSON.stringify({ ...header, _jsonlFormat: truncatedJsonl.format }),
+        ...truncatedJsonl.lines,
+      ];
+      serialized = allLines.join("\n");
     }
     const dayDir = join(this.dir, day);
     mkdirSync(dayDir, { recursive: true });
-    const filePath = join(dayDir, `${recordId}.json`);
+    const filePath = join(dayDir, `${recordId}.jsonl`);
     writeFileSync(filePath, serialized, "utf8");
     const bytes = Buffer.byteLength(serialized, "utf8");
-    const lines = serialized.split("\n").length;
+    const lines = allLines.length;
     const meta = collectMetadata(input.args, normalized);
 
     this.db.sql
@@ -367,11 +385,29 @@ export class ResearchRepository {
     };
   }
 
+  private parseRecordPayload(filePath: string, raw: string): unknown {
+    if (filePath.endsWith(".jsonl")) {
+      const rawLines = raw.split(/\r?\n/).filter((line) => line.trim().length > 0);
+      const header = rawLines[0]
+        ? (JSON.parse(rawLines[0]) as { _jsonlFormat?: JsonlRecordFormat; result?: unknown })
+        : null;
+      if (header && header._jsonlFormat && rawLines.length > 1) {
+        return parseJsonlValue(rawLines.slice(1), header._jsonlFormat);
+      }
+      if (header && header.result !== undefined) {
+        return header.result;
+      }
+      return parseJsonlValue(rawLines);
+    }
+    const parsed = JSON.parse(raw) as { result?: unknown };
+    return parsed.result !== undefined ? parsed.result : parsed;
+  }
+
   readPayload(recordId: string, conversationKey: string): unknown {
     const meta = this.get(recordId);
     if (!meta || meta.conversationKey !== conversationKey) return undefined;
     try {
-      return (JSON.parse(readFileSync(meta.filePath, "utf8")) as { result?: unknown }).result;
+      return this.parseRecordPayload(meta.filePath, readFileSync(meta.filePath, "utf8"));
     } catch {
       // A missing or truncated archive still has searchable metadata.
       return undefined;
@@ -388,8 +424,7 @@ export class ResearchRepository {
     const raw = readFileSync(meta.filePath, "utf8");
     let text = raw;
     try {
-      const parsed = JSON.parse(raw) as { result?: unknown };
-      const rootPayload = parsed.result !== undefined ? parsed.result : parsed;
+      const rootPayload = this.parseRecordPayload(meta.filePath, raw);
       if (input.jsonPath?.trim()) {
         const target = resolveSimplePath(rootPayload, input.jsonPath.trim());
         if (target === undefined) {
@@ -398,13 +433,16 @@ export class ResearchRepository {
             recordId: meta.recordId,
           };
         }
-        text = typeof target === "string" ? target : JSON.stringify(target, null, 2);
+        text = typeof target === "string" ? target : serializeValueToJsonl(target).lines.join("\n");
       } else {
-        text = typeof rootPayload === "string" ? rootPayload : JSON.stringify(rootPayload, null, 2);
+        text =
+          typeof rootPayload === "string"
+            ? rootPayload
+            : serializeValueToJsonl(rootPayload).lines.join("\n");
       }
     } catch {
       if (input.jsonPath?.trim()) {
-        return { error: `记录 ${meta.recordId} 不是可解析的 JSON`, recordId: meta.recordId };
+        return { error: `记录 ${meta.recordId} 不是可解析的 JSON/JSONL`, recordId: meta.recordId };
       }
     }
     const maxChars = Math.max(500, Math.min(20_000, input.maxChars ?? 10_000));
@@ -418,20 +456,23 @@ export class ResearchRepository {
       let truncated = false;
       for (let i = 0; i < searchableLines.length; i++) {
         const line = searchableLines[i]!;
-        if (!line.toLowerCase().includes(needle)) continue;
+        const hitIdx = line.toLowerCase().indexOf(needle);
+        if (hitIdx < 0) continue;
         totalMatches++;
         if (matches.length >= 20 || usedChars >= maxChars) {
           truncated = true;
           continue;
         }
+        const preview = extractMatchWindow(line, hitIdx, needle.length, 480);
         const from = Math.max(0, i - 2);
         const to = Math.min(searchableLines.length - 1, i + 2);
         const context: string[] = [];
         for (let j = from; j <= to; j++) {
           const marker = j === i ? ">" : " ";
-          context.push(`${marker}${j + 1}: ${searchableLines[j]!.slice(0, 320)}`);
+          const ctxText = j === i ? preview : searchableLines[j]!.slice(0, 480);
+          context.push(`${marker}${j + 1}: ${ctxText}`);
         }
-        const entry = { line: i + 1, text: line.slice(0, 320), context };
+        const entry = { line: i + 1, text: preview, context };
         usedChars += JSON.stringify(entry).length;
         matches.push(entry);
       }
