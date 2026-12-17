@@ -75,6 +75,27 @@ test("usage summary separates production, mock, regression, agent and conversati
       usage: { input: 1000, output: 200, cachedInput: 800 },
       simulated: false,
     });
+    instance.store.usage.record({
+      executionNodeId: "node-prod-main-1",
+      runId: prodRun.id,
+      conversationKey: prodMsg.conversationKey,
+      connectorId: "qq-conn",
+      platform: "qq-official",
+      agentId: "chat.main",
+      purpose: "synth",
+      providerId: "mock",
+      modelId: "m1",
+      remoteModelId: "deepseek-flash",
+      state: "done",
+      simulated: false,
+      startedAt: nowIso,
+      ttftMs: 220,
+      durationMs: 1220,
+      input: 1000,
+      output: 200,
+      cachedInput: 800,
+      estimated: false,
+    });
     // Subagent call WITHOUT API-reported cachedInput (must NOT enter cache denominator!)
     instance.store.executions.save({
       id: "node-prod-sub-1",
@@ -93,6 +114,26 @@ test("usage summary separates production, mock, regression, agent and conversati
       durationMs: 650,
       usage: { input: 500, output: 100 },
       simulated: false,
+    });
+    instance.store.usage.record({
+      executionNodeId: "node-prod-sub-1",
+      runId: prodRun.id,
+      conversationKey: prodMsg.conversationKey,
+      connectorId: "qq-conn",
+      platform: "qq-official",
+      agentId: "research.agent",
+      purpose: "synth",
+      providerId: "mock",
+      modelId: "m1",
+      remoteModelId: "deepseek-flash",
+      state: "done",
+      simulated: false,
+      startedAt: nowIso,
+      ttftMs: 150,
+      durationMs: 650,
+      input: 500,
+      output: 100,
+      estimated: false,
     });
     // In-flight main call with no usage yet (must NOT blank out contextTokens!)
     instance.store.executions.save({
@@ -148,6 +189,25 @@ test("usage summary separates production, mock, regression, agent and conversati
       durationMs: 50,
       usage: { input: 300, output: 50, cachedInput: 150, estimated: true },
       simulated: true,
+    });
+    instance.store.usage.record({
+      executionNodeId: "node-mock-main-1",
+      runId: mockRun.id,
+      conversationKey: mockMsg.conversationKey,
+      connectorId: "mock-builtin",
+      platform: "mock",
+      agentId: "chat.main",
+      purpose: "synth",
+      modelId: "m-mock",
+      remoteModelId: "mock-model",
+      state: "done",
+      simulated: true,
+      startedAt: nowIso,
+      durationMs: 50,
+      input: 300,
+      output: 50,
+      cachedInput: 150,
+      estimated: true,
     });
 
     // 4. Write two regression reports (one recent, one 10 days old)
@@ -458,6 +518,23 @@ test("legacy maintenance scans and cleans removed agent executions/regression ca
       usage: { input: 200, output: 50 },
       simulated: false,
     });
+    instance.store.usage.record({
+      executionNodeId: "legacy-dig-node",
+      runId: run.id,
+      conversationKey: msg.conversationKey,
+      connectorId: "qq-conn",
+      platform: "qq-official",
+      agentId: "research.dig",
+      purpose: "synth",
+      remoteModelId: "deepseek-flash",
+      state: "done",
+      simulated: false,
+      startedAt: nowIso,
+      durationMs: 500,
+      input: 200,
+      output: 50,
+      estimated: false,
+    });
     instance.store.executions.save({
       id: "failed-tool-node",
       runId: run.id,
@@ -612,4 +689,248 @@ test("computeDecodeDurationMs prevents inflated tok/s on legacy thinking and buf
     }),
     3_000,
   );
+});
+
+test("outbound LLM usage ledger captures system.memory/router/health and supports individual & full deletion without touching history", async () => {
+  const directory = await temporaryDirectory("usage-ledger-delete");
+  const config = {
+    host: "127.0.0.1",
+    port: 3100,
+    connectorUrl: "ws://127.0.0.1:1/ws",
+    connectorToken: "",
+    databasePath: join(directory, "platform.sqlite"),
+    keyPath: join(directory, "master.key"),
+    apiToken: "",
+  };
+  let instance = await createApplication(config);
+  try {
+    const nowIso = new Date().toISOString();
+    const msg = instance.store.archive.ingest("qq-conn", {
+      v: 1,
+      kind: "event",
+      seq: 1,
+      ts: nowIso,
+      payload: {
+        type: "message.created",
+        self: false,
+        message: {
+          messageId: "m-ledger-1",
+          conversation: {
+            platform: "qq-official",
+            kind: "group",
+            conversationId: "grp-ledger",
+            name: "记忆统计群",
+          },
+          sender: { platform: "qq-official", userId: "u1", nickname: "Alice" },
+          segments: [{ type: "text", text: "我平时喝手冲浅烘咖啡" }],
+          sentAt: nowIso,
+        },
+      },
+    })!;
+    const run = instance.store.runs.create(msg);
+    instance.store.executions.save({
+      id: "exec-main-1",
+      runId: run.id,
+      parentId: null,
+      kind: "llm",
+      name: "chat-model",
+      agentId: "chat.main",
+      providerId: "p-main",
+      modelId: "m-main",
+      remoteModelId: "chat-model",
+      state: "done",
+      startedAt: nowIso,
+      endedAt: nowIso,
+      durationMs: 400,
+      usage: { input: 600, output: 120 },
+      simulated: false,
+    });
+    // Record main + background memory organizer + midrun router + system health probe
+    instance.store.usage.record({
+      executionNodeId: "exec-main-1",
+      runId: run.id,
+      conversationKey: msg.conversationKey,
+      connectorId: "qq-conn",
+      platform: "qq-official",
+      agentId: "chat.main",
+      purpose: "synth",
+      providerId: "p-main",
+      modelId: "m-main",
+      remoteModelId: "chat-model",
+      state: "done",
+      simulated: false,
+      startedAt: nowIso,
+      durationMs: 400,
+      input: 600,
+      output: 120,
+      estimated: false,
+    });
+    instance.store.usage.record({
+      conversationKey: msg.conversationKey,
+      connectorId: "qq-conn",
+      platform: "qq-official",
+      agentId: "system.memory",
+      purpose: "memory",
+      source: "memory.organize",
+      providerId: "p-mem",
+      modelId: "m-mem",
+      remoteModelId: "memory-small",
+      state: "done",
+      simulated: false,
+      startedAt: nowIso,
+      ttftMs: 90,
+      durationMs: 390,
+      input: 900,
+      output: 150,
+      cachedInput: 450,
+      estimated: false,
+    });
+    instance.store.usage.record({
+      conversationKey: msg.conversationKey,
+      connectorId: "qq-conn",
+      platform: "qq-official",
+      agentId: "system.router",
+      purpose: "scene",
+      source: "midrun.followup",
+      providerId: "p-mem",
+      modelId: "m-mem",
+      remoteModelId: "memory-small",
+      state: "done",
+      simulated: false,
+      startedAt: nowIso,
+      durationMs: 120,
+      input: 200,
+      output: 30,
+      estimated: false,
+    });
+    instance.store.usage.record({
+      platform: "system",
+      agentId: "system.health",
+      purpose: "health",
+      source: "provider.test",
+      providerId: "p-main",
+      modelId: "m-main",
+      remoteModelId: "chat-model",
+      state: "done",
+      simulated: false,
+      startedAt: nowIso,
+      durationMs: 180,
+      input: 40,
+      output: 10,
+      estimated: false,
+    });
+
+    const regDir = join(directory, "regression");
+    await mkdir(regDir, { recursive: true });
+    await writeFile(
+      join(regDir, "r1.json"),
+      JSON.stringify({
+        version: 1,
+        createdAt: nowIso,
+        results: [
+          {
+            id: "mem-reg",
+            passed: true,
+            outboundModelCalls: [
+              {
+                agentId: "system.memory",
+                providerId: "p-mem",
+                remoteModelId: "memory-small",
+                simulated: false,
+                usage: { input: 500, output: 100 },
+              },
+            ],
+            metrics: { modelCalls: [] },
+          },
+        ],
+      }),
+    );
+
+    const summary = (
+      await instance.app.inject({ method: "GET", url: "/api/v1/usage/summary" })
+    ).json();
+    // Runtime production: 720 + 1050 + 230 + 50 = 2050; Regression: 600; Overall: 2650
+    assert.equal(summary.production.totalTokens, 2050);
+    assert.equal(summary.regression.totalTokens, 600);
+    assert.equal(summary.overall.totalTokens, 2650);
+    const memAgent = summary.byAgent.find(
+      (a: { agentId: string }) => a.agentId === "system.memory",
+    );
+    assert.ok(memAgent);
+    assert.equal(memAgent.isLegacy, false);
+    assert.equal(memAgent.productionTokens, 1050);
+    assert.equal(memAgent.testTokens, 600);
+    assert.equal(
+      summary.byAgent.find((a: { agentId: string }) => a.agentId === "system.router")?.isLegacy,
+      false,
+    );
+    assert.equal(
+      summary.byAgent.find((a: { agentId: string }) => a.agentId === "system.health")?.isLegacy,
+      false,
+    );
+
+    // 1. Delete single regression report
+    const delReg = await instance.app.inject({
+      method: "POST",
+      url: "/api/v1/usage/delete",
+      payload: { scope: "regression", fileName: "r1.json" },
+    });
+    assert.equal(delReg.statusCode, 200);
+    assert.deepEqual(delReg.json(), { deletedEvents: 0, deletedReports: 1 });
+
+    // 2. Delete single Agent (system.router)
+    const delAgent = await instance.app.inject({
+      method: "POST",
+      url: "/api/v1/usage/delete",
+      payload: { scope: "agent", agentId: "system.router" },
+    });
+    assert.equal(delAgent.statusCode, 200);
+    assert.deepEqual(delAgent.json(), { deletedEvents: 1, deletedReports: 0 });
+
+    // 3. Delete single Model (p-mem / memory-small)
+    const delModel = await instance.app.inject({
+      method: "POST",
+      url: "/api/v1/usage/delete",
+      payload: { scope: "model", providerId: "p-mem", remoteModelId: "memory-small" },
+    });
+    assert.equal(delModel.statusCode, 200);
+    assert.deepEqual(delModel.json(), { deletedEvents: 1, deletedReports: 0 });
+
+    // 4. Delete single Conversation
+    const delConv = await instance.app.inject({
+      method: "POST",
+      url: "/api/v1/usage/delete",
+      payload: { scope: "conversation", conversationId: msg.conversationKey },
+    });
+    assert.equal(delConv.statusCode, 200);
+    assert.deepEqual(delConv.json(), { deletedEvents: 1, deletedReports: 0 });
+
+    // 5. Delete ALL remaining (system.health)
+    const delAll = await instance.app.inject({
+      method: "POST",
+      url: "/api/v1/usage/delete",
+      payload: { scope: "all", range: "all" },
+    });
+    assert.equal(delAll.statusCode, 200);
+    assert.deepEqual(delAll.json(), { deletedEvents: 1, deletedReports: 0 });
+
+    const afterClear = (
+      await instance.app.inject({ method: "GET", url: "/api/v1/usage/summary" })
+    ).json();
+    assert.equal(afterClear.overall.callCount, 0);
+    // Underlying messages and execution nodes MUST remain untouched!
+    assert.equal(instance.store.archive.messages(msg.conversationKey).length, 1);
+    assert.equal(instance.store.executions.list(run.id).length, 1);
+
+    // 6. Restarting the app must NOT re-import deleted historical execution_nodes
+    await instance.app.close();
+    instance = await createApplication(config);
+    const afterRestart = (
+      await instance.app.inject({ method: "GET", url: "/api/v1/usage/summary" })
+    ).json();
+    assert.equal(afterRestart.overall.callCount, 0);
+  } finally {
+    await instance.app.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });

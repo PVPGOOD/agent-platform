@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import {
+  AlertTriangle,
   BarChart3,
   Bot,
   Cpu,
@@ -10,7 +11,12 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import type { ApiClient, UsageMetrics, UsageRange } from "@agent-platform/api-contracts";
+import type {
+  ApiClient,
+  UsageDeleteRequest,
+  UsageMetrics,
+  UsageRange,
+} from "@agent-platform/api-contracts";
 import { ActionFeedback, PageHeader, Section } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
 import { Dialog } from "../components/ui/Dialog.js";
@@ -95,11 +101,27 @@ function shareRatio(part: number | null, whole: number | null): string {
   return formatPercent(part / whole);
 }
 
+type DeleteConfirmTarget = {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  request: UsageDeleteRequest;
+  successLabel: string;
+};
+
+const RANGE_LABELS: Record<UsageRange, string> = {
+  all: "全部时间",
+  "24h": "近 24 小时",
+  "7d": "近 7 天",
+  "30d": "近 30 天",
+};
+
 export function Usage({ api }: { api: ApiClient }) {
   const [range, setRange] = useState<UsageRange>("all");
   const [category, setCategory] = useState<UsageCategory>("overview");
   const [convScope, setConvScope] = useState<"all" | "production" | "test">("all");
   const [legacyOpen, setLegacyOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteConfirmTarget | null>(null);
   const cleanupAction = useAction();
 
   const resource = useResource(
@@ -121,12 +143,17 @@ export function Usage({ api }: { api: ApiClient }) {
     legacyResource.refresh();
   };
 
-  const deleteLegacyAgent = async (agentId: string) => {
-    const result = await cleanupAction.execute(
-      () => api.cleanupLegacy({ agentIds: [agentId] }),
-      `已删除遗留 Agent「${agentId}」的历史统计数据。`,
-    );
-    if (result.ok) refreshAll();
+  const confirmDeleteUsage = async () => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    const result = await cleanupAction.execute(async () => {
+      const res = await api.deleteUsage(target.request);
+      return res;
+    }, target.successLabel);
+    if (result.ok) {
+      setDeleteTarget(null);
+      refreshAll();
+    }
   };
 
   const cleanupAllLegacy = async () => {
@@ -206,9 +233,35 @@ export function Usage({ api }: { api: ApiClient }) {
     <>
       <PageHeader
         title="Token 统计"
-        description="按供应商、模型、Agent 与会话汇总真实 Token 用量、首字延迟、tok/s 速率与缓存命中。"
+        description="汇总全部出站模型调用（对话、子 Agent、记忆整理、压缩、路由与播报）的真实 Token、首字延迟、速率与缓存命中。"
         action={
           <div className="row wrap">
+            <Button
+              variant="ghost"
+              disabled={cleanupAction.pending || !data || data.overall.callCount === 0}
+              onClick={() => {
+                cleanupAction.reset();
+                setDeleteTarget({
+                  title:
+                    range === "all"
+                      ? "清空全部 Token 统计"
+                      : `清空${RANGE_LABELS[range]}的 Token 统计`,
+                  description:
+                    range === "all"
+                      ? "将清空全部出站 Token 统计台账与本地回归测试报告。不会影响对话归档、记忆内容与执行追踪记录。"
+                      : `将清空${RANGE_LABELS[range]}内的出站 Token 统计台账与回归测试报告。不会影响对话归档、记忆内容与执行追踪记录。`,
+                  confirmLabel: range === "all" ? "确认清空全部" : `确认清空${RANGE_LABELS[range]}`,
+                  request: { scope: "all", range },
+                  successLabel:
+                    range === "all"
+                      ? "已清空全部 Token 统计与回归报告。"
+                      : `已清空${RANGE_LABELS[range]}的 Token 统计与回归报告。`,
+                });
+              }}
+            >
+              <Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />
+              {range === "all" ? "清空全部" : `清空${RANGE_LABELS[range]}`}
+            </Button>
             <Button
               variant="ghost"
               disabled={cleanupAction.pending}
@@ -262,6 +315,36 @@ export function Usage({ api }: { api: ApiClient }) {
         <div className="usage-feedback">
           <LoadError message={resource.error} retry={resource.refresh} />
         </div>
+      )}
+
+      {data && data.alerts.length > 0 && (
+        <Section
+          title={`缓存与 Token 消耗预警（${number(data.alerts.length)}）`}
+          description="自动监测 KV Cache 击穿、低缓存命中率、后台组件思考输出膨胀与单次未缓存输入尖峰。"
+        >
+          <div className="toolset-list">
+            {data.alerts.map((alert, idx) => (
+              <div className="toolset-card" key={`${alert.code}:${alert.agentId ?? idx}:${idx}`}>
+                <div className="toolset-card-bar">
+                  <div className="compact-stack" style={{ gap: "4px", minWidth: 0 }}>
+                    <div className="row wrap">
+                      <AlertTriangle size={15} strokeWidth={1.75} aria-hidden="true" />
+                      <strong>{alert.title}</strong>
+                      <Badge tone={alert.severity === "critical" ? "danger" : "warning"}>
+                        {alert.severity === "critical" ? "严重" : "预警"}
+                      </Badge>
+                      {alert.agentId && (
+                        <Badge tone="neutral">{agentDisplayName(alert.agentId)}</Badge>
+                      )}
+                    </div>
+                    <span className="caption word-wrap">{alert.detail}</span>
+                    <span className="caption word-wrap">建议：{alert.suggestion}</span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Section>
       )}
 
       {!data && resource.loading ? (
@@ -548,6 +631,7 @@ export function Usage({ api }: { api: ApiClient }) {
                           <th className="num-col">首 Token</th>
                           <th className="num-col">速率</th>
                           <th className="num-col">缓存命中</th>
+                          <th className="num-col">操作</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -596,6 +680,30 @@ export function Usage({ api }: { api: ApiClient }) {
                               <td className="num-col numeric" title={cache.title}>
                                 {cache.text}
                               </td>
+                              <td className="num-col">
+                                <Button
+                                  variant="ghost"
+                                  disabled={cleanupAction.pending}
+                                  onClick={() => {
+                                    cleanupAction.reset();
+                                    setDeleteTarget({
+                                      title: `删除模型「${item.modelName}」的统计`,
+                                      description: `将删除 ${item.providerName} / ${item.remoteModelId} 在${RANGE_LABELS[range]}内的全部出站统计记录，不影响已保存的模型配置与对话记录。`,
+                                      confirmLabel: "确认删除",
+                                      request: {
+                                        scope: "model",
+                                        range,
+                                        providerId: item.providerId,
+                                        remoteModelId: item.remoteModelId,
+                                      },
+                                      successLabel: `已删除模型「${item.modelName}」的统计数据。`,
+                                    });
+                                  }}
+                                >
+                                  <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                                  删除
+                                </Button>
+                              </td>
                             </tr>
                           );
                         })}
@@ -615,7 +723,7 @@ export function Usage({ api }: { api: ApiClient }) {
             {category === "agents" && (
               <Section
                 title="按 Agent 分布"
-                description="展示当前主 Agent、子 Agent 与系统组件的用量和速率；已移除的遗留 Agent 可直接删除。"
+                description="展示主 Agent、子 Agent 与记忆整理、群聊路由、系统广播、连接探测等全部出站调用的用量，支持按项删除。"
               >
                 <div className="usage-table-wrap">
                   <table className="usage-table">
@@ -623,6 +731,8 @@ export function Usage({ api }: { api: ApiClient }) {
                       <tr>
                         <th>Agent</th>
                         <th className="num-col">调用</th>
+                        <th className="num-col">输入</th>
+                        <th className="num-col">输出</th>
                         <th className="num-col">总计与占比</th>
                         <th className="num-col">首 Token</th>
                         <th className="num-col">速率</th>
@@ -667,6 +777,12 @@ export function Usage({ api }: { api: ApiClient }) {
                             </td>
                             <td className="num-col numeric">{number(item.callCount)}</td>
                             <td className="num-col numeric">
+                              {formatTokenValue(item.inputTokens)}
+                            </td>
+                            <td className="num-col numeric">
+                              {formatTokenValue(item.outputTokens)}
+                            </td>
+                            <td className="num-col numeric">
                               <div className="usage-bar-cell">
                                 <span>
                                   {formatTokenValue(item.totalTokens, item.estimated)}{" "}
@@ -688,18 +804,24 @@ export function Usage({ api }: { api: ApiClient }) {
                               {cache.text}
                             </td>
                             <td className="num-col">
-                              {item.isLegacy ? (
-                                <Button
-                                  variant="ghost"
-                                  disabled={cleanupAction.pending}
-                                  onClick={() => void deleteLegacyAgent(item.agentId)}
-                                >
-                                  <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
-                                  删除
-                                </Button>
-                              ) : (
-                                <span className="caption">—</span>
-                              )}
+                              <Button
+                                variant="ghost"
+                                disabled={cleanupAction.pending}
+                                onClick={() => {
+                                  cleanupAction.reset();
+                                  const label = agentDisplayName(item.agentId);
+                                  setDeleteTarget({
+                                    title: `删除「${label}」的统计`,
+                                    description: `将删除 ${label}（${item.agentId}）在${RANGE_LABELS[range]}内的出站统计记录，不影响 Agent 配置、对话归档与记忆。`,
+                                    confirmLabel: "确认删除",
+                                    request: { scope: "agent", range, agentId: item.agentId },
+                                    successLabel: `已删除「${label}」的统计数据。`,
+                                  });
+                                }}
+                              >
+                                <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                                删除
+                              </Button>
                             </td>
                           </tr>
                         );
@@ -740,6 +862,7 @@ export function Usage({ api }: { api: ApiClient }) {
                           <th className="num-col">速率</th>
                           <th className="num-col">缓存命中</th>
                           <th className="num-col">最近活跃</th>
+                          <th className="num-col">操作</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -775,6 +898,29 @@ export function Usage({ api }: { api: ApiClient }) {
                               <td className="num-col numeric">
                                 {conv.latestAt ? dateTime(conv.latestAt) : "—"}
                               </td>
+                              <td className="num-col">
+                                <Button
+                                  variant="ghost"
+                                  disabled={cleanupAction.pending}
+                                  onClick={() => {
+                                    cleanupAction.reset();
+                                    setDeleteTarget({
+                                      title: `删除会话「${conv.name}」的统计`,
+                                      description: `仅清除会话「${conv.name}」在${RANGE_LABELS[range]}内的 Token 统计记录，不会删除会话消息、记忆或执行追踪。`,
+                                      confirmLabel: "确认删除",
+                                      request: {
+                                        scope: "conversation",
+                                        range,
+                                        conversationId: conv.id,
+                                      },
+                                      successLabel: `已删除会话「${conv.name}」的统计数据。`,
+                                    });
+                                  }}
+                                >
+                                  <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                                  删除
+                                </Button>
+                              </td>
                             </tr>
                           );
                         })}
@@ -795,6 +941,27 @@ export function Usage({ api }: { api: ApiClient }) {
               <Section
                 title="回归测试报告明细"
                 description={`最近 ${number(data.regression.reports.length)} 份（共 ${number(data.regression.reportCount)} 份，${number(data.regression.passedCount)}/${number(data.regression.scenarioCount)} 场景通过）。`}
+                action={
+                  data.regression.reports.length > 0 ? (
+                    <Button
+                      variant="ghost"
+                      disabled={cleanupAction.pending}
+                      onClick={() => {
+                        cleanupAction.reset();
+                        setDeleteTarget({
+                          title: `清空${RANGE_LABELS[range]}的回归测试报告`,
+                          description: `将删除本地回归目录下${RANGE_LABELS[range]}内的全部 JSON 报告文件，操作不可撤销。`,
+                          confirmLabel: "确认清空报告",
+                          request: { scope: "regression", range },
+                          successLabel: `已清空${RANGE_LABELS[range]}的回归测试报告。`,
+                        });
+                      }}
+                    >
+                      <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                      清空回归报告
+                    </Button>
+                  ) : undefined
+                }
               >
                 {data.regression.reports.length > 0 ? (
                   <div className="usage-table-wrap">
@@ -808,6 +975,7 @@ export function Usage({ api }: { api: ApiClient }) {
                           <th className="num-col">速率</th>
                           <th className="num-col">缓存命中</th>
                           <th className="num-col">时间</th>
+                          <th className="num-col">操作</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -836,6 +1004,25 @@ export function Usage({ api }: { api: ApiClient }) {
                               <td className="num-col numeric">
                                 {report.createdAt ? dateTime(report.createdAt) : "—"}
                               </td>
+                              <td className="num-col">
+                                <Button
+                                  variant="ghost"
+                                  disabled={cleanupAction.pending}
+                                  onClick={() => {
+                                    cleanupAction.reset();
+                                    setDeleteTarget({
+                                      title: `删除回归报告「${report.fileName}」`,
+                                      description: `将从本地回归目录删除报告文件 ${report.fileName}，操作不可撤销。`,
+                                      confirmLabel: "确认删除",
+                                      request: { scope: "regression", fileName: report.fileName },
+                                      successLabel: `已删除回归报告「${report.fileName}」。`,
+                                    });
+                                  }}
+                                >
+                                  <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                                  删除
+                                </Button>
+                              </td>
                             </tr>
                           );
                         })}
@@ -854,6 +1041,35 @@ export function Usage({ api }: { api: ApiClient }) {
           </div>
         </div>
       ) : null}
+
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        busy={cleanupAction.pending}
+        title={deleteTarget?.title ?? "删除统计记录"}
+        description={deleteTarget?.description ?? ""}
+      >
+        <div className="compact-stack">
+          <ActionFeedback error={cleanupAction.error} success={null} />
+          <div className="row wrap" style={{ justifyContent: "flex-end" }}>
+            <Button
+              disabled={cleanupAction.pending}
+              onClick={() => setDeleteTarget(null)}
+              data-dialog-initial-focus
+            >
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              disabled={cleanupAction.pending}
+              loading={cleanupAction.pending}
+              onClick={() => void confirmDeleteUsage()}
+            >
+              {deleteTarget?.confirmLabel ?? "确认删除"}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
 
       <Dialog
         open={legacyOpen}

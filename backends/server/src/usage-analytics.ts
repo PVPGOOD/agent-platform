@@ -1,11 +1,20 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, join } from "node:path";
 import {
   computeDecodeDurationMs,
   type ModelView,
   type ProviderView,
   type UsageAgentItem,
   type UsageConversationItem,
+  type UsageDeleteRequest,
+  type UsageDeleteResult,
   type UsageMetrics,
   type UsageModelItem,
   type UsageRange,
@@ -13,6 +22,7 @@ import {
   type UsageSummaryView,
 } from "@agent-platform/api-contracts";
 import { agentCatalog } from "@agent-platform/domains";
+import { evaluateCacheAlerts, type CacheAlertCall } from "@agent-platform/models";
 import type { PlatformStore } from "@agent-platform/store";
 
 interface Accumulator {
@@ -152,7 +162,12 @@ function rangeSinceIso(range: UsageRange, nowMs: number): string | undefined {
   return new Date(nowMs - hours[range] * 3_600_000).toISOString();
 }
 
-const knownAgentIdSet = new Set<string>(agentCatalog.map((entry) => entry.agent.id));
+const SYSTEM_COMPONENT_AGENT_IDS = ["system.router", "system.broadcast", "system.health"] as const;
+
+const knownAgentIdSet = new Set<string>([
+  ...agentCatalog.map((entry) => entry.agent.id),
+  ...SYSTEM_COMPONENT_AGENT_IDS,
+]);
 const subagentIdSet = new Set<string>(
   agentCatalog.filter((entry) => entry.kind === "subagent").map((entry) => entry.agent.id),
 );
@@ -180,6 +195,7 @@ interface RawRegressionModelCall {
 
 interface RawRegressionScenario {
   passed?: unknown;
+  outboundModelCalls?: unknown;
   metrics?: {
     modelCalls?: unknown;
   };
@@ -337,7 +353,18 @@ export function buildUsageSummary(
     }
   >();
 
-  for (const call of store.executions.llmCalls(sinceIso)) {
+  const alertCalls: CacheAlertCall[] = [];
+  for (const call of store.usage.list(sinceIso)) {
+    alertCalls.push({
+      agentId: call.agentId,
+      runId: call.runId,
+      providerId: call.providerId,
+      remoteModelId: call.remoteModelId,
+      input: call.input,
+      output: call.output,
+      cachedInput: call.cachedInput,
+      simulated: call.simulated,
+    });
     const isTestCall = call.platform === "mock" || call.simulated;
     const totalForCall =
       typeof call.input === "number" && typeof call.output === "number"
@@ -376,6 +403,7 @@ export function buildUsageSummary(
       }
     }
 
+    if (!call.conversationKey) continue;
     let conv = convBuckets.get(call.conversationKey);
     if (!conv) {
       const meta = convNames.get(call.conversationKey);
@@ -383,7 +411,7 @@ export function buildUsageSummary(
         id: call.conversationKey,
         name: meta?.name ?? call.conversationKey,
         platform: meta?.platform ?? call.platform,
-        connectorId: meta?.connectorId ?? call.connectorId,
+        connectorId: meta?.connectorId ?? call.connectorId ?? "system",
         isTest: (meta?.platform ?? call.platform) === "mock",
         allSimulated: true,
         acc: createAccumulator(),
@@ -450,7 +478,9 @@ export function buildUsageSummary(
         if (!scenario || typeof scenario !== "object") continue;
         fileScenarios += 1;
         if (scenario.passed === true) filePassed += 1;
-        const modelCalls = scenario.metrics?.modelCalls;
+        const modelCalls = Array.isArray(scenario.outboundModelCalls)
+          ? scenario.outboundModelCalls
+          : scenario.metrics?.modelCalls;
         if (!Array.isArray(modelCalls)) continue;
         for (const rawCall of modelCalls as RawRegressionModelCall[]) {
           if (!rawCall || typeof rawCall !== "object") continue;
@@ -507,6 +537,26 @@ export function buildUsageSummary(
             typeof rawCall.agentId === "string" && rawCall.agentId.trim()
               ? rawCall.agentId.trim()
               : "unknown";
+          alertCalls.push({
+            agentId,
+            runId: `${fileName}::${scenarioCount + fileScenarios}`,
+            providerId:
+              typeof rawCall.providerId === "string"
+                ? rawCall.providerId
+                : typeof parsed.binding?.providerId === "string"
+                  ? parsed.binding.providerId
+                  : null,
+            remoteModelId:
+              typeof rawCall.remoteModelId === "string"
+                ? rawCall.remoteModelId
+                : typeof parsed.binding?.remoteModelId === "string"
+                  ? parsed.binding.remoteModelId
+                  : null,
+            input: call.input,
+            output: call.output,
+            cachedInput: call.cachedInput,
+            simulated: rawCall.simulated === true,
+          });
           const agentBucket = ensureAgent(agentId);
           addCall(agentBucket.acc, call);
           if (rawCall.simulated === true) agentBucket.simulatedCalls += 1;
@@ -586,5 +636,267 @@ export function buildUsageSummary(
     byAgent,
     byModel,
     byConversation,
+    alerts: evaluateCacheAlerts(alertCalls),
   };
+}
+
+function resolveReportCreatedAt(parsed: RawRegressionFile, fullPath: string): string | null {
+  if (typeof parsed.createdAt === "string" && parsed.createdAt.trim()) return parsed.createdAt;
+  try {
+    return statSync(fullPath).mtime.toISOString();
+  } catch {
+    return null;
+  }
+}
+
+export function deleteUsageData(
+  store: PlatformStore,
+  regressionDir: string | undefined,
+  input: UsageDeleteRequest,
+  catalog?: { providers: readonly ProviderView[]; models: readonly ModelView[] },
+): UsageDeleteResult {
+  const sinceIso = rangeSinceIso(input.range ?? "all", Date.now());
+  const modelById = new Map((catalog?.models ?? []).map((m) => [m.id, m] as const));
+  const modelByRemote = new Map<string, ModelView>();
+  for (const model of catalog?.models ?? []) {
+    if (!modelByRemote.has(model.remoteModelId)) modelByRemote.set(model.remoteModelId, model);
+  }
+  const resolveModelKey = (raw: {
+    providerId?: string | null;
+    modelId?: string | null;
+    remoteModelId?: string | null;
+    simulated?: boolean;
+  }) => {
+    const model =
+      (raw.modelId ? modelById.get(raw.modelId) : undefined) ??
+      (raw.remoteModelId ? modelByRemote.get(raw.remoteModelId) : undefined);
+    const providerId =
+      raw.providerId || model?.connectionId || (raw.simulated ? "mock" : "unknown");
+    const remoteModelId = raw.remoteModelId || model?.remoteModelId || raw.modelId || "unknown";
+    return `${providerId}::${remoteModelId}`;
+  };
+
+  let deletedEvents = 0;
+  let deletedReports = 0;
+
+  if (input.scope === "all") {
+    deletedEvents += store.usage.deleteAll(sinceIso);
+    if (regressionDir && existsSync(regressionDir)) {
+      for (const fileName of readdirSync(regressionDir).filter((file) => file.endsWith(".json"))) {
+        const fullPath = join(regressionDir, fileName);
+        if (sinceIso) {
+          let parsed: RawRegressionFile;
+          try {
+            parsed = JSON.parse(readFileSync(fullPath, "utf8")) as RawRegressionFile;
+          } catch {
+            continue;
+          }
+          const createdAt = resolveReportCreatedAt(parsed, fullPath);
+          if (createdAt && createdAt < sinceIso) continue;
+        }
+        try {
+          unlinkSync(fullPath);
+          deletedReports += 1;
+        } catch {
+          // Ignore already removed files.
+        }
+      }
+    }
+    return { deletedEvents, deletedReports };
+  }
+
+  if (input.scope === "conversation") {
+    if (!input.conversationId) return { deletedEvents: 0, deletedReports: 0 };
+    deletedEvents += store.usage.deleteByConversation(input.conversationId, sinceIso);
+    return { deletedEvents, deletedReports: 0 };
+  }
+
+  if (input.scope === "regression") {
+    if (!regressionDir || !existsSync(regressionDir))
+      return { deletedEvents: 0, deletedReports: 0 };
+    if (input.fileName) {
+      const safe = basename(input.fileName);
+      if (safe !== input.fileName || !safe.endsWith(".json")) {
+        return { deletedEvents: 0, deletedReports: 0 };
+      }
+      const fullPath = join(regressionDir, safe);
+      if (existsSync(fullPath)) {
+        unlinkSync(fullPath);
+        deletedReports += 1;
+      }
+      return { deletedEvents: 0, deletedReports };
+    }
+    for (const fileName of readdirSync(regressionDir).filter((file) => file.endsWith(".json"))) {
+      const fullPath = join(regressionDir, fileName);
+      if (sinceIso) {
+        let parsed: RawRegressionFile;
+        try {
+          parsed = JSON.parse(readFileSync(fullPath, "utf8")) as RawRegressionFile;
+        } catch {
+          continue;
+        }
+        const createdAt = resolveReportCreatedAt(parsed, fullPath);
+        if (createdAt && createdAt < sinceIso) continue;
+      }
+      try {
+        unlinkSync(fullPath);
+        deletedReports += 1;
+      } catch {
+        // Ignore already removed files.
+      }
+    }
+    return { deletedEvents: 0, deletedReports };
+  }
+
+  if (input.scope === "agent") {
+    if (!input.agentId) return { deletedEvents: 0, deletedReports: 0 };
+    deletedEvents += store.usage.deleteByAgent(input.agentId, sinceIso);
+    if (regressionDir && existsSync(regressionDir)) {
+      const targetAgent = input.agentId;
+      for (const fileName of readdirSync(regressionDir).filter((file) => file.endsWith(".json"))) {
+        const fullPath = join(regressionDir, fileName);
+        let parsed: RawRegressionFile;
+        try {
+          parsed = JSON.parse(readFileSync(fullPath, "utf8")) as RawRegressionFile;
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(parsed.results)) continue;
+        const createdAt = resolveReportCreatedAt(parsed, fullPath);
+        if (sinceIso && createdAt && createdAt < sinceIso) continue;
+        let fileChanged = false;
+        let remainingCalls = 0;
+        const filterCalls = (list: RawRegressionModelCall[]) =>
+          list.filter((call) => {
+            const agentId =
+              typeof call?.agentId === "string" && call.agentId.trim()
+                ? call.agentId.trim()
+                : "unknown";
+            if (agentId === targetAgent) {
+              fileChanged = true;
+              deletedEvents += 1;
+              return false;
+            }
+            return true;
+          });
+        for (const scenario of parsed.results as RawRegressionScenario[]) {
+          if (!scenario || typeof scenario !== "object") continue;
+          if (Array.isArray(scenario.outboundModelCalls)) {
+            const kept = filterCalls(scenario.outboundModelCalls as RawRegressionModelCall[]);
+            scenario.outboundModelCalls = kept;
+            remainingCalls += kept.length;
+            if (Array.isArray(scenario.metrics?.modelCalls)) {
+              scenario.metrics!.modelCalls = (
+                scenario.metrics!.modelCalls as RawRegressionModelCall[]
+              ).filter((call) => {
+                const agentId =
+                  typeof call?.agentId === "string" && call.agentId.trim()
+                    ? call.agentId.trim()
+                    : "unknown";
+                return agentId !== targetAgent;
+              });
+            }
+          } else if (Array.isArray(scenario.metrics?.modelCalls)) {
+            const kept = filterCalls(scenario.metrics!.modelCalls as RawRegressionModelCall[]);
+            scenario.metrics!.modelCalls = kept;
+            remainingCalls += kept.length;
+          }
+        }
+        if (fileChanged) {
+          if (remainingCalls === 0) {
+            unlinkSync(fullPath);
+            deletedReports += 1;
+          } else {
+            writeFileSync(fullPath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
+          }
+        }
+      }
+    }
+    return { deletedEvents, deletedReports };
+  }
+
+  if (input.scope === "model") {
+    if (!input.providerId || !input.remoteModelId) return { deletedEvents: 0, deletedReports: 0 };
+    const targetKey = `${input.providerId}::${input.remoteModelId}`;
+    const matchingIds = store.usage
+      .list(sinceIso)
+      .filter((call) => resolveModelKey(call) === targetKey)
+      .map((call) => call.id);
+    deletedEvents += store.usage.deleteByIds(matchingIds);
+    if (regressionDir && existsSync(regressionDir)) {
+      for (const fileName of readdirSync(regressionDir).filter((file) => file.endsWith(".json"))) {
+        const fullPath = join(regressionDir, fileName);
+        let parsed: RawRegressionFile;
+        try {
+          parsed = JSON.parse(readFileSync(fullPath, "utf8")) as RawRegressionFile;
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(parsed.results)) continue;
+        const createdAt = resolveReportCreatedAt(parsed, fullPath);
+        if (sinceIso && createdAt && createdAt < sinceIso) continue;
+        let fileChanged = false;
+        let remainingCalls = 0;
+        const matchesModel = (rawCall: RawRegressionModelCall) =>
+          resolveModelKey({
+            providerId:
+              typeof rawCall.providerId === "string"
+                ? rawCall.providerId
+                : typeof parsed.binding?.providerId === "string"
+                  ? parsed.binding.providerId
+                  : null,
+            modelId:
+              typeof rawCall.modelId === "string"
+                ? rawCall.modelId
+                : typeof parsed.binding?.modelId === "string"
+                  ? parsed.binding.modelId
+                  : null,
+            remoteModelId:
+              typeof rawCall.remoteModelId === "string"
+                ? rawCall.remoteModelId
+                : typeof parsed.binding?.remoteModelId === "string"
+                  ? parsed.binding.remoteModelId
+                  : null,
+            simulated: rawCall.simulated === true,
+          }) === targetKey;
+        const filterCalls = (list: RawRegressionModelCall[]) =>
+          list.filter((call) => {
+            if (matchesModel(call)) {
+              fileChanged = true;
+              deletedEvents += 1;
+              return false;
+            }
+            return true;
+          });
+        for (const scenario of parsed.results as RawRegressionScenario[]) {
+          if (!scenario || typeof scenario !== "object") continue;
+          if (Array.isArray(scenario.outboundModelCalls)) {
+            const kept = filterCalls(scenario.outboundModelCalls as RawRegressionModelCall[]);
+            scenario.outboundModelCalls = kept;
+            remainingCalls += kept.length;
+            if (Array.isArray(scenario.metrics?.modelCalls)) {
+              scenario.metrics!.modelCalls = (
+                scenario.metrics!.modelCalls as RawRegressionModelCall[]
+              ).filter((call) => !matchesModel(call));
+            }
+          } else if (Array.isArray(scenario.metrics?.modelCalls)) {
+            const kept = filterCalls(scenario.metrics!.modelCalls as RawRegressionModelCall[]);
+            scenario.metrics!.modelCalls = kept;
+            remainingCalls += kept.length;
+          }
+        }
+        if (fileChanged) {
+          if (remainingCalls === 0) {
+            unlinkSync(fullPath);
+            deletedReports += 1;
+          } else {
+            writeFileSync(fullPath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
+          }
+        }
+      }
+    }
+    return { deletedEvents, deletedReports };
+  }
+
+  return { deletedEvents, deletedReports };
 }

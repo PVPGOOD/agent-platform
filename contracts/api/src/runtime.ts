@@ -139,6 +139,17 @@ export const usageRegressionReportSchema = usageMetricsSchema.extend({
   modelLabel: z.string().nullable(),
 });
 export type UsageRegressionReport = z.infer<typeof usageRegressionReportSchema>;
+export const usageCacheAlertSchema = z.object({
+  code: z.enum(["cache_bust", "cache_hit_low", "background_output_bloat", "uncached_input_heavy"]),
+  severity: z.enum(["warning", "critical"]),
+  title: z.string(),
+  detail: z.string(),
+  suggestion: z.string(),
+  agentId: z.string().optional(),
+  modelKey: z.string().optional(),
+  callCount: tokenCount.optional(),
+});
+export type UsageCacheAlert = z.infer<typeof usageCacheAlertSchema>;
 export const usageSummarySchema = z.object({
   range: usageRangeSchema,
   generatedAt: z.string(),
@@ -155,8 +166,26 @@ export const usageSummarySchema = z.object({
   byAgent: z.array(usageAgentItemSchema),
   byModel: z.array(usageModelItemSchema),
   byConversation: z.array(usageConversationItemSchema),
+  alerts: z.array(usageCacheAlertSchema).default([]),
 });
 export type UsageSummaryView = z.infer<typeof usageSummarySchema>;
+export const usageDeleteRequestSchema = z
+  .object({
+    scope: z.enum(["all", "model", "agent", "conversation", "regression"]),
+    range: usageRangeSchema.optional(),
+    providerId: z.string().min(1).optional(),
+    remoteModelId: z.string().min(1).optional(),
+    agentId: z.string().min(1).optional(),
+    conversationId: z.string().min(1).optional(),
+    fileName: z.string().min(1).optional(),
+  })
+  .strict();
+export type UsageDeleteRequest = z.infer<typeof usageDeleteRequestSchema>;
+export const usageDeleteResultSchema = z.object({
+  deletedEvents: tokenCount,
+  deletedReports: tokenCount,
+});
+export type UsageDeleteResult = z.infer<typeof usageDeleteResultSchema>;
 export const conversationUsageSchema = z.object({
   totalTokens: tokenCount.nullable(),
   totalInputTokens: tokenCount.nullable(),

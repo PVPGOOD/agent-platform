@@ -72,7 +72,10 @@ import {
   conversationUsageSchema,
   conversationDeleteResultSchema,
   conversationBatchDeleteResultSchema,
+  usageDeleteRequestSchema,
+  usageDeleteResultSchema,
   usageSummarySchema,
+  type UsageDeleteRequest,
   legacyScanResultSchema,
   legacyCleanupResultSchema,
   recentDiagnosticsSchema,
@@ -385,6 +388,9 @@ export class ApiClient {
   usageSummary(range?: UsageRange) {
     const query = range && range !== "all" ? `?range=${encodeURIComponent(range)}` : "";
     return this.request(`/usage/summary${query}`, usageSummarySchema);
+  }
+  deleteUsage(input: UsageDeleteRequest) {
+    return this.request("/usage/delete", usageDeleteResultSchema, "POST", input);
   }
   legacyScan() {
     return this.request("/maintenance/legacy", legacyScanResultSchema);
