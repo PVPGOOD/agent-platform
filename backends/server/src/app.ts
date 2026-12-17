@@ -23,6 +23,7 @@ import { assertApiAccessConfig, projectRoot, type ServerConfig } from "./config.
 import type { UpdateControl } from "./updates.js";
 import { PlatformControls } from "./platform-controls.js";
 import { SystemBroadcastService } from "./system-broadcast.js";
+import { ModelPricingCatalog } from "./pricing-catalog.js";
 
 export async function createApplication(
   config: ServerConfig,
@@ -113,6 +114,7 @@ export async function createApplication(
     connector,
     deployment?.updates,
   );
+  const pricing = new ModelPricingCatalog(store);
   const controls = new PlatformControls(
     store,
     configuration,
@@ -130,6 +132,7 @@ export async function createApplication(
       builtinMcps,
       agentMcp,
       broadcasts,
+      pricing,
       regressionDir,
     },
   );
@@ -225,6 +228,7 @@ export async function createApplication(
     agentMcp,
     updates: deployment?.updates,
     broadcasts,
+    pricing,
     regressionDir,
   });
   const consoleDist = resolve(projectRoot, "frontends/console/dist");
@@ -244,6 +248,7 @@ export async function createApplication(
   });
   app.addHook("onReady", async () => {
     platform.recover();
+    pricing.ensureFreshInBackground();
     if (serving) {
       platform.resumePendingMemory();
       connector.start();
