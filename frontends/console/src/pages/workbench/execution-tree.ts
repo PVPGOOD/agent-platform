@@ -104,6 +104,32 @@ function collectRecordIds(value: unknown, out: Set<string>, depth = 0): void {
   }
 }
 
+export interface ToolChainEntry {
+  node: ExecutionNodeView;
+  children: ExecutionNodeView[];
+}
+
+/**
+ * Nests child MCP tool nodes under their parent `tool_exec` / `tool_call` wrapper node
+ * while preserving original execution order so tool chains read like a structured pipeline.
+ */
+export function groupToolChain(tools: readonly ExecutionNodeView[]): ToolChainEntry[] {
+  const byId = new Map(tools.map((t) => [t.id, t]));
+  const childMap = new Map<string, ExecutionNodeView[]>();
+  const roots: ExecutionNodeView[] = [];
+  for (const tool of tools) {
+    const parent = tool.parentId ? byId.get(tool.parentId) : undefined;
+    if (parent && (parent.name === "tool_exec" || parent.name === "tool_call")) {
+      const list = childMap.get(parent.id) ?? [];
+      list.push(tool);
+      childMap.set(parent.id, list);
+    } else {
+      roots.push(tool);
+    }
+  }
+  return roots.map((node) => ({ node, children: childMap.get(node.id) ?? [] }));
+}
+
 export interface SubagentGroup {
   id: string;
   agentId: string;
@@ -172,8 +198,23 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
 
   for (const node of nodes) {
     if (node.kind === "dispatch") {
-      subagentAnchors.push(node);
-      anchorById.set(node.id, node);
+      // Anchor each dispatched child agent individually so parallel subagents (e.g. 2-3 research tasks)
+      // each render as their own card with accurate task prompt, duration, tokens, and tool chain.
+      const childAgents = nodes.filter(
+        (candidate) =>
+          candidate.parentId === node.id &&
+          candidate.kind === "agent" &&
+          candidate.agentId !== "system.guard",
+      );
+      if (childAgents.length > 0) {
+        for (const child of childAgents) {
+          subagentAnchors.push(child);
+          anchorById.set(child.id, child);
+        }
+      } else {
+        subagentAnchors.push(node);
+        anchorById.set(node.id, node);
+      }
     }
   }
   for (const node of nodes) {
@@ -181,7 +222,8 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
       node.kind === "agent" &&
       node.parentId !== null &&
       node.agentId !== mainAgentId &&
-      node.agentId !== "system.guard"
+      node.agentId !== "system.guard" &&
+      !anchorById.has(node.id)
     ) {
       const dispatchParent = findAncestor(node, (c) => c.kind === "dispatch");
       if (!dispatchParent) {
@@ -195,21 +237,24 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
   const groupRecordSets = new Map<string, Set<string>>();
 
   for (const anchor of subagentAnchors) {
-    // If anchor is a dispatch node, look for its direct child agent node for accurate target agentId/state/duration
-    const childAgent =
-      anchor.kind === "dispatch"
-        ? nodes.find((n) => n.parentId === anchor.id && n.kind === "agent")
-        : anchor;
+    const parentDispatch =
+      anchor.kind === "agent" && anchor.parentId ? byId.get(anchor.parentId) : undefined;
     const effectiveAgentId =
-      childAgent?.agentId ?? (anchor.agentId !== mainAgentId ? anchor.agentId : anchor.name);
+      anchor.kind === "agent"
+        ? anchor.agentId
+        : anchor.agentId !== mainAgentId
+          ? anchor.agentId
+          : anchor.name;
     const task =
       extractTaskSummary(anchor.request) ||
-      extractTaskSummary(childAgent?.request) ||
+      (parentDispatch?.kind === "dispatch" ? extractTaskSummary(parentDispatch.request) : "") ||
       (anchor.name !== effectiveAgentId ? anchor.name : "");
 
     const recordSet = new Set<string>();
     collectRecordIds(anchor.output, recordSet);
-    collectRecordIds(childAgent?.output, recordSet);
+    if (parentDispatch?.kind === "dispatch" && subagentAnchors.length === 1) {
+      collectRecordIds(parentDispatch.output, recordSet);
+    }
     groupRecordSets.set(anchor.id, recordSet);
 
     groupMap.set(anchor.id, {
@@ -217,10 +262,10 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
       agentId: effectiveAgentId,
       label: agentDisplayName(effectiveAgentId),
       task,
-      state: childAgent?.state ?? anchor.state,
+      state: anchor.state,
       startedAt: anchor.startedAt,
-      durationMs: childAgent?.durationMs ?? anchor.durationMs,
-      error: childAgent?.error ?? anchor.error,
+      durationMs: anchor.durationMs,
+      error: anchor.error,
       inputTokens: 0,
       outputTokens: 0,
       cachedInputTokens: 0,
@@ -228,7 +273,7 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
       llmCalls: 0,
       tools: [],
       recordIds: [],
-      node: childAgent ?? anchor,
+      node: anchor,
     });
   }
 
