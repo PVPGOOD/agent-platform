@@ -294,9 +294,9 @@ export async function organizeMemory(
   current: ArchivedMessage,
   signal: AbortSignal,
   _assistantReply?: string,
-): Promise<number> {
+) {
   const rawText = messageText(current.message).trim();
-  if (!rawText) return 0;
+  if (!rawText) return { accepted: 0, model: null };
 
   // Use the uncompacted active window (token-budget bounded, no hardcoded message-count or length cutoffs)
   // so LLM sees full cross-time threads (e.g. 08:00 -> 16:00) and decides what to capture/infer/correct.
@@ -427,7 +427,7 @@ export async function organizeMemory(
       }
     }
   }
-  return accepted;
+  return { accepted, model: { id: output.modelId, simulated: output.simulated } };
 }
 
 /**
