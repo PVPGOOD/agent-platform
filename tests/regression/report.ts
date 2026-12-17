@@ -188,7 +188,12 @@ export function evaluate(
   if (run.state !== "done" || !answer || deliveryMs === null)
     failures.push("未完成回答及连接器投递回显");
   if (root?.agentId !== scenario.agentId) failures.push("未执行目标 Agent");
-  if (!mainCalls.some((call) => call.state === "done" && call.simulated === false))
+  const deterministicClarification =
+    root?.state === "done" && run.trace.some(({ stage }) => stage === "turn.clarification");
+  if (
+    !deterministicClarification &&
+    !mainCalls.some((call) => call.state === "done" && call.simulated === false)
+  )
     failures.push("没有成功的真实模型请求");
   if (calls.some((call) => call.simulated !== false)) failures.push("执行使用了 Mock 或来源未记录");
   const required = scenario.mustUse.map((name) => [name]);
@@ -206,9 +211,13 @@ export function evaluate(
         failures.push(`未记录成功的 member 守卫：${tool.name}`);
   }
   if (scenario.forbidOtherTools) {
+    const executedEvidence = tools.some(
+      (tool) => evidenceTools.includes(tool.name) && tool.state === "done",
+    );
     for (const tool of tools)
       if (
         !evidenceTools.includes(tool.name) &&
+        !(executedEvidence && tool.name === "tool_call") &&
         !(scenario.forbidOtherTools === "except-context-reads" && isContextRead(tool.name))
       )
         failures.push(`调用了非预期工具：${tool.name}`);

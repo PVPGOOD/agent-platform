@@ -173,6 +173,7 @@ export class AgentRunner {
     const deadline = AbortSignal.timeout(agent.budget.wallMs);
     const signal = AbortSignal.any([input.signal, deadline]);
     const candidates = this.router().options(agent.purpose, agent.id);
+    const activeUserIndex = input.messages?.length ?? 0;
     const messages: ModelMessage[] = [
       ...(input.messages ?? []),
       {
@@ -191,6 +192,8 @@ export class AgentRunner {
     let retriedToolMarkup = false;
     let retriedSummarize = false;
     let midRunResyntheses = 0;
+    let runTotalTokens = 0;
+    let softTokenBudgetLogged = false;
     try {
       if (!candidates.length) throw new Error(`No available model configured for ${agent.id}`);
       const toolRounds = agent.maxToolRounds ?? Number.POSITIVE_INFINITY;
@@ -209,11 +212,24 @@ export class AgentRunner {
           ? Math.max(0, execution.ledger.maxToolCalls - execution.ledger.toolCalls)
           : Infinity;
         const effectiveTurn = Math.max(0, turn - midRunResyntheses);
+        const softTokenBudgetReached = Boolean(
+          agent.budget.softTotalTokens &&
+          effectiveTurn > 0 &&
+          runTotalTokens >= agent.budget.softTotalTokens,
+        );
+        if (softTokenBudgetReached && !softTokenBudgetLogged) {
+          softTokenBudgetLogged = true;
+          trace(
+            "budget.soft_tokens_reached",
+            `${agent.id} 累计已消耗 ${runTotalTokens} tokens（软预算 ${agent.budget.softTotalTokens}），切入收尾汇总`,
+          );
+        }
         const summarize =
           effectiveTurn >= toolRounds ||
           remainingToolCalls <= 0 ||
           remainingWorkflowCalls <= 0 ||
           remainingLedgerCalls <= 0 ||
+          softTokenBudgetReached ||
           retriedToolMarkup ||
           retriedSummarize ||
           (input.toolPhases !== undefined && phase === undefined) ||
@@ -226,6 +242,7 @@ export class AgentRunner {
               simulated: boolean;
               nodeId: string;
               deliveredSegments: number;
+              totalTokens: number;
             }
           | undefined;
         let lastRouteFailure: string | undefined;
@@ -256,8 +273,7 @@ export class AgentRunner {
                 : (execution?.tools.filter(
                     (tool) =>
                       agent.allowedTools.includes(tool.name) &&
-                      (!phase || phase.tools.includes(tool.name)) &&
-                      (summarize || remainingByTool.get(tool.name) !== 0),
+                      (!phase || phase.tools.includes(tool.name)),
                   ) ?? []);
             const cacheScopeKey = (input.usageMeta ?? execution?.usageMeta)?.conversationKey
               ? `${agent.id}:${(input.usageMeta ?? execution?.usageMeta)?.conversationKey}`
@@ -292,6 +308,7 @@ export class AgentRunner {
               messages: effectiveMessages,
               maxOutputTokens: agent.budget.maxOutputTokens,
               cacheScopeKey,
+              activeUserIndex,
               ...(input.volatileTail ? { volatileTail: input.volatileTail } : {}),
               ...(tools.length ? { tools } : {}),
               ...(tools.length && summarize ? { toolChoice: "none" as const } : {}),
@@ -299,9 +316,11 @@ export class AgentRunner {
                 ? { toolChoice: "required" as const }
                 : {}),
               ...(agent.temperature === undefined ? {} : { temperature: agent.temperature }),
-              ...(agent.reasoningEffort === undefined
-                ? {}
-                : { reasoningEffort: agent.reasoningEffort }),
+              ...(lengthRetried && execution && execution.depth > 0
+                ? { reasoningEffort: "none" as const }
+                : agent.reasoningEffort === undefined
+                  ? {}
+                  : { reasoningEffort: agent.reasoningEffort }),
             });
             const cacheFrame = compilePromptCacheFrame(request);
             trace(
@@ -354,6 +373,7 @@ export class AgentRunner {
                 simulated: provider.simulated ?? false,
                 nodeId: node.id,
               };
+              runTotalTokens += result.totalTokens;
               break;
             } catch (error) {
               signal.throwIfAborted();
@@ -408,6 +428,7 @@ export class AgentRunner {
                     simulated: provider.simulated ?? false,
                     nodeId: retryNode.id,
                   };
+                  runTotalTokens += result.totalTokens;
                   break;
                 } catch (retryError) {
                   signal.throwIfAborted();
@@ -420,14 +441,18 @@ export class AgentRunner {
                 }
               }
               lastRouteFailure = node.error;
-              if (error instanceof OutputStartedError)
-                throw new Error(
-                  `Model stream failed after output started${lastRouteFailure ? ` (${lastRouteFailure})` : ""}; no automatic fallback`,
-                );
               const isLengthLimit = Boolean(
                 node.error && /max_tokens length limit/i.test(node.error),
               );
-              if (isLengthLimit && !lengthRetried && attempt + 1 < maxCandidateAttempts) {
+              const mayRetryLength =
+                !(error instanceof OutputStartedError) ||
+                (summarize && execution && execution.depth > 0 && !input.onSegment);
+              if (
+                isLengthLimit &&
+                mayRetryLength &&
+                !lengthRetried &&
+                attempt + 1 < maxCandidateAttempts
+              ) {
                 lengthRetried = true;
                 trace(
                   "route.retry",
@@ -436,6 +461,10 @@ export class AgentRunner {
                 await sleepWithAbort(300, signal);
                 continue;
               }
+              if (error instanceof OutputStartedError)
+                throw new Error(
+                  `Model stream failed after output started${lastRouteFailure ? ` (${lastRouteFailure})` : ""}; no automatic fallback`,
+                );
               const transient = isTransientModelError(node.error);
               if (transient && attempt + 1 < maxCandidateAttempts) {
                 const backoffMs = attempt === 0 ? 500 : 1_500;
@@ -461,6 +490,29 @@ export class AgentRunner {
           throw new Error(
             `All configured model candidates failed: ${lastRouteFailure ?? "check credentials, model ID and provider availability"}`,
           );
+        if (
+          !summarize &&
+          response.deliveredSegments === 0 &&
+          midRunResyntheses < 2 &&
+          input.hasPendingMidRunUpdates?.() &&
+          response.calls.some(
+            ({ name, args }) =>
+              name === "agent_delegate" &&
+              args !== null &&
+              typeof args === "object" &&
+              "template" in args &&
+              args.template === "research",
+          )
+        ) {
+          const update = await input.drainMidRunUpdates?.();
+          signal.throwIfAborted();
+          if (update) {
+            midRunResyntheses++;
+            messages.push({ role: "user", content: update.content });
+            trace("midrun.replan", "调研派单尚未执行，先合并已接受的群聊补充");
+            continue;
+          }
+        }
         if (!response.calls.length) {
           if (phase?.required && !summarize && !retriedPhase) {
             retriedPhase = true;
@@ -651,13 +703,17 @@ export class AgentRunner {
                 ? `剩余 ${remainingCalls}/${totalToolCalls} 次工具调用`
                 : `剩余 ${remainingCalls} 次工具调用`
               : null;
+          const softBudget = agent.budget.softTotalTokens;
+          const softPct = softBudget ? Math.round((runTotalTokens / softBudget) * 100) : null;
           const parts = [
             ...(remainingRounds !== null ? [`剩余 ${remainingRounds}/${toolRounds} 轮`] : []),
             ...(callLabel ? [callLabel] : []),
+            ...(softPct !== null && softPct >= 65 ? [`Token 软预算已用 ${softPct}%`] : []),
           ];
           const urgent =
             (remainingRounds !== null && remainingRounds <= 1) ||
-            (remainingCalls !== null && remainingCalls <= 2);
+            (remainingCalls !== null && remainingCalls <= 2) ||
+            (softPct !== null && softPct >= 80);
           messages.push({
             role: "user",
             content: `[系统预算状态：${parts.join("，")}${urgent ? "；接近上限，请直接收束并输出最终结论" : "；请按剩余预算规划节奏，避免无谓发散"}]`,
@@ -691,7 +747,12 @@ export class AgentRunner {
     usageMeta?: UsageContextMeta,
     onSegment?: (segment: string) => void,
     hasPendingMidRunUpdates?: () => boolean,
-  ): Promise<{ text: string; calls: ModelToolCall[]; deliveredSegments: number }> {
+  ): Promise<{
+    text: string;
+    calls: ModelToolCall[];
+    deliveredSegments: number;
+    totalTokens: number;
+  }> {
     const started = performance.now();
     let text = "";
     let thinking = "";
@@ -734,7 +795,7 @@ export class AgentRunner {
               const segment = parsed.completed[deliveredSegments]!;
               deliveredSegments++;
               segmentClosedNow = true;
-              onSegment(segment);
+              onSegment(execution?.validateOutput ? execution.validateOutput(segment) : segment);
             }
           }
         } else if (event.type === "thinking_delta") {
@@ -788,7 +849,12 @@ export class AgentRunner {
       if (!completed) throw new Error("Model did not produce a complete answer");
       node.state = "done";
       node.output = snapshot();
-      return { text, calls, deliveredSegments };
+      return {
+        text,
+        calls,
+        deliveredSegments,
+        totalTokens: (node.usage?.input ?? 0) + (node.usage?.output ?? 0),
+      };
     } catch (error) {
       node.state = "failed";
       node.error = signal.aborted

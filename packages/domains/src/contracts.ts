@@ -23,5 +23,6 @@ export interface AgentDefinition {
     maxOutputTokens: number;
     maxOutputCharacters: number;
     maxContextTokens?: number | undefined;
+    softTotalTokens?: number | undefined;
   };
 }

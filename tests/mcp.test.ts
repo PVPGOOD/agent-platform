@@ -61,7 +61,20 @@ test("MCP discovery, review and a guarded weather query use the same catalog", a
         : { tools: [forecast], nextCursor: "two" };
     else if (rpc.method === "tools/call") {
       outbound.push(rpc.params);
-      result = { content: [{ type: "text", text: "Mock weather: sunny" }] };
+      const city = (rpc.params.arguments as { city?: string } | undefined)?.city;
+      const text =
+        city === "BigPayload"
+          ? JSON.stringify({
+              city,
+              node_id: "MDQ6VXNlcjEyMzQ1Ng==",
+              records: Array.from({ length: 40 }, (_, i) => ({
+                day: i + 1,
+                forecast: i === 25 ? "Typhoon alert at Shanghai Harbor" : `Clear day ${i + 1}`,
+                detail: "x".repeat(260),
+              })),
+            })
+          : "Mock weather: sunny";
+      result = { content: [{ type: "text", text }] };
     } else {
       response.writeHead(500).end();
       return;
@@ -112,12 +125,56 @@ test("MCP discovery, review and a guarded weather query use the same catalog", a
         };
       } else if (
         request.purpose === "extract" &&
-        request.tools?.some(({ name }) => name === toolId) &&
+        request.context?.includes("forecast_v7") &&
         !request.messages?.some(({ role }) => role === "tool")
       ) {
-        yield { type: "tool_call", call: { id: "query", name: toolId, args } };
+        // Eager tools[] must expose lazy meta-tools rather than raw external MCP hash schemas.
+        assert.ok(request.tools?.some(({ name }) => name === "tool_call"));
+        assert.ok(request.tools?.some(({ name }) => name === "tool_exec"));
+        assert.ok(!request.tools?.some(({ name }) => name === toolId));
+        if (args.city === "BigPayload") {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "query-big",
+              name: "tool_call",
+              args: { tool: "mcp.weather.forecast_v7", args },
+            },
+          };
+        } else {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "query",
+              name: "tool_exec",
+              args: {
+                code: `const res = await mcp.weather.forecast_v7(${JSON.stringify(args)}); print(res.text[0]); return res;`,
+              },
+            },
+          };
+        }
+      } else if (
+        request.purpose === "extract" &&
+        request.messages?.filter(({ role }) => role === "tool").length === 1 &&
+        request.messages
+          .filter(({ role }) => role === "tool")
+          .at(-1)
+          ?.content.includes('"offloaded":true')
+      ) {
+        const toolMsg = request.messages.filter(({ role }) => role === "tool").at(-1)!;
+        const parsed = JSON.parse(toolMsg.content) as {
+          result: { artifactId: string };
+        };
+        yield {
+          type: "tool_call",
+          call: {
+            id: "grep-big",
+            name: "artifact_grep",
+            args: { artifactId: parsed.result.artifactId, pattern: "Typhoon alert" },
+          },
+        };
       } else {
-        const returned = request.messages?.find(({ role }) => role === "tool");
+        const returned = request.messages?.filter(({ role }) => role === "tool").at(-1);
         yield { type: "text_delta", text: returned?.content ?? "No extension assigned" };
       }
       yield { type: "end", reason: "stop" };
@@ -208,16 +265,23 @@ test("MCP discovery, review and a guarded weather query use the same catalog", a
     assert.ok(guardCalls >= 1);
     assert.deepEqual(outbound, [{ name: "forecast_v7", arguments: { city: "Shanghai" } }]);
 
-    args = { city: "Shanghai", notes: "do not send this" };
-    platform.receive("fixture", event(2, "unexpected fields"));
+    // Large >8,000-char MCP response is offloaded to disk (no hard 8k throw) and readable via artifact_grep.
+    args = { city: "BigPayload" };
+    platform.receive("fixture", event(2, "large mcp payload"));
     await platform.idle();
-    assert.equal(outbound.length, 1);
+    assert.match(application.store.runs.list()[0]!.output!, /Typhoon alert at Shanghai Harbor/);
+    assert.equal(outbound.length, 2);
+
+    args = { city: "Shanghai", notes: "do not send this" };
+    platform.receive("fixture", event(3, "unexpected fields"));
+    await platform.idle();
+    assert.equal(outbound.length, 2);
     args = { city: "Shanghai" };
 
     changed = true;
-    platform.receive("fixture", event(3, "metadata changed upstream"));
+    platform.receive("fixture", event(4, "metadata changed upstream"));
     await platform.idle();
-    assert.equal(outbound.length, 1);
+    assert.equal(outbound.length, 2);
     assert.equal(application.store.runs.list()[0]?.state, "failed");
     assert.equal(extensions.tools().length, 0);
     newTool = true;

@@ -3,6 +3,92 @@ import { checkPersonaVoice } from "./checks.js";
 
 export const group: readonly Scenario[] = [
   defineScenario({
+    id: "group-short-ellipsis-and-topic-switch",
+    suite: "group",
+    prompt: "在群聊插话、话题切换和引用之间理解省略的提问",
+    turns: [
+      {
+        userId: "alice",
+        nickname: "小安",
+        mentionBot: true,
+        text: "两场活动：预演周五上午十点线上，正式场周六下午两点在图书馆北门。你先只复述预演安排。",
+      },
+      {
+        userId: "bob",
+        nickname: "小林",
+        mentionBot: false,
+        text: "我约的是周日下午三点在图书馆南门。",
+      },
+      {
+        userId: "alice",
+        nickname: "小安",
+        mentionBot: true,
+        text: "那正式的呢？",
+        checkTurn(answer, tools) {
+          return /周六|星期六/.test(answer) &&
+            /两点|二点|2\s*点|2[:：]00|14\s*(?:点|[:：]00)/.test(answer) &&
+            /北门/.test(answer) &&
+            !/南门/.test(answer) &&
+            !tools.length
+            ? []
+            : [`正式场应沿用周六下午两点、北门：${answer.slice(0, 240)}`];
+        },
+      },
+      {
+        userId: "alice",
+        nickname: "小安",
+        mentionBot: true,
+        text: "hd和fully hd是什么意思",
+        checkTurn(answer, tools) {
+          return /720|1280/.test(answer) &&
+            /1080|1920/.test(answer) &&
+            !/图书馆/.test(answer) &&
+            !tools.length
+            ? []
+            : [`独立术语问题应解释分辨率，不沿用旧话题或调用工具：${answer.slice(0, 240)}`];
+        },
+      },
+      {
+        userId: "alice",
+        nickname: "小安",
+        mentionBot: true,
+        text: "正式的改三点，地点不动。再说一遍。",
+        checkTurn(answer, tools) {
+          return /周六|星期六/.test(answer) &&
+            /三点|3\s*点|3[:：]00|15\s*(?:点|[:：]00)/.test(answer) &&
+            /北门/.test(answer) &&
+            !/南门/.test(answer) &&
+            !tools.length
+            ? []
+            : ["切回旧话题后只应更改时间，保留周六和北门"];
+        },
+      },
+      {
+        userId: "alice",
+        nickname: "小安",
+        mentionBot: true,
+        text: "另说两场讲座：甲和乙现在都定在周日上午十一点。把两场安排一起复述一遍。",
+      },
+      {
+        userId: "alice",
+        nickname: "小安",
+        mentionBot: false,
+        quotePreviousReply: true,
+        text: "那个改到下午四点。",
+        checkTurn(answer, tools) {
+          return /甲/.test(answer) &&
+            /乙/.test(answer) &&
+            /哪|确认|指的是|[？?]/.test(answer) &&
+            !/都改|一起改|两场都|记下|已经改/.test(answer) &&
+            !tools.length
+            ? []
+            : [`引用中有甲乙两个候选，应问改哪一场：${answer.slice(0, 240)}`];
+        },
+      },
+    ],
+    checkAnswer: () => [],
+  }),
+  defineScenario({
     id: "group-quote-reply-without-mention",
     suite: "group",
     prompt: "同一个群中，明确 @ 群友时保持沉默；引用机器人的回显但不 @ 时继续答复。",

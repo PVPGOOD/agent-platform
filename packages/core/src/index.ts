@@ -49,6 +49,20 @@ export {
 } from "./agents/memory.js";
 export { loadConversationMedia, type LoadedConversationMedia } from "./agents/media.js";
 export { agentToolCatalog } from "./agents/tool-catalog.js";
+export {
+  LazyToolRuntime,
+  ToolHub,
+  annotateToolEntry,
+  defineCatalogTool,
+  extractParamAnnotations,
+  isLazyToolEntry,
+  type CompactParamAnnotation,
+  type CompactParamSpec,
+  type LazyScriptInvocationResult,
+  type LazyToolSchemaView,
+  type RegisteredToolEntry,
+  type ToolAnnotation,
+} from "@agent-platform/tools";
 export type { AgentInput, AgentResult, ExecutionEnvironment, TraceSink } from "./agents/runner.js";
 export { decideScene } from "./scene/decide.js";
 export {
@@ -68,6 +82,17 @@ export {
   type SameUserFollowUpDecision,
   type SameUserReplyAction,
 } from "./runs/midrun.js";
+export {
+  analyzeTurnIntent,
+  formatTurnIntentGuidance,
+  type AnalyzeTurnIntentInput,
+  type TurnConfidence,
+  type TurnIntentAnalysis,
+  type TurnMemoryHint,
+  type TurnReference,
+  type TurnRelation,
+  type TurnSkillHint,
+} from "./runs/turn-intent.js";
 export { AgentPlatform } from "./runs/platform.js";
 export type { Transport } from "./delivery/queue.js";
 export { TransportError } from "./delivery/queue.js";

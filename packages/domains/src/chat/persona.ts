@@ -1,7 +1,7 @@
 import {
-  SYSTEM_SKILLS,
   formatSkillsIndexForAgent,
   formatSystemSkillsForAgent,
+  loadSystemSkillContent,
   type PersonaTier,
 } from "../skills.js";
 import { DEFAULT_RESPONSE_SEGMENT, type ResponseSegmentConfig } from "./segments.js";
@@ -20,19 +20,11 @@ export interface AgentPersona {
   examples: PersonaExample[];
 }
 
-function loadPersonaSystemSkill(name: string): string {
-  const found = SYSTEM_SKILLS.find((skill) => skill.name === name);
-  if (!found?.content.trim()) {
-    throw new Error(`Missing required persona system skill: ${name}`);
-  }
-  return found.content.trim();
-}
-
 /** Single source of truth loaded from `packages/domains/skills/system/system_persona_core.md`. */
-export const ATRI_CORE_STYLE = loadPersonaSystemSkill("system_persona_core");
+export const ATRI_CORE_STYLE = loadSystemSkillContent("system_persona_core");
 
 /** Single source of truth loaded from `packages/domains/skills/system/system_persona_mama.md`. */
-export const ATRI_MAMA_STYLE = loadPersonaSystemSkill("system_persona_mama");
+export const ATRI_MAMA_STYLE = loadSystemSkillContent("system_persona_mama");
 
 export const ATRI_MAMA_EXAMPLES: PersonaExample[] = [
   {

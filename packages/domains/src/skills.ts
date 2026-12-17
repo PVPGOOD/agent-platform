@@ -191,7 +191,7 @@ export function formatSkillsIndex(skills: readonly SkillDefinition[] = ONDEMAND_
   // Level 1 progressive disclosure: keep the base system prompt compact by exposing only
   // name/title/trigger description. References are disclosed inside each SKILL.md (Level 2).
   const lines = [
-    "[按需 Skills 目录（命中场景先调 skills_read；子文档用 `<skill>/<file.md>`，已在上下文勿重读）]",
+    "[按需 Skills 目录（命中场景单次批量 skills_read；主文档已够用时不追读子文档，已加载勿重读）]",
     ...skills.map((skill) => `- ${skill.name}: ${skill.whenToUse}`),
   ];
   return lines.join("\n");
@@ -201,9 +201,20 @@ export function formatSkillsIndexForAgent(agentId: string): string {
   return formatSkillsIndex(skillsForAgent(agentId));
 }
 
+export function loadSystemSkillContent(name: string): string {
+  const found = SYSTEM_SKILLS.find((skill) => skill.name === name);
+  if (!found?.content.trim()) {
+    throw new Error(`Missing required system skill: ${name}`);
+  }
+  return found.content.trim();
+}
+
 export function formatSystemSkillsForAgent(agentId: string): string {
   const matched = SYSTEM_SKILLS.filter(
-    (skill) => skill.category !== "persona" && skillAllowedForAgent(skill, agentId),
+    (skill) =>
+      skill.category !== "persona" &&
+      skill.category !== "agent" &&
+      skillAllowedForAgent(skill, agentId),
   );
   return matched
     .map((skill) => skill.content.trim())

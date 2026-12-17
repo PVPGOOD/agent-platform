@@ -166,8 +166,6 @@ export class MemoryService {
       scope: input.scope,
       kind: input.kind,
       slot: input.slot,
-      content: input.content,
-      evidenceId: archived.id,
     };
   }
 
@@ -190,48 +188,38 @@ export class MemoryService {
       },
     );
     const nowIso = now();
+    // Expose only minimal semantic fields to the model — strip internal UUIDs,
+    // decay scoring metadata, raw ISO timestamps, and empty archive arrays.
     const memories = rawMemories.map((entry) => {
       const scored = this.scoreEntry(entry, nowIso);
       return {
-        id: entry.id,
         scope: entry.subject === "group" ? "group" : "member",
         kind: entry.kind,
         slot: entry.slot,
-        horizon: entry.horizon,
-        activation: entry.activation,
-        tags: entry.tags,
         content: entry.content,
-        repeatCount: entry.revision,
-        validFrom: entry.validFrom,
         recordedAt: scored.recordedAt,
         ageLabel: scored.ageLabel,
-        weight: scored.weight,
-        heat: scored.heat,
-        evidenceId: entry.evidenceId,
-        evidenceIds: entry.evidenceIds,
+        ...(entry.tags.length ? { tags: entry.tags } : {}),
       };
     });
     const formatArchiveItem = (item: ArchivedMessage) => ({
-      archiveId: item.id,
-      messageId: item.message.messageId,
       sender: item.self ? "Agent" : (item.message.sender.nickname ?? item.message.sender.userId),
       sentAt: formatLocalTime(item.message.sentAt),
       text: messageText(item.message).slice(0, 600),
     });
     if (input.includeArchive === false) {
-      return { memories, archive: [], linkedArchive: [] };
+      return { memories };
     }
-    const archive = this.store.archive
-      .queryMessages(archived.conversationKey, {
-        limit,
-        order: "latest",
-        query: input.query,
-        sender: input.speaker,
-        date: input.date,
-        startDate: input.startDate,
-        endDate: input.endDate,
-      })
-      .map(formatArchiveItem);
+    const rawArchive = this.store.archive.queryMessages(archived.conversationKey, {
+      limit,
+      order: "latest",
+      query: input.query,
+      sender: input.speaker,
+      date: input.date,
+      startDate: input.startDate,
+      endDate: input.endDate,
+    });
+    const archive = rawArchive.map(formatArchiveItem);
 
     const linkedMap = new Map<string, ArchivedMessage>();
     for (const mem of rawMemories.slice(0, 4)) {
@@ -253,12 +241,16 @@ export class MemoryService {
       }
       if (linkedMap.size >= 24) break;
     }
-    const archiveIds = new Set(archive.map((item) => item.archiveId));
+    const archiveIds = new Set(rawArchive.map((item) => item.id));
     const linkedArchive = [...linkedMap.values()]
       .filter((msg) => !archiveIds.has(msg.id))
       .slice(0, 20)
       .map(formatArchiveItem);
-    return { memories, archive, linkedArchive };
+    return {
+      memories,
+      ...(archive.length ? { archive } : {}),
+      ...(linkedArchive.length ? { linkedArchive } : {}),
+    };
   }
 
   organize(

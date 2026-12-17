@@ -20,6 +20,7 @@ export {
   formatSkillsIndex,
   formatSkillsIndexForAgent,
   formatSystemSkillsForAgent,
+  loadSystemSkillContent,
   readSkills,
   resolvePersonaTier,
   skillAllowedForAgent,

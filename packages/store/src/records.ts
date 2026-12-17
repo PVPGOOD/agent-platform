@@ -58,5 +58,6 @@ export interface ExecutionNode {
   simulated?: boolean;
   request?: unknown;
   output?: unknown;
+  modelOutput?: unknown;
   error?: string;
 }

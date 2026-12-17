@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   AgentPlatform,
   AgentRunner,
+  analyzeTurnIntent,
   decideScene,
+  formatTurnIntentGuidance,
   TransportError,
   type Transport,
 } from "@agent-platform/core";
@@ -16,7 +18,12 @@ import {
 import { chatAgent } from "@agent-platform/domains";
 import { decodeFrame, encodeFrame, type SendAction } from "@agent-platform/protocol";
 import { PlatformStore } from "@agent-platform/store";
-import { MockExecutor, ToolRegistry, type ToolContext } from "@agent-platform/tools";
+import {
+  MockExecutor,
+  ToolRegistry,
+  type ToolCatalogEntry,
+  type ToolContext,
+} from "@agent-platform/tools";
 import { event } from "./helpers.js";
 
 const router = (provider: ModelProvider = new MockProvider(0)) =>
@@ -581,4 +588,438 @@ test("hitting ledger tool cap and accidental tool call on summarize turn salvage
   assert.deepEqual(invoked, ["c1", "c2"]);
   assert.equal(modelCalls, 3);
   assert.equal(result.output, "salvaged from facts 1 and 2");
+});
+
+test("runner triggers automatic summarize turn when softTotalTokens budget is reached", async () => {
+  let calls = 0;
+  const traces: string[] = [];
+  const provider: ModelProvider = {
+    id: "mock",
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      calls++;
+      if (calls === 1) {
+        yield { type: "tool_call", call: { id: "c1", name: "read", args: { q: "1" } } };
+        yield { type: "usage", input: 6_000, output: 1_000 };
+        yield { type: "end", reason: "tool_use" };
+        return;
+      }
+      // Second turn must already be forced into summarize mode because 7,000 >= softTotalTokens (5,000)
+      assert.equal(request.toolChoice, "none");
+      yield { type: "text_delta", text: "concise summary after soft token cap" };
+      yield { type: "usage", input: 6_500, output: 120 };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const result = await new AgentRunner(() => router(provider)).run(
+    {
+      ...chatAgent,
+      allowedTools: ["read"],
+      maxToolRounds: 6,
+      maxToolCalls: 10,
+      budget: { ...chatAgent.budget, softTotalTokens: 5_000 },
+    },
+    {
+      input: "investigate deeply",
+      context: "",
+      signal: new AbortController().signal,
+      execution: {
+        runId: "test-soft-budget",
+        parentId: null,
+        depth: 0,
+        save() {},
+        tools: [{ name: "read", description: "Read", inputSchema: { type: "object" } }],
+        invoke: async () => ({ ok: true }),
+        ledger: {
+          modelCalls: 0,
+          maxModelCalls: 8,
+          toolCalls: 0,
+          maxToolCalls: 10,
+          outputTokens: 0,
+          maxOutputTokens: 20_000,
+        },
+      },
+    },
+    (stage) => traces.push(stage),
+  );
+  assert.equal(calls, 2);
+  assert.equal(result.output, "concise summary after soft token cap");
+  assert.ok(traces.includes("budget.soft_tokens_reached"));
+});
+
+test("a group update arriving during planning replans research before spending a tool call", async () => {
+  let pending = false;
+  const invoked: unknown[] = [];
+  const ledger = {
+    modelCalls: 0,
+    maxModelCalls: 4,
+    toolCalls: 0,
+    maxToolCalls: 1,
+    outputTokens: 0,
+    maxOutputTokens: 10_000,
+  };
+  const provider: ModelProvider = {
+    id: "mock",
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      if (request.messages?.some(({ role }) => role === "tool")) {
+        yield { type: "text_delta", text: "Found the requested source." };
+        yield { type: "end", reason: "stop" };
+        return;
+      }
+      const updated = request.messages?.some(({ content }) => content.includes("交付原文"));
+      if (!updated) pending = true;
+      assert.ok(!request.messages?.some(({ role }) => role === "assistant"));
+      yield {
+        type: "tool_call",
+        call: {
+          id: updated ? "new" : "stale",
+          name: "agent_delegate",
+          args: { template: "research", tasks: [updated ? "核实交付原文" : "宽泛搜资讯"] },
+        },
+      };
+      yield { type: "end", reason: "tool_use" };
+    },
+  };
+  await new AgentRunner(() => router(provider)).run(
+    chatAgent,
+    {
+      input: "最近有什么动态？",
+      context: "",
+      signal: new AbortController().signal,
+      hasPendingMidRunUpdates: () => pending,
+      drainMidRunUpdates: async () => {
+        if (!pending) return null;
+        pending = false;
+        return { content: "群友想看交付原文" };
+      },
+      execution: {
+        runId: "replan",
+        parentId: null,
+        depth: 0,
+        save() {},
+        tools: [{ name: "agent_delegate", description: "Delegate", inputSchema: {} }],
+        invoke: async (call) => {
+          invoked.push(call.args);
+          return { ok: true };
+        },
+        ledger,
+      },
+    },
+    () => {},
+  );
+  assert.deepEqual(invoked, [{ template: "research", tasks: ["核实交付原文"] }]);
+  assert.equal(ledger.toolCalls, 1);
+});
+
+test("turn intent analyzer distinguishes continue, new_topic, ambiguous, multi_intent and validates anchors/skills/slots", async () => {
+  const provider: ModelProvider = {
+    id: "real-fixture",
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      const { text } = JSON.parse(request.input) as { text: string };
+      const response =
+        text === "帮我看下这个仓库架构"
+          ? {
+              relation: "new_topic",
+              confidence: "high",
+              suggestedSkills: ["github-api-guide", "nonexistent-skill"],
+              memorySlots: ["维护项目", "invalid-slot"],
+            }
+          : text === "顺便问下今天天气，还有刚才那个入口几点开"
+            ? {
+                relation: "multi_intent",
+                confidence: "high",
+                intents: ["查询今天天气", "确认正式场北门开放时间"],
+              }
+            : text === "它呢"
+              ? {
+                  relation: "ambiguous",
+                  confidence: "low",
+                  clarifyReason: "可能指前文正式场，也可能指用户常提的自维护项目",
+                  memorySlots: ["维护项目"],
+                }
+              : {
+                  relation: "continue",
+                  confidence: "high",
+                  reference: text === "失效索引" ? 3 : 0,
+                  anchor: text === "错误摘录" ? "南门" : "北门",
+                  interpretation: "问正式场在哪个入口",
+                };
+      yield { type: "text_delta", text: JSON.stringify(response) };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const analyze = (text: string) =>
+    analyzeTurnIntent(
+      router(provider),
+      {
+        text,
+        references: [{ source: "quote", text: "正式场在图书馆北门，预演线上" }],
+        userHabits: ["[表达习惯] 喜欢简写，聊开发时常直接说“它”代指维护项目"],
+        memoryIndex: [{ slot: "维护项目", tags: ["agent-platform", "github"] }],
+        availableSkills: [{ name: "github-api-guide", description: "GitHub 查询指南" }],
+      },
+      new AbortController().signal,
+      () => {},
+      { source: "turn.router" },
+    );
+
+  assert.deepEqual(await analyze("哪个入口？"), {
+    relation: "continue",
+    confidence: "high",
+    source: "quote",
+    anchor: "北门",
+    excerpt: "正式场在图书馆北门，预演线上",
+    interpretation: "问正式场在哪个入口",
+  });
+  // Unverified anchor/index downgrades to low-confidence ambiguous instead of fabricating a link.
+  assert.equal((await analyze("错误摘录"))?.relation, "ambiguous");
+  assert.equal((await analyze("错误摘录"))?.confidence, "low");
+  assert.equal((await analyze("失效索引"))?.relation, "ambiguous");
+
+  // Topic shift filters out invalid skills/slots and produces clear isolation guidance.
+  const shifted = await analyze("帮我看下这个仓库架构");
+  assert.deepEqual(shifted, {
+    relation: "new_topic",
+    confidence: "high",
+    memorySlots: ["维护项目"],
+    suggestedSkills: ["github-api-guide"],
+  });
+  const shiftGuidance = formatTurnIntentGuidance(shifted!);
+  assert.match(shiftGuidance, /独立新话题/);
+  assert.match(shiftGuidance, /github-api-guide/);
+  assert.match(shiftGuidance, /维护项目/);
+
+  // Multi-intent splits cleanly.
+  const multi = await analyze("顺便问下今天天气，还有刚才那个入口几点开");
+  assert.equal(multi?.relation, "multi_intent");
+  assert.equal(multi?.intents?.length, 2);
+  assert.match(formatTurnIntentGuidance(multi!), /多意图拆分/);
+
+  // Low-confidence ambiguous guidance asks to verify memory or ask back concisely.
+  const amb = await analyze("它呢");
+  assert.equal(amb?.relation, "ambiguous");
+  assert.equal(amb?.confidence, "low");
+  assert.match(formatTurnIntentGuidance(amb!), /反问确认/);
+});
+
+test("group follow-ups anchor to the latest relevant bot exchange and pass turnIntent into dynamic context", async () => {
+  const store = new PlatformStore(":memory:");
+  let references: { text: string }[] = [];
+  const provider: ModelProvider = {
+    id: "real-fixture",
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      if (request.purpose === "scene") {
+        ({ references } = JSON.parse(request.input) as { references: { text: string }[] });
+        yield {
+          type: "text_delta",
+          text: '{"relation":"continue","confidence":"high","reference":0,"anchor":"数据中心","interpretation":"问数据中心营收环比"}',
+        };
+      } else {
+        assert.match(request.context ?? "", /问数据中心营收环比/);
+        assert.match(request.cache?.volatileTail ?? "", /承接上文提示/);
+        yield { type: "text_delta", text: "数据中心营收环比增长 21%。" };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const platform = new AgentPlatform(store, () => router(provider), {
+    ready: () => true,
+    send: async () => ({ messageId: "reply" }),
+  });
+  try {
+    const ownOlder = event(1, "GB200 真交了？");
+    const currentThread = event(2, "数据中心呢？");
+    currentThread.payload.message.sender = { platform: "mock", userId: "bob", nickname: "Bob" };
+    const previousReply = event(3, "数据中心营收环比增长 21%。", false);
+    previousReply.payload.self = true;
+    previousReply.payload.message.sender.userId = "bot";
+    previousReply.payload.message.segments.unshift({ type: "quote", messageId: "message-2" });
+    const sideChat = event(4, "去吃酸辣粉吗", false);
+    sideChat.payload.message.sender.userId = "carol";
+    const current = event(5, "QoQ 呢");
+    for (const [index, frame] of [
+      ownOlder,
+      currentThread,
+      previousReply,
+      sideChat,
+      current,
+    ].entries())
+      frame.payload.message.sentAt = `2026-12-17T15:53:0${index}.000Z`;
+    for (const frame of [ownOlder, currentThread, previousReply, sideChat])
+      store.archive.ingest("mock", frame);
+    platform.receive("mock", current);
+    await platform.idle();
+    assert.match(references[0]?.text ?? "", /数据中心营收环比增长 21%/);
+    assert.doesNotMatch(JSON.stringify(references), /酸辣粉/);
+    assert.match(store.runs.list()[0]?.output ?? "", /数据中心营收环比增长 21%/);
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("platform run deduplicates read-only tools and invalidates sandbox cache on writes", async () => {
+  let readCount = 0;
+  let sandboxReadCount = 0;
+  let sandboxWriteCount = 0;
+  const makeEntry = (
+    name: string,
+    risk: "read" | "write",
+    sideEffects: boolean,
+    category: "research" | "sandbox",
+    fn: (args: Record<string, unknown>) => unknown,
+  ): ToolCatalogEntry => {
+    const contract = {
+      name,
+      description: name,
+      requiredRole: "member" as const,
+      risk,
+      sideEffects,
+      idempotent: !sideEffects,
+      scope: "conversation" as const,
+      timeoutMs: 5_000,
+      category,
+    };
+    return {
+      contract,
+      inputSchema: { type: "object" },
+      bind: () => ({
+        contract,
+        inputSchema: { type: "object" },
+        parseInput: (input) => input,
+        handler: async (input) => fn(input as Record<string, unknown>),
+      }),
+    };
+  };
+
+  const webReadTool = makeEntry("web_read_custom", "read", false, "research", (args) => {
+    readCount++;
+    return { url: args.url, count: readCount };
+  });
+  const sandboxReadTool = makeEntry("sandbox_read_custom", "read", false, "sandbox", (args) => {
+    sandboxReadCount++;
+    return { path: args.path, version: sandboxReadCount };
+  });
+  const sandboxWriteTool = makeEntry("sandbox_write_custom", "write", true, "sandbox", (args) => {
+    sandboxWriteCount++;
+    return { written: args.path, count: sandboxWriteCount };
+  });
+
+  let step = 0;
+  const provider: ModelProvider = {
+    id: "mock",
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      if (request.purpose === "memory") {
+        yield { type: "text_delta", text: '{"items":[]}' };
+        yield { type: "end", reason: "stop" };
+        return;
+      }
+      step++;
+      if (step === 1) {
+        // Call web_read_custom twice with equivalent URL (#hash stripped) + sandbox_read_custom twice
+        yield {
+          type: "tool_call",
+          call: { id: "t1", name: "web_read_custom", args: { url: "https://example.com/a#top" } },
+        };
+        yield {
+          type: "tool_call",
+          call: {
+            id: "t2",
+            name: "web_read_custom",
+            args: { url: "https://example.com/a#bottom" },
+          },
+        };
+        yield {
+          type: "tool_call",
+          call: {
+            id: "t3",
+            name: "sandbox_read_custom",
+            args: { path: "README.md", startLine: 1 },
+          },
+        };
+        yield {
+          type: "tool_call",
+          call: {
+            id: "t4",
+            name: "sandbox_read_custom",
+            args: { path: "README.md", startLine: 1 },
+          },
+        };
+        yield { type: "end", reason: "tool_use" };
+        return;
+      }
+      if (step === 2) {
+        // Mutate sandbox, then re-read sandbox & web — sandbox must refresh, web stays cached!
+        yield {
+          type: "tool_call",
+          call: { id: "t5", name: "sandbox_write_custom", args: { path: "README.md" } },
+        };
+        yield { type: "end", reason: "tool_use" };
+        return;
+      }
+      if (step === 3) {
+        yield {
+          type: "tool_call",
+          call: {
+            id: "t6",
+            name: "sandbox_read_custom",
+            args: { startLine: 1, path: "README.md" },
+          },
+        };
+        yield {
+          type: "tool_call",
+          call: { id: "t7", name: "web_read_custom", args: { url: "https://example.com/a" } },
+        };
+        yield { type: "end", reason: "tool_use" };
+        return;
+      }
+      yield { type: "text_delta", text: "done" };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+
+  const store = new PlatformStore(":memory:");
+  const sent: string[] = [];
+  const platform = new AgentPlatform(
+    store,
+    () => router(provider),
+    {
+      ready: () => true,
+      send: async (_, action) => {
+        const text = action.payload.segments
+          .filter((s) => s.type === "text")
+          .map((s) => s.text)
+          .join("");
+        sent.push(text);
+        return { messageId: "out-1" };
+      },
+    },
+    "bot",
+    () => ({
+      ...chatAgent,
+      allowedTools: ["web_read_custom", "sandbox_read_custom", "sandbox_write_custom"],
+      maxToolRounds: 6,
+      maxToolCalls: 20,
+    }),
+    () => [webReadTool, sandboxReadTool, sandboxWriteTool],
+    undefined,
+    () => false,
+  );
+  platform.setMemoryOrganizationEnabled(false);
+  try {
+    store.users.setAccountRole("mock", "alice", "admin");
+    platform.receive("mock", event(1, "check cache"));
+    await platform.idle();
+    assert.deepEqual(sent, ["done"]);
+    assert.equal(readCount, 1); // deduplicated across all 3 web_read_custom calls
+    assert.equal(sandboxWriteCount, 1);
+    assert.equal(sandboxReadCount, 2); // 1st pair cached -> invalidated by write -> 3rd call refreshed
+  } finally {
+    await platform.stop();
+    store.close();
+  }
 });
