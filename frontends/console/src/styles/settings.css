@@ -8,6 +8,29 @@
   padding: var(--space-3);
   min-width: 0;
 }
+.update-summary,
+.update-notice-groups {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+.update-summary > div {
+  align-content: start;
+  min-width: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--surface-muted);
+  overflow-wrap: anywhere;
+}
+.update-details {
+  display: grid;
+  gap: var(--space-2);
+}
+.update-progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
 @media (max-width: 840px) {
   .console-settings-layout {
     grid-template-columns: minmax(0, 1fr);

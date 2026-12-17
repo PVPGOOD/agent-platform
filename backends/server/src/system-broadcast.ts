@@ -90,7 +90,7 @@ export class SystemBroadcastService {
   private readonly abort = new AbortController();
   private readonly jobs = new Set<Promise<void>>();
   private announcedUpdateVersion?: string;
-  private updateActivation?: { version: string; expires: number };
+  private updateActivation?: { version: string; build?: string; expires: number };
 
   constructor(
     private readonly store: PlatformStore,
@@ -489,7 +489,7 @@ export class SystemBroadcastService {
     if (!this.updates) return;
     const status = await this.updates.status().catch(() => null);
     if (!status) return;
-    const fingerprint = `${status.state}:${status.version ?? ""}:${status.targetVersion ?? ""}`;
+    const fingerprint = `${status.state}:${status.version ?? ""}:${status.targetVersion ?? ""}:${status.targetBuild ?? ""}`;
     if (this.lastObservedUpdateState === fingerprint) return;
     const prev = this.lastObservedUpdateState;
     this.lastObservedUpdateState = fingerprint;
@@ -501,11 +501,17 @@ export class SystemBroadcastService {
       installing: "正在安装更新",
       updated: "已完成版本更新",
       rolled_back: "更新安装失败并已自动回滚",
+      rollback_failed: "无法回滚，已恢复原构建",
+      reverted: "已回滚到上一构建",
+      cancelled: "已取消本次更新",
+      paused: "已暂停更新",
       retrying: "更新检查异常，等待重试",
       current: "当前已是最新版本",
     };
     const stageLabel = labelMap[status.state] ?? status.state;
-    const outcome = status.state === "rolled_back" || status.state === "retrying" ? "failed" : "ok";
+    const outcome = ["rolled_back", "rollback_failed", "retrying"].includes(status.state)
+      ? "failed"
+      : "ok";
     this.recordOperationResult({
       kind: "platform.update",
       title: `平台更新进度：${stageLabel}`,
@@ -515,7 +521,12 @@ export class SystemBroadcastService {
       steps: [
         {
           stage: status.state,
-          status: outcome === "failed" ? "failed" : status.state === "updated" ? "done" : "running",
+          status:
+            outcome === "failed"
+              ? "failed"
+              : ["updated", "reverted", "cancelled", "paused", "current"].includes(status.state)
+                ? "done"
+                : "running",
           detail: stageLabel,
         },
       ],
@@ -619,9 +630,14 @@ export class SystemBroadcastService {
       : status.state === "waiting" && status.targetVersion
         ? status.targetVersion
         : null;
-    const semverDiff = classifySemverDiff(currentVersion, targetVersion);
+    const difference = classifySemverDiff(currentVersion, targetVersion);
+    const semverDiff = inspected?.newer && difference === "same" ? "patch" : difference;
 
-    if (["downloading", "installing"].includes(status.state)) {
+    if (
+      status.paused ||
+      status.operation === "rollback" ||
+      ["downloading", "installing"].includes(status.state)
+    ) {
       return {
         decision: {
           currentVersion,
@@ -631,7 +647,7 @@ export class SystemBroadcastService {
           shouldBroadcast: false,
           triggeredUpdate: false,
           usedModel: false,
-          reason: `更新任务正在进行（${status.state}），无需重复触发`,
+          reason: status.paused ? "自动更新已暂停" : "更新或回滚正在进行，无需重复触发",
         },
         broadcast: null,
       };
@@ -653,7 +669,12 @@ export class SystemBroadcastService {
         broadcast: null,
       };
     }
-    if (status.state === "rolled_back" && status.targetVersion === targetVersion) {
+    if (
+      inspected?.blocked ||
+      (inspected?.blocked === undefined &&
+        status.state === "rolled_back" &&
+        status.targetVersion === targetVersion)
+    ) {
       return {
         decision: {
           currentVersion,
@@ -663,7 +684,10 @@ export class SystemBroadcastService {
           shouldBroadcast: false,
           triggeredUpdate: false,
           usedModel: false,
-          reason: `版本 ${targetVersion} 曾安装失败并已回滚，跳过该版本`,
+          reason:
+            inspected?.blocked && inspected.blocked !== "failed"
+              ? "该构建已取消或回退，跳过自动更新"
+              : `版本 ${targetVersion} 的制品曾安装失败并已回滚，跳过该制品`,
         },
         broadcast: null,
       };
@@ -807,7 +831,9 @@ export class SystemBroadcastService {
     }
 
     if (shouldUpdate && autoApply && status.state !== "waiting") {
-      triggeredUpdate = this.updates.requestCheck();
+      triggeredUpdate = this.updates.control
+        ? await this.updates.control("check")
+        : this.updates.requestCheck();
       evalSteps.push({
         stage: "trigger_update",
         status: triggeredUpdate ? "done" : "failed",
@@ -905,22 +931,33 @@ export class SystemBroadcastService {
     if (this.jobs.size) return false;
     const status = await this.updates.status();
     if (this.jobs.size) return false;
-    const { state, targetVersion, version: currentVersion } = status;
+    const { state, targetVersion, version: currentVersion, targetBuild } = status;
     if (
       state !== "waiting" ||
+      status.operation === "rollback" ||
       !targetVersion ||
       !/^v\d+\.\d+\.\d+$/.test(targetVersion) ||
-      this.announcedUpdateVersion === targetVersion
+      this.announcedUpdateVersion === (targetBuild ?? targetVersion)
     ) {
       return true;
     }
-    this.announcedUpdateVersion = targetVersion;
-    this.scheduleUpdateNotice(currentVersion ?? null, targetVersion, "before_install");
+    this.announcedUpdateVersion = targetBuild ?? targetVersion;
+    this.scheduleUpdateNotice(
+      currentVersion ?? null,
+      targetVersion,
+      "before_install",
+      undefined,
+      targetBuild ?? undefined,
+    );
     return false;
   }
 
-  activate(version: string): void {
-    this.updateActivation = { version, expires: Date.now() + 10 * 60_000 };
+  activate(version: string, build?: string): void {
+    this.updateActivation = {
+      version,
+      ...(build ? { build } : {}),
+      expires: Date.now() + 10 * 60_000,
+    };
     this.online();
   }
 
@@ -932,7 +969,13 @@ export class SystemBroadcastService {
     ) {
       return;
     }
-    this.scheduleUpdateNotice(null, this.updateActivation.version, "returned", connectorId);
+    this.scheduleUpdateNotice(
+      null,
+      this.updateActivation.version,
+      "returned",
+      connectorId,
+      this.updateActivation.build,
+    );
   }
 
   private scheduleUpdateNotice(
@@ -940,6 +983,7 @@ export class SystemBroadcastService {
     targetVersion: string,
     phase: UpdatePhase,
     connectorId?: string,
+    build?: string,
   ): void {
     if (this.abort.signal.aborted) return;
     const job = this.dispatchUpdateLifecycleNotice(
@@ -947,6 +991,7 @@ export class SystemBroadcastService {
       targetVersion,
       phase,
       connectorId,
+      build,
     )
       .catch(() =>
         this.store.settings.audit("system.broadcast_failed", {
@@ -971,6 +1016,7 @@ export class SystemBroadcastService {
     version: string,
     phase: UpdatePhase,
     onlyConnector?: string,
+    build?: string,
   ): Promise<void> {
     const returned = phase === "returned";
     const semverDiff = classifySemverDiff(currentVersion, version);
@@ -1010,10 +1056,10 @@ export class SystemBroadcastService {
       groupFilter: returned
         ? (group) =>
             this.store.settings.get<{ state: string }>(
-              this.updateDedupKey(group, version, "before_install"),
+              this.updateDedupKey(group, build ?? version, "before_install"),
             )?.state === "sent"
         : undefined,
-      groupDedupKey: (group) => this.updateDedupKey(group, version, phase),
+      groupDedupKey: (group) => this.updateDedupKey(group, build ?? version, phase),
     });
   }
 

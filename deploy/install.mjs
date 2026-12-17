@@ -17,6 +17,9 @@ const installed = join(root, "versions", version);
 await mkdir(installed, { recursive: true });
 for (const path of ["backends", "frontends", "docker", "VERSION"])
   await cp(join(source, path), join(installed, path), { recursive: true, verbatimSymlinks: true });
+await cp(join(source, "deploy", "runtime"), join(installed, "deploy", "runtime"), {
+  recursive: true,
+});
 for (const path of ["runtime", "service", "README.md"])
   await cp(join(source, "deploy", path), join(root, path), { recursive: true });
 await mkdir(join(root, "data"), { mode: 0o700 });

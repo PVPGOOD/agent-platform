@@ -543,6 +543,7 @@ export class PlatformControls {
     ctx.signal.throwIfAborted();
     void this.services?.broadcasts?.syncUpdateProgress();
     const result = { status, latest: latest ?? null, queued: false };
+    if (status.paused) return { ...result, reason: "自动更新已暂停，请先在控制台恢复更新" };
     if (["downloading", "waiting", "installing"].includes(status.state))
       return { ...result, reason: "自动更新已在进行，不需要重复操作" };
     if (!latest) return { ...result, reason: "本次未能核实最新正式版，不能断言已是最新" };
@@ -557,8 +558,14 @@ export class PlatformControls {
         );
       return { ...result, reason };
     }
-    if (status.state === "rolled_back" && status.targetVersion === latest.version)
-      return { ...result, reason: "该版本安装失败并已回滚，等待更高版本" };
+    if (
+      latest.blocked === "failed" ||
+      (latest.blocked === undefined &&
+        status.state === "rolled_back" &&
+        status.targetVersion === latest.version)
+    )
+      return { ...result, reason: "该制品安装失败并已回滚，等待新的发布构建" };
+    if (latest.blocked) return { ...result, reason: "该构建已取消或回退，可在控制台手动重新检查" };
     if (!propose) return { ...result, reason: "有新正式版" };
     if (!hasRole(this.store.settings.roleFor(ctx.actorId), "admin"))
       throw new ToolPolicyError("平台权限已变化");

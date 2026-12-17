@@ -8,13 +8,14 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { temporaryDirectory, waitFor } from "./helpers.js";
 
-for (const outcome of ["updated", "rolled_back"] as const) {
-  test(`the updater checks on request, waits for idle and reports ${outcome}`, async () => {
+for (const mode of ["updated", "rolled_back", "same-tag"] as const) {
+  test(`the updater checks on request, waits for idle and handles ${mode}`, async () => {
+    const outcome = mode === "same-tag" ? "updated" : mode;
     const root = await temporaryDirectory("updates");
     const fixture = join(root, "fixture");
     const data = join(root, "data");
     const version = "v1.0.0";
-    const update = "v1.0.1";
+    const update = mode === "same-tag" ? version : "v1.0.1";
     const original = join(root, "versions", version, "backends", "server", "dist");
     const candidateRoot = join(fixture, "candidate");
     const candidate = join(candidateRoot, "backends", "server", "dist");
@@ -37,11 +38,21 @@ for (const outcome of ["updated", "rolled_back"] as const) {
       await writeFile(join(data, "platform.sqlite"), initialDatabase);
       await writeFile(join(root, "busy"), "");
       await writeFile(join(fixture, "latest"), version);
+      await writeFile(join(fixture, "commit"), "e".repeat(40));
+      await writeFile(
+        join(original, "build-info.json"),
+        JSON.stringify({ commit: "e".repeat(40) }),
+      );
+      await writeFile(join(root, "versions", version, "VERSION"), version);
       await writeFile(
         join(original, "main.js"),
         `
       const fs = require("node:fs");
       const path = require("node:path");
+      if (process.env.AGENT_UPDATE_TRIAL === "1" && fs.existsSync(path.join(process.env.AGENT_UPDATE_DIRECTORY, "incompatible"))) {
+        fs.writeFileSync(process.env.DATABASE_PATH, "failed downgrade changed database");
+        process.exit(1);
+      }
       process.on("message", ({type,latest}) => {
         if (type === "update-info") fs.writeFileSync(path.join(process.env.AGENT_UPDATE_DIRECTORY,"inspected"), JSON.stringify(latest));
         if (type === "stop-if-idle" && fs.existsSync(path.join(process.env.AGENT_UPDATE_DIRECTORY, "busy")))
@@ -52,6 +63,7 @@ for (const outcome of ["updated", "rolled_back"] as const) {
       setInterval(() => {
         const request = path.join(process.env.AGENT_UPDATE_DIRECTORY, "check");
         const inspect = path.join(process.env.AGENT_UPDATE_DIRECTORY, "inspect");
+        const control = path.join(process.env.AGENT_UPDATE_DIRECTORY, "control");
         if (fs.existsSync(inspect)) {
           fs.unlinkSync(inspect);
           process.send({type:"inspect-update", id:"lookup"});
@@ -60,25 +72,43 @@ for (const outcome of ["updated", "rolled_back"] as const) {
           fs.unlinkSync(request);
           process.send({type: "check-update"});
         }
+        if (fs.existsSync(control)) {
+          const type = fs.readFileSync(control, "utf8");
+          fs.unlinkSync(control);
+          process.send({type, id:"control"});
+        }
       }, 50);
       process.send({type: "ready", version: "${version}"});
     `,
       );
       await writeFile(join(candidateRoot, "VERSION"), update);
       await writeFile(
+        join(candidate, "build-info.json"),
+        JSON.stringify({ commit: "f".repeat(40) }),
+      );
+      await writeFile(
         join(candidate, "main.js"),
         `
         const fs = require("node:fs");
-        if (process.env.AGENT_UPDATE_TRIAL !== "1") process.exit(2);
-        fs.writeFileSync(process.env.DATABASE_PATH, "trial migrated database");
+        const trial = process.env.AGENT_UPDATE_TRIAL === "1";
+        if (!trial && ${mode !== "same-tag"}) process.exit(2);
+        if (trial) fs.writeFileSync(process.env.DATABASE_PATH, "trial migrated database");
+        else fs.writeFileSync(require("node:path").join(process.env.AGENT_UPDATE_DIRECTORY,"active-build"), "${"f".repeat(40)}");
         ${
           outcome === "rolled_back"
             ? "process.exit(1);"
             : `
           process.on("message", ({type}) => {
             if (type === "activate") fs.writeFileSync(require("node:path").join(process.env.AGENT_UPDATE_DIRECTORY, "activated"), "");
-            if (type === "stop") process.exit(0);
-          });
+             if (type === "stop" || type === "stop-if-idle") process.exit(0);
+           });
+           setInterval(() => {
+             const control = require("node:path").join(process.env.AGENT_UPDATE_DIRECTORY, "control");
+             if (!fs.existsSync(control)) return;
+             const type = fs.readFileSync(control, "utf8");
+             fs.unlinkSync(control);
+             process.send({type, id:"control"});
+           }, 50);
           process.on("disconnect", () => process.exit(0));
           process.send({type: "ready", version: "${update}"});
         `
@@ -93,41 +123,65 @@ for (const outcome of ["updated", "rolled_back"] as const) {
         preload,
         `
         import { readFile, writeFile } from "node:fs/promises";
-      const archive = await readFile(new URL(${JSON.stringify(archive)}, import.meta.url));
-      const manifest = ${JSON.stringify(manifest)};
-         globalThis.fetch = async (input, options) => {
+       const archive = await readFile(new URL(${JSON.stringify(archive)}, import.meta.url));
+       const manifest = ${JSON.stringify(manifest)};
+       const publicManifest = async () => {
+         const version = await readFile(new URL("latest", import.meta.url), "utf8");
+         return Response.json({
+           version, repository:"example/platform", commit:await readFile(new URL("commit", import.meta.url), "utf8"), buildTime:new Date().toISOString(),
+           platforms:{"macos-x64":{file:"agent-platform-"+version+"-macos-x64.tar.gz",size:archive.length,sha256:"${digest}"}}
+         });
+       };
+          globalThis.fetch = async (input, options) => {
             const url = String(input);
             const headers = new Headers(options.headers);
             if (url.endsWith("/latest/download/latest.json")) {
               if (headers.has("Authorization")) throw new Error("Unexpected public credentials");
-              const version = await readFile(new URL("latest", import.meta.url), "utf8");
-              return Response.json({
-                version, repository:"example/platform", commit:"f".repeat(40), buildTime:new Date().toISOString(),
-                platforms:{"macos-x64":{file:"agent-platform-"+version+"-macos-x64.tar.gz",size:archive.length,sha256:"${digest}"}}
-              });
-            }
+               return publicManifest();
+             }
+            if (url.endsWith("/latest.json?asset_id=4")) return publicManifest();
            if (url.startsWith("https://mirror.invalid/")) {
              if (headers.has("Authorization")) throw new Error("Release mirror received a credential");
              if (!url.endsWith("/asset")) return Response.redirect("https://mirror.invalid/asset");
              await writeFile(new URL("mirrored", import.meta.url), "true");
              const payload = Buffer.from(archive);
-             if (${outcome === "rolled_back"}) payload[0] ^= 1;
+              if (${outcome === "rolled_back"}) payload[0] ^= 1;
+              if (${mode === "same-tag"}) {
+                const offset = Number(headers.get("Range")?.match(/^bytes=(\\d+)-$/)?.[1] ?? 0);
+                const allow = await readFile(new URL("allow-download", import.meta.url), "utf8").catch(() => "");
+                if (offset) {
+                  await writeFile(new URL("resumed", import.meta.url), String(offset));
+                  return new Response(payload.subarray(offset), { status: 206, headers: {
+                    "Content-Range": "bytes "+offset+"-"+(payload.length-1)+"/"+payload.length
+                  } });
+                }
+                if (!allow) {
+                  return new Response(new ReadableStream({
+                    start(controller) { controller.enqueue(payload.subarray(0, Math.floor(payload.length / 2))); }
+                  }), { headers: {"Content-Length": String(payload.length)} });
+                }
+              }
              return new Response(payload);
            }
            if (url.endsWith("/repos/example/platform")) return Response.json({ private: false });
-           if (url.endsWith("/assets/1")) return new Response(manifest);
+            if (url.endsWith("/assets/1")) return new Response(manifest);
+            if (url.endsWith("/assets/3")) return new Response("${digest}  agent-platform-${version}-macos-x64.tar.gz");
            if (url.endsWith("/assets/2")) {
              await writeFile(new URL("used-official", import.meta.url), "true");
              return new Response(archive);
            }
           if (!url.endsWith("/releases/latest")) throw new Error("Unexpected release request");
            const eTag = headers.get("If-None-Match");
-          if (eTag) await writeFile(new URL("conditional", import.meta.url), eTag);
-          return Response.json({
-            tag_name: await readFile(new URL("latest", import.meta.url), "utf8"),
-          assets: [
-            { id: 1, name: "SHA256SUMS", size: manifest.length },
-            { id: 2, name: "${archive}", size: archive.length },
+           if (eTag) await writeFile(new URL("conditional", import.meta.url), eTag);
+           else await writeFile(new URL("fresh", import.meta.url), "true");
+           const tag = await readFile(new URL("latest", import.meta.url), "utf8");
+           return Response.json({
+             tag_name: tag,
+           assets: [
+             ...(headers.has("Authorization")
+               ? [{ id: tag === "${version}" ? 3 : 1, name: "SHA256SUMS", size: manifest.length }]
+               : [{ id: 4, name: "latest.json", state: "uploaded", size: 200 }]),
+             { id: 2, name: "agent-platform-"+tag+"-macos-x64.tar.gz", state: "uploaded", size: archive.length },
           ],
           }, { headers: { ETag: '"release-fixture"' } });
       };
@@ -156,6 +210,7 @@ for (const outcome of ["updated", "rolled_back"] as const) {
       };
       await waitFor(async () => (await status())?.state === "current", 10_000);
       await writeFile(join(fixture, "latest"), update);
+      await writeFile(join(fixture, "commit"), "f".repeat(40));
       await writeFile(join(root, "inspect"), "");
       await waitFor(() =>
         readFile(join(root, "inspected")).then(
@@ -168,8 +223,33 @@ for (const outcome of ["updated", "rolled_back"] as const) {
       assert.equal(inspection.newer, true);
       assert.equal((await status()).state, "current");
       await assert.rejects(readFile(join(fixture, "mirrored")), { code: "ENOENT" });
+      await rm(join(fixture, "fresh"), { force: true });
       await writeFile(join(root, "check"), "");
+      if (mode === "same-tag") {
+        const control = (type: string) => writeFile(join(root, "control"), type);
+        await waitFor(async () => {
+          const current = await status();
+          return current?.state === "downloading" && current.progress?.receivedBytes > 0;
+        }, 10_000);
+        assert.equal((await status()).progress.totalBytes, artifact.length);
+        await control("pause-update");
+        await waitFor(async () => (await status())?.state === "paused");
+        assert.equal(JSON.parse(await readFile(join(root, "state.json"), "utf8")).paused, true);
+        await writeFile(join(fixture, "allow-download"), "1");
+        await control("resume-update");
+        await waitFor(async () => (await status())?.state === "waiting", 10_000);
+        assert.ok(Number(await readFile(join(fixture, "resumed"), "utf8")) > 0);
+        await control("cancel-update");
+        await waitFor(async () => (await status())?.state === "cancelled");
+        assert.equal(
+          JSON.parse(await readFile(join(root, "state.json"), "utf8")).hold.sha256,
+          digest,
+        );
+        assert.equal(await readFile(join(data, "platform.sqlite"), "utf8"), initialDatabase);
+        await writeFile(join(root, "check"), "");
+      }
       await waitFor(async () => (await status())?.state === "waiting", 10_000);
+      assert.equal(await readFile(join(fixture, "fresh"), "utf8"), "true");
       if (outcome === "rolled_back")
         assert.equal(await readFile(join(fixture, "conditional"), "utf8"), '"release-fixture"');
       assert.equal(await readFile(join(fixture, "mirrored"), "utf8"), "true");
@@ -186,7 +266,10 @@ for (const outcome of ["updated", "rolled_back"] as const) {
             () => false,
           ),
         );
-        assert.deepEqual(saved, { current: update, previous: version, older: history.previous });
+        assert.equal(saved.current, update);
+        assert.equal(saved.currentDigest, digest);
+        assert.equal(saved.previous, version);
+        assert.equal(saved.older, history.previous);
         await waitFor(async () => {
           try {
             await readFile(join(root, "versions", history.older, "VERSION"));
@@ -196,9 +279,42 @@ for (const outcome of ["updated", "rolled_back"] as const) {
           }
         });
         assert.equal(database, "trial migrated database");
+        if (mode === "same-tag") {
+          await writeFile(join(data, "platform.sqlite"), "data written after upgrade");
+          await writeFile(join(root, "incompatible"), "");
+          await writeFile(join(root, "control"), "rollback-update");
+          await waitFor(async () => (await status())?.state === "rollback_failed", 10_000);
+          assert.equal(
+            await readFile(join(data, "platform.sqlite"), "utf8"),
+            "data written after upgrade",
+          );
+          await rm(join(root, "incompatible"));
+          await waitFor(() =>
+            readFile(join(root, "active-build"), "utf8").then(
+              (build) => build === "f".repeat(40),
+              () => false,
+            ),
+          );
+          await writeFile(join(root, "control"), "rollback-update");
+          await waitFor(async () => (await status())?.state === "reverted", 10_000);
+          const reverted = JSON.parse(await readFile(join(root, "state.json"), "utf8"));
+          assert.equal(reverted.current, version);
+          assert.equal(reverted.currentDigest, undefined);
+          assert.equal(reverted.previousDigest, digest);
+          assert.equal(reverted.hold.sha256, digest);
+          assert.equal(
+            await readFile(join(data, "platform.sqlite"), "utf8"),
+            "data written after upgrade",
+          );
+        }
       } else {
         assert.equal(await readFile(join(fixture, "used-official"), "utf8"), "true");
-        assert.deepEqual(saved, { ...history, failed: update });
+        assert.deepEqual(saved, {
+          ...history,
+          prepared: `${update}-${digest}`,
+          failed: update,
+          failedDigest: digest,
+        });
         assert.equal(
           await readFile(join(root, "versions", history.older, "VERSION"), "utf8"),
           history.older,
@@ -264,8 +380,47 @@ test("public lookup accepts old checksums only on 404, and pinned signatures can
   await assert.rejects(client.latest(), /503/);
   assert.equal(legacyRequests, 0);
   response = () => new Response("", { status: 404 });
-  assert.deepEqual(await client.latest(), { version: "v1.0.0", sha256 });
+  assert.deepEqual(await client.latest(), { version: "v1.0.0", sha256, file: releaseName });
   await assert.rejects(pinned.latest(), /Signed release manifest required/);
+});
+
+test("manual lookup bypasses the cached release and requires uploaded assets", async (t) => {
+  const { ReleaseClient } = await runtime("release");
+  const client = new ReleaseClient(repository, "test-only", t.signal);
+  let published = false;
+  let freshRequests = 0;
+  t.mock.method(globalThis, "fetch", async (input: URL, options: RequestInit) => {
+    const headers = new Headers(options.headers);
+    if (input.pathname.endsWith("/releases/latest")) {
+      if (headers.has("If-None-Match")) return new Response(null, { status: 304 });
+      freshRequests++;
+      return Response.json(
+        {
+          tag_name: "v1.0.0",
+          assets: [
+            { id: 1, name: "SHA256SUMS", state: "uploaded" },
+            {
+              id: 2,
+              name: releaseName,
+              size: data.length,
+              state: published ? "uploaded" : "starter",
+            },
+          ],
+        },
+        { headers: { ETag: '"cached-release"' } },
+      );
+    }
+    assert.ok(input.pathname.endsWith("/assets/1"));
+    return new Response(`${sha256}  ${releaseName}\n`);
+  });
+
+  const cached = await client.latest();
+  assert.equal(await client.latest(), cached);
+  await assert.rejects(client.artifact(await client.latest({ fresh: true })), /metadata mismatch/);
+  published = true;
+  const fresh = await client.artifact(await client.latest({ fresh: true }));
+  assert.equal(fresh.sha256, sha256);
+  assert.equal(freshRequests, 3);
 });
 
 test("a partial mirror download resumes on GitHub and verifies the entire archive", async (t) => {
@@ -338,6 +493,7 @@ test("multi-platform manifest selects matching OS/arch and assemble-release buil
     const linuxX64 = parseManifest(latestJson, repo, pubBase64, "linux-x64");
     assert.equal(macArm.file, "agent-platform-v0.5.0-macos-arm64.tar.gz");
     assert.equal(winX64.file, "agent-platform-v0.5.0-windows-x64.tar.gz");
+    assert.equal(winX64.builtAt, buildTime);
     assert.equal(linuxX64.file, "agent-platform-v0.5.0-linux-x64.tar.gz");
 
     const notes = await readFile(join(dir, "release-notes.md"), "utf8");

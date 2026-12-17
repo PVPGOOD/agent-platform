@@ -1,21 +1,32 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { updateStatusSchema, type UpdateStatus } from "@agent-platform/api-contracts";
+import {
+  updateStatusSchema,
+  type UpdateAction,
+  type UpdateStatus,
+} from "@agent-platform/api-contracts";
 import { z } from "zod";
 
 const releaseInfo = z.strictObject({
   version: z.string().regex(/^v\d+\.\d+\.\d+$/),
   newer: z.boolean(),
+  blocked: z.enum(["failed", "cancelled", "reverted"]).nullable().optional(),
   checkedAt: z.iso.datetime(),
 });
 
 export interface UpdateControl {
   status(): Promise<UpdateStatus>;
   requestCheck(): boolean;
+  control?(action: UpdateAction | "check"): Promise<boolean>;
   inspect?(signal: AbortSignal): Promise<z.infer<typeof releaseInfo> | null>;
 }
 
 export function managedUpdates(directory: string, version: string): UpdateControl {
+  const requestCheck = () => {
+    if (!process.connected || !process.send) return false;
+    process.send({ type: "check-update" }, () => {});
+    return true;
+  };
   return {
     async inspect(signal) {
       if (process.env.AGENT_UPDATE_INSPECT !== "1" || !process.connected || !process.send)
@@ -47,10 +58,26 @@ export function managedUpdates(directory: string, version: string): UpdateContro
         return { version, targetVersion: null, checkedAt: null, state: "ready" };
       }
     },
-    requestCheck() {
+    requestCheck,
+    async control(action) {
+      if (process.env.AGENT_UPDATE_CONTROLS !== "1") return action === "check" && requestCheck();
       if (!process.connected || !process.send) return false;
-      process.send({ type: "check-update" }, () => {});
-      return true;
+      const id = crypto.randomUUID();
+      return new Promise<boolean>((resolve) => {
+        const finish = (accepted: boolean) => {
+          clearTimeout(timeout);
+          process.off("message", receive);
+          resolve(accepted);
+        };
+        const receive = (msg: { type?: string; id?: string; accepted?: boolean }) => {
+          if (msg?.type === "update-control-result" && msg.id === id) finish(msg.accepted === true);
+        };
+        const timeout = setTimeout(() => finish(false), 2000);
+        process.on("message", receive);
+        process.send!({ type: `${action}-update`, id }, (error) => {
+          if (error) finish(false);
+        });
+      });
     },
   };
 }

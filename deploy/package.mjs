@@ -122,7 +122,7 @@ try {
     if (target !== primaryPlatform) {
       await copyFile(primaryArchive, dest);
     }
-    platforms[target] = { file, sha256, size };
+    platforms[target] = { file, sha256, size, builtAt: build.timestamp };
     await writeFile(
       join(output, `meta-${target}.json`),
       `${JSON.stringify({

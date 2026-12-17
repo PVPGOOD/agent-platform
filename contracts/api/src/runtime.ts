@@ -315,6 +315,29 @@ export const updateStatusSchema = z.object({
   version: z.string().nullable(),
   targetVersion: z.string().nullable(),
   checkedAt: z.iso.datetime().nullable(),
+  targetBuild: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .nullable()
+    .optional(),
+  previousVersion: z.string().nullable().optional(),
+  previousBuild: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .nullable()
+    .optional(),
+  operation: z.enum(["update", "rollback"]).optional(),
+  retryAt: z.iso.datetime().nullable().optional(),
+  paused: z.boolean().optional(),
+  canCancel: z.boolean().optional(),
+  canPause: z.boolean().optional(),
+  canRollback: z.boolean().optional(),
+  progress: z
+    .object({
+      receivedBytes: z.number().int().nonnegative(),
+      totalBytes: z.number().int().positive().nullable(),
+    })
+    .optional(),
   state: z.enum([
     "unmanaged",
     "ready",
@@ -326,9 +349,15 @@ export const updateStatusSchema = z.object({
     "updated",
     "retrying",
     "rolled_back",
+    "cancelled",
+    "paused",
+    "reverted",
+    "rollback_failed",
   ]),
 });
 export type UpdateStatus = z.infer<typeof updateStatusSchema>;
+export const updateActionSchema = z.enum(["cancel", "pause", "resume", "rollback"]);
+export type UpdateAction = z.infer<typeof updateActionSchema>;
 export const updateCheckSchema = z.object({ queued: z.literal(true) });
 export const updateNoticeGroupsSchema = z.array(z.string().trim().min(1).max(512)).max(64);
 export type UpdateNoticeGroupId = string;

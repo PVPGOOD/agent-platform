@@ -60,8 +60,8 @@ for (const signal of ["SIGINT", "SIGTERM", "disconnect"] as const)
 await app.listen({ host: config.host, port: config.port });
 console.log(`Agent Platform: http://${config.host}:${config.port}`);
 if (updateDirectory && version) {
-  process.on("message", (message: { type?: string }) => {
-    if (message.type === "activate" && !closing) application.activate(version);
+  process.on("message", (message: { type?: string; rollback?: boolean; build?: string }) => {
+    if (message.type === "activate" && !closing) application.activate(version, message);
     if (message.type === "stop") void shutdown();
     if (message.type === "stop-if-idle" && !closing) {
       void application.readyForUpdate().then((ready) => {
@@ -70,13 +70,6 @@ if (updateDirectory && version) {
       });
     }
   });
-  const health = await app.inject({
-    url: "/api/v1/health",
-    headers: {
-      host: "localhost",
-      ...(config.apiToken ? { authorization: `Bearer ${config.apiToken}` } : {}),
-    },
-  });
-  if (health.statusCode !== 200 || !health.json().ok) await shutdown();
-  else process.send?.({ type: "ready", version });
+  // listen() completes Fastify startup before the candidate is committed and exposed.
+  process.send?.({ type: "ready", version });
 }

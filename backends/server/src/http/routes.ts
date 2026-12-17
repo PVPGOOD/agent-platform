@@ -24,6 +24,7 @@ import {
   updateCheckSchema,
   updateNoticeGroupsSchema,
   updateStatusSchema,
+  updateActionSchema,
   messageViewSchema,
   memoryCreateSchema,
   memoryBatchDeleteResultSchema,
@@ -279,11 +280,16 @@ export function registerRoutes(
         state: "unmanaged",
       },
   );
-  route("POST", "/updates/check", updateCheckSchema, () => {
-    if (!updates?.requestCheck())
-      throw new HttpError(409, "UPDATE_UNAVAILABLE", "当前服务未连接到更新器");
-    return { queued: true };
-  });
+  for (const action of ["check", ...updateActionSchema.options] as const) {
+    route("POST", `/updates/${action}`, updateCheckSchema, async () => {
+      const accepted = updates?.control
+        ? await updates.control(action)
+        : action === "check" && updates?.requestCheck();
+      if (!accepted)
+        throw new HttpError(409, "UPDATE_UNAVAILABLE", "当前更新状态不支持此操作，或更新器未连接");
+      return { queued: true };
+    });
+  }
   route("GET", "/updates/notice-groups", updateNoticeGroupsSchema, () =>
     store.groups.updateNoticeTargets().map((g) => g.conversationKey),
   );

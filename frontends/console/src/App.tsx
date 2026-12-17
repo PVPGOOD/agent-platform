@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiClient, type BuildInfo as Build } from "@agent-platform/api-contracts";
 import {
   Activity,
@@ -22,7 +22,7 @@ import { Runs } from "./pages/Runs.js";
 import { Usage } from "./pages/Usage.js";
 import { Memory } from "./pages/Memory.js";
 import { Tools } from "./pages/Tools.js";
-import { BuildInfo } from "./components/BuildInfo.js";
+import { BuildInfo, consoleBuild } from "./components/BuildInfo.js";
 import { Button } from "./components/ui/Button.js";
 import { Dialog } from "./components/ui/Dialog.js";
 import { PasswordField, RadioGroup } from "./components/ui/Fields.js";
@@ -31,6 +31,7 @@ import { useResource } from "./hooks/useResource.js";
 import { useAction } from "./hooks/useAction.js";
 import { useAppearance } from "./hooks/useAppearance.js";
 import { Identities } from "./pages/Identities.js";
+import { PlatformUpdates } from "./pages/settings/PlatformUpdates.js";
 
 const pages = [
   { id: "simulator", label: "调试工作台", icon: MessageSquare },
@@ -112,6 +113,46 @@ export function App() {
   }, [page]);
   const connectors = health.error ? [] : (health.data?.connectors ?? []);
   const serverBuild = health.error ? undefined : health.data?.build;
+  const loadedServerBuild = useRef<string | null>(null);
+  useEffect(() => {
+    if (!serverBuild || serverBuild.development || consoleBuild.development) return;
+    const build = JSON.stringify([serverBuild.version, serverBuild.commit, serverBuild.timestamp]);
+    const initialMismatch =
+      loadedServerBuild.current === null &&
+      (serverBuild.version !== consoleBuild.version || serverBuild.commit !== consoleBuild.commit);
+    if (loadedServerBuild.current === null && !initialMismatch) loadedServerBuild.current = build;
+    if (agentDirty || loadedServerBuild.current === build) return;
+    const key = "agent-console-reloaded-build";
+    if (initialMismatch) {
+      try {
+        if (sessionStorage.getItem(key) === build) {
+          loadedServerBuild.current = build;
+          return;
+        }
+      } catch {
+        return; // Without a session marker, do not loop on an initially mismatched proxy.
+      }
+    }
+    let active = true;
+    void api
+      .updateStatus()
+      .then((status) => {
+        if (!active || status.state === "installing") return;
+        loadedServerBuild.current = build;
+        try {
+          sessionStorage.setItem(key, build);
+        } catch {
+          // A running tab can still reload once when its observed build changes.
+        }
+        window.location.reload();
+      })
+      .catch(() => {
+        // The health poll will try again if the server is still switching builds.
+      });
+    return () => {
+      active = false;
+    };
+  }, [agentDirty, api, serverBuild]);
   const onlineCount = connectors.filter((connector) => connector.connected).length;
   return (
     <div className={`app-shell ${sidebarCollapsed ? "app-shell--collapsed" : ""}`}>
@@ -389,129 +430,5 @@ function ConsoleSettings({
         {active.id === "updates" && <PlatformUpdates api={api} serverBuild={serverBuild} />}
       </div>
     </>
-  );
-}
-
-const updateLabels = {
-  unmanaged: "当前为非托管运行",
-  ready: "等待检查",
-  checking: "正在检查",
-  current: "已是最新版本",
-  downloading: "正在下载",
-  waiting: "已下载，等待当前执行结束",
-  installing: "正在更新",
-  updated: "更新完成",
-  retrying: "暂时无法检查或下载，将自动重试",
-  rolled_back: "更新失败，已回滚",
-};
-
-function PlatformUpdates({ api, serverBuild }: { api: ApiClient; serverBuild: Build | undefined }) {
-  const status = useResource(
-    useCallback(() => api.updateStatus(), [api]),
-    3000,
-  );
-  const groupsRes = useResource(useCallback(() => api.groups("group"), [api]));
-  const [draftIds, setDraftIds] = useState<string[] | null>(null);
-  const action = useAction();
-  const groupAction = useAction();
-  const info = status.data;
-  const disabled = info?.state === "unmanaged" || info?.state === "checking";
-  const allGroups = groupsRes.data ?? [];
-  const savedIds = allGroups.filter((g) => g.updateNotices).map((g) => g.conversationKey);
-  const activeIds = draftIds ?? savedIds;
-  const selectedKeys = new Set(activeIds);
-  const savedKeys = new Set(savedIds);
-  const groupsChanged =
-    selectedKeys.size !== savedKeys.size || [...selectedKeys].some((key) => !savedKeys.has(key));
-  const toggleGroup = (conversationKey: string) => {
-    const next = selectedKeys.has(conversationKey)
-      ? activeIds.filter((id) => id !== conversationKey)
-      : [...activeIds, conversationKey];
-    setDraftIds(next);
-    groupAction.reset();
-  };
-  return (
-    <Section title="平台更新">
-      <div className="surface-body compact-stack">
-        <BuildInfo server={serverBuild} detailed />
-        <div role="status">
-          {info ? (
-            <>
-              <p>{updateLabels[info.state]}</p>
-              {info.version && info.version !== serverBuild?.version && (
-                <p>服务端版本：{info.version}</p>
-              )}
-              {info.targetVersion && <p>目标版本：{info.targetVersion}</p>}
-              {info.checkedAt && <p>上次检查：{new Date(info.checkedAt).toLocaleString()}</p>}
-            </>
-          ) : status.loading ? (
-            <p>正在读取更新状态…</p>
-          ) : null}
-        </div>
-        <ActionFeedback error={action.error ?? status.error} success={action.success} />
-        <div>
-          <Button
-            disabled={disabled || status.loading}
-            loading={action.pending}
-            onClick={() =>
-              void action.execute(
-                async () => {
-                  if (status.error && !info) {
-                    status.refresh();
-                    return;
-                  }
-                  await api.checkForUpdate();
-                  status.refresh();
-                },
-                info ? "已请求检查更新" : "",
-              )
-            }
-          >
-            {status.error && !info ? "重试" : "检查更新"}
-          </Button>
-        </div>
-        <div className="compact-stack">
-          <h3>更新通知群</h3>
-          <p className="caption">选择自动更新前预告离线、更新后恢复上线时要通知的平台群聊。</p>
-          {allGroups.length === 0 ? (
-            <p className="caption">暂无可选群聊。群聊收到消息后会自动出现在这里。</p>
-          ) : (
-            <div className="compact-stack" role="group" aria-label="更新通知群列表">
-              {allGroups.map((group) => (
-                <label key={group.conversationKey} className="ui-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={selectedKeys.has(group.conversationKey)}
-                    disabled={groupAction.pending}
-                    onChange={() => toggleGroup(group.conversationKey)}
-                  />
-                  <span>{group.name}</span>
-                </label>
-              ))}
-            </div>
-          )}
-          <ActionFeedback
-            error={groupAction.error ?? groupsRes.error}
-            success={groupAction.success}
-          />
-          <div>
-            <Button
-              variant="primary"
-              disabled={!groupsChanged || groupsRes.loading}
-              loading={groupAction.pending}
-              onClick={() =>
-                void groupAction.execute(async () => {
-                  const saved = await api.setUpdateNoticeGroups(activeIds);
-                  setDraftIds(saved);
-                  groupsRes.refresh();
-                }, "更新通知群已保存。")
-              }
-            >
-              保存通知群
-            </Button>
-          </div>
-        </div>
-      </div>
-    </Section>
   );
 }
