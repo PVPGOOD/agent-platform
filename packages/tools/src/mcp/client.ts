@@ -3,7 +3,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
-const maxResponseBytes = 256 * 1024;
+const maxResponseBytes = 2 * 1024 * 1024;
 const timeout = 10_000;
 const key = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,47}$/);
 const field = z
@@ -164,8 +164,7 @@ export function invokeMcpTool(
     );
     if (result.isError) throw new Error("MCP tool returned an error");
     const text = result.content.flatMap((item) => (item.type === "text" ? [item.text] : []));
-    if (text.length === 0 || text.join("").length > 8_000)
-      throw new Error("MCP tool text result absent or too large");
+    if (text.length === 0) throw new Error("MCP tool returned empty text result");
     return { source: "mcp", untrusted: true, text };
   });
 }

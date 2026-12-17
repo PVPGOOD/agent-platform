@@ -1,0 +1,376 @@
+import vm from "node:vm";
+import { hasRole, type Role } from "@agent-platform/protocol";
+import type { ToolCatalogEntry, ToolDiscoverInput, ToolExecInput } from "./builtins.js";
+import { ToolPolicyError } from "./registry.js";
+import type { CompactParamAnnotation, ToolAnnotation } from "./annotations.js";
+import { ToolHub, type RegisteredToolEntry } from "./tool-hub.js";
+
+const MAX_SCRIPT_TOOL_CALLS = 16;
+const MAX_SCRIPT_LOGS = 60;
+const MAX_SCRIPT_LOG_CHARS = 32_000;
+const DEFAULT_SCRIPT_TIMEOUT_MS = 30_000;
+
+export type CompactParamSpec = CompactParamAnnotation;
+
+export interface LazyToolSchemaView {
+  name: string;
+  group: string;
+  scriptCall: string;
+  description: string;
+  requiredRole?: Role;
+  params: Record<string, CompactParamSpec>;
+}
+
+export interface LazyScriptInvocationResult {
+  rawCleanResult: unknown;
+  archivedRecordId?: string | undefined;
+}
+
+function formatLogArg(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean" || value === null) {
+    return String(value);
+  }
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+/**
+ * Upstream-consumable lazy tool discovery, alias resolution, and sandboxed async
+ * JS script runtime (`tool_discover` / `tool_call` / `tool_exec`).
+ * Backed by `ToolHub` so tool annotations & schemas have a single source of truth.
+ */
+export class LazyToolRuntime {
+  readonly hub: ToolHub;
+
+  constructor(catalogOrHub: readonly ToolCatalogEntry[] | ToolHub) {
+    this.hub = catalogOrHub instanceof ToolHub ? catalogOrHub : new ToolHub(catalogOrHub);
+  }
+
+  hasLazyTools(): boolean {
+    return this.hub.lazyRecords().length > 0;
+  }
+
+  isLazyName(name: string): boolean {
+    return Boolean(this.hub.get(name)?.annotation.lazy);
+  }
+
+  private visibleLazy(role: Role, allowedTools: readonly string[]): RegisteredToolEntry[] {
+    const allowed = new Set(allowedTools);
+    return this.hub
+      .lazyRecords()
+      .filter(
+        ({ annotation }) => allowed.has(annotation.name) && hasRole(role, annotation.requiredRole),
+      );
+  }
+
+  /**
+   * Produces a compact group -> method(params) directory for dynamic `context` tail injection
+   * (zero verbose JSON schemas, zero 32-char hashes, strictly role-filtered per speaker).
+   * Including ultra-compact parameter names prevents parameter-guessing retries (e.g. `q` vs `query`)
+   * and eliminates unnecessary `tool_discover` round-trips.
+   */
+  summarizeVisibleGroups(role: Role, allowedTools: readonly string[]): Record<string, string[]> {
+    const grouped: Record<string, string[]> = {};
+    for (const { annotation } of this.visibleLazy(role, allowedTools)) {
+      const list = (grouped[annotation.group] ??= []);
+      const paramEntries = Object.entries(annotation.params);
+      if (!paramEntries.length) {
+        list.push(annotation.method);
+      } else {
+        const shown = paramEntries
+          .slice(0, 6)
+          .map(([name, info]) => (info.required ? name : `${name}?`));
+        if (paramEntries.length > 6) shown.push(`+${paramEntries.length - 6}`);
+        list.push(`${annotation.method}(${shown.join(",")})`);
+      }
+    }
+    return grouped;
+  }
+
+  resolveName(toolRef: string, role: Role, allowedTools: readonly string[]): string | null {
+    const found = this.hub.resolve(toolRef);
+    if (!found || !found.annotation.lazy) return null;
+    if (!allowedTools.includes(found.annotation.name)) return null;
+    // Return canonical name even when role < requiredRole so ToolRegistry emits exact permission_denied.
+    void role;
+    return found.annotation.name;
+  }
+
+  discover(
+    input: ToolDiscoverInput,
+    role: Role,
+    allowedTools: readonly string[],
+  ): {
+    groups?: { group: string; count: number; tools: string[] }[];
+    tools?: LazyToolSchemaView[];
+    missing?: string[];
+  } {
+    const visible = this.visibleLazy(role, allowedTools);
+    const hasFilter = Boolean(input.group || input.query || input.tools?.length);
+    if (!hasFilter) {
+      const byGroup = new Map<string, string[]>();
+      for (const { annotation } of visible) {
+        const list = byGroup.get(annotation.group) ?? [];
+        list.push(annotation.scriptCall);
+        byGroup.set(annotation.group, list);
+      }
+      return {
+        groups: [...byGroup.entries()].map(([group, tools]) => ({
+          group,
+          count: tools.length,
+          tools,
+        })),
+      };
+    }
+
+    const toView = (ann: ToolAnnotation): LazyToolSchemaView => ({
+      name: ann.name,
+      group: ann.group,
+      scriptCall: ann.scriptCall,
+      description: ann.description,
+      ...(ann.requiredRole !== "member" ? { requiredRole: ann.requiredRole } : {}),
+      params: ann.params,
+    });
+
+    if (input.tools?.length) {
+      const visibleSet = new Set(visible.map((r) => r.annotation.name));
+      const matched: LazyToolSchemaView[] = [];
+      const seen = new Set<string>();
+      const missing: string[] = [];
+      for (const ref of input.tools) {
+        const found = this.hub.resolve(ref);
+        if (found && visibleSet.has(found.annotation.name)) {
+          if (!seen.has(found.annotation.name)) {
+            seen.add(found.annotation.name);
+            matched.push(toView(found.annotation));
+          }
+        } else {
+          missing.push(ref);
+        }
+      }
+      return {
+        tools: matched,
+        ...(missing.length ? { missing } : {}),
+      };
+    }
+
+    const groupFilter = input.group?.trim().toLowerCase();
+    const queryTerms = input.query?.trim().toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+    const matched = visible
+      .filter(({ annotation }) => {
+        if (groupFilter && annotation.group.toLowerCase() !== groupFilter) return false;
+        if (queryTerms.length) {
+          const hay =
+            `${annotation.name} ${annotation.scriptCall} ${annotation.group} ${annotation.description}`.toLowerCase();
+          return queryTerms.every((term) => hay.includes(term));
+        }
+        return true;
+      })
+      .slice(0, 20)
+      .map(({ annotation }) => toView(annotation));
+
+    return { tools: matched };
+  }
+
+  /**
+   * Executes a hardened `node:vm` async JS script where authorized lazy tools are
+   * projected as VM-realm async namespace functions behind a host-function membrane.
+   */
+  async execScript(
+    input: ToolExecInput,
+    role: Role,
+    allowedTools: readonly string[],
+    parentSignal: AbortSignal,
+    invokeInner: (
+      toolName: string,
+      args: Record<string, unknown>,
+      signal: AbortSignal,
+    ) => Promise<LazyScriptInvocationResult>,
+  ): Promise<{
+    logs: string[];
+    result?: unknown;
+    toolCalls: number;
+    recordIds?: string[];
+  }> {
+    const visible = this.visibleLazy(role, allowedTools);
+    const timeoutMs = Math.max(
+      1_000,
+      Math.min(90_000, input.timeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS),
+    );
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const scriptSignal = AbortSignal.any([parentSignal, deadline]);
+
+    const logs: string[] = [];
+    let logChars = 0;
+    const recordIds = new Set<string>();
+    let toolCalls = 0;
+
+    const appendLog = (...args: unknown[]) => {
+      if (logs.length >= MAX_SCRIPT_LOGS || logChars >= MAX_SCRIPT_LOG_CHARS) return;
+      const line = args.map(formatLogArg).join(" ").slice(0, 4_000);
+      logChars += line.length;
+      logs.push(line);
+    };
+
+    const callTool = async (canonicalName: string, rawArgs: unknown): Promise<unknown> => {
+      scriptSignal.throwIfAborted();
+      if (++toolCalls > MAX_SCRIPT_TOOL_CALLS) {
+        throw new Error(`单次脚本工具调用次数超出上限（最多 ${MAX_SCRIPT_TOOL_CALLS} 次）`);
+      }
+      const argsObj =
+        rawArgs === undefined || rawArgs === null
+          ? {}
+          : typeof rawArgs === "object" && !Array.isArray(rawArgs)
+            ? (rawArgs as Record<string, unknown>)
+            : (() => {
+                throw new Error(`工具 ${canonicalName} 参数必须是 JSON 对象`);
+              })();
+      const outcome = await invokeInner(canonicalName, argsObj, scriptSignal);
+      if (outcome.archivedRecordId) recordIds.add(outcome.archivedRecordId);
+      return outcome.rawCleanResult;
+    };
+
+    const context = vm.createContext(Object.create(null), {
+      codeGeneration: { strings: false, wasm: false },
+    });
+
+    const vmJsonParse = vm.runInContext("JSON.parse", context) as (text: string) => unknown;
+    const vmJsonStringify = vm.runInContext("JSON.stringify", context) as (val: unknown) => string;
+    const cloneIntoVm = (val: unknown): unknown => {
+      if (val === undefined || val === null) return val;
+      const serialized = JSON.stringify(val);
+      return serialized === undefined ? undefined : vmJsonParse(serialized);
+    };
+
+    const hostBridge = (
+      op: "call" | "resolveCall" | "log",
+      nameOrRef: string | undefined,
+      payload: unknown,
+    ): unknown => {
+      if (op === "log") {
+        const list = Array.isArray(payload) ? payload : [payload];
+        appendLog(...list);
+        return undefined;
+      }
+      const argsObj = typeof payload === "string" ? (JSON.parse(payload) as unknown) : payload;
+      if (op === "resolveCall") {
+        if (typeof nameOrRef !== "string" || !nameOrRef.trim()) {
+          return Promise.reject(new Error("call(tool, args) 的第一个参数必须是非空工具名"));
+        }
+        const resolved = this.resolveName(nameOrRef, role, allowedTools);
+        if (!resolved) {
+          return Promise.reject(
+            new ToolPolicyError(
+              `工具 ${nameOrRef} 不存在或未对当前角色授权`,
+              undefined,
+              "not_authorized",
+            ),
+          );
+        }
+        return callTool(resolved, argsObj).then(cloneIntoVm);
+      }
+      return callTool(nameOrRef!, argsObj).then(cloneIntoVm);
+    };
+
+    const setupMembrane = vm.runInContext(
+      `(function(bridge, specs) {
+        const safeArgs = (a) => a === undefined ? undefined : JSON.stringify(a);
+        const makeTool = (canonical) => async (args) => await bridge("call", canonical, safeArgs(args));
+        const ns = Object.create(null);
+        const mcpNs = Object.create(null);
+        for (const s of specs) {
+          const fn = makeTool(s.canonical);
+          if (s.isMcp) {
+            const b = mcpNs[s.namespace] || (mcpNs[s.namespace] = Object.create(null));
+            b[s.method] = fn;
+          } else {
+            const b = ns[s.namespace] || (ns[s.namespace] = Object.create(null));
+            b[s.method] = fn;
+          }
+        }
+        for (const k of Object.keys(ns)) globalThis[k] = Object.freeze(ns[k]);
+        const mcpKeys = Object.keys(mcpNs);
+        if (mcpKeys.length) {
+          for (const k of mcpKeys) mcpNs[k] = Object.freeze(mcpNs[k]);
+          globalThis.mcp = Object.freeze(mcpNs);
+        }
+        globalThis.call = async (ref, args) => await bridge("resolveCall", String(ref), safeArgs(args));
+        const logFn = (...args) => { bridge("log", undefined, args.map((x) => typeof x === "string" ? x : (() => { try { return JSON.stringify(x); } catch { return String(x); } })())); };
+        globalThis.print = logFn;
+        globalThis.console = Object.freeze({ log: logFn, info: logFn, warn: logFn, error: logFn });
+      })`,
+      context,
+    ) as (
+      bridge: typeof hostBridge,
+      specs: { canonical: string; namespace: string; method: string; isMcp: boolean }[],
+    ) => void;
+
+    setupMembrane(
+      hostBridge,
+      cloneIntoVm(
+        visible.map(({ annotation }) => ({
+          canonical: annotation.name,
+          namespace: annotation.namespace,
+          method: annotation.method,
+          isMcp: annotation.group.startsWith("mcp."),
+        })),
+      ) as { canonical: string; namespace: string; method: string; isMcp: boolean }[],
+    );
+
+    const wrappedSource = `(async () => {\n${input.code}\n})()`;
+    const script = new vm.Script(wrappedSource, { filename: "mcp-tool-exec.js" });
+
+    let value: unknown;
+    try {
+      const promise = script.runInContext(context, {
+        timeout: Math.min(timeoutMs, 10_000),
+      }) as Promise<unknown>;
+      value = await new Promise<unknown>((resolve, reject) => {
+        if (scriptSignal.aborted) {
+          reject(scriptSignal.reason ?? new Error("脚本执行超时或已取消"));
+          return;
+        }
+        const onAbort = () => reject(scriptSignal.reason ?? new Error("脚本执行超时或已取消"));
+        scriptSignal.addEventListener("abort", onAbort, { once: true });
+        Promise.resolve(promise).then(
+          (res) => {
+            scriptSignal.removeEventListener("abort", onAbort);
+            resolve(res);
+          },
+          (err) => {
+            scriptSignal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
+    } catch (error) {
+      if (error instanceof ToolPolicyError) throw error;
+      if (scriptSignal.aborted) throw new Error("脚本执行超时或已取消");
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`脚本执行失败：${message}`);
+    }
+
+    const serializableResult =
+      value === undefined
+        ? undefined
+        : (() => {
+            try {
+              const str = vmJsonStringify(value);
+              return str === undefined ? undefined : (JSON.parse(str) as unknown);
+            } catch {
+              return formatLogArg(value);
+            }
+          })();
+
+    return {
+      logs,
+      ...(serializableResult !== undefined ? { result: serializableResult } : {}),
+      toolCalls,
+      ...(recordIds.size ? { recordIds: [...recordIds] } : {}),
+    };
+  }
+}

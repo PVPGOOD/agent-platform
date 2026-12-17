@@ -13,6 +13,10 @@ export interface ToolContract {
   capability?: string;
   category?: ToolCategory;
   archiveResult?: boolean;
+  /** Optional MCP server identifier (for human-readable lazy discovery & script namespaces). */
+  serverId?: string;
+  /** Optional remote MCP tool name (for human-readable lazy discovery & script namespaces). */
+  remoteName?: string;
 }
 export interface ToolContext {
   actorId: string;
@@ -78,7 +82,29 @@ export class ToolRegistry {
       const tool = this.tools.get(name);
       if (!tool || !this.visible(context).some((t) => t.name === name))
         throw new ToolPolicyError("Tool not authorized", undefined, "not_authorized");
-      const parsed = tool.parseInput(input);
+      let parsed: unknown;
+      try {
+        parsed = tool.parseInput(input);
+      } catch (parseError) {
+        const schemaProps =
+          tool.inputSchema && typeof tool.inputSchema.properties === "object"
+            ? (tool.inputSchema.properties as Record<string, unknown>)
+            : null;
+        if (schemaProps && parseError instanceof Error) {
+          const required = new Set(
+            Array.isArray(tool.inputSchema?.required)
+              ? (tool.inputSchema!.required as string[])
+              : [],
+          );
+          const sig = Object.keys(schemaProps)
+            .map((key) => (required.has(key) ? key : `${key}?`))
+            .join(", ");
+          throw new Error(`${parseError.message}（期望参数：${name}(${sig})）`, {
+            cause: parseError,
+          });
+        }
+        throw parseError;
+      }
       // Until concrete scope/confirmation implementations exist, fail closed.
       if (tool.contract.scope !== "conversation" && context.role === "member")
         throw new ToolPolicyError("Cross-conversation scope denied", undefined, "scope");

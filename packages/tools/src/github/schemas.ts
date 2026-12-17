@@ -55,6 +55,29 @@ export const githubRepoInfoInput = z.strictObject({
 });
 export const githubRepoInfoSchema = z.toJSONSchema(githubRepoInfoInput, { io: "input" });
 
+export const githubRepoDigestName = "github_repo_digest";
+export const githubRepoDigestDescription =
+  "单次并发拉取 GitHub 仓库高信号全景摘要（无 40 位哈希噪音）：含项目定位、语言占比、维护活跃度与近 7/30 天 commit 节奏、核心作者、最新 Release、README 标题大纲、关键入口文件与紧凑 ASCII 目录树。适合第一时间快速了解一个项目最近维护与整体架构。";
+export const githubRepoDigestInput = z.strictObject({
+  owner: ownerSlug.describe("GitHub 组织名或用户名"),
+  repo: repoSlug.describe("仓库名"),
+  recentCommits: z
+    .number()
+    .int()
+    .min(5)
+    .max(50)
+    .optional()
+    .describe("采样近期 commit 条数用于评估维护节奏，默认 15"),
+  treeDepth: z
+    .number()
+    .int()
+    .min(1)
+    .max(3)
+    .optional()
+    .describe("ASCII 目录树展开深度（1–3），默认 2"),
+});
+export const githubRepoDigestSchema = z.toJSONSchema(githubRepoDigestInput, { io: "input" });
+
 export const githubGetFileContentsName = "github_get_file_contents";
 export const githubGetFileContentsDescription =
   "读取指定 GitHub 仓库的目录列表或文件内容（例如浏览根目录、docs/ 文档目录，或直接阅读 Markdown 文档与源码文件，支持按行范围分页读取；可在同一轮并发读取多份文档）。";
@@ -261,6 +284,7 @@ export const githubListWorkflowRunsSchema = z.toJSONSchema(githubListWorkflowRun
 export const githubToolNames = [
   githubListReposName,
   githubRepoInfoName,
+  githubRepoDigestName,
   githubGetFileContentsName,
   githubListBranchesName,
   githubRepoCommitsName,
@@ -308,6 +332,14 @@ export const githubToolSpecs: readonly GitHubToolSpec[] = [
     schema: stripSchemaMeta(githubRepoInfoSchema),
     validate: (input) => githubRepoInfoInput.parse(input),
     timeoutMs: 18_000,
+  },
+  {
+    name: githubRepoDigestName,
+    toolset: "repos",
+    description: githubRepoDigestDescription,
+    schema: stripSchemaMeta(githubRepoDigestSchema),
+    validate: (input) => githubRepoDigestInput.parse(input),
+    timeoutMs: 22_000,
   },
   {
     name: githubGetFileContentsName,

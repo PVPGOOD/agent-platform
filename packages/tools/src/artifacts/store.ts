@@ -1,9 +1,17 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hasLargeCollectionOrText, summarizeJsonSchema, truncateText } from "./json-summary.js";
+import { webEvidence, type WebEvidenceExcerpt } from "./web-evidence.js";
 
-export const DEFAULT_OFFLOAD_THRESHOLD_CHARS = 24_000;
+export { summarizeJsonSchema } from "./json-summary.js";
+
+export const DEFAULT_OFFLOAD_THRESHOLD_CHARS = 8_000;
+export const MCP_OFFLOAD_THRESHOLD_CHARS = 1_500;
+export const EXTERNAL_MCP_OFFLOAD_THRESHOLD_CHARS = 500;
+export const MCP_ALWAYS_OFFLOAD_MIN_CHARS = 240;
 const MAX_OFFLOAD_BYTES = 4 * 1024 * 1024;
+const MAX_SCHEMA_CHARS = 2_000;
 const MAX_GREP_OUTPUT_CHARS = 12_000;
 const MAX_LINE_PREVIEW_CHARS = 320;
 const DEFAULT_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -33,6 +41,7 @@ export interface OffloadedToolPayload {
   lines: number;
   truncatedOnDisk?: true;
   schema: unknown;
+  preview?: WebEvidenceExcerpt[];
   hint: string;
 }
 
@@ -54,79 +63,15 @@ export interface ArtifactReadInput {
   maxChars?: number | undefined;
 }
 
+export interface MaybeOffloadOptions {
+  thresholdChars?: number | undefined;
+  offloadLargeCollections?: boolean | undefined;
+  /** Offload any structured MCP result above thresholdChars (default 240) so only its JSON schema + artifactId enter context. */
+  alwaysOffload?: boolean | undefined;
+}
+
 function sanitizeSegment(input: string): string {
   return input.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 64) || "run";
-}
-
-function truncateText(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars)}…`;
-}
-
-function previewString(value: string): string {
-  const singleLine = value.replace(/\r?\n/g, "\\n");
-  if (value.length <= 120) return `string (${value.length} chars): ${JSON.stringify(singleLine)}`;
-  const lines = value.split(/\r?\n/).length;
-  return `string (${value.length} chars, ${lines} lines) preview: ${JSON.stringify(truncateText(singleLine, 100))}`;
-}
-
-function compactSampleValue(value: unknown, depth = 0): unknown {
-  if (value === null || value === undefined) return value;
-  if (typeof value === "string") return truncateText(value.replace(/\r?\n/g, " "), 80);
-  if (typeof value === "number" || typeof value === "boolean") return value;
-  if (depth >= 2) {
-    if (Array.isArray(value)) return `[Array(${value.length})]`;
-    return `{Object(${Object.keys(value as Record<string, unknown>).length} keys)}`;
-  }
-  if (Array.isArray(value)) {
-    return value.slice(0, 2).map((item) => compactSampleValue(item, depth + 1));
-  }
-  const obj = value as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const key of Object.keys(obj).slice(0, 6)) {
-    out[key] = compactSampleValue(obj[key], depth + 1);
-  }
-  return out;
-}
-
-/**
- * Generates a compact JSON schema/skeleton summary so the model understands
- * the structure and size of an offloaded tool result without flooding context.
- */
-export function summarizeJsonSchema(value: unknown, depth = 0): unknown {
-  if (value === null) return "null";
-  if (value === undefined) return "undefined";
-  if (typeof value === "string") return previewString(value);
-  if (typeof value === "number") return `number (${value})`;
-  if (typeof value === "boolean") return `boolean (${value})`;
-  if (depth >= 4) {
-    if (Array.isArray(value)) return `array (${value.length} items)`;
-    return `object (${Object.keys(value as Record<string, unknown>).length} keys)`;
-  }
-  if (Array.isArray(value)) {
-    const sampleItems = value.slice(0, 2);
-    return {
-      _type: "array",
-      length: value.length,
-      ...(sampleItems.length > 0
-        ? {
-            itemSchema: summarizeJsonSchema(sampleItems[0], depth + 1),
-            sample: sampleItems.map((item) => compactSampleValue(item, 0)),
-          }
-        : {}),
-    };
-  }
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj);
-  const summary: Record<string, unknown> = {};
-  for (const key of keys.slice(0, 20)) {
-    summary[key] = summarizeJsonSchema(obj[key], depth + 1);
-  }
-  if (keys.length > 20) {
-    summary._moreKeys = keys.slice(20, 40);
-    if (keys.length > 40) summary._totalKeys = keys.length;
-  }
-  return summary;
 }
 
 /**
@@ -146,17 +91,21 @@ export function resolveJsonPath(root: unknown, rawPath?: string): unknown {
     | { kind: "wildcard" }
   > = [];
 
-  const regex = /([^.[\]]+)|\[(\d*):(\d*)\]|\[(\d+)\]|\[(\*|\s*)\]/g;
+  const regex = /([^.[\]]+)|\["([^"]+)"\]|\['([^']+)'\]|\[(\d*):(\d*)\]|\[(\d+)\]|\[(\*|\s*)\]/g;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(cleaned)) !== null) {
     if (match[1] !== undefined) {
       tokens.push({ kind: "key", key: match[1] });
-    } else if (match[2] !== undefined || match[3] !== undefined) {
-      const start = match[2] ? Number.parseInt(match[2], 10) : 0;
-      const end = match[3] ? Number.parseInt(match[3], 10) : undefined;
+    } else if (match[2] !== undefined) {
+      tokens.push({ kind: "key", key: match[2] });
+    } else if (match[3] !== undefined) {
+      tokens.push({ kind: "key", key: match[3] });
+    } else if (match[4] !== undefined || match[5] !== undefined) {
+      const start = match[4] ? Number.parseInt(match[4], 10) : 0;
+      const end = match[5] ? Number.parseInt(match[5], 10) : undefined;
       tokens.push({ kind: "slice", start, end });
-    } else if (match[4] !== undefined) {
-      tokens.push({ kind: "index", index: Number.parseInt(match[4], 10) });
+    } else if (match[6] !== undefined) {
+      tokens.push({ kind: "index", index: Number.parseInt(match[6], 10) });
     } else {
       tokens.push({ kind: "wildcard" });
     }
@@ -400,19 +349,37 @@ export class ToolArtifactStore {
   }
 
   /**
-   * Offloads a large tool result to disk as formatted JSON and returns a compact
-   * schema + preview handle for the model context. Returns null if below threshold.
+   * Offloads a large or structured-collection tool result to disk as formatted JSON and returns
+   * a compact noise-stripped schema + preview handle for the model context.
    */
-  maybeOffload(tool: string, result: unknown): OffloadedToolPayload | null {
-    if (tool === "artifact_grep" || tool === "artifact_read") return null;
+  maybeOffload(
+    tool: string,
+    result: unknown,
+    options?: MaybeOffloadOptions,
+  ): OffloadedToolPayload | null {
+    if (
+      tool === "artifact_grep" ||
+      tool === "artifact_read" ||
+      tool === "research_read" ||
+      tool === "tool_discover"
+    )
+      return null;
     const compactJson = JSON.stringify(result);
-    if (!compactJson || compactJson.length <= this.thresholdChars) return null;
+    if (!compactJson) return null;
+    const threshold = options?.thresholdChars ?? this.thresholdChars;
+    const normalized = unwrapNestedJson(result);
+    const shouldOffload =
+      compactJson.length > threshold ||
+      (Boolean(options?.alwaysOffload) &&
+        compactJson.length > MCP_ALWAYS_OFFLOAD_MIN_CHARS &&
+        typeof normalized === "object" &&
+        normalized !== null) ||
+      (Boolean(options?.offloadLargeCollections) && hasLargeCollectionOrText(normalized));
+    if (!shouldOffload) return null;
 
     mkdirSync(this.dir, { recursive: true });
     const artifactId = `a${++this.seq}`;
     const filePath = join(this.dir, `${artifactId}-${sanitizeSegment(tool)}.json`);
-
-    const normalized = unwrapNestedJson(result);
     let formatted = JSON.stringify(normalized, null, 2);
     let truncatedOnDisk = false;
     let storedValue = normalized;
@@ -442,6 +409,14 @@ export class ToolArtifactStore {
     this.entries.set(artifactId, meta);
     this.parsedCache.set(artifactId, storedValue);
 
+    const schema = summarizeJsonSchema(normalized);
+    const schemaJson = JSON.stringify(schema);
+    const preview =
+      tool === "web_search"
+        ? webEvidence(tool, normalized)
+            .slice(0, 5)
+            .map(({ evidence }) => evidence)
+        : [];
     return {
       offloaded: true,
       artifactId,
@@ -449,8 +424,10 @@ export class ToolArtifactStore {
       bytes,
       lines,
       ...(truncatedOnDisk ? { truncatedOnDisk: true } : {}),
-      schema: summarizeJsonSchema(normalized),
-      hint: `完整 JSON 已落盘（artifactId: "${artifactId}"）。请用 artifact_grep 搜索关键词/正则，或用 artifact_read 按 jsonPath / 行号精确读取需要的片段；未读取或被截断的内容必须如实告知用户，严禁猜测或编造。`,
+      schema:
+        schemaJson.length <= MAX_SCHEMA_CHARS ? schema : truncateText(schemaJson, MAX_SCHEMA_CHARS),
+      ...(preview.length ? { preview } : {}),
+      hint: "结果已落盘；先用 artifact_grep(artifactId, pattern) 定位，再用 artifact_read(artifactId, jsonPath/startLine/endLine) 分段读取（jsonPath 从工具字段开始，不含外层 result）。",
     };
   }
 
@@ -570,10 +547,10 @@ export class ToolArtifactStore {
     const allLines = text.split(/\r?\n/);
     const totalLines = allLines.length;
     const startLine = Math.max(1, Math.min(totalLines, input.startLine ?? 1));
-    const requestedEnd = input.endLine ?? startLine + 249;
+    const requestedEnd = input.endLine ?? startLine + 149;
     const maxLineEnd = Math.min(totalLines, startLine + 499);
     const endLine = Math.max(startLine, Math.min(requestedEnd, maxLineEnd));
-    const maxChars = Math.max(500, Math.min(32_000, input.maxChars ?? 16_000));
+    const maxChars = Math.max(500, Math.min(24_000, input.maxChars ?? 8_000));
 
     const slice = allLines.slice(startLine - 1, endLine);
     let content = slice.map((line, idx) => `${startLine + idx}: ${line}`).join("\n");

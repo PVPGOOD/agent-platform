@@ -3,7 +3,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { stripXmlHtmlText } from "./content-sanitizer.js";
+import { stripXmlHtmlText } from "../artifacts/content-sanitizer.js";
 
 export const webSearchName = "web_search";
 export const webSearchDescription =

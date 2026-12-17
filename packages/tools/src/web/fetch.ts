@@ -11,12 +11,12 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import type { RawToolArtifact } from "./artifacts.js";
+import type { RawToolArtifact } from "../artifacts/store.js";
 import {
   extractHtmlContent,
   extractReadableHtmlContent,
   sanitizeMarkdownContent,
-} from "./content-sanitizer.js";
+} from "../artifacts/content-sanitizer.js";
 
 export { extractHtmlContent, extractReadableHtmlContent };
 
