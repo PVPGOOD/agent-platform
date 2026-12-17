@@ -259,3 +259,168 @@ test("research uses its own model, persists full results to disk for secondary r
     store.close();
   }
 });
+
+test("two-wave parallel research deduplicates tasks and injects siblingTasks + alreadyCovered scope", async () => {
+  const store = new PlatformStore(":memory:");
+  const searchTool: ToolCatalogEntry = {
+    assigned: true,
+    contract: {
+      name: "web_search",
+      description: "Search public web",
+      requiredRole: "member",
+      risk: "read",
+      scope: "conversation",
+      idempotent: true,
+      sideEffects: false,
+      timeoutMs: 10_000,
+    },
+    bind() {
+      return {
+        contract: this.contract,
+        parseInput: (input) => input,
+        handler: async () => ({
+          query: "subq ai",
+          results: [
+            {
+              url: "https://example.ai/subq-pricing",
+              title: "SubQ Official Pricing",
+              snippet: "SubQ AI free tier overview.",
+            },
+          ],
+        }),
+      };
+    },
+  };
+
+  const researchContexts: { input: string; context: string }[] = [];
+  let wave = 0;
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    async health() {
+      return { ok: true };
+    },
+    async *stream(request) {
+      const toolMsg = request.messages?.filter(({ role }) => role === "tool").at(-1)?.content;
+      if (request.purpose === "guard") {
+        yield { type: "text_delta", text: '{"allow":true}' };
+      } else if (request.purpose === "extract") {
+        if (!toolMsg) {
+          researchContexts.push({ input: request.input, context: request.context ?? "" });
+          if (request.input.includes("摸底")) {
+            yield {
+              type: "tool_call",
+              call: { id: "w1-search", name: "web_search", args: { query: "subq ai" } },
+            };
+          } else {
+            yield { type: "text_delta", text: `完成专属调研：${request.input}` };
+          }
+        } else {
+          yield {
+            type: "text_delta",
+            text: "摸底完成：SubQ 是 AI 服务商，官网 https://example.ai/subq-pricing，常见渠道含 OpenCode 与 CommandGoat。",
+          };
+        }
+      } else {
+        if (!toolMsg) {
+          wave = 1;
+          yield {
+            type: "tool_call",
+            call: {
+              id: "delegate-w1",
+              name: "agent_delegate",
+              args: { template: "research", tasks: ["摸底确认 SubQ 实体与官网"] },
+            },
+          };
+        } else if (wave === 1) {
+          wave = 2;
+          // Intentionally include a duplicate task to verify batch deduplication.
+          yield {
+            type: "tool_call",
+            call: {
+              id: "delegate-w2",
+              name: "agent_delegate",
+              args: {
+                template: "research",
+                tasks: [
+                  "核实 OpenCode 渠道是否仍免费",
+                  "核实 CommandGoat 与其他托管渠道现状",
+                  "核实 OpenCode 渠道是否仍免费",
+                ],
+              },
+            },
+          };
+        } else {
+          yield { type: "text_delta", text: "已按两阶段并发核实全部渠道结论。" };
+        }
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+
+  const platform = new AgentPlatform(
+    store,
+    () =>
+      new ModelRouter(new Map([["mock", provider]]), {
+        ...defaultModelConfiguration,
+        models: [
+          ...defaultModelConfiguration.models,
+          {
+            modelId: "worker",
+            providerId: "mock",
+            description: "worker fixture",
+            contextWindow: 128_000,
+          },
+        ],
+        agentRoutes: { "research.agent": ["worker"] },
+      }),
+    {
+      ready: () => true,
+      async send() {
+        return { messageId: "out-w2" };
+      },
+    },
+    "bot",
+    undefined,
+    (agentId) => [
+      ...agentToolCatalog(agentId),
+      ...(agentId === "research.agent" ? [searchTool] : []),
+    ],
+  );
+
+  try {
+    platform.receive("mock", event(1, "subq 现在免费了吗"));
+    await platform.idle();
+
+    // 1 wave-1 worker + 2 deduplicated wave-2 workers (3rd duplicate dropped).
+    assert.equal(researchContexts.length, 3);
+    assert.equal(researchContexts[0]!.context, "");
+
+    const wave2A = JSON.parse(researchContexts[1]!.context) as {
+      researchScope: {
+        workerIndex: number;
+        totalWorkers: number;
+        siblingTasks: string[];
+        alreadyCovered: { urls: string[]; queries: string[] };
+      };
+    };
+    const wave2B = JSON.parse(researchContexts[2]!.context) as {
+      researchScope: {
+        workerIndex: number;
+        totalWorkers: number;
+        siblingTasks: string[];
+        alreadyCovered: { urls: string[]; queries: string[] };
+      };
+    };
+
+    assert.equal(wave2A.researchScope.totalWorkers, 2);
+    assert.equal(wave2B.researchScope.totalWorkers, 2);
+    assert.ok(wave2A.researchScope.siblingTasks.some((t) => t.includes("CommandGoat")));
+    assert.ok(wave2B.researchScope.siblingTasks.some((t) => t.includes("OpenCode")));
+    assert.ok(wave2A.researchScope.alreadyCovered.urls.includes("https://example.ai/subq-pricing"));
+    assert.ok(wave2A.researchScope.alreadyCovered.queries.some((q) => q.includes("subq")));
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});

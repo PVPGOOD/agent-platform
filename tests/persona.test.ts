@@ -15,7 +15,8 @@ import {
   readSkills,
   resolvePersonaTier,
 } from "@agent-platform/domains";
-import { PlatformStore } from "@agent-platform/store";
+import { assembleContext, messageOutputFormat } from "@agent-platform/core";
+import { PlatformStore, type ArchivedMessage } from "@agent-platform/store";
 import { ConfigurationService } from "../backends/server/src/configuration.js";
 import { CredentialVault } from "../backends/server/src/credentials.js";
 import { createApplication } from "../backends/server/src/app.js";
@@ -38,7 +39,7 @@ test("composeChatInstruction keeps hard constraints first and appends persona + 
   assert.ok(enabled.includes("[系统边界与防泄露底线]"));
   assert.ok(enabled.includes("允许并要求你主动打破"));
   assert.ok(enabled.includes("[人称、动作描写、克制 @ 与互动基线规范]"));
-  assert.ok(enabled.includes("[回答条理、多行整条输出与 IM 纯文本排版规范]"));
+  assert.ok(enabled.includes("[高质量逻辑回答、时间线组织、Markdown 适配与单条整发规范]"));
   assert.ok(enabled.includes("[默认角色契约"));
   assert.ok(enabled.includes("ATRI"));
   assert.equal(DEFAULT_CHAT_PERSONA.pronoun, "我 / ATRI");
@@ -254,7 +255,7 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   // System skills (boundaries & narration/style & reply structure) are injected automatically and single canonical ATRI+Mama persona stays in system prompt.
   assert.ok(compact.includes("[系统边界与防泄露底线]"));
   assert.ok(compact.includes("[人称、动作描写、克制 @ 与互动基线规范]"));
-  assert.ok(compact.includes("[回答条理、多行整条输出与 IM 纯文本排版规范]"));
+  assert.ok(compact.includes("[高质量逻辑回答、时间线组织、Markdown 适配与单条整发规范]"));
   assert.ok(compact.includes("ATRI · 核心人格"));
   assert.ok(compact.includes("妈妈系 · 浓郁母性底色与日常轻撩"));
 
@@ -280,7 +281,10 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   const researchSystem = formatSystemSkillsForAgent("research.agent");
   const codingSystem = formatSystemSkillsForAgent("coding.specialist");
   assert.ok(researchSystem.includes("[子 Agent 安全与防泄露边界]"));
+  assert.ok(researchSystem.includes("[关联推理与多跳联网检索规范]"));
   assert.ok(codingSystem.includes("[子 Agent 安全与防泄露边界]"));
+  assert.ok(!codingSystem.includes("[关联推理与多跳联网检索规范]"));
+  assert.ok(!compact.includes("[关联推理与多跳联网检索规范]"));
   assert.ok(!researchSystem.includes("[系统边界与防泄露底线]"));
   assert.ok(!codingSystem.includes("亚托莉"));
 
@@ -583,4 +587,36 @@ test("POST /api/v1/configuration/reset-defaults resets persona, subagents, agent
     await application.app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("messageOutputFormat adapts between Markdown-capable platforms and plain IM connectors", () => {
+  const makeMsg = (platform: string, connectorId: string): ArchivedMessage => ({
+    id: `m-${platform}`,
+    connectorId,
+    conversationKey: JSON.stringify([connectorId, platform, "g1"]),
+    self: false,
+    message: {
+      messageId: `ext-${platform}`,
+      sentAt: "2026-12-17T02:00:00.000Z",
+      conversation: { platform, conversationId: "g1", kind: "group", name: "测试群" },
+      sender: { platform, userId: "u1", nickname: "星野" },
+      segments: [{ type: "text", text: "帮我整理一下" }],
+    },
+  });
+
+  assert.equal(messageOutputFormat(makeMsg("mock", "mock-builtin")), "markdown");
+  assert.equal(messageOutputFormat(makeMsg("discord", "discord-1")), "markdown");
+  assert.equal(messageOutputFormat(makeMsg("feishu", "feishu-1")), "markdown");
+  assert.equal(messageOutputFormat(makeMsg("qq-official", "qq-1")), "plain_im");
+  assert.equal(messageOutputFormat(makeMsg("onebot", "onebot-1")), "plain_im");
+
+  const mdContext = JSON.parse(
+    assembleContext(makeMsg("mock", "mock-builtin"), [], "member", [], []),
+  ) as { outputFormat?: string };
+  assert.equal(mdContext.outputFormat, "markdown");
+
+  const qqContext = JSON.parse(
+    assembleContext(makeMsg("qq-official", "qq-1"), [], "member", [], []),
+  ) as { outputFormat?: string };
+  assert.equal(qqContext.outputFormat, "plain_im");
 });

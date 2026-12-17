@@ -4,6 +4,7 @@ export {
   assembleContext,
   extractSubagentMemoryCard,
   formatLocalTime,
+  messageOutputFormat,
   messageSource,
   partitionGroupHistory,
   type ActiveThreadEntry,
