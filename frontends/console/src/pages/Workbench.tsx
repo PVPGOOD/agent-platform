@@ -35,6 +35,10 @@ import { MessageRunStats } from "./workbench/MessageRunStats.js";
 import { MessageToolsSummary } from "./workbench/MessageToolsSummary.js";
 import { PendingRunBubble } from "./workbench/PendingRunBubble.js";
 import {
+  ConversationSystemEvents,
+  MessageMemoryCapture,
+} from "./workbench/WorkbenchAnnotations.js";
+import {
   ConversationDirectory,
   draftKey,
   type ConversationTarget,
@@ -159,12 +163,23 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
   const [loadingOlder, setLoadingOlder] = useState(false);
   const resource = useResource(
     useCallback(async () => {
-      if (!currentId) return { messages: [], nextCursor: null as string | null, runs: [] };
-      const [page, runs] = await Promise.all([api.messages(currentId), api.runs()]);
+      if (!currentId)
+        return {
+          messages: [],
+          nextCursor: null as string | null,
+          runs: [],
+          systemEvents: [],
+        };
+      const [page, runs, systemEvents] = await Promise.all([
+        api.messages(currentId),
+        api.runs(),
+        api.conversationSystemEvents(currentId).catch(() => []),
+      ]);
       return {
         messages: page.items,
         nextCursor: page.nextCursor,
         runs: runs.items.filter((run) => run.conversationKey === currentId),
+        systemEvents,
       };
     }, [api, currentId]),
     currentId ? 1000 : undefined,
@@ -533,6 +548,9 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
               <LoadError message={resource.error} retry={resource.refresh} />
             </div>
           )}
+          {data?.systemEvents && data.systemEvents.length > 0 && (
+            <ConversationSystemEvents events={data.systemEvents} />
+          )}
           <div
             className="workbench-log"
             ref={log}
@@ -636,7 +654,13 @@ export function Workbench({ api, connectors }: { api: ApiClient; connectors: Con
                             )}
                           </>
                         ) : (
-                          <p className="message-content">{message.text}</p>
+                          <>
+                            <p className="message-content">{message.text}</p>
+                            <MessageMemoryCapture
+                              capture={message.memoryCapture}
+                              awaitingReply={runIsPending}
+                            />
+                          </>
                         )}
                         {message.attachments && message.attachments.length > 0 && (
                           <div className="message-attachments">
