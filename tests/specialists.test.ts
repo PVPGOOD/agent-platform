@@ -70,7 +70,9 @@ test("research uses its own model, persists full results to disk for secondary r
         yield { type: "text_delta", text: '{"allow":true}' };
       } else if (request.purpose === "extract") {
         assert.equal(request.modelId, "worker");
-        assert.equal(request.context, "");
+        assert.deepEqual(JSON.parse(request.context ?? "{}"), {
+          availableTools: { web: ["search"] },
+        });
         assert.deepEqual(
           request.tools?.map(({ name }) => name),
           [
@@ -79,15 +81,27 @@ test("research uses its own model, persists full results to disk for secondary r
             "skills_read",
             "artifact_grep",
             "artifact_read",
-            "web_search",
+            "tool_discover",
+            "tool_call",
+            "tool_exec",
           ],
         );
         if (!toolMsg) {
+          assert.doesNotMatch(request.system ?? "", /本次子任务动态预算/);
+          assert.match(request.cache?.volatileTail ?? "", /本次子任务动态预算/);
           yield {
             type: "tool_call",
-            call: { id: "search-1", name: "web_search", args: { query: "NVIDIA Blackwell Ultra" } },
+            call: {
+              id: "search-1",
+              name: "tool_call",
+              args: { tool: "web.search", args: { query: "NVIDIA Blackwell Ultra" } },
+            },
           };
+          yield { type: "usage", input: 75_000, output: 50 };
+          yield { type: "end", reason: "tool_use" };
+          return;
         } else {
+          assert.equal(request.toolChoice, "none");
           const parsed = JSON.parse(toolMsg) as { recordId: string; archivedLocally: boolean };
           assert.equal(parsed.archivedLocally, true);
           assert.match(parsed.recordId, /^res_/);
@@ -111,19 +125,13 @@ test("research uses its own model, persists full results to disk for secondary r
                 args: { query: "Blackwell 288GB" },
               },
             };
-          } else if (toolMsg.includes('"records"')) {
-            const { records } = JSON.parse(toolMsg) as { records: { recordId: string }[] };
-            assert.ok(records.length >= 1);
-            yield {
-              type: "tool_call",
-              call: {
-                id: "local-read",
-                name: "research_read",
-                args: { recordId: records[0]!.recordId, jsonPath: "results[0].snippet" },
-              },
-            };
           } else {
-            assert.match(toolMsg, /15 PFLOPS FP4/);
+            const { evidence } = JSON.parse(toolMsg) as {
+              evidence: { recordId: string; url: string; excerpt: string }[];
+            };
+            assert.equal(evidence[0]?.recordId, capturedRecordId);
+            assert.equal(evidence[0]?.url, "https://nvidianews.nvidia.com/blackwell-ultra");
+            assert.match(evidence[0]?.excerpt ?? "", /15 PFLOPS FP4/);
             yield { type: "text_delta", text: "从本地落盘记录查到了：15 PFLOPS FP4。" };
           }
         } else if (toolMsg) {
@@ -234,7 +242,15 @@ test("research uses its own model, persists full results to disk for secondary r
     platform.receive("mock", followUp);
     await platform.idle();
     assert.equal(webCalls, 1);
-    assert.match(store.runs.list()[0]!.output!, /15 PFLOPS FP4/);
+    const localRun = store.runs.list()[0]!;
+    assert.match(localRun.output!, /15 PFLOPS FP4/);
+    assert.deepEqual(
+      store.executions
+        .list(localRun.id)
+        .filter(({ kind }) => kind === "tool")
+        .map(({ name }) => name),
+      ["research_search"],
+    );
 
     // 3. After >=2 newer user turns, the polluted NVIDIA research turn is automatically compacted
     //    into a 1-line pointer with recordId while normal chat turns remain intact!
@@ -394,7 +410,9 @@ test("two-wave parallel research deduplicates tasks and injects siblingTasks + a
 
     // 1 wave-1 worker + 2 deduplicated wave-2 workers (3rd duplicate dropped).
     assert.equal(researchContexts.length, 3);
-    assert.equal(researchContexts[0]!.context, "");
+    assert.deepEqual(JSON.parse(researchContexts[0]!.context), {
+      availableTools: { web: ["search"] },
+    });
 
     const wave2A = JSON.parse(researchContexts[1]!.context) as {
       researchScope: {

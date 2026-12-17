@@ -39,17 +39,19 @@ export function createCachedModelRequest(
   request: Omit<ModelRequest, "cache"> & {
     cacheScopeKey?: string | undefined;
     volatileTail?: string | undefined;
+    activeUserIndex?: number | undefined;
   },
 ): ModelRequest {
-  const { cacheScopeKey, volatileTail, ...base } = request;
+  const { cacheScopeKey, volatileTail, activeUserIndex, ...base } = request;
   const scopeKey = cacheScopeKey?.trim();
   const tail = volatileTail?.trim();
-  if (!scopeKey && !tail) return base;
+  if (!scopeKey && !tail && activeUserIndex === undefined) return base;
   return {
     ...base,
     cache: {
       ...(scopeKey ? { scopeKey } : {}),
       ...(tail ? { volatileTail: tail } : {}),
+      ...(activeUserIndex === undefined ? {} : { activeUserIndex }),
     },
   };
 }
@@ -95,16 +97,20 @@ export function compilePromptCacheFrame(request: ModelRequest): CompiledPromptCa
       role: "user",
       content: tailParts.join("\n\n"),
     };
-    const lastUser = baseMessages.findLastIndex((message) => message.role === "user");
-    if (lastUser < 0) {
+    const anchor = request.cache?.activeUserIndex;
+    const activeUser =
+      anchor !== undefined && baseMessages[anchor]?.role === "user"
+        ? anchor
+        : baseMessages.findLastIndex((message) => message.role === "user");
+    if (activeUser < 0) {
       dynamicTailIndex = baseMessages.length;
       messages = [...baseMessages, contextMessage];
     } else {
-      dynamicTailIndex = lastUser;
+      dynamicTailIndex = activeUser;
       messages = [
-        ...baseMessages.slice(0, lastUser),
+        ...baseMessages.slice(0, activeUser),
         contextMessage,
-        ...baseMessages.slice(lastUser),
+        ...baseMessages.slice(activeUser),
       ];
     }
   }
@@ -114,8 +120,9 @@ export function compilePromptCacheFrame(request: ModelRequest): CompiledPromptCa
   // the entire prefix up to the last message is stable for the next round.
   // Otherwise, mark the end of stable history immediately BEFORE the volatile dynamic tail.
   let stableBoundaryIndex = -1;
-  if (lastMessage?.role === "tool") {
-    stableBoundaryIndex = messages.length - 1;
+  const lastTool = messages.findLastIndex((message) => message.role === "tool");
+  if (lastMessage?.role === "tool" || (dynamicTailIndex >= 0 && lastTool > dynamicTailIndex)) {
+    stableBoundaryIndex = lastTool;
   } else if (dynamicTailIndex > 0) {
     stableBoundaryIndex = dynamicTailIndex - 1;
   } else if (messages.length >= 3) {
@@ -159,6 +166,7 @@ export interface CacheAlert {
 export interface CacheAlertCall {
   agentId: string;
   runId?: string | null | undefined;
+  agentExecutionId?: string | null | undefined;
   providerId?: string | null | undefined;
   remoteModelId?: string | null | undefined;
   input: number | null;
@@ -199,17 +207,23 @@ export function evaluateCacheAlerts(
   const realCalls = calls.filter((call) => !call.simulated);
   if (!realCalls.length) return alerts;
 
-  // 1. Detect in-run / consecutive-step KV cache busts (sharp cachedInput drop >= 35% and >= 1024 tokens)
-  const lastCachedByRunAgent = new Map<string, { cached: number; model: string }>();
+  // Sibling workers share a run and an Agent ID, but each has its own prompt sequence.
+  const lastCachedByExecution = new Map<string, { cached: number; model: string }>();
   const bustBuckets = new Map<
     string,
     { agentId: string; modelKey: string; count: number; maxDrop: number }
   >();
   for (const call of realCalls) {
-    if (call.cachedInput === null || call.input === null || call.input < minInputTokens) continue;
-    const sequenceKey = call.runId ? `${call.runId}::${call.agentId}` : `seq::${call.agentId}`;
+    if (
+      !call.agentExecutionId ||
+      call.cachedInput === null ||
+      call.input === null ||
+      call.input < minInputTokens
+    )
+      continue;
+    const sequenceKey = call.agentExecutionId;
     const modelKey = `${call.providerId ?? "unknown"}::${call.remoteModelId ?? "unknown"}`;
-    const prev = lastCachedByRunAgent.get(sequenceKey);
+    const prev = lastCachedByExecution.get(sequenceKey);
     if (
       prev &&
       prev.model === modelKey &&
@@ -227,7 +241,7 @@ export function evaluateCacheAlerts(
         bustBuckets.set(bucketKey, { agentId: call.agentId, modelKey, count: 1, maxDrop: drop });
       }
     }
-    lastCachedByRunAgent.set(sequenceKey, { cached: call.cachedInput, model: modelKey });
+    lastCachedByExecution.set(sequenceKey, { cached: call.cachedInput, model: modelKey });
   }
   for (const bust of bustBuckets.values()) {
     alerts.push({

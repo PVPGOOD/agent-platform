@@ -126,6 +126,7 @@ export function extractSubagentMemoryCard(
 
 export interface ActiveThreadEntry {
   at: string;
+  sentAt?: string;
   speaker: string;
   role: "user" | "assistant";
   replyTo?: string;
@@ -292,6 +293,7 @@ export function partitionGroupHistory(
         if (text) {
           activeThread.push({
             at: formatLocalTime(item.message.sentAt),
+            sentAt: item.message.sentAt,
             speaker: who,
             role: "user",
             text,
@@ -321,6 +323,7 @@ export function partitionGroupHistory(
       if (text) {
         activeThread.push({
           at: formatLocalTime(item.message.sentAt),
+          sentAt: item.message.sentAt,
           speaker: "Agent",
           role: "assistant",
           ...(target?.name ? { replyTo: target.name } : {}),
@@ -529,7 +532,11 @@ export function assembleContext(
     localTime,
     timezone: defaultTimeZone,
     ...(replyDelimiters ? { replyDelimiters } : {}),
-    ...(activeGroupThread?.length ? { activeGroupThread } : {}),
+    ...(activeGroupThread?.length
+      ? {
+          activeGroupThread: activeGroupThread.map(({ sentAt: _, ...entry }) => entry),
+        }
+      : {}),
     ...(ambientChatter?.length ? { ambientGroupContext: ambientChatter } : {}),
     ...(computedDecay ? { topicDecay: computedDecay } : {}),
     ...(activeMemory.length ? { memory: activeMemory } : {}),

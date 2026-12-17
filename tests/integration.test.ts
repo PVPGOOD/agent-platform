@@ -354,9 +354,13 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     const request = execution
       .json()
       .nodes.find((node: { kind: string }) => node.kind === "llm").request;
+    // Eager request.tools exposes builtin/meta tools only; platform_* controls are lazy-loaded via tool_discover/tool_call.
     assert.deepEqual(
       tools
-        .filter((tool: { requiredRole: string }) => tool.requiredRole === "member")
+        .filter(
+          (tool: { name: string; requiredRole: string }) =>
+            tool.requiredRole === "member" && !tool.name.startsWith("platform_"),
+        )
         .map(({ name, description, inputSchema }: (typeof request.tools)[number]) => ({
           name,
           description,
@@ -364,6 +368,11 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
         })),
       request.tools,
     );
+    const dynamicContext = JSON.parse(request.context) as {
+      availableTools?: { platform?: string[] };
+    };
+    assert.ok(dynamicContext.availableTools?.platform?.includes("whoami"));
+    assert.ok(dynamicContext.availableTools?.platform?.includes("context_status"));
     assert.deepEqual(
       (await call("GET", "/agents")).json().map((item: { id: string }) => item.id),
       ["chat.main", "research.agent", "coding.specialist", "system.guard", "system.memory"],

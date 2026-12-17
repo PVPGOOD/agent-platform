@@ -4,6 +4,7 @@ import type { SettingsRepository } from "./settings.js";
 export interface LlmUsageEvent {
   id: string;
   executionNodeId: string | null;
+  agentExecutionId: string | null;
   runId: string | null;
   conversationKey: string | null;
   connectorId: string | null;
@@ -162,6 +163,7 @@ export class UsageRepository {
       .prepare(
         `SELECT e.id,
                 e.execution_node_id AS executionNodeId,
+                json_extract(n.data, '$.parentId') AS agentExecutionId,
                 e.run_id AS runId,
                 e.conversation_key AS conversationKey,
                 e.connector_id AS connectorId,
@@ -198,6 +200,7 @@ export class UsageRepository {
     return rows.map((row) => ({
       id: String(row.id),
       executionNodeId: typeof row.executionNodeId === "string" ? row.executionNodeId : null,
+      agentExecutionId: typeof row.agentExecutionId === "string" ? row.agentExecutionId : null,
       runId: typeof row.runId === "string" ? row.runId : null,
       conversationKey: typeof row.conversationKey === "string" ? row.conversationKey : null,
       connectorId: typeof row.connectorId === "string" ? row.connectorId : null,

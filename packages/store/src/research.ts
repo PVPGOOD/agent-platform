@@ -170,6 +170,22 @@ function resolveSimplePath(root: unknown, jsonPath: string): unknown {
   return current;
 }
 
+function compactResearchUrls(urls: readonly string[]): { urls: string[]; urlsTotal?: number } {
+  if (urls.length <= 10) return { urls: [...urls] };
+  // Prefer human-readable web/tag/commit/doc URLs over repetitive binary release download assets.
+  const isNoisyAsset = (u: string) =>
+    /\/releases\/download\/|\.(?:tar\.gz|tgz|zip|exe|dmg|AppImage|deb|rpm|sha256|asc)$|\/(?:SHA256SUMS|latest\.json)$/i.test(
+      u,
+    );
+  const primary = urls.filter((u) => !isNoisyAsset(u));
+  const secondary = urls.filter(isNoisyAsset);
+  const selected = [...primary, ...secondary].slice(0, 12);
+  return {
+    urls: selected,
+    ...(urls.length > selected.length ? { urlsTotal: urls.length } : {}),
+  };
+}
+
 export class ResearchRepository {
   private readonly dir: string;
   private readonly ephemeral: boolean;
@@ -282,7 +298,7 @@ export class ResearchRepository {
       ? input.query.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6)
       : [];
     const termClause =
-      "(lower(title) LIKE ? OR lower(query) LIKE ? OR lower(urls) LIKE ? OR lower(searchable_text) LIKE ?)";
+      "(instr(lower(title), ?) > 0 OR instr(lower(query), ?) > 0 OR instr(lower(urls), ?) > 0 OR instr(lower(searchable_text), ?) > 0)";
     const runQuery = (mode: "and" | "or") => {
       const clauses = [...baseClauses];
       const params: (string | number)[] = [...baseParams];
@@ -290,14 +306,12 @@ export class ResearchRepository {
         if (mode === "and") {
           for (const term of terms) {
             clauses.push(termClause);
-            const like = `%${term}%`;
-            params.push(like, like, like, like);
+            params.push(term, term, term, term);
           }
         } else {
           clauses.push(`(${terms.map(() => termClause).join(" OR ")})`);
           for (const term of terms) {
-            const like = `%${term}%`;
-            params.push(like, like, like, like);
+            params.push(term, term, term, term);
           }
         }
       }
@@ -351,6 +365,17 @@ export class ResearchRepository {
       lines: Number(row.lines),
       createdAt: String(row.created_at),
     };
+  }
+
+  readPayload(recordId: string, conversationKey: string): unknown {
+    const meta = this.get(recordId);
+    if (!meta || meta.conversationKey !== conversationKey) return undefined;
+    try {
+      return (JSON.parse(readFileSync(meta.filePath, "utf8")) as { result?: unknown }).result;
+    } catch {
+      // A missing or truncated archive still has searchable metadata.
+      return undefined;
+    }
   }
 
   read(input: ResearchReadInput) {
@@ -413,10 +438,6 @@ export class ResearchRepository {
       return {
         recordId: meta.recordId,
         tool: meta.tool,
-        query: meta.query,
-        title: meta.title,
-        urls: meta.urls,
-        createdAt: meta.createdAt,
         grep: input.grep.trim(),
         totalLines: searchableLines.length,
         totalMatches,
@@ -435,13 +456,13 @@ export class ResearchRepository {
     const sliced = lines.slice(startLine - 1, endLine).join("\n");
     const truncatedByChars = sliced.length > maxChars;
     const content = truncatedByChars ? `${sliced.slice(0, maxChars)}\n...(truncated)` : sliced;
+    const compactUrls = compactResearchUrls(meta.urls);
     return {
       recordId: meta.recordId,
       tool: meta.tool,
-      query: meta.query,
-      title: meta.title,
-      urls: meta.urls,
-      createdAt: meta.createdAt,
+      ...(meta.title ? { title: meta.title } : {}),
+      ...(meta.query && meta.query !== meta.title ? { query: meta.query } : {}),
+      ...(compactUrls.urls.length ? compactUrls : {}),
       totalLines,
       startLine,
       endLine,

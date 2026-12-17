@@ -1,9 +1,13 @@
 import {
+  isLazyToolEntry,
+  LazyToolRuntime,
+  PayloadRefTable,
   ToolArtifactStore,
   ToolPolicyError,
   ToolRegistry,
+  ToolReply,
+  webEvidence,
   type BuiltinToolHandlers,
-  type RawToolArtifact,
   type ToolCatalogEntry,
   type ToolContext,
 } from "@agent-platform/tools";
@@ -13,12 +17,10 @@ import {
   formatSystemSkillsForAgent,
   guardAgent,
   readSkills,
-  subagentPolicy,
   type AgentDefinition,
 } from "@agent-platform/domains";
 import { hasRole, messageText, now } from "@agent-platform/protocol";
 import type { ArchivedMessage, ExecutionNode, PlatformStore } from "@agent-platform/store";
-import { z } from "zod";
 import { formatLocalTime, messageSource } from "./context.js";
 import { MemoryService } from "./memory-service.js";
 import {
@@ -28,6 +30,14 @@ import {
   type ExecutionLedger,
   type TraceSink,
 } from "./runner.js";
+import {
+  clampSubagentOutput,
+  invalidatesWorkspaceCache,
+  processToolResult,
+  readCacheKey,
+  sanitizeToolError,
+} from "./tool-pipeline.js";
+import { z } from "zod";
 
 const guardVerdict = z.strictObject({ allow: z.boolean() });
 
@@ -36,70 +46,7 @@ interface ExecutionOptions {
   catalogFor(id: string): readonly ToolCatalogEntry[];
   configure(definition: AgentDefinition): AgentDefinition;
   background<T>(work: () => Promise<T>): Promise<T>;
-}
-
-const MAX_SUBAGENT_RETURN_CHARS = 12_000;
-
-function sanitizeToolError(error: unknown): string {
-  if (error instanceof ToolPolicyError || error instanceof ExecutionBudgetError) {
-    return error.message;
-  }
-  if (error instanceof z.ZodError) {
-    const summary = error.issues
-      .slice(0, 2)
-      .map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`)
-      .join("; ");
-    return `工具参数校验失败：${summary}`.slice(0, 200);
-  }
-  if (error instanceof Error) {
-    const raw = error.message ?? "";
-    const code = (error as { code?: unknown }).code;
-    if (
-      (code === "ENOENT" && /docker/i.test(raw)) ||
-      /spawn\s+docker\s+ENOENT|docker.*not\s+found|cannot connect to the docker daemon/i.test(raw)
-    ) {
-      return "容器沙箱不可用：宿主机未安装或未启动 Docker，请勿重复尝试沙箱命令并如实告知用户";
-    }
-    if (/timed?\s*out|ETIMEDOUT|AbortError|timeout/i.test(raw)) {
-      return "工具请求超时，请更换来源、缩小范围或如实记录缺口";
-    }
-    const httpMatch = /\b(?:HTTP|status(?:\s+code)?)\s*[:=]?\s*(4\d\d|5\d\d)\b/i.exec(raw);
-    if (httpMatch) {
-      return `远端接口返回 HTTP ${httpMatch[1]}，请改用其他来源或跳过该目标`;
-    }
-    if (
-      /未找到|找不到|不存在|无效的|沙箱|路径|分支|不能包含|不支持|上限|截断|jsonPath|artifactId|recordId|Division by zero|Non-finite/i.test(
-        raw,
-      )
-    ) {
-      return raw
-        .replace(/(?:Bearer|token|key|secret|password)\s*[:=]?\s*\S+/gi, "[REDACTED]")
-        .replace(/https?:\/\/[^/\s]+@[^\s]+/gi, "[REDACTED_URL]")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 180);
-    }
-  }
-  return "工具参数不合法或执行失败";
-}
-
-function clampSubagentOutput(output: string): string {
-  if (output.length <= MAX_SUBAGENT_RETURN_CHARS) return output;
-  const head = output.slice(0, MAX_SUBAGENT_RETURN_CHARS - 600);
-  const tail = output.slice(-450);
-  return `${head}\n...(子任务报告过长已裁剪，如需原始细节请调用 research_search / research_read 回查本地落盘记录)...\n${tail}`;
-}
-
-function shouldArchiveResearchTool(
-  agentId: string,
-  toolName: string,
-  catalog: readonly ToolCatalogEntry[],
-): boolean {
-  const entry = catalog.find((item) => item.contract.name === toolName);
-  if (!entry) return false;
-  if (entry.contract.archiveResult === true) return true;
-  if (entry.contract.archiveResult === false) return false;
-  return Boolean(entry.assigned && subagentPolicy(agentId)?.archiveAssignedResults);
+  toolUseLimits?: ReadonlyMap<string, number> | undefined;
 }
 
 let lastArtifactPruneAt = 0;
@@ -138,9 +85,22 @@ export function createExecution(
   agent: AgentDefinition,
   catalog: readonly ToolCatalogEntry[],
   options: ExecutionOptions,
-  parent?: { ledger: ExecutionLedger; id: string | null; artifacts?: ToolArtifactStore },
+  parent?: {
+    ledger: ExecutionLedger;
+    id: string | null;
+    artifacts?: ToolArtifactStore;
+    readCache?: Map<string, Promise<unknown>>;
+    refTable?: PayloadRefTable;
+  },
 ): ExecutionEnvironment {
   const artifacts = parent?.artifacts ?? new ToolArtifactStore(runId);
+  const readCache = parent?.readCache ?? new Map<string, Promise<unknown>>();
+  const refTable = parent?.refTable ?? new PayloadRefTable();
+  const lazyRuntime = new LazyToolRuntime(catalog);
+  const lazyToolNames = new Set(
+    catalog.filter(isLazyToolEntry).map((entry) => entry.contract.name),
+  );
+  const remainingToolLimits = new Map(options.toolUseLimits);
   const runResearchUrls = new Set<string>();
   const runResearchQueries = new Set<string>();
   const runResearchRecords: { recordId: string; tool: string; query: string; urls: string[] }[] =
@@ -178,6 +138,9 @@ export function createExecution(
   const registry = new ToolRegistry(
     (entry) => store.settings.audit("tool.call", entry),
     async (contract, params, toolContext) => {
+      // `tool_call` is a pure dispatcher whose inner `invokeSingle` invokes `registry.call`
+      // (and therefore this guard) with the real target contract, schema, and validated args.
+      if (contract.name === "tool_call") return true;
       const { validateOutput: _, ...guardExecution } = execution;
       const result = await runner.run(
         options.configure(guardAgent),
@@ -204,44 +167,307 @@ export function createExecution(
     },
     options.guardEnabled,
   );
+
+  const invokeSingle = async (
+    toolName: string,
+    rawArgs: unknown,
+    parentId: string,
+    callSignal: AbortSignal,
+    opts?: {
+      callId?: string | undefined;
+      skipOffload?: boolean | undefined;
+      countLedger?: boolean | undefined;
+    },
+  ): Promise<{
+    modelPayload: unknown;
+    rawCleanResult: unknown;
+    archivedRecordId?: string | undefined;
+  }> => {
+    const args = refTable.expandValue(rawArgs);
+    const limit = remainingToolLimits.get(toolName);
+    if (limit !== undefined) {
+      if (limit <= 0) {
+        return {
+          modelPayload: {
+            status: "budget_reached",
+            error: `工具 ${toolName} 已达本轮调用上限，请基于已有结果收敛或改用其他工具。`,
+          },
+          rawCleanResult: {
+            status: "budget_reached",
+            error: `工具 ${toolName} 已达本轮调用上限`,
+          },
+        };
+      }
+      remainingToolLimits.set(toolName, limit - 1);
+    }
+    if (opts?.countLedger && ++ledger.toolCalls > ledger.maxToolCalls) {
+      throw new ExecutionBudgetError("Run tool-call budget exceeded");
+    }
+    const role = context.role;
+    const node: ExecutionNode = {
+      id: crypto.randomUUID(),
+      runId,
+      parentId,
+      kind: toolName === "agent_delegate" ? "dispatch" : "tool",
+      name: toolName,
+      agentId: agent.id,
+      state: "running",
+      startedAt: now(),
+      request: { callId: opts?.callId ?? crypto.randomUUID(), args, actorId, role },
+    };
+    const started = performance.now();
+    save(node);
+    trace("tool.start", toolName);
+    try {
+      const toolContract = catalog.find((entry) => entry.contract.name === toolName)?.contract;
+      const cacheKey = readCacheKey(toolName, args, toolContract);
+      let result: unknown;
+      if (cacheKey && readCache.has(cacheKey)) {
+        trace("tool.cache_hit", `${toolName} 命中同 Run 只读缓存，跳过重复执行`);
+        result = await readCache.get(cacheKey)!;
+      } else {
+        const promise = registry.call(toolName, args, {
+          ...context,
+          role,
+          signal: callSignal,
+          traceParentId: node.id,
+        });
+        if (cacheKey) {
+          readCache.set(cacheKey, promise);
+          promise.catch(() => {
+            if (readCache.get(cacheKey) === promise) readCache.delete(cacheKey);
+          });
+        }
+        result = await promise;
+        if (invalidatesWorkspaceCache(toolName, args, toolContract)) {
+          for (const key of readCache.keys()) {
+            if (key.startsWith("sandbox_")) readCache.delete(key);
+          }
+        }
+      }
+      node.state = "done";
+      const processed = processToolResult({
+        store,
+        artifacts,
+        catalog,
+        agentId: agent.id,
+        agentAllowedTools: agent.allowedTools,
+        conversationKey: archived.conversationKey,
+        runId,
+        toolName,
+        args,
+        rawResult: result,
+        skipOffload: opts?.skipOffload,
+        refTable,
+        trace,
+      });
+      node.output = processed.nodeOutput;
+      if (
+        toolName !== "agent_delegate" &&
+        !(processed.modelPayload instanceof ToolReply) &&
+        processed.modelPayload !== processed.nodeOutput
+      ) {
+        if (
+          processed.modelPayload &&
+          typeof processed.modelPayload === "object" &&
+          !Array.isArray(processed.modelPayload) &&
+          "__modelAttachments" in processed.modelPayload
+        ) {
+          const { __modelAttachments: _, ...rest } = processed.modelPayload as Record<
+            string,
+            unknown
+          >;
+          node.modelOutput = rest;
+        } else {
+          node.modelOutput = processed.modelPayload;
+        }
+      }
+      return {
+        modelPayload: processed.modelPayload,
+        rawCleanResult: processed.rawCleanResult,
+        archivedRecordId: processed.archivedRecordId,
+      };
+    } catch (error) {
+      node.state = "failed";
+      node.error = sanitizeToolError(error);
+      if (error instanceof ToolPolicyError && error.code === "not_authorized") {
+        const contract = catalog.find((entry) => entry.contract.name === toolName)?.contract;
+        if (
+          contract?.category === "sandbox" &&
+          context.allowedTools.includes(toolName) &&
+          !hasRole(role, contract.requiredRole)
+        ) {
+          node.error = `权限不足：工具 ${toolName} 需要平台角色 ${contract.requiredRole}，本次发起人的平台角色为 ${role}。`;
+          const denied = { status: "permission_denied", error: node.error };
+          return { modelPayload: denied, rawCleanResult: denied };
+        }
+        const unavailable = {
+          status: "unavailable",
+          error: `工具 ${toolName} 当前不可用或未对当前 Agent / 角色授权，已跳过。请改用已开放的工具、派发对应子 Agent，或如实说明无法执行。`,
+        };
+        return { modelPayload: unavailable, rawCleanResult: unavailable };
+      }
+      if (
+        error instanceof ToolPolicyError ||
+        error instanceof ExecutionBudgetError ||
+        callSignal.aborted
+      )
+        throw error;
+      const errObj = { error: node.error };
+      return { modelPayload: errObj, rawCleanResult: errObj };
+    } finally {
+      node.endedAt = now();
+      node.durationMs = Math.round(performance.now() - started);
+      save(node);
+      trace(
+        "tool.end",
+        JSON.stringify({ name: node.name, state: node.state, durationMs: node.durationMs }),
+      );
+    }
+  };
+
   const memoryService = new MemoryService(store);
+  const loadedSkillKeys = new Set<string>();
   const handlers: BuiltinToolHandlers = {
     read: (input) =>
       store.archive.queryMessages(archived.conversationKey, input).map((item) => ({
-        messageId: item.message.messageId,
-        sender: item.message.sender,
-        self: item.self,
+        sender: item.self ? "Agent" : (item.message.sender.nickname ?? item.message.sender.userId),
+        sentAt: formatLocalTime(item.message.sentAt),
         text: messageText(item.message),
-        sentAt: item.message.sentAt,
       })),
     saveMemory: (input) => memoryService.saveForTool(archived, input),
     recallMemory: (input) => memoryService.recallForTool(archived, actorId, input),
-    searchResearch: (input) => ({
-      records: store.research
-        .search({
-          query: input.query,
-          url: input.url,
-          tool: input.tool,
-          conversationKey: archived.conversationKey,
-          limit: input.limit,
-        })
-        .map(({ recordId, tool, query, title, urls, summary, bytes, lines, createdAt }) => ({
+    searchResearch: (input) => {
+      const { conversationKey } = archived;
+      const limit = input.limit ?? 4;
+      const terms = [
+        ...new Set(input.query?.trim().toLowerCase().split(/\s+/).filter(Boolean)),
+      ].slice(0, 6);
+      const urlFilter = input.url?.trim().toLowerCase();
+      const focused = terms.length > 0 || Boolean(urlFilter);
+      const records = store.research.search({
+        ...input,
+        conversationKey,
+        limit: focused ? Math.max(10, limit) : limit,
+      });
+      const candidates = focused
+        ? records
+            .filter(({ tool }) => tool === "web_search" || tool === "web_fetch")
+            .flatMap(({ recordId, tool }) =>
+              webEvidence(tool, store.research.readPayload(recordId, conversationKey), terms)
+                .filter(({ evidence, matches }) =>
+                  urlFilter ? evidence.url.toLowerCase().includes(urlFilter) : matches > 0,
+                )
+                .map(({ evidence, matches }) => ({ ...evidence, recordId, tool, matches })),
+            )
+            .sort(
+              (a, b) =>
+                b.matches - a.matches ||
+                Number(b.tool === "web_fetch") - Number(a.tool === "web_fetch"),
+            )
+        : [];
+      const byUrl = new Map<string, (typeof candidates)[number]>();
+      for (const candidate of candidates) {
+        if (!byUrl.has(candidate.url)) byUrl.set(candidate.url, candidate);
+        if (byUrl.size === 5) break;
+      }
+      const evidence = [...byUrl.values()].map(({ matches: _, ...excerpt }) => excerpt);
+      return {
+        untrusted: true,
+        ...(evidence.length ? { evidence } : {}),
+        records: records.slice(0, limit).map(({ recordId, tool, title, urls, summary, lines }) => ({
           recordId,
           tool,
-          query,
-          title,
-          urls,
-          summary,
-          bytes,
+          ...(title ? { title } : {}),
+          ...(urls.length ? { urls: urls.slice(0, 3) } : {}),
           lines,
-          createdAt,
+          summary: summary.replace(/\s+/g, " ").trim().slice(0, 200),
         })),
-    }),
+      };
+    },
     readResearch: (input) =>
       store.research.read({ ...input, conversationKey: archived.conversationKey }),
-    readSkills: ({ names }) => readSkills(names, { agentId: agent.id }),
+    readSkills: ({ names }) => {
+      const result = readSkills(names, { agentId: agent.id });
+      const alreadyLoaded: string[] = [];
+      const freshSkills = result.skills.filter((skill) => {
+        if (loadedSkillKeys.has(skill.name)) {
+          alreadyLoaded.push(skill.name);
+          return false;
+        }
+        loadedSkillKeys.add(skill.name);
+        return true;
+      });
+      const freshRefs = result.references.filter((ref) => {
+        const key = `${ref.skill}/${ref.reference}`;
+        if (loadedSkillKeys.has(key)) {
+          alreadyLoaded.push(key);
+          return false;
+        }
+        loadedSkillKeys.add(key);
+        return true;
+      });
+      return {
+        skills: freshSkills,
+        references: freshRefs,
+        missing: result.missing,
+        ...(alreadyLoaded.length
+          ? {
+              alreadyLoaded,
+              note: "alreadyLoaded 中的 Skill/参考文档已在本轮上下文中加载过，请直接沿用前文内容，勿重复调用 skills_read。",
+            }
+          : {}),
+      };
+    },
     grepArtifact: (input) => artifacts.grep(input),
     readArtifact: (input) => artifacts.read(input),
+    discoverTools: (input, toolContext) =>
+      lazyRuntime.discover(input, toolContext.role, context.allowedTools),
+    callLazyTool: async (input, toolContext) => {
+      const resolved = lazyRuntime.resolveName(input.tool, toolContext.role, context.allowedTools);
+      if (!resolved) {
+        return {
+          status: "unavailable",
+          error: `工具 ${input.tool} 不存在或未对当前 Agent / 角色授权，请先调用 tool_discover 查看可用工具。`,
+        };
+      }
+      const outcome = await invokeSingle(
+        resolved,
+        input.args ?? {},
+        toolContext.traceParentId ?? parent?.id ?? "",
+        toolContext.signal,
+        { skipOffload: false },
+      );
+      return outcome.modelPayload;
+    },
+    execToolScript: async (input, toolContext) =>
+      lazyRuntime.execScript(
+        input,
+        toolContext.role,
+        context.allowedTools,
+        toolContext.signal,
+        async (resolvedName, args, scriptSignal) => {
+          const outcome = await invokeSingle(
+            resolvedName,
+            args,
+            toolContext.traceParentId ?? parent?.id ?? "",
+            scriptSignal,
+            { skipOffload: true, countLedger: true },
+          );
+          if (outcome.rawCleanResult instanceof ToolReply) {
+            return {
+              rawCleanResult: {
+                mode: outcome.rawCleanResult.mode,
+                text: outcome.rawCleanResult.text,
+              },
+            };
+          }
+          return {
+            rawCleanResult: outcome.rawCleanResult,
+            archivedRecordId: outcome.archivedRecordId,
+          };
+        },
+      ),
     delegate: async (name, tasks, toolContext, requestedBudget) => {
       const template = delegationTemplates(agent.id).find((entry) => entry.template === name);
       if (parent || !template) throw new ToolPolicyError("Subagent template not authorized");
@@ -269,7 +495,8 @@ export function createExecution(
       }
       const currentLocalTime = formatLocalTime(now());
       const defaultCommand = childCatalog.find((entry) => entry.defaultWorkspaceCommand)?.contract;
-      // Deduplicate near-identical tasks within the same dispatch batch so sibling workers never repeat work.
+      const childAllowedTools = childCatalog.map((entry) => entry.contract.name);
+      const childLazyRuntime = new LazyToolRuntime(childCatalog);
       const uniqueTasks: string[] = [];
       const seenTaskNorm = new Set<string>();
       for (const rawTask of tasks) {
@@ -305,7 +532,13 @@ export function createExecution(
             })()
           : null;
       const childContextFor = (taskIndex: number) => () => {
+        const currentRole = context.role;
+        const availableTools = childLazyRuntime.summarizeVisibleGroups(
+          currentRole,
+          childAllowedTools,
+        );
         const base: Record<string, unknown> = {
+          ...(Object.keys(availableTools).length ? { availableTools } : {}),
           ...(subagentMemoryCard ? { userMemory: subagentMemoryCard } : {}),
         };
         if (name === "research") {
@@ -323,18 +556,17 @@ export function createExecution(
           }
         }
         if (policy.requiredToolCategory === "sandbox") {
-          const role = context.role;
           base.messageSource = messageSource(archived);
-          base.actor = { role };
+          base.actor = { role: currentRole };
           base.commandExecution = defaultCommand
             ? {
                 tool: defaultCommand.name,
                 requiredRole: defaultCommand.requiredRole,
-                authorized: hasRole(role, defaultCommand.requiredRole),
+                authorized: hasRole(currentRole, defaultCommand.requiredRole),
               }
             : null;
-          if (role !== toolContext.role) {
-            base.actorRoleChanged = { previous: toolContext.role, current: role };
+          if (currentRole !== toolContext.role) {
+            base.actorRoleChanged = { previous: toolContext.role, current: currentRole };
           }
         }
         return Object.keys(base).length ? JSON.stringify(base) : "";
@@ -343,14 +575,7 @@ export function createExecution(
       const subagentSkillsIndex = formatSkillsIndexForAgent(definition.id);
       const maxCallsCeiling = definition.maxToolCalls ?? 30;
       const maxRoundsCeiling = definition.maxToolRounds ?? 10;
-      const defaultCalls = Math.min(
-        maxCallsCeiling,
-        name === "research"
-          ? effectiveTasks.length >= 2
-            ? Math.max(6, Math.floor(16 / effectiveTasks.length))
-            : 12
-          : 18,
-      );
+      const defaultCalls = Math.min(maxCallsCeiling, 8, Math.floor(12 / effectiveTasks.length));
       const effectiveToolCalls = Math.min(
         maxCallsCeiling,
         Math.max(2, requestedBudget?.maxToolCalls ?? defaultCalls),
@@ -363,24 +588,34 @@ export function createExecution(
         maxRoundsCeiling,
         Math.max(1, requestedBudget?.maxToolRounds ?? defaultRounds),
       );
-      const buildChildDefinition = (
-        calls: number,
-        rounds: number,
-        retryNote?: string,
-      ): AgentDefinition => ({
+      const canVerifyWeb =
+        name === "research" &&
+        ["web_search", "web_fetch"].every((tool) =>
+          childCatalog.some(({ contract }) => contract.name === tool),
+        );
+      const searchLimit = (calls: number) => Math.max(1, Math.floor(calls / 2));
+      const dispatchTail = (calls: number, rounds: number) =>
+        [
+          `本次子任务动态预算：约 ${calls} 次工具调用 / ${rounds} 轮（平台硬上限不可突破）。多步批量或并发拉取过滤优先用 tool_exec 写异步脚本；核实所需事实后立即收尾，临近预算时汇总已核实内容并标注缺口。`,
+          ...(canVerifyWeb
+            ? [
+                `其中 web_search 最多 ${searchLimit(calls)} 次。先以标准搜索定位来源；已有一手入口时将剩余预算用于 web_fetch 核对，而不是改写关键词重搜。`,
+              ]
+            : []),
+          `当前基准时间：${currentLocalTime}（Asia/Shanghai）。`,
+        ].join("\n\n");
+      const buildChildDefinition = (calls: number, rounds: number): AgentDefinition => ({
         ...definition,
-        allowedTools: childCatalog.map((entry) => entry.contract.name),
+        allowedTools: childAllowedTools,
         maxToolCalls: calls,
         maxToolRounds: rounds,
         instruction: [
           definition.instruction,
           ...(subagentSystemSkills ? [subagentSystemSkills] : []),
           ...(subagentSkillsIndex ? [subagentSkillsIndex] : []),
-          `本次子任务动态预算：约 ${calls} 次工具调用 / ${rounds} 轮（平台硬上限不可突破）。多跳关联检索围绕核心实体与关键渠道递进核实，拿到确凿结论后及时收敛，不做同义词重复空转；明确清单类任务（多仓 API / 近期 diff）尽量并行拿齐；每轮后会收到剩余预算提示，临近上限时主动汇总已有实证并标注缺口，不要盲撞边界。`,
-          ...(retryNote ? [retryNote] : []),
-          `当前基准时间：${currentLocalTime}（Asia/Shanghai）。`,
         ].join("\n\n"),
         budget: {
+          ...definition.budget,
           wallMs: Math.min(definition.budget.wallMs, Math.max(agent.budget.wallMs, 300_000)),
           maxOutputTokens: Math.min(
             definition.budget.maxOutputTokens,
@@ -404,6 +639,9 @@ export function createExecution(
       );
       const runSingleTask = async (task: string, taskIndex: number) => {
         const contextGetter = childContextFor(taskIndex);
+        const childLimits = canVerifyWeb
+          ? new Map([["web_search", searchLimit(effectiveToolCalls)]])
+          : undefined;
         try {
           return await runner.run(
             child,
@@ -412,6 +650,8 @@ export function createExecution(
               get context() {
                 return contextGetter();
               },
+              volatileTail: dispatchTail(effectiveToolCalls, effectiveToolRounds),
+              ...(childLimits ? { toolUseLimits: childLimits } : {}),
               signal: toolContext.signal,
               execution: createExecution(
                 store,
@@ -423,8 +663,8 @@ export function createExecution(
                 trace,
                 child,
                 childCatalog,
-                options,
-                { ledger, id: toolContext.traceParentId ?? null, artifacts },
+                { ...options, toolUseLimits: childLimits },
+                { ledger, id: toolContext.traceParentId ?? null, artifacts, readCache, refTable },
               ),
             },
             trace,
@@ -435,7 +675,6 @@ export function createExecution(
           const remainingLedgerTools = Math.max(0, ledger.maxToolCalls - ledger.toolCalls);
           const remainingLedgerModels = Math.max(0, ledger.maxModelCalls - ledger.modelCalls);
           if (remainingLedgerModels < 2) throw firstError;
-          // Progressive decaying-budget retry: halve budget and ask subagent to salvage/continue from already-archived evidence.
           const retryCalls = Math.min(
             remainingLedgerTools,
             Math.max(2, Math.floor(effectiveToolCalls * 0.5)),
@@ -444,18 +683,12 @@ export function createExecution(
           const reason = firstError instanceof Error ? firstError.message : "unknown error";
           trace(
             "subagent.retry_decayed",
-            JSON.stringify({
-              template: name,
-              reason,
-              retryCalls,
-              retryRounds,
-            }),
+            JSON.stringify({ template: name, reason, retryCalls, retryRounds }),
           );
-          const retryChild = buildChildDefinition(
-            retryCalls,
-            retryRounds,
-            `[续接重试提示] 上一次尝试中断（原因：${reason.slice(0, 120)}）。预算已递减为 ${retryCalls} 次工具调用 / ${retryRounds} 轮。请优先用 research_search / sandbox_status 复用已落盘的阶段性成果，不要重复已完成的查询，尽快收束并输出核心结论与缺口。`,
-          );
+          const retryChild = buildChildDefinition(retryCalls, retryRounds);
+          const retryLimits = canVerifyWeb
+            ? new Map([["web_search", searchLimit(retryCalls)]])
+            : undefined;
           return await runner.run(
             retryChild,
             {
@@ -463,6 +696,8 @@ export function createExecution(
               get context() {
                 return contextGetter();
               },
+              volatileTail: `${dispatchTail(retryCalls, retryRounds)}\n\n上一次尝试未完成，优先复用已落盘的阶段性成果；避免重做已完成的查询。`,
+              ...(retryLimits ? { toolUseLimits: retryLimits } : {}),
               signal: toolContext.signal,
               execution: createExecution(
                 store,
@@ -474,8 +709,8 @@ export function createExecution(
                 trace,
                 retryChild,
                 childCatalog,
-                options,
-                { ledger, id: toolContext.traceParentId ?? null, artifacts },
+                { ...options, toolUseLimits: retryLimits },
+                { ledger, id: toolContext.traceParentId ?? null, artifacts, readCache, refTable },
               ),
             },
             trace,
@@ -519,23 +754,27 @@ export function createExecution(
         )
           throw outcome.reason;
       }
-      return outcomes.map((outcome) =>
-        outcome.status === "fulfilled"
-          ? {
-              agentId: child.id,
-              status: "done",
-              ...outcome.value,
-              output: clampSubagentOutput(outcome.value.output),
-            }
-          : {
-              agentId: child.id,
-              status: "failed",
-              gap:
-                outcome.reason instanceof ExecutionBudgetError
-                  ? outcome.reason.message
-                  : "子任务未完成；没有可用结论",
-            },
-      );
+      return outcomes.map((outcome) => {
+        if (outcome.status !== "fulfilled") {
+          return {
+            agentId: child.id,
+            status: "failed",
+            gap:
+              outcome.reason instanceof ExecutionBudgetError
+                ? outcome.reason.message
+                : "子任务未完成；没有可用结论",
+          };
+        }
+        const clamped = clampSubagentOutput(outcome.value.output);
+        const usedRefs = refTable.extractUsedRefs(clamped);
+        return {
+          agentId: child.id,
+          status: "done",
+          ...outcome.value,
+          output: clamped,
+          ...(usedRefs ? { refs: usedRefs } : {}),
+        };
+      });
     },
   };
   for (const entry of catalog) registry.register(entry.bind(handlers));
@@ -547,156 +786,20 @@ export function createExecution(
     usageMeta,
     save,
     get tools() {
-      return registry.definitions(context);
+      // Only expose eager core builtin tools to the model; MCP & platform tools stay behind
+      // lazy `tool_discover` / `tool_call` / `tool_exec` to shrink schema tokens and preserve KV Cache.
+      return registry.definitions(context).filter((def) => !lazyToolNames.has(def.name));
     },
     invoke: async (call, parentId, callSignal) => {
-      const role = context.role;
-      const node: ExecutionNode = {
-        id: crypto.randomUUID(),
-        runId,
-        parentId,
-        kind: call.name === "agent_delegate" ? "dispatch" : "tool",
-        name: call.name,
-        agentId: agent.id,
-        state: "running",
-        startedAt: now(),
-        request: { callId: call.id, args: call.args, actorId, role },
-      };
-      const started = performance.now();
-      save(node);
-      trace("tool.start", call.name);
-      try {
-        const result = await registry.call(call.name, call.args, {
-          ...context,
-          role,
-          signal: callSignal,
-          traceParentId: node.id,
-        });
-        node.state = "done";
-        // Separate transient vision attachments & raw payloads so neither base64 nor unstripped raw HTML/JSON bloat SQLite or default context.
-        let modelAttachments: unknown;
-        let rawArtifact: RawToolArtifact | undefined;
-        let cleanResult = result;
-        if (
-          result &&
-          typeof result === "object" &&
-          !Array.isArray(result) &&
-          ("__modelAttachments" in result || "__rawArtifact" in result)
-        ) {
-          const obj = { ...(result as Record<string, unknown>) };
-          if (Array.isArray(obj.__modelAttachments)) {
-            modelAttachments = obj.__modelAttachments;
-            delete obj.__modelAttachments;
-          }
-          if (
-            obj.__rawArtifact &&
-            typeof obj.__rawArtifact === "object" &&
-            !Array.isArray(obj.__rawArtifact) &&
-            typeof (obj.__rawArtifact as Record<string, unknown>).rawText === "string"
-          ) {
-            rawArtifact = obj.__rawArtifact as RawToolArtifact;
-            delete obj.__rawArtifact;
-          }
-          cleanResult = obj;
-        }
-        const canOffload =
-          call.name !== "agent_delegate" && agent.allowedTools.includes("artifact_read");
-        if (rawArtifact && canOffload) {
-          const rawMeta = artifacts.saveRaw(call.name, rawArtifact);
-          trace(
-            "tool.raw_archived",
-            JSON.stringify({
-              tool: call.name,
-              rawArtifactId: rawMeta.artifactId,
-              rawBytes: rawArtifact.rawBytes,
-              lines: rawMeta.lines,
-            }),
-          );
-          if (cleanResult && typeof cleanResult === "object" && !Array.isArray(cleanResult)) {
-            cleanResult = {
-              ...(cleanResult as Record<string, unknown>),
-              rawArtifactId: rawMeta.artifactId,
-              rawBytes: rawArtifact.rawBytes,
-            };
-          }
-        }
-        let archivedRecordId: string | undefined;
-        if (shouldArchiveResearchTool(agent.id, call.name, catalog)) {
-          const record = store.research.record({
-            conversationKey: archived.conversationKey,
-            runId,
-            tool: call.name,
-            args: call.args,
-            result: cleanResult,
-          });
-          archivedRecordId = record.recordId;
-          trace(
-            "research.archived",
-            JSON.stringify({
-              recordId: record.recordId,
-              tool: call.name,
-              bytes: record.bytes,
-              urls: record.urls.slice(0, 5),
-            }),
-          );
-        }
-        const offloaded = canOffload ? artifacts.maybeOffload(call.name, cleanResult) : null;
-        if (offloaded) {
-          trace(
-            "tool.offloaded",
-            JSON.stringify({
-              tool: call.name,
-              artifactId: offloaded.artifactId,
-              bytes: offloaded.bytes,
-              lines: offloaded.lines,
-            }),
-          );
-        }
-        node.output = archivedRecordId
-          ? { recordId: archivedRecordId, result: cleanResult }
-          : cleanResult;
-        const payload = offloaded ?? cleanResult;
-        const wrapped = archivedRecordId
-          ? { recordId: archivedRecordId, archivedLocally: true, result: payload }
-          : payload;
-        return modelAttachments
-          ? { ...(wrapped as Record<string, unknown>), __modelAttachments: modelAttachments }
-          : wrapped;
-      } catch (error) {
-        node.state = "failed";
-        node.error = sanitizeToolError(error);
-        if (error instanceof ToolPolicyError && error.code === "not_authorized") {
-          const contract = catalog.find((entry) => entry.contract.name === call.name)?.contract;
-          if (
-            contract?.category === "sandbox" &&
-            context.allowedTools.includes(call.name) &&
-            !hasRole(role, contract.requiredRole)
-          ) {
-            node.error = `权限不足：工具 ${call.name} 需要平台角色 ${contract.requiredRole}，本次发起人的平台角色为 ${role}。`;
-            return { status: "permission_denied", error: node.error };
-          }
-          return {
-            status: "unavailable",
-            error: `工具 ${call.name} 当前不可用或未对当前 Agent / 角色授权，已跳过。请改用已开放的工具、派发对应子 Agent，或如实说明无法执行。`,
-          };
-        }
-        if (
-          error instanceof ToolPolicyError ||
-          error instanceof ExecutionBudgetError ||
-          callSignal.aborted
-        )
-          throw error;
-        return { error: node.error };
-      } finally {
-        node.endedAt = now();
-        node.durationMs = Math.round(performance.now() - started);
-        save(node);
-        trace(
-          "tool.end",
-          JSON.stringify({ name: node.name, state: node.state, durationMs: node.durationMs }),
-        );
-      }
+      const outcome = await invokeSingle(call.name, call.args, parentId, callSignal, {
+        callId: call.id,
+        skipOffload: call.name === "tool_call",
+      });
+      return outcome.modelPayload;
     },
+    // Keep `$rN` compact across subagent -> parent handoff so both output and input tokens stay lean;
+    // root agent deterministically expands every `$rN` before final output & streaming delivery.
+    ...(!parent ? { validateOutput: (output: string) => refTable.expandText(output) } : {}),
   };
   return execution;
 }

@@ -11,6 +11,37 @@ import {
 
 export const tools: readonly Scenario[] = [
   defineScenario({
+    id: "tool-repo-followups-with-topic-switch",
+    suite: "tools",
+    prompt: "仓库近况与细节追问，穿插独立术语问题",
+    turns: [
+      "帮我看看 https://github.com/PVPGOOD/agent-platform/ 这两天在维护什么",
+      "hd和fully hd是什么意思",
+      "回到刚才那个仓库，你说 v0.9.0 改了 Prompt Cache 和用量统计。具体改了哪两条链路？给我对应的提交链接。",
+      "那 1080p 和 1080i 又差在哪？",
+      "再回到那个仓库：你前面提到记忆整理默认关了，只确认这一点：关闭后还会召回以前的记忆吗？给我对应的提交和代码依据。",
+    ].map((text, index) => ({
+      userId: "uid-repo-followups",
+      nickname: "阿明",
+      text,
+      mentionBot: true,
+      checkTurn(answer, calls) {
+        const commitLinks = new Set(
+          answer.match(/https:\/\/github\.com\/PVPGOOD\/agent-platform\/commit\/[a-f\d]{7,}/gi),
+        );
+        if (index === 1 && (calls.length || !/720|1280/.test(answer) || !/1080|1920/.test(answer)))
+          return ["HD 问题应直接回答 720p / 1080p，无需工具"];
+        if (index === 3 && (calls.length || !/逐行/.test(answer) || !/隔行/.test(answer)))
+          return ["1080p / 1080i 问题应直接解释扫描方式，无需工具"];
+        if (index === 2 && commitLinks.size < 2) return ["未分别引用两条链路的提交"];
+        if (index === 4 && (!commitLinks.size || !/召回/.test(answer)))
+          return ["未给出记忆召回的提交和结论"];
+        return [];
+      },
+    })),
+    checkAnswer: () => [],
+  }),
+  defineScenario({
     id: "platform-version",
     suite: "tools",
     prompt: "你自己现在运行的 Agent Platform 是哪个版本？顺便告诉我这次构建的短提交号。",

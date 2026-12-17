@@ -29,6 +29,8 @@ export const executionNodeSchema = z.object({
     .optional(),
   request: z.unknown().optional(),
   output: z.unknown().optional(),
+  /** Exact payload fed back to the LLM when it differs from raw/archived `output` (e.g. disk offload schema or `$rN` refs). */
+  modelOutput: z.unknown().optional(),
   error: z.string().optional(),
 });
 export const executionViewSchema = z.object({

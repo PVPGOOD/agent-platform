@@ -509,6 +509,7 @@ test("PromptCache framework compiles deterministic prefixes, attaches Anthropic 
     input: "Current question",
     context: '{"time":"2026-12-17T21:00:00Z"}',
     volatileTail: "Focus on current speaker",
+    activeUserIndex: 2,
     cacheScopeKey: "chat.main:secret-conv-id-123",
     maxOutputTokens: 256,
     messages: [
@@ -532,6 +533,18 @@ test("PromptCache framework compiles deterministic prefixes, attaches Anthropic 
   assert.equal(frame.dynamicTailIndex, 2);
   assert.ok(frame.promptCacheKey?.startsWith("ap_v1_"));
   assert.ok(!frame.promptCacheKey!.includes("secret-conv-id-123"));
+
+  const followUpFrame = compilePromptCacheFrame({
+    ...multiTurnReq,
+    messages: [
+      ...multiTurnReq.messages!,
+      { role: "assistant", content: "", toolCalls: [{ id: "tool-1", name: "a_tool", args: {} }] },
+      { role: "tool", name: "a_tool", toolCallId: "tool-1", content: "{}" },
+      { role: "user", content: "Summarize the tool results." },
+    ],
+  });
+  assert.deepEqual(followUpFrame.messages.slice(0, frame.messages.length), frame.messages);
+  assert.equal(followUpFrame.stableBoundaryIndex, followUpFrame.messages.length - 2);
 
   // 2. Anthropic provider attaches ephemeral cache_control on system, last tool, and stable history boundary
   await fixture(
@@ -619,6 +632,7 @@ test("PromptCache framework compiles deterministic prefixes, attaches Anthropic 
       {
         agentId: "research.agent",
         runId: "r1",
+        agentExecutionId: "worker-1",
         providerId: "p1",
         remoteModelId: "m1",
         input: 18_000,
@@ -628,6 +642,7 @@ test("PromptCache framework compiles deterministic prefixes, attaches Anthropic 
       {
         agentId: "research.agent",
         runId: "r1",
+        agentExecutionId: "worker-1",
         providerId: "p1",
         remoteModelId: "m1",
         input: 18_500,
@@ -667,6 +682,7 @@ test("PromptCache framework compiles deterministic prefixes, attaches Anthropic 
     {
       agentId: "system.memory",
       runId: null,
+      agentExecutionId: "memory-1",
       providerId: "p1",
       remoteModelId: "m1",
       input: 3_200,
@@ -676,6 +692,7 @@ test("PromptCache framework compiles deterministic prefixes, attaches Anthropic 
     {
       agentId: "system.memory",
       runId: null,
+      agentExecutionId: "memory-1",
       providerId: "p1",
       remoteModelId: "m1",
       input: 891,
@@ -685,6 +702,7 @@ test("PromptCache framework compiles deterministic prefixes, attaches Anthropic 
     {
       agentId: "system.memory",
       runId: null,
+      agentExecutionId: "memory-1",
       providerId: "p1",
       remoteModelId: "m1",
       input: 3_700,
@@ -695,5 +713,21 @@ test("PromptCache framework compiles deterministic prefixes, attaches Anthropic 
   assert.equal(
     noFalseBust.some((a) => a.code === "cache_bust"),
     false,
+  );
+  const sharedRun = {
+    agentId: "research.agent",
+    runId: "parallel",
+    providerId: "p1",
+    remoteModelId: "m1",
+    input: 20_000,
+    output: 400,
+  };
+  assert.ok(
+    !evaluateCacheAlerts([
+      { ...sharedRun, agentExecutionId: "worker-a", cachedInput: 18_000 },
+      { ...sharedRun, agentExecutionId: "worker-b", cachedInput: 4_000 },
+      { ...sharedRun, cachedInput: 1_000 },
+      { ...sharedRun, agentExecutionId: "worker-a", cachedInput: 19_000 },
+    ]).some(({ code }) => code === "cache_bust"),
   );
 });

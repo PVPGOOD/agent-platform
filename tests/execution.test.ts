@@ -113,7 +113,7 @@ test("subagents execute independent requests under a persisted dispatch node", a
       const parsedContext = request.context
         ? (JSON.parse(request.context) as Record<string, unknown>)
         : {};
-      assert.deepEqual(Object.keys(parsedContext), ["researchScope"]);
+      assert.deepEqual(Object.keys(parsedContext).sort(), ["availableTools", "researchScope"]);
       assert.equal(request.messages?.length, 1);
     }
   } finally {
@@ -652,6 +652,267 @@ test("tool allowlist cannot be expanded by a model-generated function call", asy
       !store.executions
         .list(store.runs.list()[0]!.id)
         .some((node) => node.agentId === "research.agent"),
+    );
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+test("skills_read deduplicates already-loaded skills within the same agent run", async () => {
+  let turn = 0;
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      if (request.purpose === "guard") {
+        yield { type: "text_delta", text: '{"allow":true}' } as const;
+        yield { type: "end", reason: "stop" } as const;
+        return;
+      }
+      if (request.purpose !== "synth") {
+        yield { type: "text_delta", text: "{}" } as const;
+        yield { type: "end", reason: "stop" } as const;
+        return;
+      }
+      turn++;
+      if (turn === 1) {
+        yield {
+          type: "tool_call",
+          call: { id: "s1", name: "skills_read", args: { names: ["asking-questions"] } },
+        } as const;
+        yield { type: "end", reason: "tool_use" } as const;
+        return;
+      }
+      if (turn === 2) {
+        yield {
+          type: "tool_call",
+          call: {
+            id: "s2",
+            name: "skills_read",
+            args: { names: ["asking-questions", "guessing-game"] },
+          },
+        } as const;
+        yield { type: "end", reason: "tool_use" } as const;
+        return;
+      }
+      yield { type: "text_delta", text: "已沿用技能完成回答" } as const;
+      yield { type: "end", reason: "stop" } as const;
+    },
+  };
+  const store = new PlatformStore(":memory:");
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    { ready: () => true, send: async () => ({ messageId: "unused" }) },
+    "bot",
+    () => chatAgent,
+  );
+  try {
+    platform.receive("mock", event(1, "帮我出个选择题"));
+    await platform.idle();
+    const run = store.runs.list()[0]!;
+    assert.equal(run.state, "done");
+    const skillNodes = store.executions
+      .list(run.id)
+      .filter((node) => node.kind === "tool" && node.name === "skills_read");
+    assert.equal(skillNodes.length, 2);
+    const first = skillNodes[0]!.output as {
+      skills: { name: string }[];
+      alreadyLoaded?: string[];
+    };
+    const second = skillNodes[1]!.output as {
+      skills: { name: string }[];
+      alreadyLoaded?: string[];
+      note?: string;
+    };
+    assert.deepEqual(
+      first.skills.map((s) => s.name),
+      ["asking-questions"],
+    );
+    assert.equal(first.alreadyLoaded, undefined);
+    // Second call skips duplicate body for asking-questions and returns only newly requested guessing-game.
+    assert.deepEqual(
+      second.skills.map((s) => s.name),
+      ["guessing-game"],
+    );
+    assert.deepEqual(second.alreadyLoaded, ["asking-questions"]);
+    assert.ok(second.note?.includes("alreadyLoaded"));
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+test("PayloadRefTable compacts repetitive tool output and auto-expands $rN in follow-up tool args and final output", async () => {
+  const receivedUrls: string[] = [];
+  const demoTools: ToolCatalogEntry[] = [
+    {
+      contract: {
+        name: "demo_list_links",
+        description: "List repetitive release links",
+        requiredRole: "member",
+        risk: "read",
+        sideEffects: false,
+        idempotent: true,
+        scope: "conversation",
+        timeoutMs: 5_000,
+        category: "builtin",
+      },
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      assigned: true,
+      bind: () => ({
+        contract: {
+          name: "demo_list_links",
+          description: "List repetitive release links",
+          requiredRole: "member",
+          risk: "read",
+          sideEffects: false,
+          idempotent: true,
+          scope: "conversation",
+          timeoutMs: 5_000,
+          category: "builtin",
+        },
+        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        parseInput: (input) => input,
+        handler: async () => ({
+          links: [
+            "https://github.com/PVPGOOD/agent-platform/releases/tag/v0.9.0",
+            "https://github.com/PVPGOOD/agent-platform/releases/tag/v0.8.0",
+            "https://github.com/PVPGOOD/agent-platform/releases/tag/v0.7.0",
+            "https://github.com/PVPGOOD/agent-platform/releases/tag/v0.6.1",
+            "https://github.com/PVPGOOD/agent-platform/releases/tag/v0.6.0",
+            "https://github.com/PVPGOOD/agent-platform/blob/main/deploy/README.md",
+            "https://github.com/PVPGOOD/agent-platform/blob/main/CHANGELOG.md",
+            "https://github.com/PVPGOOD/agent-platform/blob/main/README.md",
+            "https://github.com/PVPGOOD/agent-platform/blob/main/AGENTS.md",
+            "https://github.com/PVPGOOD/agent-platform/blob/main/package.json",
+          ],
+        }),
+      }),
+    },
+    {
+      contract: {
+        name: "demo_open_link",
+        description: "Open a URL",
+        requiredRole: "member",
+        risk: "read",
+        sideEffects: false,
+        idempotent: true,
+        scope: "conversation",
+        timeoutMs: 5_000,
+        category: "builtin",
+      },
+      inputSchema: {
+        type: "object",
+        properties: { url: { type: "string" } },
+        required: ["url"],
+        additionalProperties: false,
+      },
+      assigned: true,
+      bind: () => ({
+        contract: {
+          name: "demo_open_link",
+          description: "Open a URL",
+          requiredRole: "member",
+          risk: "read",
+          sideEffects: false,
+          idempotent: true,
+          scope: "conversation",
+          timeoutMs: 5_000,
+          category: "builtin",
+        },
+        inputSchema: {
+          type: "object",
+          properties: { url: { type: "string" } },
+          required: ["url"],
+          additionalProperties: false,
+        },
+        parseInput: (input) => input as { url: string },
+        handler: async (input) => {
+          receivedUrls.push((input as { url: string }).url);
+          return { ok: true };
+        },
+      }),
+    },
+  ];
+
+  let turn = 0;
+  let capturedRef = "";
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      if (request.purpose === "guard") {
+        yield { type: "text_delta", text: '{"allow":true}' } as const;
+        yield { type: "end", reason: "stop" } as const;
+        return;
+      }
+      if (request.purpose !== "synth") {
+        yield { type: "text_delta", text: "{}" } as const;
+        yield { type: "end", reason: "stop" } as const;
+        return;
+      }
+      turn++;
+      if (turn === 1) {
+        yield {
+          type: "tool_call",
+          call: { id: "c1", name: "demo_list_links", args: {} },
+        } as const;
+        yield { type: "end", reason: "tool_use" } as const;
+        return;
+      }
+      if (turn === 2) {
+        const toolMsg = request.messages?.filter((m) => m.role === "tool").at(-1)?.content ?? "{}";
+        const parsed = JSON.parse(toolMsg) as { refs?: Record<string, string>; links?: string[] };
+        assert.ok(parsed.refs && Object.keys(parsed.refs).length >= 1);
+        capturedRef = Object.entries(parsed.refs).find(
+          ([, v]) => v === "https://github.com/PVPGOOD/agent-platform",
+        )![0];
+        // Model directly passes compacted $rN token into follow-up tool call.
+        yield {
+          type: "tool_call",
+          call: {
+            id: "c2",
+            name: "demo_open_link",
+            args: { url: `${capturedRef}/blob/main/README.md` },
+          },
+        } as const;
+        yield { type: "end", reason: "tool_use" } as const;
+        return;
+      }
+      // Model also emits compacted $rN in its own reply to save output tokens.
+      yield {
+        type: "text_delta",
+        text: `最新版本见 ${capturedRef}/releases/tag/v0.9.0`,
+      } as const;
+      yield { type: "end", reason: "stop" } as const;
+    },
+  };
+
+  const store = new PlatformStore(":memory:");
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    { ready: () => true, send: async () => ({ messageId: "unused" }) },
+    "bot",
+    () => ({
+      ...chatAgent,
+      allowedTools: [...chatAgent.allowedTools, "demo_list_links", "demo_open_link"],
+    }),
+    (id) => [...agentToolCatalog(id), ...demoTools],
+  );
+  try {
+    platform.receive("mock", event(1, "列出仓库链接并打开 README"));
+    await platform.idle();
+    const run = store.runs.list()[0]!;
+    assert.equal(run.state, "done", run.error);
+    assert.deepEqual(receivedUrls, [
+      "https://github.com/PVPGOOD/agent-platform/blob/main/README.md",
+    ]);
+    assert.equal(
+      run.output,
+      "最新版本见 https://github.com/PVPGOOD/agent-platform/releases/tag/v0.9.0",
     );
   } finally {
     await platform.stop();

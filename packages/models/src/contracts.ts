@@ -16,6 +16,8 @@ export interface PromptCacheOptions {
   scopeKey?: string;
   /** Volatile per-turn guidance placed in the dynamic tail so stable history stays cacheable. */
   volatileTail?: string;
+  /** Position of the active user message before subsequent tool results or runtime prompts. */
+  activeUserIndex?: number;
 }
 export interface ModelRequest {
   modelId: string;

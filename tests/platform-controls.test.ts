@@ -172,7 +172,13 @@ test("only the current owner can confirm granting or revoking admin for a known 
       if (request.system.includes("意图路由器")) {
         yield { type: "text_delta", text: '{"mode":"execute","groups":["platform"]}' };
       } else if (!request.messages?.some(({ role }) => role === "tool")) {
-        hasTool = request.tools?.some(({ name }) => name === "platform_manage_admin") ?? false;
+        const ctx = request.context
+          ? (JSON.parse(request.context) as { availableTools?: { platform?: string[] } })
+          : {};
+        hasTool =
+          ctx.availableTools?.platform?.some(
+            (item) => item === "manage_admin" || item.startsWith("manage_admin("),
+          ) ?? false;
         yield {
           type: "tool_call",
           call: { id: "admin", name: "platform_manage_admin", args: { userId, action } },
@@ -278,7 +284,12 @@ test("platform tools are role-filtered and changes require a fresh, actor-bound 
     if (request.system.includes("意图路由器")) {
       yield { type: "text_delta", text: JSON.stringify({ mode: "execute", groups: ["platform"] }) };
     } else if (request.tools?.length && !request.messages?.some((m) => m.role === "tool")) {
-      visible = request.tools.map((t) => t.name);
+      const ctx = request.context
+        ? (JSON.parse(request.context) as { availableTools?: { platform?: string[] } })
+        : {};
+      visible = ctx.availableTools?.platform ?? [];
+      assert.ok(request.tools.some((t) => t.name === "tool_discover"));
+      assert.ok(!request.tools.some((t) => t.name === "platform_version"));
       yield { type: "tool_call", call: { id: "first", name, args } };
       yield { type: "end", reason: "tool_use" };
       return;
@@ -315,8 +326,8 @@ test("platform tools are role-filtered and changes require a fresh, actor-bound 
   try {
     await app.app.ready();
     const lookup = await send("有新版本吗？");
-    assert.ok(visible.includes("platform_version"));
-    assert.ok(!visible.includes("platform_update") && !visible.includes("agent_configure"));
+    assert.ok(visible.includes("version"));
+    assert.ok(!visible.includes("update") && !visible.includes("agent_configure"));
     const lookupNode = app.store.executions.list(lookup.id).find((n) => n.name === name);
     assert.match(JSON.stringify(lookupNode?.output), /v1\.1\.0/);
     name = "platform_update";
@@ -563,7 +574,10 @@ test("platform_context_status is public and scoped while platform_compact_contex
           }),
         };
       } else if (request.tools?.length && !request.messages?.some((m) => m.role === "tool")) {
-        visible = request.tools.map((t) => t.name);
+        const ctx = request.context
+          ? (JSON.parse(request.context) as { availableTools?: { platform?: string[] } })
+          : {};
+        visible = ctx.availableTools?.platform ?? [];
         yield { type: "usage", input: 1600, output: 120, cachedInput: 800 };
         yield { type: "tool_call", call: { id: "ctx-call", name: toolName, args: toolArgs } };
         yield { type: "end", reason: "tool_use" };
@@ -607,8 +621,12 @@ test("platform_context_status is public and scoped while platform_compact_contex
     // 1. Regular member can inspect context status, cannot see or invoke compact tool.
     const statusRun = await ask("现在上下文用了多少？", 15);
     assert.equal(statusRun.run.state, "done", statusRun.run.error);
-    assert.ok(visible.includes("platform_context_status"));
-    assert.ok(!visible.includes("platform_compact_context"));
+    assert.ok(
+      visible.some((item) => item === "context_status" || item.startsWith("context_status(")),
+    );
+    assert.ok(
+      !visible.some((item) => item === "compact_context" || item.startsWith("compact_context(")),
+    );
     const firstLlm = statusRun.nodes.find((n) => n.kind === "llm")!.request as ModelRequest;
     const dynamicCtx = JSON.parse(firstLlm.context!);
     assert.equal(dynamicCtx.contextWindow.uncompactedMessages, 4);
@@ -661,7 +679,9 @@ test("platform_context_status is public and scoped while platform_compact_contex
     toolArgs = { keepRecent: 1 };
     const compactRun = await ask("帮我压缩一下上下文，保留最近一条", 20);
     assert.equal(compactRun.run.state, "done", compactRun.run.error);
-    assert.ok(visible.includes("platform_compact_context"));
+    assert.ok(
+      visible.some((item) => item === "compact_context" || item.startsWith("compact_context(")),
+    );
     assert.doesNotMatch(compactRun.run.output!, /确认/);
     assert.equal(compactCalls, 1);
     const compactOut = compactRun.nodes.find((n) => n.name === "platform_compact_context")

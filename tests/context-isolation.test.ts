@@ -53,6 +53,11 @@ test("research_search and research_read isolate records per conversation, hide i
     });
     assert.ok("error" in crossRead);
     assert.match(crossRead.error, /找不到本地研究记录/);
+    assert.equal(store.research.readPayload(recA.recordId, "mock:group-b"), undefined);
+    assert.match(
+      JSON.stringify(store.research.readPayload(recA.recordId, "mock:group-a")),
+      /17:06/,
+    );
 
     // Conversation A reads its own record without leaking envelope metadata (conversationKey/runId).
     const ownRead = store.research.read({
@@ -674,17 +679,33 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
       if (request.purpose === "guard") {
         yield { type: "text_delta", text: '{"allow":true}' };
       } else if (request.purpose === "extract") {
-        researchSawTools = request.tools?.map(({ name }) => name) ?? [];
+        const parsedCtx = request.context
+          ? (JSON.parse(request.context) as { availableTools?: Record<string, string[]> })
+          : {};
+        researchSawTools = Object.entries(parsedCtx.availableTools ?? {}).flatMap(([g, list]) =>
+          list.map((m) => `${g}.${m}`),
+        );
+        // Eager tools[] must only expose core builtin + lazy meta-tools, never raw MCP schemas.
+        assert.ok(request.tools?.some((t) => t.name === "tool_call"));
+        assert.ok(!request.tools?.some((t) => t.name === "web_search"));
         if (toolMsgs.length === 0) {
           yield {
             type: "tool_call",
-            call: { id: "s1", name: "web_search", args: { query: "deep" } },
+            call: {
+              id: "s1",
+              name: "tool_call",
+              args: { tool: "web.search", args: { query: "deep" } },
+            },
           };
         } else if (toolMsgs.length === 1) {
           // Intentionally repeat identical tool call once -> should be skipped gracefully, NOT crash run!
           yield {
             type: "tool_call",
-            call: { id: "s2", name: "web_search", args: { query: "deep" } },
+            call: {
+              id: "s2",
+              name: "tool_call",
+              args: { tool: "web.search", args: { query: "deep" } },
+            },
           };
         } else {
           duplicateErrorSeen = toolMsgs.at(-1)?.content ?? "";
@@ -694,18 +715,29 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
             text: `VERIFIED_FACT ${"详情内容".repeat(2500)} END_MARKER`,
           };
         }
-      } else if (request.tools?.some((t) => t.name === "sandbox_exec")) {
+      } else if (request.context?.includes('"sandbox":')) {
+        const parsedCtx = JSON.parse(request.context) as {
+          availableTools?: { sandbox?: string[] };
+        };
         if (toolMsgs.length === 0) {
-          memberSawHostExec = request.tools.some((t) => t.name === "sandbox_host_exec");
+          memberSawHostExec = Boolean(parsedCtx.availableTools?.sandbox?.includes("host_exec"));
           yield {
             type: "tool_call",
-            call: { id: "c1", name: "sandbox_exec", args: { command: "ls" } },
+            call: {
+              id: "c1",
+              name: "tool_call",
+              args: { tool: "sandbox.exec", args: { command: "ls" } },
+            },
           };
         } else if (toolMsgs.length === 1) {
           failErrorSeen = toolMsgs.at(-1)?.content ?? "";
           yield {
             type: "tool_call",
-            call: { id: "denied", name: "sandbox_host_exec", args: { command: "ls" } },
+            call: {
+              id: "denied",
+              name: "tool_call",
+              args: { tool: "sandbox.host_exec", args: { command: "ls" } },
+            },
           };
         } else if (toolMsgs.length === 2) {
           permissionErrorSeen = toolMsgs.at(-1)?.content ?? "";
@@ -714,10 +746,14 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
           store.users.setAccountRole(platform, userId, "owner");
           yield {
             type: "tool_call",
-            call: { id: "promoted", name: "sandbox_host_exec", args: { command: "pwd" } },
+            call: {
+              id: "promoted",
+              name: "tool_call",
+              args: { tool: "sandbox.host_exec", args: { command: "pwd" } },
+            },
           };
         } else {
-          ownerSawHostExec = request.tools.some((t) => t.name === "sandbox_host_exec");
+          ownerSawHostExec = Boolean(parsedCtx.availableTools?.sandbox?.includes("host_exec"));
           yield { type: "text_delta", text: "Docker 不可用，已如实停止。" };
         }
       } else if (request.input.includes("沙箱测试")) {
@@ -771,9 +807,9 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
     platform.receive("mock", event(1, "帮我深度调研一下"));
     await platform.idle();
     // 1. research.agent can use read-only sandbox tools when assigned, but write tools remain blocked.
-    assert.ok(researchSawTools.includes("web_search"));
-    assert.ok(researchSawTools.includes("sandbox_exec"));
-    assert.ok(!researchSawTools.includes("sandbox_git_pr"));
+    assert.ok(researchSawTools.includes("web.search"));
+    assert.ok(researchSawTools.includes("sandbox.exec"));
+    assert.ok(!researchSawTools.includes("sandbox.git_pr"));
     // 2. Duplicate tool call was skipped cleanly rather than crashing.
     assert.match(duplicateErrorSeen, /已跳过与此前完全相同的重复工具调用/);
     // 3. Large >16KB agent_delegate output was NOT offloaded into an unreadable artifact for chat.main.

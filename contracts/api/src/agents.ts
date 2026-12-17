@@ -48,6 +48,7 @@ const binding = z
         maxOutputTokens: z.number().int().min(16).max(32768),
         maxOutputCharacters: z.number().int().min(100).max(200_000),
         maxContextTokens: z.number().int().min(1024).max(10_000_000).optional(),
+        softTotalTokens: z.number().int().min(1).max(10_000_000).optional(),
       })
       .strict(),
   })

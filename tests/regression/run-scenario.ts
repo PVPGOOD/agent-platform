@@ -305,6 +305,7 @@ export async function runScenario(
     const outboundModelCalls = outboundRaw.map((call) => ({
       agentId: call.agentId,
       runId: call.runId,
+      agentExecutionId: call.agentExecutionId,
       purpose: call.purpose,
       source: call.source,
       modelId: call.modelId,
@@ -328,6 +329,7 @@ export async function runScenario(
       outboundRaw.map((call) => ({
         agentId: call.agentId,
         runId: call.runId,
+        agentExecutionId: call.agentExecutionId,
         providerId: call.providerId,
         remoteModelId: call.remoteModelId,
         input: call.input,

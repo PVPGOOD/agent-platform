@@ -76,7 +76,11 @@ function extractJsonObject(raw: string): unknown {
   }
 }
 
-async function runLightweightJson<T>(
+function lightweightTarget(router: ModelRouter) {
+  return router.options("scene")[0] ?? router.options("synth", chatAgent.id)[0];
+}
+
+export async function runLightweightJson<T>(
   router: ModelRouter,
   system: string,
   input: string,
@@ -84,13 +88,11 @@ async function runLightweightJson<T>(
   signal: AbortSignal,
   onUsage?: UsageRecorder,
   usageMeta?: UsageContextMeta,
+  options?: { deadlineMs: number; target: NonNullable<ReturnType<typeof lightweightTarget>> },
 ): Promise<T | null> {
-  const candidates = router.options("scene").length
-    ? router.options("scene")
-    : router.options("synth", chatAgent.id);
-  const target = candidates[0];
+  const target = options?.target ?? lightweightTarget(router);
   if (!target) return null;
-  const timeout = AbortSignal.timeout(CLASSIFIER_TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(options?.deadlineMs ?? CLASSIFIER_TIMEOUT_MS);
   const combined = AbortSignal.any([signal, timeout]);
   const startedAt = now();
   const started = performance.now();
