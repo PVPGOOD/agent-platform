@@ -162,6 +162,8 @@ export class McpExtensions {
           timeoutMs: 10_000,
           category: "external",
           archiveResult: true,
+          serverId: id,
+          remoteName: tool.remoteName,
         } as const;
         const verifyApproval = () => {
           const state = this.state(id, endpoint);

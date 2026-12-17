@@ -17,6 +17,7 @@ const since = payload.since || "";
 const until = payload.until || "";
 const limit = Math.max(1, Math.min(100, Number(payload.limit) || 20));
 const autoUnshallow = payload.unshallow !== false;
+const includeEmail = payload.includeEmail === true;
 
 function git(args, allowFail = false) {
   try {
@@ -58,12 +59,18 @@ function parseCommitLines(raw) {
   if (!raw) return [];
   return raw.split(/\r?\n/).filter(Boolean).map((line) => {
     const [sha, iso, author, email, ...rest] = line.split("\t");
-    return { sha, date: iso, author, email, subject: rest.join("\t") };
+    return {
+      sha,
+      date: iso,
+      author,
+      ...(includeEmail && email ? { email } : {}),
+      subject: rest.join("\t"),
+    };
   });
 }
 
 function getFirstCommit(extraArgs) {
-  const raw = git(["log", "--format=%H%x09%aI%x09%an%x09%ae%x09%s", ...extraArgs], true);
+  const raw = git(["log", "--format=%h%x09%aI%x09%an%x09%ae%x09%s", ...extraArgs], true);
   if (!raw) return null;
   const lines = raw.split(/\r?\n/).filter(Boolean);
   return parseCommitLines(lines[lines.length - 1])[0] || null;
@@ -72,7 +79,7 @@ function getFirstCommit(extraArgs) {
 if (action === "overview") {
   const totalCommits = Number.parseInt(git(["rev-list", "--count", "HEAD", ...rangeArgs, ...pathArgs], true) || "0", 10);
   const firstCommit = getFirstCommit([...rangeArgs, ...pathArgs]);
-  const latestRaw = git(["log", "-n", "1", "--format=%H%x09%aI%x09%an%x09%ae%x09%s", ...rangeArgs, ...pathArgs], true);
+  const latestRaw = git(["log", "-n", "1", "--format=%h%x09%aI%x09%an%x09%ae%x09%s", ...rangeArgs, ...pathArgs], true);
   const latestCommit = parseCommitLines(latestRaw)[0] || null;
   let spanDays = 0;
   if (firstCommit && latestCommit) {
@@ -88,7 +95,9 @@ if (action === "overview") {
     .slice(0, 8)
     .map((line) => {
       const m = line.trim().match(/^(\d+)\s+(.+?)\s+<([^>]+)>$/);
-      return m ? { commits: Number.parseInt(m[1], 10), author: m[2], email: m[3] } : null;
+      return m
+        ? { commits: Number.parseInt(m[1], 10), author: m[2], ...(includeEmail ? { email: m[3] } : {}) }
+        : null;
     })
     .filter(Boolean);
 
@@ -117,7 +126,13 @@ if (action === "authors") {
     const [date, author, email] = line.split("\t");
     total++;
     const key = author || email || "unknown";
-    const cur = map.get(key) || { author: key, email, commits: 0, firstCommitAt: date, latestCommitAt: date };
+    const cur = map.get(key) || {
+      author: key,
+      ...(includeEmail && email ? { email } : {}),
+      commits: 0,
+      firstCommitAt: date,
+      latestCommitAt: date,
+    };
     cur.commits++;
     if (date < cur.firstCommitAt) cur.firstCommitAt = date;
     if (date > cur.latestCommitAt) cur.latestCommitAt = date;
@@ -223,19 +238,23 @@ if (action === "recent_commits") {
       const wd = weekdayNames[new Date(parsedTs).getUTCDay()];
       weekdayBuckets[wd] = (weekdayBuckets[wd] || 0) + 1;
     }
+    const maxFiles = count > 20 ? 3 : 5;
+    const topFiles = [...files]
+      .sort((a, b) => (b.insertions + b.deletions) - (a.insertions + a.deletions))
+      .slice(0, maxFiles)
+      .map((f) => f.path + " (+" + f.insertions + "/-" + f.deletions + ")");
     commits.push({
-      sha,
-      shortSha,
+      sha: shortSha || sha.slice(0, 8),
       authorDate,
-      committerDate,
+      ...(committerDate && committerDate !== authorDate ? { committerDate } : {}),
       author,
-      email,
+      ...(includeEmail && email ? { email } : {}),
       subject: subjectParts.join("\t"),
       filesChanged: files.length,
       insertions,
       deletions,
-      files: files.slice(0, 10),
-      ...(files.length > 10 ? { filesTruncated: true } : {}),
+      files: topFiles,
+      ...(files.length > maxFiles ? { filesTruncated: true } : {}),
     });
   }
   const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], true) || "HEAD";
@@ -264,7 +283,7 @@ if (action === "diff") {
     [
       "log",
       ...(isRange ? [resolvedRef] : ["-n", "1", resolvedRef]),
-      "--format=%H%x09%h%x09%aI%x09%cI%x09%an%x09%ae%x09%s",
+      "--format=%h%x09%aI%x09%an%x09%ae%x09%s",
       ...pathArgs,
     ],
     true,
@@ -274,8 +293,15 @@ if (action === "diff") {
     .filter(Boolean)
     .slice(0, 30)
     .map((line) => {
-      const [sha, shortSha, authorDate, committerDate, author, email, ...rest] = line.split("\t");
-      return { sha, shortSha, authorDate, committerDate, author, email, subject: rest.join("\t") };
+      const [shortSha, authorDate, author, email, ...rest] = line.split("\t");
+      return {
+        sha: shortSha,
+        shortSha,
+        authorDate,
+        author,
+        ...(includeEmail && email ? { email } : {}),
+        subject: rest.join("\t"),
+      };
     });
 
   const pathSpec = targetPath
@@ -313,7 +339,7 @@ if (action === "file_history") {
   if (!targetPath) throw new Error("file_history 操作需要提供 path");
   const totalTouches = Number.parseInt(git(["rev-list", "--count", "HEAD", ...rangeArgs, "--", targetPath], true) || "0", 10);
   const createdCommit = getFirstCommit(["--follow", "--", targetPath]);
-  const recentRaw = git(["log", "--follow", "-n", String(limit), "--format=%H%x09%aI%x09%an%x09%ae%x09%s", ...rangeArgs, "--", targetPath], true);
+  const recentRaw = git(["log", "--follow", "-n", String(limit), "--format=%h%x09%aI%x09%an%x09%ae%x09%s", ...rangeArgs, ...pathArgs], true);
   process.stdout.write(JSON.stringify({
     action,
     path: targetPath,

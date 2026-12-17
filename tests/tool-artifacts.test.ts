@@ -3,7 +3,17 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { resolveJsonPath, summarizeJsonSchema, ToolArtifactStore } from "@agent-platform/tools";
+import {
+  LazyToolRuntime,
+  MCP_OFFLOAD_THRESHOLD_CHARS,
+  PayloadRefTable,
+  resolveJsonPath,
+  summarizeJsonSchema,
+  ToolArtifactStore,
+  ToolHub,
+  webEvidence,
+  type ToolCatalogEntry,
+} from "@agent-platform/tools";
 
 test("summarizeJsonSchema produces compact schema and array samples", () => {
   const schema = summarizeJsonSchema({
@@ -41,6 +51,14 @@ test("resolveJsonPath supports dot access, array index, slice and wildcard proje
     (resolveJsonPath(data, "files[0:2]") as Array<{ filename: string }>).map((f) => f.filename),
     ["a.ts", "b.ts"],
   );
+  assert.deepEqual(
+    resolveJsonPath(
+      { result: { "ShirokaProject/ShiroBot": { stars: 42 } } },
+      'result["ShirokaProject/ShiroBot"].stars',
+    ),
+    42,
+  );
+  assert.deepEqual(resolveJsonPath({ result: { "a/b": { ok: true } } }, "result['a/b'].ok"), true);
 });
 
 test("ToolArtifactStore offloads large JSON results, supports multiline grep and ranged read", () => {
@@ -52,6 +70,7 @@ test("ToolArtifactStore offloads large JSON results, supports multiline grep and
     assert.equal(store.maybeOffload("math_calculate", { result: 42 }), null);
     // Self-tools are never offloaded
     assert.equal(store.maybeOffload("artifact_read", { content: "x".repeat(2000) }), null);
+    assert.equal(store.maybeOffload("research_read", { content: "x".repeat(2000) }), null);
 
     // Large payload is offloaded to disk as formatted JSON
     const docLines = Array.from({ length: 80 }, (_, idx) =>
@@ -124,7 +143,231 @@ test("ToolArtifactStore offloads large JSON results, supports multiline grep and
       pattern: "2026-11-15",
     });
     assert.equal(nestedGrep.totalMatches, 1);
+
+    const source = {
+      title: "Quarterly results",
+      url: "https://example.org/results",
+      snippet: `${"Intro. ".repeat(150)}Revenue reached $12 billion.`,
+    };
+    const search = store.maybeOffload("web_search", { sources: [source] });
+    assert.equal(search?.preview?.[0]?.url, source.url);
+    assert.ok((search?.preview?.[0]?.excerpt.length ?? Infinity) < source.snippet.length);
+    assert.match(
+      store.read({ artifactId: search!.artifactId, jsonPath: "sources[0].snippet" }).content,
+      /\$12 billion/,
+    );
+    assert.match(
+      webEvidence("web_search", { sources: [source] }, ["revenue"])[0]!.evidence.excerpt,
+      /\$12 billion/,
+    );
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }
+});
+
+test("summarizeJsonSchema strips noisy metadata keys & hashes, and MCP low-threshold offload triggers cleanly", () => {
+  const schema = summarizeJsonSchema({
+    repo: "org/demo",
+    commitSha: "0123456789abcdef0123456789abcdef01234567",
+    digest: "deadbeef0123456789abcdef01234567",
+    node_id: "MDQ6VXNlcjE=",
+    avatar_url: "https://avatars.githubusercontent.com/u/1",
+    etag: '"abc123"',
+  }) as Record<string, unknown>;
+  assert.equal(schema.commitSha, "0123456… (40c sha)");
+  assert.equal(schema.digest, "<hash:32c>");
+  assert.equal("node_id" in schema, false);
+  assert.equal("avatar_url" in schema, false);
+  assert.equal(schema._omittedMetaKeys, 3);
+
+  const baseDir = mkdtempSync(join(tmpdir(), "agent-platform-mcp-offload-"));
+  try {
+    const store = new ToolArtifactStore("run-mcp-1", baseDir);
+    const mediumMcp = {
+      items: Array.from({ length: 12 }, (_, i) => ({ id: i, title: `Item ${i}` })),
+    };
+    // Below 8k default, but offloaded under MCP low-threshold / large-collection mode.
+    assert.equal(store.maybeOffload("github_list_repos", mediumMcp), null);
+    const offloaded = store.maybeOffload("github_list_repos", mediumMcp, {
+      thresholdChars: MCP_OFFLOAD_THRESHOLD_CHARS,
+      offloadLargeCollections: true,
+    });
+    assert.ok(offloaded);
+    assert.equal(offloaded.offloaded, true);
+    assert.equal(offloaded.artifactId, "a1");
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test("ToolHub and LazyToolRuntime unify registration, annotations, VM async scripts, and sandbox isolation", async () => {
+  const makeEntry = (
+    contract: ToolCatalogEntry["contract"],
+    inputSchema: Record<string, unknown>,
+  ): ToolCatalogEntry => ({
+    contract,
+    inputSchema,
+    assigned: true,
+    bind: () => ({
+      contract,
+      inputSchema,
+      parseInput: (input) => input,
+      handler: async () => ({}),
+    }),
+  });
+  const hub = new ToolHub([
+    makeEntry(
+      {
+        name: "github_list_repos",
+        description: "List organization repositories",
+        requiredRole: "member",
+        risk: "read",
+        sideEffects: false,
+        idempotent: true,
+        scope: "conversation",
+        timeoutMs: 10_000,
+        category: "research",
+      },
+      {
+        type: "object",
+        properties: { owner: { type: "string", description: "Org name" } },
+        required: ["owner"],
+      },
+    ),
+    makeEntry(
+      {
+        name: "mcp_deadbeef1234",
+        description: "Fetch mail inbox",
+        requiredRole: "member",
+        risk: "read",
+        sideEffects: false,
+        idempotent: true,
+        scope: "conversation",
+        timeoutMs: 10_000,
+        category: "external",
+        serverId: "gmail",
+        remoteName: "list_emails",
+      },
+      {
+        type: "object",
+        properties: { folder: { type: "string", description: "Mail folder" } },
+      },
+    ),
+  ]);
+  const runtime = new LazyToolRuntime(hub);
+  const allowed = ["github_list_repos", "mcp_deadbeef1234"];
+
+  // Group summary uses human-readable namespaces and compact parameter signatures (no 32-char hash exposure).
+  assert.deepEqual(runtime.summarizeVisibleGroups("member", allowed), {
+    github: ["list_repos(owner)"],
+    "mcp.gmail": ["list_emails(folder?)"],
+  });
+  const discovered = runtime.discover({ tools: ["mcp.gmail.list_emails"] }, "member", allowed);
+  assert.equal(discovered.tools?.[0]?.scriptCall, "mcp.gmail.list_emails");
+  assert.equal(discovered.tools?.[0]?.params.folder?.type, "string");
+  assert.equal(runtime.resolveName("github.list_repos", "member", allowed), "github_list_repos");
+  assert.equal(runtime.resolveName("mcp.gmail.list_emails", "member", allowed), "mcp_deadbeef1234");
+
+  // Code-mode async script orchestrates multiple tools in memory and returns compact filtered output.
+  const called: { name: string; args: Record<string, unknown> }[] = [];
+  const execOut = await runtime.execScript(
+    {
+      code: `
+        const [repos, mail] = await Promise.all([
+          github.list_repos({ owner: "acme" }),
+          mcp.gmail.list_emails({ folder: "inbox" }),
+        ]);
+        const hits = mail.items.filter((m) => /urgent/i.test(m.subject));
+        print("matched " + hits.length + " in " + repos.repos[0]);
+        return { count: hits.length, repo: repos.repos[0] };
+      `,
+    },
+    "member",
+    allowed,
+    new AbortController().signal,
+    async (toolName, args) => {
+      called.push({ name: toolName, args });
+      if (toolName === "github_list_repos") {
+        return { rawCleanResult: { repos: ["acme/core"] }, archivedRecordId: "res_1" };
+      }
+      return {
+        rawCleanResult: {
+          items: [
+            { subject: "URGENT: deploy" },
+            { subject: "newsletter" },
+            { subject: "urgent: alert" },
+          ],
+        },
+      };
+    },
+  );
+  assert.equal(execOut.toolCalls, 2);
+  assert.deepEqual(execOut.logs, ["matched 2 in acme/core"]);
+  assert.deepEqual(execOut.result, { count: 2, repo: "acme/core" });
+  assert.deepEqual(execOut.recordIds, ["res_1"]);
+  assert.equal(called.length, 2);
+
+  // Hardened VM membrane blocks host `.constructor.constructor` escapes.
+  await assert.rejects(
+    runtime.execScript(
+      { code: `return print.constructor.constructor("return process")();` },
+      "member",
+      allowed,
+      new AbortController().signal,
+      async () => ({ rawCleanResult: {} }),
+    ),
+    /脚本执行失败/,
+  );
+});
+
+test("PayloadRefTable compacts repeated URLs, path/namespace prefixes, and long literals and expands bidirectionally", () => {
+  const table = new PayloadRefTable();
+  const payload = {
+    urls: [
+      "https://github.com/PVPGOOD/agent-platform/releases/tag/v0.9.0",
+      "https://github.com/PVPGOOD/agent-platform/releases/tag/v0.8.0",
+      "https://github.com/PVPGOOD/agent-platform/releases/tag/v0.7.0",
+      "https://github.com/PVPGOOD/agent-platform/blob/main/deploy/README.md",
+      "https://github.com/PVPGOOD/agent-platform/releases/download/v0.9.0/app-win.tar.gz",
+      "https://github.com/PVPGOOD/agent-platform/releases/download/v0.9.0/app-mac.tar.gz",
+      "https://github.com/PVPGOOD/agent-platform/releases/download/v0.9.0/app-linux.tar.gz",
+    ],
+    files: [
+      "packages/core/src/agents/execution.ts",
+      "packages/core/src/agents/runner.ts",
+      "packages/core/src/agents/tool-pipeline.ts",
+      "packages/core/src/agents/context.ts",
+    ],
+    notes: [
+      "Standard Apache-2.0 License Boilerplate Header Notice",
+      "Standard Apache-2.0 License Boilerplate Header Notice",
+      "Standard Apache-2.0 License Boilerplate Header Notice",
+    ],
+  };
+
+  const compacted = table.compact(payload) as typeof payload & { refs?: Record<string, string> };
+  assert.ok(compacted.refs && Object.keys(compacted.refs).length >= 2);
+  const rawLen = JSON.stringify(payload).length;
+  const compactedLen = JSON.stringify(compacted).length;
+  assert.ok(compactedLen < rawLen, `expected ${compactedLen} < ${rawLen}`);
+  // Repeated URL prefix & path prefix & exact boilerplate were all hoisted.
+  const refValues = Object.values(compacted.refs!);
+  assert.ok(refValues.some((v) => v.startsWith("https://github.com/PVPGOOD/agent-platform")));
+  assert.ok(refValues.some((v) => v.includes("packages/core/src/agents/")));
+  assert.ok(refValues.includes("Standard Apache-2.0 License Boilerplate Header Notice"));
+
+  // Roundtrip expansion restores every single field identically.
+  const { refs: _refs, ...withoutRefs } = compacted;
+  assert.deepEqual(table.expandValue(withoutRefs), payload);
+
+  // Outgoing text auto-expands leftover refs while preserving unknown tokens.
+  const repoEntry = Object.entries(compacted.refs!).find(([, v]) =>
+    v.startsWith("https://github.com/PVPGOOD/agent-platform"),
+  );
+  assert.ok(repoEntry);
+  const [repoRef, repoPrefix] = repoEntry;
+  assert.equal(
+    table.expandText(`详见 ${repoRef}/tag/v0.9.0 以及未知 $r999`),
+    `详见 ${repoPrefix}/tag/v0.9.0 以及未知 $r999`,
+  );
 });

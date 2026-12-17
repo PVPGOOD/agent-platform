@@ -445,15 +445,17 @@ test("GitHubClient covers full read-only toolsets: repos/files, search, issues, 
 
   const branches = await client.listBranches({ owner: "ShirokaProject", repo: "ShiroBot" });
   assert.equal(branches.branches[0]?.name, "main");
+  assert.equal(branches.branches[0]?.sha, "1234567");
   assert.equal(branches.branches[0]?.protected, true);
 
-  const commit = await client.getCommit({
-    owner: "ShirokaProject",
-    repo: "ShiroBot",
-    sha: "abc1234",
-  });
+  const { result: commit, rawArtifact } = await client.withRawJson((scopedClient) =>
+    scopedClient.getCommit({ owner: "ShirokaProject", repo: "ShiroBot", sha: "abc1234" }),
+  );
+  assert.equal(commit.sha, "abc1234");
   assert.equal(commit.stats.additions, 10);
   assert.equal(commit.files[0]?.filename, "docs/guide.md");
+  assert.ok(rawArtifact);
+  assert.equal(JSON.parse(rawArtifact.rawText).responses[0].sha, "abc1234567890");
 
   const releases = await client.listReleases({ owner: "ShirokaProject", repo: "ShiroBot" });
   assert.equal(releases.releases[0]?.tagName, "v1.2.0");
@@ -464,6 +466,88 @@ test("GitHubClient covers full read-only toolsets: repos/files, search, issues, 
   const codeSearch = await client.searchCode({ query: "repo:ShirokaProject/ShiroBot plugin" });
   assert.equal(codeSearch.items[0]?.path, "docs/guide.md");
   assert.ok(codeSearch.items[0]?.fragments[0]?.includes("Plugin lifecycle hook"));
+
+  // Run repoDigest against mocked GitHub endpoints to verify single-call hash-free digest + ASCII tree.
+  const digestClient = new GitHubClient(async (input) => {
+    const url = String(input);
+    if (url.endsWith("/repos/org/demo")) {
+      return new Response(
+        JSON.stringify({
+          full_name: "org/demo",
+          description: "Fast demo repo",
+          default_branch: "main",
+          stargazers_count: 120,
+          forks_count: 10,
+          open_issues_count: 3,
+          archived: false,
+          fork: false,
+          topics: ["ai", "mcp"],
+          license: { spdx_id: "MIT" },
+          pushed_at: new Date().toISOString(),
+          html_url: "https://github.com/org/demo",
+        }),
+      );
+    }
+    if (url.endsWith("/repos/org/demo/languages")) {
+      return new Response(JSON.stringify({ TypeScript: 9000, Shell: 1000 }));
+    }
+    if (url.includes("/repos/org/demo/commits")) {
+      return new Response(
+        JSON.stringify([
+          {
+            sha: "abcdef1234567890abcdef1234567890abcdef12",
+            author: { login: "alice" },
+            commit: {
+              message: "feat: add lazy mcp",
+              author: { name: "Alice", date: new Date().toISOString() },
+            },
+          },
+        ]),
+      );
+    }
+    if (url.includes("/repos/org/demo/releases")) {
+      return new Response(
+        JSON.stringify([
+          {
+            tag_name: "v1.0.0",
+            name: "v1.0.0",
+            published_at: "2026-12-01T00:00:00Z",
+            prerelease: false,
+          },
+        ]),
+      );
+    }
+    if (url.endsWith("/repos/org/demo/readme")) {
+      return new Response(
+        JSON.stringify({
+          encoding: "base64",
+          content: Buffer.from("# Demo\n## Architecture\n### Core\n").toString("base64"),
+        }),
+      );
+    }
+    if (url.includes("/git/trees/main")) {
+      return new Response(
+        JSON.stringify({
+          tree: [
+            { path: "package.json", type: "blob" },
+            { path: "src", type: "tree" },
+            { path: "src/main.ts", type: "blob" },
+            { path: "node_modules/foo/index.js", type: "blob" },
+          ],
+        }),
+      );
+    }
+    return new Response("not found", { status: 404 });
+  });
+  const digest = await digestClient.repoDigest({ owner: "org", repo: "demo" });
+  assert.equal(digest.repo, "org/demo");
+  assert.equal(digest.maintenance.status, "active");
+  assert.equal(digest.maintenance.recentCommits[0]?.sha, "abcdef1");
+  assert.deepEqual(digest.readmeOutline, ["# Demo", "## Architecture", "### Core"]);
+  assert.match(digest.asciiTree, /src\//);
+  assert.doesNotMatch(digest.asciiTree, /node_modules/);
+  assert.ok(digest.keyFiles?.includes("src/main.ts"));
+  assert.doesNotMatch(JSON.stringify(digest), /[0-9a-f]{40}/);
 
   // Issues list filters out PRs
   const issues = await client.listIssues({ owner: "ShirokaProject", repo: "ShiroBot" });
@@ -545,7 +629,7 @@ test("BuiltinMcpRegistry auto-registers GitHubMcpConfiguration, encrypts secrets
       narrowed.toolsets.filter((t) => t.enabled).map((t) => t.id),
       ["repos", "search"],
     );
-    assert.equal(registry.tools().length, 9);
+    assert.equal(registry.tools().length, 10);
     assert.ok(registry.tools().some((t) => t.contract.name === "github_get_file_contents"));
     assert.ok(!registry.tools().some((t) => t.contract.name === "github_list_issues"));
     const agentViews = registry.agentToolViews();

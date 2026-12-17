@@ -210,6 +210,46 @@ const topLanguages = Object.fromEntries(
     .slice(0, 12),
 );
 
+const fanIn = new Map();
+const fanOut = new Map();
+for (const edge of edges) {
+  fanOut.set(edge.from, (fanOut.get(edge.from) || 0) + 1);
+  fanIn.set(edge.to, (fanIn.get(edge.to) || 0) + 1);
+}
+const coreModules = modules
+  .map((mod) => ({
+    name: mod.name,
+    kind: mod.kind,
+    path: mod.path,
+    dependedBy: fanIn.get(mod.name) || 0,
+    dependsOn: fanOut.get(mod.name) || 0,
+  }))
+  .sort((a, b) => b.dependedBy - a.dependedBy || b.dependsOn - a.dependsOn)
+  .slice(0, 8);
+
+let asciiTopology = undefined;
+if (modules.length > 0) {
+  const lines = [];
+  const adj = new Map();
+  for (const edge of edges) {
+    const list = adj.get(edge.from) || [];
+    list.push(edge.to);
+    adj.set(edge.from, list);
+  }
+  const ordered = [...modules]
+    .sort((a, b) => (fanIn.get(a.name) || 0) - (fanIn.get(b.name) || 0) || (fanOut.get(b.name) || 0) - (fanOut.get(a.name) || 0))
+    .slice(0, 24);
+  for (const mod of ordered) {
+    const deps = (adj.get(mod.name) || []).slice(0, 8);
+    if (deps.length > 0) {
+      lines.push("[" + mod.name + "] ──▶ " + deps.join(", "));
+    } else {
+      lines.push("[" + mod.name + "] (leaf)");
+    }
+  }
+  asciiTopology = lines.join("\n");
+}
+
 let mermaid = undefined;
 if (includeMermaid && modules.length > 0) {
   const safeId = (s) => "n_" + s.replace(/[^a-zA-Z0-9_]/g, "_");
@@ -235,8 +275,10 @@ process.stdout.write(
     },
     docs,
     entryPoints,
+    coreModules,
     modules: modules.slice(0, 40),
     edges: edges.slice(0, 80),
+    ...(asciiTopology ? { asciiTopology } : {}),
     ...(mermaid ? { mermaid } : {}),
     tree: treeLines.join("\n"),
   }),

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ArtifactGrepInput, ArtifactReadInput } from "./artifacts.js";
+import type { ArtifactGrepInput, ArtifactReadInput } from "./artifacts/store.js";
 import type { ToolContext, ToolDefinition } from "./registry.js";
 
 export interface MemorySaveInput {
@@ -49,6 +49,19 @@ export interface ResearchReadToolInput {
 export interface SkillsReadInput {
   names: string[];
 }
+export interface ToolDiscoverInput {
+  group?: string | undefined;
+  query?: string | undefined;
+  tools?: string[] | undefined;
+}
+export interface ToolCallInput {
+  tool: string;
+  args?: Record<string, unknown> | undefined;
+}
+export interface ToolExecInput {
+  code: string;
+  timeoutMs?: number | undefined;
+}
 export interface DelegateBudget {
   maxToolCalls?: number | undefined;
   maxToolRounds?: number | undefined;
@@ -68,6 +81,9 @@ export interface BuiltinToolHandlers {
   readSkills?(input: SkillsReadInput, context: ToolContext): unknown;
   grepArtifact?(input: ArtifactGrepInput, context: ToolContext): unknown;
   readArtifact?(input: ArtifactReadInput, context: ToolContext): unknown;
+  discoverTools?(input: ToolDiscoverInput, context: ToolContext): unknown;
+  callLazyTool?(input: ToolCallInput, context: ToolContext): Promise<unknown>;
+  execToolScript?(input: ToolExecInput, context: ToolContext): Promise<unknown>;
 }
 
 export interface ToolCatalogEntry extends Pick<ToolDefinition, "contract" | "inputSchema"> {
@@ -185,7 +201,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         .min(2)
         .max(40)
         .optional()
-        .describe("单任务工具调用预算（简单查证 4–8，复杂多仓 12–30）"),
+        .describe("通常留空。仅明确需要扩大取证范围时填写单任务工具调用预算"),
       maxToolRounds: z.number().int().min(1).max(18).optional().describe("单任务工具轮次预算"),
     })
     .strict();
@@ -195,17 +211,22 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       url: z.string().trim().min(1).max(300).optional().describe("URL 子串"),
       tool: z.string().trim().min(1).max(80).optional().describe("来源工具名"),
       conversationOnly: z.boolean().default(true).describe("仅检索当前会话"),
-      limit: z.number().int().min(1).max(20).default(8),
+      limit: z.number().int().min(1).max(20).default(4),
     })
     .strict();
   const researchReadSchema = z
     .object({
-      recordId: z.string().trim().min(1).max(80).describe("本会话研究记录 ID"),
+      recordId: z
+        .string()
+        .trim()
+        .min(1)
+        .max(80)
+        .describe("本会话研究记录的 recordId（res_…，不能使用 a1 等 artifactId）"),
       jsonPath: z.string().trim().max(200).optional().describe("可选 JSON 路径"),
       grep: z.string().trim().min(1).max(200).optional().describe("关键词定位（忽略大小写）"),
       startLine: z.number().int().min(1).default(1),
       endLine: z.number().int().min(1).optional().describe("最多 200 行"),
-      maxChars: z.number().int().min(500).max(20_000).default(10_000),
+      maxChars: z.number().int().min(500).max(20_000).default(4_000),
     })
     .strict();
   const artifactGrepSchema = z
@@ -214,9 +235,9 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       artifactId: z
         .string()
         .trim()
-        .regex(/^a\d+$/)
+        .regex(/^a\d+$/, "需要 a1 这类本轮 artifactId；res_ 开头请用 research_read")
         .optional()
-        .describe("如 a1，留空搜全部"),
+        .describe("本轮结果的 artifactId 或 rawArtifactId（如 a1）；留空搜全部"),
       jsonPath: z.string().trim().max(200).optional().describe("可选 JSON 路径"),
       regex: z.boolean().default(false),
       ignoreCase: z.boolean().default(true),
@@ -229,12 +250,64 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       artifactId: z
         .string()
         .trim()
-        .regex(/^a\d+$/)
-        .describe("如 a1"),
+        .regex(/^a\d+$/, "需要 a1 这类本轮 artifactId；res_ 开头请用 research_read")
+        .describe("本轮结果的 artifactId 或 rawArtifactId（如 a1），不接受 recordId"),
       jsonPath: z.string().trim().max(200).optional().describe("可选 JSON 路径"),
       startLine: z.number().int().min(1).default(1),
-      endLine: z.number().int().min(1).optional().describe("最多 500 行"),
-      maxChars: z.number().int().min(500).max(32_000).default(16_000),
+      endLine: z.number().int().min(1).optional().describe("最多 500 行，默认 150 行"),
+      maxChars: z.number().int().min(500).max(24_000).default(4_000),
+    })
+    .strict();
+  const toolDiscoverSchema = z
+    .object({
+      group: z
+        .string()
+        .trim()
+        .min(1)
+        .max(64)
+        .optional()
+        .describe(
+          "按分组查看精简参数定义（如 platform / github / web / feeds / sandbox / mcp.<server>）",
+        ),
+      query: z.string().trim().min(1).max(80).optional().describe("按名称或说明关键词过滤工具"),
+      tools: z
+        .array(z.string().trim().min(1).max(128))
+        .min(1)
+        .max(12)
+        .optional()
+        .describe("指定工具名或别名（如 github.list_repos、platform_status）获取精确参数结构"),
+    })
+    .strict();
+  const toolCallSchema = z
+    .object({
+      tool: z
+        .string()
+        .trim()
+        .min(1)
+        .max(128)
+        .describe(
+          "工具名或脚本别名（如 github.list_repos、web.search、platform_status、mcp.<server>.<tool>）",
+        ),
+      args: z.record(z.string(), z.unknown()).optional().describe("传给目标工具的 JSON 参数对象"),
+    })
+    .strict();
+  const toolExecSchema = z
+    .object({
+      code: z
+        .string()
+        .trim()
+        .min(1)
+        .max(12_000)
+        .describe(
+          "在受限异步沙箱中执行的 JS 代码块：已授权 MCP 工具映射为异步函数（如 github.list_repos(...)、web.search(...)、sandbox.read_file(...)、mcp.<server>.<tool>(...)、call(name, args)），支持 Promise.all 与正则过滤；用 print(...) 或 return 返回精简结果。",
+        ),
+      timeoutMs: z
+        .number()
+        .int()
+        .min(1_000)
+        .max(90_000)
+        .optional()
+        .describe("脚本超时毫秒数，默认 30000"),
     })
     .strict();
   function define<S extends z.ZodType>(
@@ -298,14 +371,14 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     ),
     define(
       "research_search",
-      "检索本会话已落盘的本地研究记录（联网/网页/GitHub），追问细节优先先查本地再决定是否重搜。",
+      "检索本会话已落盘的本地研究记录。传少量原文关键词或 URL，可同时返回匹配的网页摘录及原链接；足够回答时直接使用，不再调用 research_read 或联网。",
       researchSearchSchema,
       async (input, context, handlers) =>
         handlers.searchResearch ? handlers.searchResearch(input, context) : { records: [] },
     ),
     define(
       "research_read",
-      "按 recordId 读取本会话落盘研究原文（支持 grep、jsonPath 与行范围）。",
+      "research_search 的摘录不足时，按 recordId 定点读取本会话研究原文。搜索结果用 sources[i] 定位，抓取正文用 content；只读缺失的字段或行段。",
       researchReadSchema,
       async (input, context, handlers) =>
         handlers.readResearch
@@ -345,18 +418,45 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     ),
     define(
       "artifact_read",
-      "按 artifactId、jsonPath 与行号区间分段读取落盘大结果 JSON。",
+      "按本轮工具结果的 artifactId 分段读取；优先指定 jsonPath 或行号。跨轮研究记录用 research_read。",
       artifactReadSchema,
       async (input, context, handlers) =>
         handlers.readArtifact
           ? handlers.readArtifact(input, context)
           : { error: "Artifact read handler not configured" },
     ),
+    define(
+      "tool_discover",
+      "懒加载查询当前角色可见的 MCP 与平台工具分组、精简参数 Schema 与脚本调用名；不传参列分组概览，传 group/tools/query 查参数。",
+      toolDiscoverSchema,
+      async (input, context, handlers) =>
+        handlers.discoverTools ? handlers.discoverTools(input, context) : { groups: [], tools: [] },
+    ),
+    define(
+      "tool_call",
+      "按名称或别名（如 github.list_repos、platform_status）调用单次已授权的懒加载 MCP/平台工具；大结果自动落盘返回 schema 与 artifactId。",
+      toolCallSchema,
+      async (input, context, handlers) =>
+        handlers.callLazyTool
+          ? handlers.callLazyTool(input, context)
+          : { error: "Lazy tool call handler not configured" },
+      120_000,
+    ),
+    define(
+      "tool_exec",
+      "在受限异步 JS 沙箱中批量编排已授权 MCP 工具（如 github.list_repos、web.search、sandbox.read_file、mcp.<server>.<tool>）：支持 Promise.all 并发、内存正则过滤与聚合，仅输出紧凑摘要。",
+      toolExecSchema,
+      async (input, context, handlers) =>
+        handlers.execToolScript
+          ? handlers.execToolScript(input, context)
+          : { error: "Tool script runner not configured" },
+      120_000,
+    ),
     ...(templates.length
       ? [
           define(
             "agent_delegate",
-            "派发独立子任务给专职子 Agent（1–4 项并发，勿重叠）。research=联网搜索/网页抓取/资讯/GitHub 公开 API；coding=拉取仓库/源码精读/git diff/改代码/测试/PR。写清目标与已知链接/仓库，不传无关私密信息。",
+            "派发独立子任务（1–4 项并发，勿重叠）。research 查公开信息，包括仓库近期更新、提交和发布；coding 用于本地源码级核实、深度 diff 或改代码/测试/PR。已有仓库或提交时直接传给子 Agent，并写清还缺哪条证据。",
             delegateSchema,
             (input, context, handlers) =>
               handlers.delegate(input.template, input.tasks, context, {

@@ -3,9 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { SANDBOX_CODE_INSPECT_SCRIPT } from "./sandbox-code-inspect.js";
-import { SANDBOX_GIT_INSIGHTS_SCRIPT } from "./sandbox-git-insights.js";
-import { SANDBOX_TOPOLOGY_SCRIPT } from "./sandbox-topology.js";
+import { SANDBOX_CALLGRAPH_SCRIPT } from "./callgraph.js";
+import { SANDBOX_CODE_INSPECT_SCRIPT } from "./code-inspect.js";
+import { SANDBOX_GIT_INSIGHTS_SCRIPT } from "./git-insights.js";
+import { SANDBOX_TOPOLOGY_SCRIPT } from "./topology.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_OUTPUT_CHARS = 16_000;
@@ -441,6 +442,38 @@ export async function repoTopologyInHostWorkspace(
   return JSON.parse(res.stdout) as unknown;
 }
 
+export async function callGraphInHostWorkspace(
+  input: {
+    cwd: string;
+    entry?: string | undefined;
+    symbol?: string | undefined;
+    direction?: "downstream" | "upstream" | "both" | undefined;
+    maxDepth?: number | undefined;
+    maxNodes?: number | undefined;
+  },
+  options: HostWorkspaceOptions,
+  signal?: AbortSignal,
+) {
+  const workdir = resolveSafeHostPath(options.workspaceDir, input.cwd);
+  if (!fs.existsSync(workdir)) {
+    throw new Error(`生成调用链失败：工作目录 ${input.cwd} 不存在`);
+  }
+  const res = await runHostProcess(
+    process.execPath,
+    ["-e", SANDBOX_CALLGRAPH_SCRIPT, "--", JSON.stringify(input)],
+    {
+      cwd: workdir,
+      timeoutMs: Math.min(60, Math.max(10, options.timeoutSeconds)) * 1000,
+      env: buildHostEnv(options.proxyUrl),
+      signal,
+    },
+  );
+  if (res.exitCode !== 0) {
+    throw new Error(`生成调用链失败（${input.cwd}）：${res.stderr.trim() || res.stdout.trim()}`);
+  }
+  return JSON.parse(res.stdout) as unknown;
+}
+
 export async function codeInspectInHostWorkspace(
   input: {
     cwd: string;
@@ -492,6 +525,7 @@ export async function gitInsightsInHostWorkspace(
     until?: string | undefined;
     limit: number;
     unshallow: boolean;
+    includeEmail?: boolean | undefined;
   },
   options: HostWorkspaceOptions,
   signal?: AbortSignal,
@@ -508,6 +542,7 @@ export async function gitInsightsInHostWorkspace(
     ...(input.until ? { until: input.until } : {}),
     limit: input.limit,
     unshallow: input.unshallow,
+    ...(input.includeEmail ? { includeEmail: true } : {}),
   });
   const res = await runHostProcess(
     process.execPath,
