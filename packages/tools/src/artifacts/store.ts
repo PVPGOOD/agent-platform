@@ -2,6 +2,13 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hasLargeCollectionOrText, summarizeJsonSchema, truncateText } from "./json-summary.js";
+import {
+  extractMatchWindow,
+  formatValueAsJsonlLines,
+  parseJsonlValue,
+  serializeValueToJsonl,
+  type JsonlArtifactFormat,
+} from "./jsonl.js";
 import { webEvidence, type WebEvidenceExcerpt } from "./web-evidence.js";
 
 export { summarizeJsonSchema } from "./json-summary.js";
@@ -13,13 +20,14 @@ export const MCP_ALWAYS_OFFLOAD_MIN_CHARS = 240;
 const MAX_OFFLOAD_BYTES = 4 * 1024 * 1024;
 const MAX_SCHEMA_CHARS = 2_000;
 const MAX_GREP_OUTPUT_CHARS = 12_000;
-const MAX_LINE_PREVIEW_CHARS = 320;
+const MAX_LINE_PREVIEW_CHARS = 480;
 const DEFAULT_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 export interface ArtifactMeta {
   artifactId: string;
   tool: string;
   filePath: string;
+  format: JsonlArtifactFormat;
   bytes: number;
   lines: number;
   truncatedOnDisk: boolean;
@@ -146,6 +154,27 @@ interface SearchableUnit {
   lines: string[];
 }
 
+function stripUnpackedMultilineStrings(node: unknown, depth = 0): unknown {
+  if (depth > 3 || node === null || node === undefined) return node;
+  if (typeof node === "string") {
+    return node.includes("\n") && node.length >= 160 ? "[multiline]" : node;
+  }
+  if (Array.isArray(node)) {
+    const limit = Math.min(node.length, 40);
+    return node.map((item, i) =>
+      i < limit ? stripUnpackedMultilineStrings(item, depth + 1) : item,
+    );
+  }
+  if (typeof node === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      out[k] = stripUnpackedMultilineStrings(v, depth + 1);
+    }
+    return out;
+  }
+  return node;
+}
+
 function extractSearchableUnits(value: unknown, jsonPath?: string): SearchableUnit[] {
   if (jsonPath) {
     const target = resolveJsonPath(value, jsonPath);
@@ -153,7 +182,7 @@ function extractSearchableUnits(value: unknown, jsonPath?: string): SearchableUn
     if (typeof target === "string") {
       return [{ field: jsonPath, lines: target.split(/\r?\n/) }];
     }
-    return [{ field: jsonPath, lines: JSON.stringify(target, null, 2).split(/\r?\n/) }];
+    return [{ field: jsonPath, lines: formatValueAsJsonlLines(target) }];
   }
 
   // When searching the whole artifact without a jsonPath, unpack top-level or
@@ -183,29 +212,39 @@ function extractSearchableUnits(value: unknown, jsonPath?: string): SearchableUn
   };
   visit(value, "", 0);
 
-  const jsonLines = JSON.stringify(value, null, 2).split(/\r?\n/);
   if (multilineUnits.length === 0) {
-    return [{ lines: jsonLines }];
+    return [{ lines: formatValueAsJsonlLines(value) }];
   }
-  // Search unpacked multiline fields first, plus compact metadata lines from JSON.
-  const compactJsonLines = jsonLines.filter((line) => line.length <= 400);
-  return [...multilineUnits, ...(compactJsonLines.length ? [{ lines: compactJsonLines }] : [])];
+  // Search unpacked multiline fields first, plus compact JSONL metadata/collection lines
+  // with already-unpacked multiline strings elided to avoid duplicate hits.
+  const compactJsonlLines = formatValueAsJsonlLines(stripUnpackedMultilineStrings(value));
+  return [...multilineUnits, ...(compactJsonlLines.length ? [{ lines: compactJsonlLines }] : [])];
 }
 
-function buildMatcher(
-  pattern: string,
-  regex: boolean,
-  ignoreCase: boolean,
-): (line: string) => boolean {
+interface LineMatcher {
+  find(line: string): { index: number; length: number } | null;
+}
+
+function buildMatcher(pattern: string, regex: boolean, ignoreCase: boolean): LineMatcher {
   if (!pattern) throw new Error("pattern 不能为空");
   if (pattern.length > 200) throw new Error("pattern 过长（上限 200 字符）");
   if (regex) {
     const flags = ignoreCase ? "i" : "";
     const compiled = new RegExp(pattern, flags);
-    return (line) => compiled.test(line);
+    return {
+      find(line: string) {
+        const hit = compiled.exec(line);
+        return hit ? { index: hit.index, length: hit[0].length } : null;
+      },
+    };
   }
   const needle = ignoreCase ? pattern.toLowerCase() : pattern;
-  return (line) => (ignoreCase ? line.toLowerCase() : line).includes(needle);
+  return {
+    find(line: string) {
+      const idx = (ignoreCase ? line.toLowerCase() : line).indexOf(needle);
+      return idx >= 0 ? { index: idx, length: needle.length } : null;
+    },
+  };
 }
 
 /**
@@ -291,7 +330,7 @@ export class ToolArtifactStore {
   saveRaw(tool: string, raw: RawToolArtifact): ArtifactMeta {
     mkdirSync(this.dir, { recursive: true });
     const artifactId = `a${++this.seq}`;
-    const filePath = join(this.dir, `${artifactId}-${sanitizeSegment(tool)}-raw.json`);
+    const filePath = join(this.dir, `${artifactId}-${sanitizeSegment(tool)}-raw.jsonl`);
 
     let parsedJson: unknown;
     const trimmed = raw.rawText.trim();
@@ -315,7 +354,8 @@ export class ToolArtifactStore {
       ...(parsedJson !== undefined ? { rawJson: parsedJson } : { rawText: raw.rawText }),
     };
 
-    let formatted = JSON.stringify(basePayload, null, 2);
+    let serialized = serializeValueToJsonl(basePayload);
+    let formatted = serialized.lines.join("\n");
     let truncatedOnDisk = false;
     let storedValue: unknown = basePayload;
     if (Buffer.byteLength(formatted, "utf8") > MAX_OFFLOAD_BYTES) {
@@ -327,17 +367,19 @@ export class ToolArtifactStore {
         _truncatedOnDisk: true,
         rawText: raw.rawText.slice(0, 512_000),
       };
-      formatted = JSON.stringify(truncatedPayload, null, 2);
+      serialized = serializeValueToJsonl(truncatedPayload);
+      formatted = serialized.lines.join("\n");
       storedValue = truncatedPayload;
     }
 
     writeFileSync(filePath, formatted, "utf8");
     const bytes = Buffer.byteLength(formatted, "utf8");
-    const lines = formatted.split(/\r?\n/).length;
+    const lines = serialized.lines.length;
     const meta: ArtifactMeta = {
       artifactId,
       tool: `${tool}:raw`,
       filePath,
+      format: serialized.format,
       bytes,
       lines,
       truncatedOnDisk,
@@ -349,8 +391,8 @@ export class ToolArtifactStore {
   }
 
   /**
-   * Offloads a large or structured-collection tool result to disk as formatted JSON and returns
-   * a compact noise-stripped schema + preview handle for the model context.
+   * Offloads a large or structured-collection tool result to disk as compact JSONL and returns
+   * a noise-stripped schema + preview handle for the model context.
    */
   maybeOffload(
     tool: string,
@@ -379,8 +421,9 @@ export class ToolArtifactStore {
 
     mkdirSync(this.dir, { recursive: true });
     const artifactId = `a${++this.seq}`;
-    const filePath = join(this.dir, `${artifactId}-${sanitizeSegment(tool)}.json`);
-    let formatted = JSON.stringify(normalized, null, 2);
+    const filePath = join(this.dir, `${artifactId}-${sanitizeSegment(tool)}.jsonl`);
+    let serialized = serializeValueToJsonl(normalized);
+    let formatted = serialized.lines.join("\n");
     let truncatedOnDisk = false;
     let storedValue = normalized;
     if (Buffer.byteLength(formatted, "utf8") > MAX_OFFLOAD_BYTES) {
@@ -390,17 +433,19 @@ export class ToolArtifactStore {
         _originalBytes: Buffer.byteLength(formatted, "utf8"),
         preview: formatted.slice(0, 512_000),
       };
-      formatted = JSON.stringify(truncatedPayload, null, 2);
+      serialized = serializeValueToJsonl(truncatedPayload);
+      formatted = serialized.lines.join("\n");
       storedValue = truncatedPayload;
     }
 
     writeFileSync(filePath, formatted, "utf8");
     const bytes = Buffer.byteLength(formatted, "utf8");
-    const lines = formatted.split(/\r?\n/).length;
+    const lines = serialized.lines.length;
     const meta: ArtifactMeta = {
       artifactId,
       tool,
       filePath,
+      format: serialized.format,
       bytes,
       lines,
       truncatedOnDisk,
@@ -427,7 +472,7 @@ export class ToolArtifactStore {
       schema:
         schemaJson.length <= MAX_SCHEMA_CHARS ? schema : truncateText(schemaJson, MAX_SCHEMA_CHARS),
       ...(preview.length ? { preview } : {}),
-      hint: "结果已落盘；先用 artifact_grep(artifactId, pattern) 定位，再用 artifact_read(artifactId, jsonPath/startLine/endLine) 分段读取（jsonPath 从工具字段开始，不含外层 result）。",
+      hint: "结果已按 JSONL 落盘；先用 artifact_grep(artifactId, pattern) 定位，再用 artifact_read(artifactId, jsonPath/startLine/endLine) 分段读取（jsonPath 从工具字段开始，不含外层 result）。",
     };
   }
 
@@ -444,7 +489,9 @@ export class ToolArtifactStore {
       return { meta, data: this.parsedCache.get(artifactId) };
     }
     const raw = readFileSync(meta.filePath, "utf8");
-    const data = JSON.parse(raw) as unknown;
+    const data = meta.filePath.endsWith(".jsonl")
+      ? parseJsonlValue(raw, meta.format)
+      : (JSON.parse(raw) as unknown);
     this.parsedCache.set(artifactId, data);
     return { meta, data };
   }
@@ -486,13 +533,19 @@ export class ToolArtifactStore {
       for (const unit of units) {
         for (let i = 0; i < unit.lines.length; i++) {
           const lineText = unit.lines[i]!;
-          if (!matcher(lineText)) continue;
+          const hit = matcher.find(lineText);
+          if (!hit) continue;
           totalMatches++;
           if (matches.length >= maxMatches || outputChars >= MAX_GREP_OUTPUT_CHARS) {
             truncated = true;
             continue;
           }
-          const preview = truncateText(lineText, MAX_LINE_PREVIEW_CHARS);
+          const preview = extractMatchWindow(
+            lineText,
+            hit.index,
+            hit.length,
+            MAX_LINE_PREVIEW_CHARS,
+          );
           let context: string[] | undefined;
           if (contextLines > 0) {
             const start = Math.max(0, i - contextLines);
@@ -500,9 +553,9 @@ export class ToolArtifactStore {
             context = [];
             for (let j = start; j <= end; j++) {
               const marker = j === i ? ">" : " ";
-              context.push(
-                `${marker}${j + 1}: ${truncateText(unit.lines[j]!, MAX_LINE_PREVIEW_CHARS)}`,
-              );
+              const linePreview =
+                j === i ? preview : truncateText(unit.lines[j]!, MAX_LINE_PREVIEW_CHARS);
+              context.push(`${marker}${j + 1}: ${linePreview}`);
             }
           }
           const entry = {
@@ -543,8 +596,8 @@ export class ToolArtifactStore {
     if (target === undefined) {
       throw new Error(`在 ${input.artifactId} 中未找到路径 "${input.jsonPath}"`);
     }
-    const text = typeof target === "string" ? target : JSON.stringify(target, null, 2);
-    const allLines = text.split(/\r?\n/);
+    const allLines =
+      typeof target === "string" ? target.split(/\r?\n/) : formatValueAsJsonlLines(target);
     const totalLines = allLines.length;
     const startLine = Math.max(1, Math.min(totalLines, input.startLine ?? 1));
     const requestedEnd = input.endLine ?? startLine + 149;

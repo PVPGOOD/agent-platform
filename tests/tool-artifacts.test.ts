@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  formatToolMessageContent,
+  formatValueAsJsonlLines,
   LazyToolRuntime,
   MCP_OFFLOAD_THRESHOLD_CHARS,
+  parseJsonlValue,
   PayloadRefTable,
   resolveJsonPath,
+  serializeValueToJsonl,
   summarizeJsonSchema,
   ToolArtifactStore,
   ToolHub,
@@ -122,7 +126,7 @@ test("ToolArtifactStore offloads large JSON results, supports multiline grep and
     const filesRead = store.read({ artifactId: "a1", jsonPath: "files[].filename" });
     assert.match(filesRead.content, /src\/Storage\.cs/);
 
-    // Nested stringified JSON (e.g. web_search text[] wrapper) is automatically unwrapped to multi-line JSON
+    // Nested stringified JSON (e.g. web_search text[] wrapper) is automatically unwrapped to compact JSONL
     const nestedPayload = {
       source: "hybrid-web-search",
       text: [
@@ -137,12 +141,20 @@ test("ToolArtifactStore offloads large JSON results, supports multiline grep and
     };
     const offloadedNested = store.maybeOffload("web_search", nestedPayload);
     assert.ok(offloadedNested);
-    assert.ok(offloadedNested.lines > 20);
+    const nestedMeta = store.list().find((item) => item.artifactId === offloadedNested.artifactId);
+    assert.ok(nestedMeta?.filePath.endsWith(".jsonl"));
+    // Compact JSONL emits 1 meta line + 6 article lines (far fewer lines/tokens than pretty JSON)
+    assert.equal(offloadedNested.lines, 7);
+    const nestedDiskLines = readFileSync(nestedMeta!.filePath, "utf8").split("\n");
+    for (const line of nestedDiskLines) {
+      assert.doesNotThrow(() => JSON.parse(line));
+    }
     const nestedGrep = store.grep({
       artifactId: offloadedNested.artifactId,
       pattern: "2026-11-15",
     });
     assert.equal(nestedGrep.totalMatches, 1);
+    assert.match(nestedGrep.matches[0]?.text ?? "", /Article 5/);
 
     const source = {
       title: "Quarterly results",
@@ -195,6 +207,79 @@ test("summarizeJsonSchema strips noisy metadata keys & hashes, and MCP low-thres
     assert.ok(offloaded);
     assert.equal(offloaded.offloaded, true);
     assert.equal(offloaded.artifactId, "a1");
+    assert.ok(store.list()[0]?.filePath.endsWith(".jsonl"));
+
+    // Reading structured collections returns compact JSONL lines (~40%+ shorter than pretty JSON)
+    const readItems = store.read({ artifactId: "a1", jsonPath: "items" });
+    assert.equal(readItems.totalLines, 12);
+    const prettyLength = JSON.stringify(mediumMcp.items, null, 2).length;
+    assert.ok(
+      readItems.content.length < prettyLength * 0.75,
+      `Expected JSONL read (${readItems.content.length}) to be substantially smaller than pretty JSON (${prettyLength})`,
+    );
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test("JSONL serialization round-trips arrays, nested objects, numeric keys, and centers wide grep matches", () => {
+  const samples: unknown[] = [
+    [
+      { number: 38, title: "fix: compact", labels: ["perf"] },
+      { number: 37, title: "feat: cache", labels: [] },
+    ],
+    {
+      owner: "PVPGOOD",
+      repo: "agent-platform",
+      emptyList: [],
+      numericKeys: { "0": "zero", "1": "one" },
+      prs: Array.from({ length: 10 }, (_, i) => ({
+        number: i + 1,
+        title: `PR #${i + 1}`,
+        body: i === 7 ? `${"padding ".repeat(65)}NEEDLE_AT_TAIL_99` : "short",
+      })),
+    },
+    [],
+    {},
+    "plain-scalar",
+  ];
+
+  for (const sample of samples) {
+    const serialized = serializeValueToJsonl(sample);
+    for (const line of serialized.lines) {
+      assert.doesNotThrow(() => JSON.parse(line));
+    }
+    const restored = parseJsonlValue(serialized.lines.join("\n"), serialized.format);
+    assert.deepEqual(restored, sample);
+  }
+
+  // Verify artifact_grep keeps the matched token visible even near the tail of a wide JSONL record
+  const baseDir = mkdtempSync(join(tmpdir(), "agent-platform-jsonl-grep-"));
+  try {
+    const store = new ToolArtifactStore("run-jsonl-1", baseDir, 200);
+    const payload = samples[1];
+    const offloaded = store.maybeOffload("github_list_pull_requests", payload);
+    assert.ok(offloaded);
+    const grepRes = store.grep({
+      artifactId: offloaded.artifactId,
+      pattern: "NEEDLE_AT_TAIL_99",
+      contextLines: 0,
+    });
+    assert.equal(grepRes.totalMatches, 1);
+    assert.match(grepRes.matches[0]?.text ?? "", /NEEDLE_AT_TAIL_99/);
+    assert.match(grepRes.matches[0]?.text ?? "", /^\["prs",7,/);
+    assert.ok(
+      formatValueAsJsonlLines(payload).length <
+        JSON.stringify(payload, null, 2).split("\n").length / 4,
+    );
+    assert.equal(
+      formatToolMessageContent([
+        { agentId: "research.agent", status: "done", output: "ok1" },
+        { agentId: "research.agent", status: "done", output: "ok2" },
+      ]),
+      '{"agentId":"research.agent","status":"done","output":"ok1"}\n{"agentId":"research.agent","status":"done","output":"ok2"}',
+    );
+    assert.equal(formatToolMessageContent({ ok: true }), '{"ok":true}');
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }
