@@ -9,6 +9,7 @@ import { ResearchRepository } from "./research.js";
 import { UsersRepository } from "./users.js";
 import { GroupsRepository } from "./groups.js";
 import { UsageRepository } from "./usage.js";
+import { KnowledgeRepository } from "./knowledge.js";
 import type { DeliveryRecord, RunRecord } from "./records.js";
 
 export class PlatformStore {
@@ -23,6 +24,7 @@ export class PlatformStore {
   readonly memory: MemoryRepository;
   readonly research: ResearchRepository;
   readonly usage: UsageRepository;
+  readonly knowledge: KnowledgeRepository;
   constructor(path: string) {
     this.database = new StoreDatabase(path);
     this.settings = new SettingsRepository(this.database);
@@ -35,12 +37,18 @@ export class PlatformStore {
     this.memory = new MemoryRepository(this.database, this.settings, this.users);
     this.research = new ResearchRepository(this.database, path);
     this.usage = new UsageRepository(this.database, this.settings);
+    this.knowledge = new KnowledgeRepository(this.database);
   }
-  commitOutput(run: RunRecord, delivery: DeliveryRecord | DeliveryRecord[]): void {
+  commitOutput(
+    run: RunRecord,
+    delivery: DeliveryRecord | DeliveryRecord[],
+    knowledgeQuestion?: string,
+  ): void {
     const list = Array.isArray(delivery) ? delivery : [delivery];
     this.database.transaction(() => {
       for (const item of list) this.deliveries.save(item);
       this.runs.write(run);
+      if (knowledgeQuestion) this.knowledge.recordAnswer(run, knowledgeQuestion);
     });
   }
   close(): void {

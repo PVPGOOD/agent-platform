@@ -41,6 +41,7 @@ export type RouteFn = (
   response: z.ZodType,
   handler: (request: FastifyRequest) => unknown | Promise<unknown>,
   body?: z.ZodType,
+  query?: z.ZodObject,
 ) => void;
 
 export interface RouteContext {
@@ -88,7 +89,7 @@ export function createRouteContext(app: FastifyInstance, deps: RouteDependencies
   const schemaJson = (schema: z.ZodType) =>
     z.toJSONSchema(schema, { target: "draft-7", unrepresentable: "any" });
 
-  const route: RouteFn = (method, path, response, handler, body) => {
+  const route: RouteFn = (method, path, response, handler, body, query) => {
     const url = `/api/v1${path}`;
     const openapiPath = url.replace(/:([\w]+)/g, "{$1}");
     paths[openapiPath] ??= {};
@@ -101,12 +102,20 @@ export function createRouteContext(app: FastifyInstance, deps: RouteDependencies
             },
           }
         : {}),
-      parameters: [...path.matchAll(/:([\w]+)/g)].map((match) => ({
-        name: match[1],
-        in: "path",
-        required: true,
-        schema: { type: "string" },
-      })),
+      parameters: [
+        ...[...path.matchAll(/:([\w]+)/g)].map((match) => ({
+          name: match[1],
+          in: "path",
+          required: true,
+          schema: { type: "string" },
+        })),
+        ...Object.entries(query?.shape ?? {}).map(([name, schema]) => ({
+          name,
+          in: "query",
+          required: !(schema as z.ZodType).isOptional(),
+          schema: schemaJson(schema as z.ZodType),
+        })),
+      ],
       responses: {
         [method === "POST" && CREATED_POST_PATHS.has(path) ? "201" : "200"]: {
           description: "Success",
@@ -123,6 +132,7 @@ export function createRouteContext(app: FastifyInstance, deps: RouteDependencies
       url,
       handler: async (request, reply) => {
         if (body) body.parse(request.body);
+        if (query) request.query = query.parse(request.query);
         const data = await handler(request);
         const parsed = response.safeParse(data);
         if (!parsed.success)

@@ -4,7 +4,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { z } from "zod";
-import { isBlockedIp } from "../web/fetch.js";
+import { assertSafePublicUrl } from "../web/fetch.js";
 import {
   BUILTIN_INFO_FEEDS,
   infoDigestDescription,
@@ -47,30 +47,31 @@ export class InfoFeedsClient {
   }
 
   private async safeFetchText(urlStr: string, signal?: AbortSignal): Promise<string> {
-    if (!URL.canParse(urlStr)) throw new Error(`无效 URL: ${urlStr}`);
-    const parsed = new URL(urlStr);
-    if (parsed.protocol !== "https:") throw new Error("仅允许 https:// 公开资讯源");
-    const hostname = parsed.hostname.toLowerCase();
-    if (hostname === "localhost" || hostname.endsWith(".local") || hostname.endsWith(".internal")) {
-      throw new Error(`禁止访问内网域名: ${hostname}`);
-    }
-    const ips = await this.resolveDns(hostname);
-    if (!ips.length || ips.some((ip) => isBlockedIp(ip))) {
-      throw new Error(`目标解析为受限内网地址: ${hostname}`);
-    }
-
     const deadline = AbortSignal.timeout(FETCH_TIMEOUT_MS);
     const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    const res = await this.request(urlStr, {
-      method: "GET",
-      redirect: "follow",
-      headers: {
-        "User-Agent": "agent-platform-info-feeds/1.0 (+https://github.com/PVPGOOD/agent-platform)",
-        Accept:
-          "application/json, application/rss+xml, application/atom+xml, application/xml, text/xml, text/html",
-      },
-      signal: combined,
-    });
+    let url = new URL(urlStr);
+    let res: Response | undefined;
+    for (let hop = 0; hop <= 4; hop++) {
+      if (url.protocol !== "https:") throw new Error("仅允许 https:// 公开资讯源");
+      await assertSafePublicUrl(url.href, this.resolveDns);
+      res = await this.request(url.href, {
+        method: "GET",
+        redirect: "manual",
+        headers: {
+          "User-Agent":
+            "agent-platform-info-feeds/1.0 (+https://github.com/PVPGOOD/agent-platform)",
+          Accept:
+            "application/json, application/rss+xml, application/atom+xml, application/xml, text/xml, text/html",
+        },
+        signal: combined,
+      });
+      const location = res.headers.get("location");
+      if (!location || res.status < 300 || res.status >= 400) break;
+      await res.body?.cancel();
+      url = new URL(location, url);
+      res = undefined;
+    }
+    if (!res) throw new Error("资讯源重定向次数过多");
     if (!res.ok) {
       await res.body?.cancel();
       throw new Error(`HTTP ${res.status}`);
@@ -80,10 +81,19 @@ export class InfoFeedsClient {
     let bytes = 0;
     for await (const chunk of res.body) {
       bytes += chunk.length;
-      if (bytes > MAX_FEED_BYTES) break;
+      if (bytes > MAX_FEED_BYTES) throw new Error("资讯源内容过大");
       chunks.push(chunk);
     }
     return Buffer.concat(chunks).toString("utf8");
+  }
+
+  async fetchRss(
+    source: Pick<InfoFeedPreset, "id" | "name" | "url" | "tags">,
+    signal?: AbortSignal,
+  ): Promise<InfoItem[]> {
+    const xml = await this.safeFetchText(source.url, signal);
+    if (!/<(?:rss|feed|rdf:RDF)(?:\s|>)/i.test(xml)) throw new Error("源未返回 RSS 或 Atom");
+    return parseRssOrAtom(xml, { ...source, category: "engineering" });
   }
 
   private async fetchPreset(preset: InfoFeedPreset, signal?: AbortSignal): Promise<InfoItem[]> {

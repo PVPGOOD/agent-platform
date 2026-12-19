@@ -61,7 +61,7 @@ export class AgentMcp {
     const categories = subagentPolicy(id)?.defaultToolCategories;
     if (!categories?.length) return [];
     const allowed = new Set<string>(categories);
-    return [...this.search.tools(), ...(this.builtins?.tools() ?? [])]
+    return [...this.search.tools(), ...(this.builtins?.tools() ?? []), ...this.mcp.tools(true)]
       .filter((entry) => entry.contract.category && allowed.has(entry.contract.category))
       .map((entry) => entry.contract.name);
   }

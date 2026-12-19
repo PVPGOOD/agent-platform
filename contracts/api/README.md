@@ -54,3 +54,9 @@ Agent 绑定的 `budget.softTotalTokens` 为可选的累计 Token 软预算；�
 生产发行包：`GET /api/v1/updates` 返回当前版本、目标版本、上次检查时间和更新状态。`POST /api/v1/updates/check` 接受一次异步检查请求，不接收版本、下载地址或安装参数；开发模式返回 `409 UPDATE_UNAVAILABLE`。`GET /api/v1/updates/notice-groups` 与 `PUT /api/v1/updates/notice-groups` 读取和配置更新预告/恢复通知发送的目标群列表。以上接口使用现有 API 鉴权。
 
 Token 用量统计：`GET /api/v1/usage/summary?range=all|24h|7d|30d` 基于独立的出站模型调用台账（`llm_usage_events`）与本地回归测试报告（`.data/regression/*.json`），汇总全部出站模型调用（对话主 Agent、子 Agent、工具守卫、记忆整理/压缩/归并、运行中群聊路由、系统广播与供应商连接探测）的真实 Token、首字延迟、速率、缓存命中率与实时缓存预警（`alerts`：KV Cache 击穿、低命中率、后台思考输出膨胀、未缓存输入尖峰）；`POST /api/v1/usage/delete` 支持一键清空全部/按时间范围统计，以及按供应商模型、Agent、会话或单份回归报告单独删除（仅清理统计台账与回归报告，不影响对话归档、记忆与执行追踪）。`GET /api/v1/conversations/{id}/usage` 同时返回主/子 Agent 拆分、未压缩消息数及待压缩联网研究轮次。
+
+### 知识库
+
+- `GET /api/v1/knowledge`：按可选 `query`、`tag`、`since`（`YYYY-MM-DD`）、`kind`（`article` / `answer` / `official`）、`conversationKey` 检索。公共资料包括 RSS 与官方入口目录；官方入口不参与纯时间筛选，`indexedAt` 为 `null`。指定会话时可同时检索该会话已成功交付、有外部引用的历史回答。
+- `GET /api/v1/knowledge/sources`：返回精选订阅源、目录出处、标签及最近检查与成功时间。
+- 命中官方文档目录时可能返回 `toolGroup`；实际可调用工具以 Agent 已启用的分配为准。外部 MCP 工具目录可返回 `fixedArguments`，这些字段由服务端随经过审核的调用发送，不在 Agent 参数白名单中。

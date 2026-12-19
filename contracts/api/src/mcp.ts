@@ -195,6 +195,9 @@ export const mcpCatalogSchema = z.object({
           description: z.string(),
           inputSchema: z.record(z.string(), z.unknown()),
           supported: z.boolean(),
+          fixedArguments: z
+            .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
+            .optional(),
           approval: mcpReviewSchema.shape.approval,
         }),
       ),
