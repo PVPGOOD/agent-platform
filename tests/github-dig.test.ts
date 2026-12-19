@@ -654,3 +654,57 @@ test("BuiltinMcpRegistry auto-registers GitHubMcpConfiguration, encrypts secrets
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Release body survives MCP and archive grep past the preview, with partial coverage explicit", async () => {
+  const body = "摘要".repeat(1250) + "\n执行助手在独立上下文中委派任务";
+  const store = new PlatformStore(":memory:");
+  const args = { owner: "example", repo: "sample", limit: 1 };
+  const conversationKey = "release-audit";
+  const archive = (result: unknown) =>
+    store.research.record({
+      conversationKey,
+      runId: "test",
+      tool: "github_list_releases",
+      args,
+      result,
+    }).recordId;
+  try {
+    for (const hasMore of [true, false]) {
+      const client = new GitHubClient(async () =>
+        Response.json([{ tag_name: "v1", body }], {
+          headers: hasMore ? { Link: '<https://api.github.com/page2>; rel="next"' } : {},
+        }),
+      );
+      const result = (await callGitHubMcp(client, undefined, "github_list_releases", args)) as {
+        hasMore: boolean;
+        releases: { body: string }[];
+      };
+      assert.equal(result.releases[0]?.body, body);
+      assert.equal(result.hasMore, hasMore);
+      const recordId = archive(result);
+      const match = store.research.read({ conversationKey, recordId, grep: "委派" });
+      assert.ok("totalMatches" in match && match.totalMatches === 1);
+      assert.equal(Boolean("sourceIncomplete" in match && match.sourceIncomplete), hasMore);
+      assert.match(JSON.stringify(match.matches[0]), /"release":"v1"/);
+      const line = match.matches[0]!.line;
+      const range = store.research.read({
+        recordId,
+        conversationKey,
+        startLine: line,
+        endLine: line,
+      });
+      assert.ok("content" in range && range.content.includes("委派"));
+      const detail = store.research.read({
+        conversationKey,
+        recordId,
+        jsonPath: "releases[0].body",
+      });
+      assert.ok("content" in detail && detail.content === body);
+    }
+    const legacy = archive({ releases: [{ body: body.slice(0, 900) + "\n...(truncated)" }] });
+    const miss = store.research.read({ conversationKey, recordId: legacy, grep: "委派" });
+    assert.ok("totalMatches" in miss && miss.totalMatches === 0 && miss.sourceIncomplete);
+  } finally {
+    store.close();
+  }
+});

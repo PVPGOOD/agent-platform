@@ -107,7 +107,7 @@ export class GitHubReposClient extends GitHubClientBase {
         readmeRes.data.encoding === "base64"
           ? Buffer.from(readmeRes.data.content.replace(/\s+/g, ""), "base64").toString("utf8")
           : readmeRes.data.content;
-      readme = truncateText(decoded, 6000);
+      readme = decoded;
     }
     return {
       fullName: meta.data.full_name,
@@ -514,6 +514,7 @@ export class GitHubReposClient extends GitHubClientBase {
     return {
       repo: `${input.owner}/${input.repo}`,
       total: res.data.length,
+      hasMore: res.hasNextPage || res.data.length > limit,
       releases: res.data.slice(0, limit).map((rel) => {
         const assets = rel.assets ?? [];
         return {
@@ -523,7 +524,8 @@ export class GitHubReposClient extends GitHubClientBase {
           prerelease: rel.prerelease,
           publishedAt: rel.published_at,
           author: rel.author?.login ?? null,
-          body: truncateText(rel.body, 900),
+          // The research archive and tool_exec need the same complete text. Preview at the artifact layer only.
+          body: rel.body ?? "",
           assetCount: assets.length,
           ...(assets.length > 0
             ? {

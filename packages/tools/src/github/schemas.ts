@@ -149,7 +149,7 @@ export const githubGetCommitSchema = z.toJSONSchema(githubGetCommitInput, { io: 
 
 export const githubListReleasesName = "github_list_releases";
 export const githubListReleasesDescription =
-  "列出指定 GitHub 仓库的 Release 发布记录、版本号、发布时间、更新日志摘要与附件列表。";
+  "列出指定 GitHub 仓库的 Release 发布记录、版本号、发布时间、本页完整更新日志与附件列表。hasMore 表示仍有未读页，核对文字可按 releases[i].body 读取。";
 export const githubListReleasesInput = z.strictObject({
   owner: ownerSlug.describe("GitHub 组织名或用户名"),
   repo: repoSlug.describe("仓库名"),

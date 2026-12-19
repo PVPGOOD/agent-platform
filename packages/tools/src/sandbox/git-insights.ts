@@ -76,6 +76,21 @@ function getFirstCommit(extraArgs) {
   return parseCommitLines(lines[lines.length - 1])[0] || null;
 }
 
+const selection = { since: since || null, until: until || null, path: targetPath || null, isShallow };
+// Only report positive ancestry evidence. Bound the walk even on very large repositories.
+function tagEvidence(commits) {
+  const names = (git(["tag","--merged","HEAD","--sort=-creatordate"],true)||"")
+    .split(/\r?\n/).filter(Boolean).slice(0,5);
+  return names.flatMap(tag=>{
+    const history = git(["log","-100","--format=%h%x09%cI","refs/tags/"+tag,"--"],true);
+    if(!history) return [];
+    const rows=history.split(/\r?\n/).map(line=>line.split("\t"));
+    const hashes=new Set(rows.map(([sha])=>sha));
+    return [{tag,taggedCommit:rows[0][0],commitDate:rows[0][1],
+      containsSample:commits.filter(c=>hashes.has(c.sha)).map(c=>c.sha)}];
+  });
+}
+
 if (action === "overview") {
   const totalCommits = Number.parseInt(git(["rev-list", "--count", "HEAD", ...rangeArgs, ...pathArgs], true) || "0", 10);
   const firstCommit = getFirstCommit([...rangeArgs, ...pathArgs]);
@@ -107,6 +122,7 @@ if (action === "overview") {
     branch,
     isShallow,
     ...(unshallowNote ? { note: unshallowNote } : {}),
+    selection,
     totalCommits,
     remoteBranches: branches,
     tags,
@@ -142,7 +158,7 @@ if (action === "authors") {
     .sort((a, b) => b.commits - a.commits)
     .slice(0, limit)
     .map((a) => ({ ...a, sharePercent: total ? Math.round((a.commits / total) * 1000) / 10 : 0 }));
-  process.stdout.write(JSON.stringify({ action, isShallow, totalCommits: total, uniqueAuthors: map.size, authors }));
+  process.stdout.write(JSON.stringify({ action, selection, isShallow, totalCommits: total, uniqueAuthors: map.size, authors }));
   process.exit(0);
 }
 
@@ -151,12 +167,13 @@ if (action === "activity") {
   const byMonth = new Map();
   let total = 0;
   let last30Days = 0;
-  const cutoff = Date.now() - 30 * 86400000;
+  const asOf = Date.now();
+  const cutoff = asOf - 30 * 86400000;
   for (const date of raw.split(/\r?\n/).filter(Boolean)) {
     total++;
     const month = date.slice(0, 7);
     byMonth.set(month, (byMonth.get(month) || 0) + 1);
-    if (Date.parse(date) >= cutoff) last30Days++;
+    if (Date.parse(date) >= cutoff && Date.parse(date)<=asOf) last30Days++;
   }
   const months = [...byMonth.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
@@ -166,6 +183,8 @@ if (action === "activity") {
     action,
     isShallow,
     totalCommits: total,
+    selection,
+    last30DaysWindow:{from:new Date(cutoff).toISOString(),to:new Date(asOf).toISOString(),date:"author"},
     last30DaysCommits: last30Days,
     peakMonth: peak,
     monthly: months,
@@ -263,7 +282,11 @@ if (action === "recent_commits") {
     root: path.basename(process.cwd()),
     branch,
     isShallow,
+    selection,
     count: commits.length,
+    tagEvidence:tagEvidence(commits),
+    tagScope:"本地 HEAD 可达的近期标签。commitDate 是标签指向提交的日期，不是发版时间。containsSample 仅列已核实包含的样本，未列出不代表不包含。",
+    statsScope: "insertions/deletions 是整次提交合计，单文件只用 files 中该路径的 (+/-)；作者名不代表独立人数。",
     commits,
     hourDistribution: hourBuckets,
     weekdayDistribution: weekdayBuckets,
