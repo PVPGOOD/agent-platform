@@ -73,10 +73,17 @@ export interface BuiltinToolHandlers {
     tasks: string[],
     context: ToolContext,
     budget?: DelegateBudget,
-    resumeResearch?: string,
   ): Promise<unknown>;
+  resume?(
+    sessionId: string,
+    task: string,
+    context: ToolContext,
+    budget: DelegateBudget,
+  ): Promise<unknown>;
+  destroy?(sessionId: string): Promise<unknown>;
   saveMemory?(input: MemorySaveInput, context: ToolContext): unknown;
   recallMemory?(input: MemoryRecallInput, context: ToolContext): unknown;
+  checkpointResearch?(finding: string, handoff: boolean): unknown;
   searchResearch?(input: ResearchSearchToolInput, context: ToolContext): unknown;
   searchKnowledge?(
     input: {
@@ -202,7 +209,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     .object({
       template: z.enum(templates),
       tasks: z
-        .array(z.string().min(1).max(4000))
+        .array(z.string().trim().min(1).max(4000))
         .min(1)
         .max(4)
         .describe("1–4 项互斥子任务并行执行，禁重复搜同一主题"),
@@ -214,12 +221,16 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         .optional()
         .describe("通常留空。仅明确需要扩大取证范围时填写单任务工具调用预算"),
       maxToolRounds: z.number().int().min(1).max(18).optional().describe("单任务工具轮次预算"),
-      resumeResearch: z
-        .uuid()
-        .optional()
-        .describe("追问已有调研时，选本轮 researchThreads 中的 id；仅用于单项 research 派单"),
     })
     .strict();
+  const sessionSchema = z.strictObject({
+    sessionId: z.uuid().describe("subagents 或本轮交接返回的 sessionId"),
+  });
+  const resumeSchema = sessionSchema.extend({
+    task: z.string().trim().min(1).max(4000).describe("只写这次新增的证据缺口或工作"),
+    maxToolCalls: delegateSchema.shape.maxToolCalls,
+    maxToolRounds: delegateSchema.shape.maxToolRounds,
+  });
   const researchSearchSchema = z
     .object({
       query: z.string().trim().min(1).max(200).optional().describe("空格分隔关键词"),
@@ -356,9 +367,9 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       name,
       description,
       requiredRole: "member",
-      risk: "read",
-      sideEffects: false,
-      idempotent: true,
+      risk: name === "agent_destroy" ? "write" : "read",
+      sideEffects: name === "agent_destroy",
+      idempotent: name !== "agent_delegate" && name !== "agent_resume",
       scope: "conversation",
       timeoutMs,
       category: "builtin",
@@ -413,6 +424,16 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         .refine(({ query, tag }) => Boolean(query || tag), "至少提供关键词或标签"),
       async (input, context, handlers) =>
         handlers.searchKnowledge?.(input, context) ?? { items: [] },
+    ),
+    define(
+      "research_checkpoint",
+      "深度任务完成独立阶段时记录新增事实和来源，最多四条。handoff=true 结束本子任务，直接交给主代理判断是否继续。",
+      z.strictObject({
+        finding: z.string().trim().min(1).max(400),
+        handoff: z.boolean().default(false),
+      }),
+      async ({ finding, handoff }, _context, handlers) =>
+        handlers.checkpointResearch?.(finding, handoff) ?? { saved: false },
     ),
     define(
       "research_search",
@@ -501,22 +522,26 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       ? [
           define(
             "agent_delegate",
-            "默认派一个子任务；明确要求深研且取证范围、交付物互不重叠才并发。research 查公开信息，coding 做源码核实、深度 diff 或改代码/测试/PR。传入已知一手入口、仓库或提交，并写清需要的证据。",
+            "仅新建独立任务，返回 sessionId。已有证据足够时直接回答。同一任务补查用 agent_resume。缺外部证据才派一个子任务；明确要求深研且取证范围、交付物互不重叠才并发。research 查公开信息，coding 做源码核实、深度 diff 或改代码/测试/PR。传入已知一手入口、仓库或提交，并写清需要的证据。",
             delegateSchema,
-            (input, context, handlers) =>
-              handlers.delegate(
-                input.template,
-                input.tasks,
-                context,
-                {
-                  ...(input.maxToolCalls !== undefined ? { maxToolCalls: input.maxToolCalls } : {}),
-                  ...(input.maxToolRounds !== undefined
-                    ? { maxToolRounds: input.maxToolRounds }
-                    : {}),
-                },
-                input.resumeResearch,
-              ),
+            ({ template, tasks, ...budget }, context, handlers) =>
+              handlers.delegate(template, tasks, context, budget),
             300_000,
+          ),
+          define(
+            "agent_resume",
+            "沿用已有 research 或 coding 任务，只补缺口。已有资料足够时直接回答。与新建合计每轮最多两次。",
+            resumeSchema,
+            async ({ sessionId, task, ...budget }, context, handlers) =>
+              handlers.resume?.(sessionId, task, context, budget) ?? { status: "unavailable" },
+            300_000,
+          ),
+          define(
+            "agent_destroy",
+            "明确要求结束或弃用任务时关闭续接，保留历史与证据。正常交付后无需调用。",
+            sessionSchema,
+            async ({ sessionId }, _context, handlers) =>
+              handlers.destroy?.(sessionId) ?? { status: "unavailable" },
           ),
         ]
       : []),

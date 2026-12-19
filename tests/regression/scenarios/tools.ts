@@ -17,6 +17,48 @@ const avaloniaDocsSearch = `mcp_${createHash("sha256")
 
 export const tools: readonly Scenario[] = [
   defineScenario({
+    id: "audit-gh-life",
+    suite: "tools",
+    prompt: "双仓库维护、定位、工具执行模型与默认行为",
+    turns: [
+      "https://github.com/PVPGOOD/agent-platform 这个是我维护的项目 帮我看看最近维护了啥",
+      "那 https://github.com/ShirokaProject/Shirobot.Plugin.AIChat 这个呢",
+      "这俩的智能体定位分别是咋样的",
+      "你翻下他俩 github 首页咋写的",
+      "那他那个工具执行模型 跟我这边的子agent是一回事吗",
+      "他发版说明里这个是咋说的啊",
+      "所以默认就会这么干吗 你觉得我这边有必要学他吗",
+    ].map((text, index) => ({
+      text,
+      userId: "uid-audit",
+      nickname: "阿明",
+      mentionBot: true,
+      checkTurn(answer: string, tools: readonly { name: string; state: string }[]) {
+        if (
+          index < 2 &&
+          !tools.some(
+            (t) =>
+              t.state === "done" &&
+              /^(github_repo_(info|commits|digest)|github_list_releases|sandbox_git_insights)$/.test(
+                t.name,
+              ),
+          )
+        )
+          return [`第${index + 1}轮未获取仓库证据`];
+        if (index === 1 && /更活跃|活跃多了|活跃度更高/.test(answer))
+          return ["第二轮额外给出活跃度排名，需核实同口径计数"];
+        if ((index === 4 || index === 5) && !/delegate_tools|委派|委托/.test(answer))
+          return [`第${index + 1}轮未交代委派机制`];
+        if ((index === 4 || index === 5) && !/(独立|隔离|单独).{0,12}(上下文|会话)/.test(answer))
+          return [`第${index + 1}轮未说明执行模型使用独立上下文`];
+        if (index === 6 && !/(默认.{0,12}(空|不|关|未)|需要手动|需配置)/.test(answer))
+          return ["未说明委派默认未开启"];
+        return [];
+      },
+    })),
+    checkAnswer: () => [],
+  }),
+  defineScenario({
     id: "research-resume-delivered-followup",
     suite: "tools",
     prompt: "调研结果交付后，追问同一页的默认值并复用原证据。",
@@ -43,12 +85,16 @@ export const tools: readonly Scenario[] = [
           const previous = allRuns.find(
             ({ id, actorId }) => id !== run.id && actorId === run.actorId,
           );
-          const resumed = run.trace.find(({ stage }) => stage === "research.continued");
           const failures: string[] = [];
-          if (!previous || resumed?.detail !== previous.id)
-            failures.push(
-              `未续接引用的调研（${run.trace.find(({ stage }) => stage === "turn.intent")?.detail ?? "无意图分析"}）`,
-            );
+          if (
+            !previous ||
+            !run.trace.some(
+              ({ stage, detail }) => stage === "research.context" && detail === previous.id,
+            )
+          )
+            failures.push("未加载引用调研的已有发现");
+          if (tools.some(({ name }) => name === "agent_delegate" || name === "agent_resume"))
+            failures.push("本地已有默认值，仍重复派单");
           if (tools.some(({ name }) => name === "web_fetch" || name === "web_search"))
             failures.push("已落盘的证据被重复联网抓取");
           if (
@@ -64,12 +110,10 @@ export const tools: readonly Scenario[] = [
         nickname: "阿明",
         mentionBot: true,
         text: "那远程 MCP 要加 HTTP 请求头，用哪个字段？",
-        checkTurnDetailed({ answer, run, tools }) {
+        checkTurnDetailed({ answer, tools }) {
           const failures: string[] = [];
-          if (!run.trace.some(({ stage }) => stage === "research.continued"))
-            failures.push(
-              `未续接同一主题的无引用追问（${run.trace.find(({ stage }) => stage === "turn.intent")?.detail ?? "无意图分析"}）`,
-            );
+          if (tools.some(({ name }) => name === "agent_delegate" || name === "agent_resume"))
+            failures.push("本地已有请求头字段，仍重复派单");
           if (tools.some(({ name }) => name === "web_fetch" || name === "web_search"))
             failures.push("无引用追问重复联网抓取");
           if (!/\bheaders\b/.test(answer)) failures.push("未查到请求头字段 headers");
@@ -82,10 +126,77 @@ export const tools: readonly Scenario[] = [
         mentionBot: true,
         text: "另问一个：1080p 和 1080i 有什么区别？",
         checkTurnDetailed({ run, tools }) {
-          return run.trace.some(({ stage }) => stage === "research.continued") ||
-            tools.some(({ name }) => name === "agent_delegate")
+          return run.trace.some(
+            ({ stage }) => stage === "research.continued" || stage === "research.context",
+          ) || tools.some(({ name }) => name === "agent_delegate" || name === "agent_resume")
             ? ["独立常识问题不应派发或续接调研"]
             : [];
+        },
+      },
+    ],
+    checkAnswer: () => [],
+  }),
+  defineScenario({
+    id: "research-reason-and-refresh",
+    suite: "tools",
+    prompt: "沿用结论做判断，再按明确要求重新核验。",
+    turns: [
+      {
+        userId: "uid-reason",
+        nickname: "小林",
+        mentionBot: true,
+        text: "请打开 https://opencode.ai/docs/mcp-servers ，确认 MCP 服务器 disabled 这个字段的用途和默认值，带上出处。",
+        checkTurn(answer, calls) {
+          return /disabled/i.test(answer) &&
+            /false/i.test(answer) &&
+            calls.some((c) => c.name === "web_fetch" && c.state === "done")
+            ? []
+            : ["第一轮未取得字段和默认值"];
+        },
+      },
+      {
+        userId: "uid-reason",
+        nickname: "小林",
+        mentionBot: true,
+        text: "那我想保留配置、平时不自动连接，你建议省略这个字段还是显式设置？一句话说明理由。",
+        checkTurnDetailed({ answer, tools }) {
+          const failures: string[] = [];
+          if (
+            tools.some((t) =>
+              [
+                "agent_delegate",
+                "agent_resume",
+                "research_read",
+                "research_search",
+                "web_fetch",
+                "web_search",
+              ].includes(t.name),
+            )
+          )
+            failures.push("基于既有结论即可做判断，仍重复取证");
+          if (!/true/i.test(answer) || answer.length > 200)
+            failures.push("未给出简短、正确的设置建议");
+          return failures;
+        },
+      },
+      {
+        userId: "uid-reason",
+        nickname: "小林",
+        mentionBot: true,
+        text: "请重新打开 https://opencode.ai/docs/mcp-servers 核实一下刚才的默认值是否仍然成立，贴链接。",
+        checkTurnDetailed({ answer, tools, run }) {
+          const failures: string[] = [];
+          if (
+            !run.trace.some((s) => s.stage === "research.continued") ||
+            !tools.some((t) => t.name === "agent_resume") ||
+            tools.some((t) => t.name === "agent_delegate")
+          )
+            failures.push("未续接原任务");
+          if (!tools.some((t) => t.name === "web_fetch" && t.state === "done"))
+            failures.push("明确要求重查却没有读取原页");
+          if (!/false/i.test(answer) || !answer.includes("https://opencode.ai/docs/mcp-servers"))
+            failures.push("缺少已核实的默认值或链接");
+          return failures;
         },
       },
     ],

@@ -57,6 +57,7 @@ export function mcpOffloadOptions(
 const SKIP_REF_COMPACT_TOOLS = new Set([
   "skills_read",
   "agent_delegate",
+  "agent_resume",
   "tool_discover",
   "tool_call",
   "math_calculate",
@@ -282,7 +283,10 @@ export function processToolResult(params: ProcessToolResultParams): ProcessedToo
   }
 
   const canOffload =
-    !skipOffload && toolName !== "agent_delegate" && agentAllowedTools.includes("artifact_read");
+    !skipOffload &&
+    toolName !== "agent_delegate" &&
+    toolName !== "agent_resume" &&
+    agentAllowedTools.includes("artifact_read");
   const rawMeta = rawArtifact && canOffload ? artifacts.saveRaw(toolName, rawArtifact) : null;
   if (rawMeta && rawArtifact) {
     trace(

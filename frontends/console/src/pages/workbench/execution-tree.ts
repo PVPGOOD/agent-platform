@@ -317,7 +317,10 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
         }
       } else {
         // Hide wrapper `agent_delegate` tool when we already have dispatch/subagent cards representing it
-        if (node.name === "agent_delegate" && subagentAnchors.length > 0) {
+        if (
+          (node.name === "agent_delegate" || node.name === "agent_resume") &&
+          subagentAnchors.length > 0
+        ) {
           continue;
         }
         mainTools.push(node);
