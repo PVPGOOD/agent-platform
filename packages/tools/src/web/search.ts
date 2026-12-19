@@ -68,6 +68,7 @@ export function resolveSearchFilters(input: SearchInput): {
 export const searchInput = z
   .strictObject({
     query: z.string().trim().min(2).max(400).describe("公开检索词（实体、术语、技术关键词）"),
+    limit: z.number().int().min(1).max(12).optional().describe("最多返回多少条去重结果"),
     scope: z
       .enum(scopeValues)
       .optional()
@@ -868,7 +869,7 @@ export class HybridSearch {
       }
       return b.score - a.score;
     });
-    const maxResults = isDeep || isNews ? 12 : 10;
+    const maxResults = input.limit ?? (isDeep || isNews ? 12 : 10);
     const totalSnippetBudget = isDeep ? 12_500 : 9_000;
     let usedSnippetChars = 0;
     const hostCounts = new Map<string, number>();

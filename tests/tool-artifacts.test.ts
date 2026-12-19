@@ -11,13 +11,108 @@ import {
   parseJsonlValue,
   PayloadRefTable,
   resolveJsonPath,
+  searchInput,
+  searchInputSchema,
   serializeValueToJsonl,
   summarizeJsonSchema,
   ToolArtifactStore,
   ToolHub,
+  ToolRegistry,
   webEvidence,
+  webFetchInput,
+  webFetchSchema,
   type ToolCatalogEntry,
 } from "@agent-platform/tools";
+
+test("offloaded web fetch previews the focused evidence without losing the archived text", () => {
+  const baseDir = mkdtempSync(join(tmpdir(), "agent-platform-artifact-test-"));
+  try {
+    const store = new ToolArtifactStore("web-focus", baseDir, 240);
+    const url = "https://example.com/releases";
+    const content = [
+      "Older announcements ".repeat(60),
+      "Maintenance window: the release ends support in October.",
+      "Other releases ".repeat(60),
+    ].join("\n");
+    const offloaded = store.maybeOffload(
+      "web_fetch",
+      { url, title: "Release schedule", content },
+      { webFocus: "Maintenance window" },
+    );
+    assert.ok(offloaded);
+    assert.equal(offloaded.preview?.length, 1);
+    const preview = offloaded.preview?.[0];
+    assert.equal(preview?.url, url);
+    assert.match(preview?.excerpt ?? "", /release ends support in October/);
+    assert.ok(preview!.excerpt.length <= 552);
+    assert.deepEqual(offloaded.readContent, {
+      artifactId: offloaded.artifactId,
+      jsonPath: "content",
+      startLine: 1,
+      endLine: 3,
+    });
+    assert.match(
+      store.read({ artifactId: offloaded.artifactId, jsonPath: "content" }).content,
+      /Older announcements/,
+    );
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test("web previews locate a matching table row and expose individual search paths", () => {
+  const baseDir = mkdtempSync(join(tmpdir(), "agent-platform-artifact-test-"));
+  try {
+    const store = new ToolArtifactStore("web-preview", baseDir, 240);
+    const url = "https://example.com/support";
+    const row = "| `north-edge` | Maintenance ends in October |";
+    const content = [
+      "North publishes updates on a regular schedule.",
+      "Introduction. ".repeat(100),
+      "| Product | Status |",
+      "| --- | --- |",
+      "| `north-basic` | Supported |",
+      row,
+    ].join("\r\n");
+    const page = store.maybeOffload(
+      "web_fetch",
+      { url, content, truncated: true },
+      { webFocus: "North Edge 维护日期" },
+    )!;
+    assert.equal(page.focusMatch, "terms");
+    assert.equal(page.contentTruncated, true);
+    assert.equal(page.preview?.[0]?.line, 6);
+    assert.equal(page.preview?.[0]?.excerpt, row);
+    assert.equal(page.preview?.[0]?.tableHeader, "| Product | Status |");
+    assert.match(store.read(page.readContent!).content, /6: .*north-edge/);
+    const clipped = store.read({ artifactId: page.artifactId, jsonPath: "content", maxChars: 500 });
+    assert.equal(clipped.endLine, 2);
+    assert.equal(clipped.partialEndLine, true);
+    assert.doesNotMatch(clipped.content, /north-edge/);
+    assert.equal(
+      store.maybeOffload("web_fetch", { url, content }, { webFocus: "Unlisted" })?.focusMatch,
+      "none",
+    );
+
+    const sources = Array.from({ length: 6 }, (_, index) => ({
+      url: `${url}/${index}`,
+      title: `Result ${index}`,
+      snippet: "An archived search excerpt. ".repeat(30),
+    }));
+    const search = store.maybeOffload("web_search", { sources })!;
+    assert.deepEqual(search.schema, { sources: { length: 6 } });
+    assert.deepEqual(
+      search.preview?.map(({ sourcePath }) => sourcePath),
+      ["sources[0]", "sources[1]", "sources[2]"],
+    );
+    assert.match(
+      store.read({ artifactId: search.artifactId, jsonPath: "sources[5]" }).content,
+      /Result 5/,
+    );
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
 
 test("summarizeJsonSchema produces compact schema and array samples", () => {
   const schema = summarizeJsonSchema({
@@ -344,8 +439,8 @@ test("ToolHub and LazyToolRuntime unify registration, annotations, VM async scri
 
   // Group summary uses human-readable namespaces and compact parameter signatures (no 32-char hash exposure).
   assert.deepEqual(runtime.summarizeVisibleGroups("member", allowed), {
-    github: ["list_repos(owner)"],
-    "mcp.gmail": ["list_emails(folder?)"],
+    github: ["list_repos(owner:string)"],
+    "mcp.gmail": ["list_emails(folder?:string)"],
   });
   const discovered = runtime.discover({ tools: ["mcp.gmail.list_emails"] }, "member", allowed);
   assert.equal(discovered.tools?.[0]?.scriptCall, "mcp.gmail.list_emails");
@@ -402,6 +497,70 @@ test("ToolHub and LazyToolRuntime unify registration, annotations, VM async scri
       async () => ({ rawCleanResult: {} }),
     ),
     /脚本执行失败/,
+  );
+});
+
+test("web tool signatures expose the real types and errors keep strict validation", async () => {
+  const base = {
+    category: "research",
+    description: "Read public evidence",
+    requiredRole: "member",
+    risk: "read",
+    sideEffects: false,
+    idempotent: true,
+    scope: "conversation",
+    timeoutMs: 1_000,
+  } as const;
+  const entries = [
+    { name: "web_fetch", schema: webFetchInput, inputSchema: webFetchSchema },
+    { name: "web_search", schema: searchInput, inputSchema: searchInputSchema },
+  ].map(({ name, schema, inputSchema }): ToolCatalogEntry => {
+    const contract = { ...base, name };
+    return {
+      contract,
+      inputSchema,
+      bind: () => ({
+        contract,
+        inputSchema,
+        parseInput: (input) => schema.parse(input),
+        handler: async (input) => input,
+      }),
+    };
+  });
+  const allowedTools = entries.map(({ contract }) => contract.name);
+  const runtime = new LazyToolRuntime(entries);
+  const summary = runtime.summarizeVisibleGroups("member", allowedTools).web ?? [];
+  assert.deepEqual(summary, [
+    "fetch(url:string,mode?:auto|http|browser,maxChars?:integer[500..30000],includeLinks?:boolean,focus?:string)",
+    "search(query:string,limit?:integer[1..12],scope?:string,timeRange?:string,topic?:general|news|finance|publication,startDate?:string,endDate?:string,domains?:string[],depth?:standard|deep|basic|advanced)",
+  ]);
+
+  const registry = new ToolRegistry(() => {});
+  for (const entry of entries)
+    registry.register(entry.bind({ read: () => ({}), delegate: async () => ({}) }));
+  const context = {
+    actorId: "tester",
+    role: "owner" as const,
+    conversationId: "test",
+    runId: "test",
+    signal: new AbortController().signal,
+    allowedTools,
+  };
+  const args = { url: "https://opencode.ai/docs/mcp-servers", focus: "mcp.servers" };
+  assert.deepEqual(await registry.call("web_fetch", args, context), args);
+  await assert.rejects(
+    registry.call("web_fetch", { ...args, focus: ["Config"] }, context),
+    /focus\?:string/,
+  );
+  await assert.rejects(
+    registry.call("web_fetch", { ...args, mode: "fast" }, context),
+    /mode\?:auto\|http\|browser/,
+  );
+  const searchArgs = { query: "OpenCode", limit: 3 };
+  assert.deepEqual(await registry.call("web_search", searchArgs, context), searchArgs);
+  await assert.rejects(
+    registry.call("web_search", { ...searchArgs, topK: 3 }, context),
+    /"unrecognized_keys"[\s\S]*"topK"/,
   );
 });
 

@@ -9,12 +9,13 @@ const key = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,47}$/);
 const field = z
   .object({
     type: z.enum(["string", "number", "integer", "boolean"]),
-    description: z.string().max(500).optional(),
+    description: z.string().max(2_048).optional(),
     title: z.string().max(100).optional(),
     minLength: z.number().int().min(0).max(512).optional(),
     maxLength: z.number().int().min(0).max(512).optional(),
     minimum: z.number().optional(),
     maximum: z.number().optional(),
+    default: z.union([z.string().max(512), z.number(), z.boolean()]).optional(),
   })
   .strict();
 const inputSchema = z
@@ -38,17 +39,23 @@ const inputSchema = z
       required.every((name) => Object.hasOwn(properties, name)),
   );
 
-export function projectMcpInput(raw: unknown, allowed: readonly string[]) {
+export function projectMcpInput(
+  raw: unknown,
+  allowed: readonly string[],
+  fixed: Readonly<Record<string, string | number | boolean>> = {},
+) {
   const schema = inputSchema.parse(raw);
+  const fixedNames = Object.keys(fixed);
   const names = new Set(allowed);
+  const sentNames = new Set([...allowed, ...fixedNames]);
   if (
-    allowed.length !== names.size ||
-    allowed.some((name) => !Object.hasOwn(schema.properties, name)) ||
-    schema.required.some((name) => !names.has(name))
+    sentNames.size !== allowed.length + fixedNames.length ||
+    [...sentNames].some((name) => !Object.hasOwn(schema.properties, name)) ||
+    schema.required.some((name) => !sentNames.has(name))
   )
     throw new Error("MCP 参数白名单无效");
   const shape = Object.fromEntries(
-    allowed.map((name) => {
+    [...sentNames].map((name) => {
       const rule = schema.properties[name]!;
       let parser: z.ZodType;
       if (rule.type === "string")
@@ -63,13 +70,16 @@ export function projectMcpInput(raw: unknown, allowed: readonly string[]) {
         if (rule.maximum !== undefined) number = number.max(rule.maximum);
         parser = number;
       }
-      if (rule.description) parser = parser.describe(rule.description);
+      if (Object.hasOwn(fixed, name)) parser.parse(fixed[name]);
+      if (names.has(name) && rule.description) parser = parser.describe(rule.description);
       return [name, schema.required.includes(name) ? parser : parser.optional()];
     }),
   );
-  const parser = z.strictObject(shape);
+  const parser = z.strictObject(
+    Object.fromEntries(Object.entries(shape).filter(([name]) => names.has(name))),
+  );
   const { $schema: _, ...modelSchema } = z.toJSONSchema(parser, { io: "input" });
-  return { modelSchema, parse: (input: unknown) => parser.parse(input) };
+  return { modelSchema, parse: (input: unknown) => parser.parse(input), fixed };
 }
 
 export function canImportMcpInput(raw: unknown): boolean {

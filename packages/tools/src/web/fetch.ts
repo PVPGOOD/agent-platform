@@ -12,6 +12,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { RawToolArtifact } from "../artifacts/store.js";
+import { findWebFocus } from "../artifacts/web-evidence.js";
 import {
   extractHtmlContent,
   extractReadableHtmlContent,
@@ -53,15 +54,14 @@ export const webFetchInput = z.strictObject({
     .min(1)
     .max(80)
     .optional()
-    .describe("可选：从正文定位一个字面词或短语，返回其附近的摘录；找不到时返回开头并注明"),
+    .describe("可选：传原文里的精确标识符、字段名或短语，返回对应正文附近；未定位时返回开头并注明"),
 });
 
 type WebFetchInput = z.infer<typeof webFetchInput>;
 
 function excerpt(text: string, { focus, maxChars = focus ? 4_500 : 6_500 }: WebFetchInput) {
-  const index = focus
-    ? (new RegExp(focus.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").exec(text)?.index ?? -1)
-    : -1;
+  const match = focus ? findWebFocus(text, focus) : undefined;
+  const index = match?.index ?? -1;
   const start = Math.min(
     Math.max(0, index - Math.floor(maxChars / 5)),
     Math.max(0, text.length - maxChars),
@@ -70,7 +70,7 @@ function excerpt(text: string, { focus, maxChars = focus ? 4_500 : 6_500 }: WebF
   return {
     truncated: start > 0 || end < text.length,
     content: `${start > 0 ? "...(truncated)\n" : ""}${text.slice(start, end)}${end < text.length ? "\n...(truncated)" : ""}`,
-    ...(focus ? { focusMatched: index >= 0 } : {}),
+    ...(focus ? { focusMatched: Boolean(match) } : {}),
   };
 }
 

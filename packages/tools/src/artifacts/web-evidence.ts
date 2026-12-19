@@ -3,15 +3,73 @@ export interface WebEvidenceExcerpt {
   title: string;
   excerpt: string;
   publishedAt?: string;
+  sourcePath?: string;
+  line?: number;
+  tableHeader?: string;
+}
+
+const words = /[\p{L}\p{N}]+/gu;
+
+export function findWebFocus(text: string, focus: string) {
+  const literal = focus.trim().toLowerCase();
+  const tokens = literal.match(words) ?? [];
+  const phrase = tokens.join(" ");
+  const terms = [...new Set(tokens.filter((term) => term.length >= 2))].sort(
+    (a, b) => b.length - a.length,
+  );
+  if (!literal) return undefined;
+  let best:
+    | {
+        index: number;
+        length: number;
+        line: number;
+        score: number;
+        match: "exact" | "terms";
+        tableHeader?: string;
+      }
+    | undefined;
+  let offset = 0;
+  let previousRow = "";
+  let tableHeader = "";
+  for (const [line, raw] of text.split(/\r?\n/).entries()) {
+    const row = raw.trim();
+    const isTableRow = row.startsWith("|") && row.endsWith("|");
+    if (!isTableRow) tableHeader = "";
+    else if (/^\|(?:\s*:?-{3,}:?\s*\|)+$/.test(row)) tableHeader = previousRow;
+
+    const lower = raw.toLowerCase();
+    const exact = lower.indexOf(literal);
+    const joined = ` ${(lower.match(words) ?? []).join(" ")} `;
+    const phraseMatch = Boolean(phrase && joined.includes(` ${phrase} `));
+    const matched = terms.filter((term) => joined.includes(` ${term} `));
+    if (exact >= 0 || phraseMatch || matched.length) {
+      const score =
+        (exact >= 0 ? 100 : phraseMatch ? 50 : 0) + matched.length + (isTableRow ? 0.5 : 0);
+      if (!best || score > best.score) {
+        const first = matched[0];
+        const start = exact >= 0 ? exact : first ? lower.indexOf(first) : 0;
+        best = {
+          index: offset + start,
+          length: exact >= 0 ? literal.length : (first?.length ?? 1),
+          line: line + 1,
+          score,
+          match: exact >= 0 ? "exact" : "terms",
+          ...(tableHeader ? { tableHeader } : {}),
+        };
+      }
+    }
+    previousRow = isTableRow ? row : "";
+    offset += raw.length + (text[offset + raw.length] === "\r" ? 2 : 1);
+  }
+  return best;
 }
 
 export function webEvidence(tool: string, payload: unknown, terms: readonly string[] = []) {
   if (!payload || typeof payload !== "object") return [];
   const result = payload as Record<string, unknown>;
   const hits = result.sources ?? result.results;
-  const sources =
-    tool === "web_search" && Array.isArray(hits) ? hits : tool === "web_fetch" ? [result] : [];
-  return sources.slice(0, 20).flatMap((item: unknown) => {
+  const sources = tool === "web_fetch" ? [result] : Array.isArray(hits) ? hits : [];
+  return sources.slice(0, 20).flatMap((item: unknown, index) => {
     if (!item || typeof item !== "object") return [];
     const { url, title, content, snippet, publishedAt, published } = item as Record<
       string,
@@ -22,6 +80,7 @@ export function webEvidence(tool: string, payload: unknown, terms: readonly stri
     if (!parsed || parsed.username || parsed.password) return [];
     const body = typeof snippet === "string" ? snippet : typeof content === "string" ? content : "";
     const text = body.replace(/\s+/g, " ").trim();
+    if (tool === "web_fetch" && !text) return [];
     const heading = typeof title === "string" ? title.trim().slice(0, 160) : "";
     const searchable = `${heading} ${url} ${text}`.toLowerCase();
     const matched = terms.filter((term) => searchable.includes(term));
@@ -36,6 +95,6 @@ export function webEvidence(tool: string, payload: unknown, terms: readonly stri
       excerpt: `${start ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`,
       ...(typeof date === "string" ? { publishedAt: date.slice(0, 40) } : {}),
     };
-    return [{ evidence, matches: matched.length }];
+    return [{ evidence, matches: matched.length, index }];
   });
 }

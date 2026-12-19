@@ -1,4 +1,5 @@
 import { hasRole, type Role } from "@agent-platform/protocol";
+import { extractParamAnnotations, formatToolParam } from "./annotations.js";
 export type ToolCategory = "builtin" | "platform" | "research" | "sandbox" | "external";
 
 export interface ToolContract {
@@ -86,19 +87,9 @@ export class ToolRegistry {
       try {
         parsed = tool.parseInput(input);
       } catch (parseError) {
-        const schemaProps =
-          tool.inputSchema && typeof tool.inputSchema.properties === "object"
-            ? (tool.inputSchema.properties as Record<string, unknown>)
-            : null;
-        if (schemaProps && parseError instanceof Error) {
-          const required = new Set(
-            Array.isArray(tool.inputSchema?.required)
-              ? (tool.inputSchema!.required as string[])
-              : [],
-          );
-          const sig = Object.keys(schemaProps)
-            .map((key) => (required.has(key) ? key : `${key}?`))
-            .join(", ");
+        const params = Object.entries(extractParamAnnotations(tool.inputSchema));
+        if (params.length && parseError instanceof Error) {
+          const sig = params.map(([key, param]) => formatToolParam(key, param)).join(", ");
           throw new Error(`${parseError.message}（期望参数：${name}(${sig})）`, {
             cause: parseError,
           });

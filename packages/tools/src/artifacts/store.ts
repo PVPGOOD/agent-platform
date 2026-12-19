@@ -9,7 +9,7 @@ import {
   serializeValueToJsonl,
   type JsonlArtifactFormat,
 } from "./jsonl.js";
-import { webEvidence, type WebEvidenceExcerpt } from "./web-evidence.js";
+import { findWebFocus, webEvidence, type WebEvidenceExcerpt } from "./web-evidence.js";
 
 export { summarizeJsonSchema } from "./json-summary.js";
 
@@ -50,6 +50,9 @@ export interface OffloadedToolPayload {
   truncatedOnDisk?: true;
   schema: unknown;
   preview?: WebEvidenceExcerpt[];
+  readContent?: Pick<ArtifactReadInput, "artifactId" | "jsonPath" | "startLine" | "endLine">;
+  focusMatch?: "exact" | "terms" | "none";
+  contentTruncated?: true;
   hint: string;
 }
 
@@ -76,6 +79,7 @@ export interface MaybeOffloadOptions {
   offloadLargeCollections?: boolean | undefined;
   /** Offload any structured MCP result above thresholdChars (default 240) so only its JSON schema + artifactId enter context. */
   alwaysOffload?: boolean | undefined;
+  webFocus?: string | undefined;
 }
 
 function sanitizeSegment(input: string): string {
@@ -454,14 +458,58 @@ export class ToolArtifactStore {
     this.entries.set(artifactId, meta);
     this.parsedCache.set(artifactId, storedValue);
 
-    const schema = summarizeJsonSchema(normalized);
-    const schemaJson = JSON.stringify(schema);
-    const preview =
+    const web =
+      storedValue && typeof storedValue === "object"
+        ? (storedValue as Record<string, unknown>)
+        : undefined;
+    const content =
+      tool === "web_fetch" && typeof web?.content === "string" ? web.content : undefined;
+    const sourcePath =
       tool === "web_search"
-        ? webEvidence(tool, normalized)
-            .slice(0, 5)
-            .map(({ evidence }) => evidence)
-        : [];
+        ? Array.isArray(web?.sources)
+          ? "sources"
+          : Array.isArray(web?.results)
+            ? "results"
+            : undefined
+        : undefined;
+    const focus = options?.webFocus;
+    const match = content && focus ? findWebFocus(content, focus) : undefined;
+    const preview = webEvidence(tool, storedValue)
+      .slice(0, sourcePath ? 3 : tool === "web_fetch" ? 1 : 5)
+      .map(({ evidence, index }) => {
+        if (sourcePath) {
+          return {
+            ...evidence,
+            excerpt: truncateText(evidence.excerpt, 300),
+            sourcePath: `${sourcePath}[${index}]`,
+          };
+        }
+        if (!content || !match) return evidence;
+        const start = match.index ? content.lastIndexOf("\n", match.index - 1) + 1 : 0;
+        const next = content.indexOf("\n", match.index);
+        const line = content.slice(start, next < 0 ? undefined : next).trimEnd();
+        return {
+          ...evidence,
+          excerpt: extractMatchWindow(line, match.index - start, match.length, 550),
+          line: match.line,
+          ...(match.tableHeader ? { tableHeader: truncateText(match.tableHeader, 220) } : {}),
+        };
+      });
+    const readContent =
+      content !== undefined
+        ? {
+            artifactId,
+            jsonPath: "content",
+            ...(match ? { startLine: Math.max(1, match.line - 1), endLine: match.line + 1 } : {}),
+          }
+        : undefined;
+    // Avoid putting a second sample of the same body or search hits in the schema.
+    const schema = readContent
+      ? { content: "string", ...(Array.isArray(web?.links) ? { links: "array" } : {}) }
+      : sourcePath
+        ? { [sourcePath]: { length: (web?.[sourcePath] as unknown[]).length } }
+        : summarizeJsonSchema(storedValue);
+    const schemaJson = JSON.stringify(schema);
     return {
       offloaded: true,
       artifactId,
@@ -472,7 +520,14 @@ export class ToolArtifactStore {
       schema:
         schemaJson.length <= MAX_SCHEMA_CHARS ? schema : truncateText(schemaJson, MAX_SCHEMA_CHARS),
       ...(preview.length ? { preview } : {}),
-      hint: "结果已按 JSONL 落盘；先用 artifact_grep(artifactId, pattern) 定位，再用 artifact_read(artifactId, jsonPath/startLine/endLine) 分段读取（jsonPath 从工具字段开始，不含外层 result）。",
+      ...(readContent ? { readContent } : {}),
+      ...(readContent && focus ? { focusMatch: match?.match ?? "none" } : {}),
+      ...(readContent && web?.truncated === true ? { contentTruncated: true } : {}),
+      hint: readContent
+        ? 'preview 是原文摘录。缺少实体或字段时先用 artifact_grep(jsonPath="content", pattern=精确标识符)，有行号时用 artifact_read 按行读；正文被截断且仍未命中时，再查 rawArtifactId。'
+        : sourcePath
+          ? "预览用于选择来源。先读相关原页；确需更多搜索摘要时，用 artifact_read 按 sourcePath 或数组切片读取所需条目。"
+          : "结果已按 JSONL 落盘；预览不足时用 artifact_read(artifactId, jsonPath/startLine/endLine) 分段读取，不知位置才用 artifact_grep(artifactId, pattern)。jsonPath 从工具字段开始。",
     };
   }
 
@@ -589,6 +644,7 @@ export class ToolArtifactStore {
     startLine: number;
     endLine: number;
     truncated: boolean;
+    partialEndLine?: true;
     content: string;
   } {
     const { meta, data } = this.load(input.artifactId);
@@ -602,14 +658,18 @@ export class ToolArtifactStore {
     const startLine = Math.max(1, Math.min(totalLines, input.startLine ?? 1));
     const requestedEnd = input.endLine ?? startLine + 149;
     const maxLineEnd = Math.min(totalLines, startLine + 499);
-    const endLine = Math.max(startLine, Math.min(requestedEnd, maxLineEnd));
+    let endLine = Math.max(startLine, Math.min(requestedEnd, maxLineEnd));
     const maxChars = Math.max(500, Math.min(24_000, input.maxChars ?? 8_000));
 
     const slice = allLines.slice(startLine - 1, endLine);
     let content = slice.map((line, idx) => `${startLine + idx}: ${line}`).join("\n");
     let truncated = endLine < totalLines;
+    let partialEndLine = false;
     if (content.length > maxChars) {
-      content = `${content.slice(0, maxChars)}\n…(已按 maxChars=${maxChars} 截断，请缩小行号范围或使用 artifact_grep；未读部分严禁猜测编造，无法补读时请如实说明)`;
+      partialEndLine = content[maxChars] !== "\n" && content[maxChars - 1] !== "\n";
+      const clipped = content.slice(0, maxChars).replace(/\n$/, "");
+      endLine = startLine + clipped.split("\n").length - 1;
+      content = `${clipped}\n…(已按 maxChars=${maxChars} 截断；可分段续读，过长单行用 artifact_grep 定位)`;
       truncated = true;
     }
 
@@ -621,6 +681,7 @@ export class ToolArtifactStore {
       startLine,
       endLine,
       truncated,
+      ...(partialEndLine ? { partialEndLine: true } : {}),
       content,
     };
   }
