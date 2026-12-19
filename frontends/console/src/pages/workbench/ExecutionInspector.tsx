@@ -1,19 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Activity,
-  Archive,
-  BookOpen,
-  Bot,
-  FileText,
-  GitBranch,
-  Layers,
-  Maximize2,
-  MessageSquare,
-  Minimize2,
-  Sparkles,
-  Wrench,
-  X,
-} from "lucide-react";
+import { Activity, ArrowLeft, BookOpen, FileText, Maximize2, Minimize2, X } from "lucide-react";
 import {
   computeDecodeDurationMs,
   type ApiClient,
@@ -40,15 +26,41 @@ import {
   formatTokenDelta,
   parseSkillsReadNode,
   summarizeToolRequest,
-  tokenSeverity,
 } from "./ToolCallTraceItem.js";
 
 const kinds = {
-  agent: { label: "Agent", icon: Bot },
-  llm: { label: "LLM", icon: MessageSquare },
-  tool: { label: "工具", icon: Wrench },
-  dispatch: { label: "派发", icon: GitBranch },
+  agent: {
+    label: "Agent",
+    icon: "M12 2a2 2 0 0 1 2 2v2h4a3 3 0 0 1 3 3v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a3 3 0 0 1 3-3h4V4a2 2 0 0 1 2-2ZM6 8a1 1 0 0 0-1 1v9h14V9a1 1 0 0 0-1-1H6Zm2.5 3a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm7 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z",
+  },
+  llm: {
+    label: "LLM",
+    icon: "M20 4H4a2 2 0 0 0-2 2v15l4-4h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Zm0 11H5l-1 1V6h16v9ZM7 8h10v2H7zm0 3h7v2H7z",
+  },
+  tool: {
+    label: "工具",
+    icon: "M22 18.6 13.1 9.7a6 6 0 0 0-7.8-7.8l3.8 3.8-3.4 3.4-3.8-3.8a6 6 0 0 0 7.8 7.8l8.9 8.9a1 1 0 0 0 1.4 0l2-2a1 1 0 0 0 0-1.4Z",
+  },
+  dispatch: {
+    label: "派发",
+    icon: "M15 5v2h2.6l-4.1 4.1 1.4 1.4L19 8.4V11h2V5h-6ZM5 5v2h2.6l3.4 3.4V20h2V9.6L8.4 5H5Z",
+  },
 };
+
+function TraceIcon({ path }: { path: string }) {
+  return (
+    <svg
+      className="trace-icon"
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path d={path} />
+    </svg>
+  );
+}
 
 const STATE_BADGE = {
   pending: { label: "排队中", tone: "neutral" as const },
@@ -56,13 +68,6 @@ const STATE_BADGE = {
   done: { label: "已完成", tone: "success" as const },
   failed: { label: "失败", tone: "danger" as const },
 };
-
-function finalCall(nodes: ExecutionNodeView[]): ExecutionNodeView | undefined {
-  return (
-    [...nodes].reverse().find((node) => node.kind === "llm" && node.purpose === "synth") ??
-    nodes.find((node) => node.kind === "llm")
-  );
-}
 
 function computeNodeTokPerSec(node: ExecutionNodeView): number | null {
   if (node.kind !== "llm" || !node.usage || node.usage.output <= 0) return null;
@@ -111,214 +116,293 @@ function formatJsonBlock(value: unknown): string {
   }
 }
 
+function recordedThinking(node: ExecutionNodeView): string | undefined {
+  const output =
+    node.kind === "llm" ? (node.output as { thinking?: unknown } | undefined) : undefined;
+  return typeof output?.thinking === "string" && output.thinking ? output.thinking : undefined;
+}
+
+function thinkingWasTruncated(node: ExecutionNodeView): boolean {
+  const output = node.output as { thinkingTruncated?: boolean } | undefined;
+  return output?.thinkingTruncated === true;
+}
+
+function cacheRate(cachedInput: number | undefined, reportedInput: number): string {
+  return cachedInput !== undefined && reportedInput > 0
+    ? formatPercent(cachedInput / reportedInput)
+    : "未记录";
+}
+
+function UsagePair({ input, output }: { input: string; output: string }) {
+  return (
+    <span className="trace-usage-pair">
+      <span>
+        <b className="trace-in">in</b> {input}
+      </span>
+      <span>
+        <b className="trace-out">out</b> {output}
+      </span>
+    </span>
+  );
+}
+
+function StepUsage({ node }: { node: ExecutionNodeView }) {
+  if (node.kind === "agent") return null;
+  if (node.kind !== "llm") {
+    return (
+      <span className="cli-step-meta numeric" title="工具入参与原始返回的载荷大小">
+        <UsagePair
+          input={formatBytes(extractToolArgs(node.request)) || "未记录"}
+          output={formatBytes(node.output) || "未记录"}
+        />
+      </span>
+    );
+  }
+  if (!node.usage) return <span className="cli-step-meta">用量未记录</span>;
+  const mark = node.usage.estimated || node.simulated ? "≈" : "";
+  return (
+    <span className="cli-step-meta numeric">
+      <UsagePair
+        input={`${mark}${formatTokens(node.usage.input)}`}
+        output={`${mark}${formatTokens(node.usage.output)} token`}
+      />
+      <span>Cache hit {cacheRate(node.usage.cachedInput, node.usage.input)}</span>
+    </span>
+  );
+}
+
 function CliToolRow({
   node,
   selected,
   onSelect,
   childCount = 0,
-  nested = false,
 }: {
   node: ExecutionNodeView;
   selected: boolean;
   onSelect(id: string): void;
   childCount?: number;
-  nested?: boolean;
 }) {
   const isSkill = node.name === "skills_read";
   const skillNames = isSkill ? extractSkillNamesFromRequest(node.request) : [];
+  const label = isSkill ? "Read skills" : node.name;
   const argPreview = isSkill
     ? skillNames.join(", ")
     : childCount > 0
       ? `${childCount} 次调用`
       : summarizeToolRequest(node.request);
-  const hasSeparateModelOut = !node.error && node.modelOutput !== undefined;
-  const delivery = !node.error && node.state === "done" ? classifyToolPayloadMode(node) : null;
-  const llmTokens =
-    !node.error && node.state === "done"
-      ? estimatePayloadTokens(hasSeparateModelOut ? node.modelOutput : node.output)
-      : 0;
-  const rawTokens =
-    hasSeparateModelOut && node.output !== undefined ? estimatePayloadTokens(node.output) : 0;
-  const dotClass =
-    node.state === "failed"
-      ? "cli-dot--danger"
-      : node.state === "running"
-        ? "cli-dot--running"
-        : "cli-dot--done";
+  const state = STATE_BADGE[node.state].label;
 
   return (
     <button
       type="button"
-      className={`cli-tool-row${nested ? " cli-tool-row--nested" : ""}${selected ? " is-selected" : ""}`}
+      className="cli-tool-row cli-tool-row--inline"
       aria-pressed={selected}
       onClick={() => onSelect(node.id)}
-      title={
-        rawTokens > 0
-          ? `${node.name}：原件约 ${formatTokens(rawTokens)} tok → LLM 实际读入 ${formatTokens(llmTokens)} tok`
-          : `${node.name}${argPreview ? `(${argPreview})` : ""}`
-      }
+      title={[label, argPreview].filter(Boolean).join(" · ")}
     >
-      <span className={`cli-dot ${dotClass}`} aria-hidden="true" />
-      <span className="cli-tool-call">
-        <strong className="cli-tool-name">{isSkill ? "ReadSkill" : node.name}</strong>
-        {argPreview && <span className="cli-tool-arg">({argPreview})</span>}
+      <TraceIcon path={kinds[node.kind].icon} />
+      <span className="cli-step">
+        <span className="cli-tool-call">
+          <strong className="cli-tool-name">{label}</strong>
+          {argPreview && <span className="cli-tool-arg">{argPreview}</span>}
+        </span>
+        <StepUsage node={node} />
       </span>
-      <span className="cli-tool-right numeric">
-        {delivery && delivery.mode !== "inline" && (
-          <span
-            className={`cli-mode-badge cli-mode-badge--${delivery.mode}`}
-            title={
-              rawTokens > 0
-                ? `原件 ~${formatTokens(rawTokens)} → LLM ~${formatTokens(llmTokens)} tok`
-                : undefined
-            }
-          >
-            {delivery.mode === "offloaded" ? delivery.artifactId || "落盘" : "refs"}
-          </span>
-        )}
-        {llmTokens > 0 && (
-          <span className={`tok-pill tok-pill--${tokenSeverity(llmTokens)}`}>
-            {formatTokenDelta(llmTokens)}
-          </span>
-        )}
-        {node.state === "failed" ? (
-          <span className="cli-err-tag">失败</span>
-        ) : (
-          <span className="cli-dur">{formatDuration(node.durationMs)}</span>
-        )}
-      </span>
+      {node.state === "failed" ? (
+        <span className="cli-err-tag">失败</span>
+      ) : (
+        <span className="cli-dur numeric">
+          {node.state === "running" ? state : formatDuration(node.durationMs)}
+        </span>
+      )}
     </button>
+  );
+}
+
+interface ChainSelection {
+  selectedId: string;
+  onSelect(id: string): void;
+  branches: ReadonlyMap<string, SubagentGroup[]>;
+}
+
+function ModelRound({ node, selection }: { node: ExecutionNodeView; selection: ChainSelection }) {
+  const thinking = recordedThinking(node);
+  const status = node.state === "failed" ? "请求失败" : node.state === "running" ? "请求中" : "";
+  const metadata = (
+    <>
+      {status && (
+        <span className={node.state === "failed" ? "cli-err-tag" : undefined}>{status}</span>
+      )}
+      <StepUsage node={node} />
+    </>
+  );
+  return (
+    <div className="cli-model-round">
+      {thinking ? (
+        <details className="cli-thinking">
+          <summary className="cli-round-meta">
+            <span>Thinking</span>
+            {metadata}
+          </summary>
+          <pre>{thinking}</pre>
+          {thinkingWasTruncated(node) && <p className="caption">思考记录已截断</p>}
+        </details>
+      ) : (
+        <div className="cli-round-meta">{metadata}</div>
+      )}
+      <button
+        className="cli-request-details"
+        type="button"
+        aria-label="查看模型请求详情"
+        aria-pressed={selection.selectedId === node.id}
+        onClick={() => selection.onSelect(node.id)}
+      >
+        详情
+      </button>
+    </div>
   );
 }
 
 function CliToolChain({
   entries,
-  selectedId,
-  onSelect,
+  selection,
 }: {
   entries: readonly ToolChainEntry[];
-  selectedId: string;
-  onSelect(id: string): void;
+  selection: ChainSelection;
 }) {
   if (!entries.length) return null;
   return (
-    <div className="cli-chain">
-      {entries.map(({ node, children }) => (
-        <div key={node.id} className="cli-chain-group">
-          <CliToolRow
-            node={node}
-            selected={selectedId === node.id}
-            onSelect={onSelect}
-            childCount={children.length}
-          />
-          {children.length > 0 && (
-            <div className="cli-chain-children">
-              {children.map((child) => (
-                <CliToolRow
-                  key={child.id}
-                  node={child}
-                  selected={selectedId === child.id}
-                  onSelect={onSelect}
-                  nested
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      ))}
-    </div>
+    <ol className="cli-chain">
+      {entries.map(({ node, children }) => {
+        const branches = selection.branches.get(node.id);
+        const isModel = node.kind === "llm";
+        return (
+          <li
+            key={node.id}
+            className={isModel ? "cli-chain-group cli-chain-group--model" : "cli-chain-group"}
+          >
+            {isModel ? (
+              <ModelRound node={node} selection={selection} />
+            ) : (
+              <CliToolRow
+                node={node}
+                selected={selection.selectedId === node.id}
+                onSelect={selection.onSelect}
+                childCount={children.length}
+              />
+            )}
+            {children.length > 0 && (
+              <div className="cli-chain-children">
+                <CliToolChain entries={children} selection={selection} />
+              </div>
+            )}
+            {branches?.map((sub) => (
+              <SubagentSection key={sub.id} sub={sub} selection={selection} />
+            ))}
+            {node.kind === "dispatch" && node.state === "running" && (
+              <p className="caption cli-dispatch-wait" role="status">
+                等待子 Agent 返回
+              </p>
+            )}
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
-function SubagentSection({
-  sub,
-  index,
-  selectedId,
-  onSelect,
-}: {
-  sub: SubagentGroup;
-  index: number;
-  selectedId: string;
-  onSelect(id: string): void;
-}) {
-  const badge = STATE_BADGE[sub.state];
-  const cacheRate =
-    sub.cacheReportedInputTokens > 0
-      ? formatPercent(sub.cachedInputTokens / sub.cacheReportedInputTokens)
-      : null;
-  const chain = useMemo(() => groupToolChain(sub.tools), [sub.tools]);
-  const isSelected = selectedId === sub.node.id;
+function SubagentSection({ sub, selection }: { sub: SubagentGroup; selection: ChainSelection }) {
+  const status = STATE_BADGE[sub.state].label;
+  const chain = useMemo(() => groupToolChain(sub.steps), [sub.steps]);
+  const mark = sub.usageEstimated ? "≈" : "";
 
   return (
-    <section className="cli-subagent-card" aria-label={`子 Agent ${sub.label}`}>
-      <button
-        type="button"
-        className={`cli-subagent-head${isSelected ? " is-selected" : ""}`}
-        aria-pressed={isSelected}
-        onClick={() => onSelect(sub.node.id)}
-      >
-        <div className="cli-subagent-title-row">
-          <span
-            className={`cli-dot ${
-              sub.state === "failed"
-                ? "cli-dot--danger"
-                : sub.state === "running"
-                  ? "cli-dot--running"
-                  : "cli-dot--done"
-            }`}
-            aria-hidden="true"
-          />
-          <Layers size={12} strokeWidth={1.75} aria-hidden="true" />
-          <strong>
-            #{index + 1} {sub.label}
-          </strong>
-          <code>{sub.agentId}</code>
-          <Badge tone={badge.tone}>{badge.label}</Badge>
-          {sub.outputTokens > 0 && (
-            <span className="tok-pill tok-pill--out numeric">
-              出 {formatTokenDelta(sub.outputTokens)}
-            </span>
-          )}
-        </div>
-        <div className="cli-subagent-meta numeric">
-          {sub.durationMs != null && <span>{formatDuration(sub.durationMs)}</span>}
-          <span>{sub.llmCalls} 请求</span>
-          <span>{sub.tools.length} 工具</span>
-          {sub.inputTokens > 0 && <span>入 {formatTokens(sub.inputTokens)}</span>}
-          {cacheRate && <span>缓存 {cacheRate}</span>}
-        </div>
-        {sub.task && <p className="cli-subagent-task">{sub.task}</p>}
-      </button>
-      {sub.error && <p className="subagent-card-error">{sub.error}</p>}
-      {sub.recordIds.length > 0 && (
-        <div className="subagent-card-records">
-          <Archive size={11} strokeWidth={1.75} aria-hidden="true" />
-          {sub.recordIds.slice(0, 4).map((rid) => (
-            <code key={rid}>{rid}</code>
-          ))}
-          {sub.recordIds.length > 4 && <span className="caption">+{sub.recordIds.length - 4}</span>}
-        </div>
-      )}
-      {chain.length > 0 ? (
-        <CliToolChain entries={chain} selectedId={selectedId} onSelect={onSelect} />
-      ) : (
-        <p className="caption cli-empty-note">
-          {sub.state === "running" ? "子 Agent 执行中，等待工具调用…" : "未调用外部工具"}
-        </p>
-      )}
-    </section>
+    <details open className="cli-subagent" aria-label={`子 Agent · ${sub.label}`}>
+      <summary title={sub.task || undefined}>
+        <TraceIcon path="m7.4 8.6 4.6 4.6 4.6-4.6L18 10l-6 6-6-6z" />
+        <span className="cli-step">
+          <span className="cli-tool-call">
+            <span className="cli-subagent-label">Subagent</span>
+            <strong className="cli-tool-name">{sub.label}</strong>
+            <span className={sub.state === "failed" ? "cli-err-tag" : "caption"}>{status}</span>
+          </span>
+          <span className="cli-step-meta numeric">
+            {sub.usageCalls > 0 ? (
+              <>
+                <span title="子 Agent 此次执行各模型请求的累计用量">
+                  累计{" "}
+                  <UsagePair
+                    input={`${mark}${formatTokens(sub.inputTokens)}`}
+                    output={`${mark}${formatTokens(sub.outputTokens)} token`}
+                  />
+                </span>
+                <span>
+                  Cache hit {cacheRate(sub.cachedInputTokens, sub.cacheReportedInputTokens)}
+                </span>
+              </>
+            ) : (
+              "用量未记录"
+            )}
+          </span>
+        </span>
+        {sub.durationMs != null && (
+          <span className="cli-dur numeric">{formatDuration(sub.durationMs)}</span>
+        )}
+      </summary>
+      <div className="cli-subagent-body">
+        {sub.node.kind === "agent" && (
+          <div className="cli-agent-actions">
+            <button
+              type="button"
+              className="cli-request-details"
+              aria-pressed={selection.selectedId === sub.id}
+              onClick={() => selection.onSelect(sub.id)}
+            >
+              任务详情
+            </button>
+          </div>
+        )}
+        {chain.length > 0 ? (
+          <CliToolChain entries={chain} selection={selection} />
+        ) : (
+          <p className="caption cli-empty-note">
+            {sub.state === "running" ? "等待子 Agent 执行…" : "没有记录到调用步骤"}
+          </p>
+        )}
+      </div>
+    </details>
   );
 }
 
-function NodeDetailPane({ node, run }: { node: ExecutionNodeView; run: RunView | undefined }) {
-  const isTool = node.kind === "tool";
-  const hasSeparateModelOut = isTool && !node.error && node.modelOutput !== undefined;
+function NodeDetailPane({
+  node,
+  run,
+  parent,
+  previousRequest,
+}: {
+  node: ExecutionNodeView;
+  run: RunView | undefined;
+  parent: ExecutionNodeView | undefined;
+  previousRequest: ExecutionNodeView | undefined;
+}) {
+  const isTool = node.kind === "tool" || node.kind === "dispatch";
+  const isModel = node.kind === "llm";
+  const entersContext = parent?.kind === "llm";
+  const thinking = recordedThinking(node);
+  const modelResponse =
+    isModel && node.output && typeof node.output === "object"
+      ? (node.output as { text?: string; toolCalls?: unknown[] })
+      : undefined;
+  const estimated = Boolean(node.usage?.estimated || node.simulated);
+  const inputDelta =
+    node.usage && previousRequest?.usage ? node.usage.input - previousRequest.usage.input : null;
+  const hasSeparateModelOut = isTool && node.modelOutput !== undefined;
   const parsedSkills = isTool ? parseSkillsReadNode(node) : null;
   const delivery = isTool && !node.error ? classifyToolPayloadMode(node) : null;
   const argsValue = isTool ? extractToolArgs(node.request) : node.request;
   const argsJson = formatJsonBlock(argsValue);
   const modelOutPayload = hasSeparateModelOut ? node.modelOutput : node.output;
-  const llmTokens = isTool && !node.error ? estimatePayloadTokens(modelOutPayload) : 0;
+  const llmTokens = isTool ? estimatePayloadTokens(modelOutPayload) : 0;
   const rawTokens =
     hasSeparateModelOut && node.output !== undefined ? estimatePayloadTokens(node.output) : 0;
   const savedPct =
@@ -328,17 +412,8 @@ function NodeDetailPane({ node, run }: { node: ExecutionNodeView; run: RunView |
 
   const defaultTab = isTool ? "llm" : "overview";
   const [detailTab, setDetailTab] = useState(defaultTab);
-  useEffect(() => {
-    setDetailTab(node.kind === "tool" ? "llm" : "overview");
-  }, [node.id, node.kind]);
 
   const tokPerSec = computeNodeTokPerSec(node);
-  const outTokens =
-    node.kind === "llm"
-      ? (node.usage?.output ?? 0)
-      : node.kind === "agent" && typeof node.output === "string"
-        ? estimatePayloadTokens(node.output)
-        : 0;
 
   return (
     <div className="inspector-detail-pane">
@@ -360,24 +435,67 @@ function NodeDetailPane({ node, run }: { node: ExecutionNodeView; run: RunView |
             {node.durationMs != null && (
               <span className="caption">{formatDuration(node.durationMs)}</span>
             )}
-            {isTool && llmTokens > 0 && (
-              <span className={`tok-pill tok-pill--${tokenSeverity(llmTokens)}`}>
-                LLM {formatTokenDelta(llmTokens)}
-              </span>
-            )}
-            {isTool && rawTokens > 0 && (
-              <span className="caption">
-                原件 ~{formatTokens(rawTokens)} tok
-                {savedPct !== null && savedPct > 0 ? `（省 ${savedPct}%）` : ""}
-              </span>
-            )}
-            {!isTool && outTokens > 0 && (
-              <span className="tok-pill tok-pill--out">出 {formatTokenDelta(outTokens)}</span>
-            )}
+            {isTool && hasSeparateModelOut && <span className="caption">{delivery?.badge}</span>}
           </div>
         </div>
 
-        <div className="inspector-detail-tabs" role="tablist">
+        {isTool && (
+          <dl className="inspector-metrics inspector-step-usage">
+            <div>
+              <dt>实际入参</dt>
+              <dd>{formatBytes(argsValue) || "未记录"}</dd>
+            </div>
+            <div>
+              <dt>原始返回</dt>
+              <dd>{formatBytes(node.output) || "未记录"}</dd>
+            </div>
+            <div>
+              <dt>加入模型上下文</dt>
+              <dd>
+                {!entersContext
+                  ? "由上级调用处理"
+                  : modelOutPayload === undefined
+                    ? "未记录"
+                    : `${formatBytes(modelOutPayload)} · 约 ${number(llmTokens)} tok`}
+              </dd>
+            </div>
+          </dl>
+        )}
+        {isModel && (
+          <dl className="inspector-metrics inspector-step-usage">
+            <div>
+              <dt>
+                <span className="trace-in">in</span> token
+                {node.usage ? (estimated ? "（估算）" : "（实报）") : ""}
+              </dt>
+              <dd>{node.usage ? number(node.usage.input) : "未记录"}</dd>
+            </div>
+            <div>
+              <dt>
+                <span className="trace-out">out</span> token
+                {node.usage ? (estimated ? "（估算）" : "（实报）") : ""}
+              </dt>
+              <dd>{node.usage ? number(node.usage.output) : "未记录"}</dd>
+            </div>
+            <div>
+              <dt>Cache hit</dt>
+              <dd>{cacheRate(node.usage?.cachedInput, node.usage?.input ?? 0)}</dd>
+            </div>
+            {inputDelta !== null && (
+              <div>
+                <dt>in 较同模型上次</dt>
+                <dd>
+                  {estimated || previousRequest?.usage?.estimated || previousRequest?.simulated
+                    ? "约 "
+                    : ""}
+                  {inputDelta > 0 ? "+" : ""}
+                  {number(inputDelta)} tok
+                </dd>
+              </div>
+            )}
+          </dl>
+        )}
+        <div className="inspector-detail-tabs" role="tablist" aria-label="步骤详情">
           {isTool ? (
             <>
               <button
@@ -387,7 +505,7 @@ function NodeDetailPane({ node, run }: { node: ExecutionNodeView; run: RunView |
                 className={detailTab === "llm" ? "is-active" : ""}
                 onClick={() => setDetailTab("llm")}
               >
-                {hasSeparateModelOut ? "LLM 读到的" : "输出结果"}
+                {entersContext ? "上下文内容" : "输出结果"}
               </button>
               {hasSeparateModelOut && (
                 <button
@@ -397,10 +515,10 @@ function NodeDetailPane({ node, run }: { node: ExecutionNodeView; run: RunView |
                   className={detailTab === "raw" ? "is-active" : ""}
                   onClick={() => setDetailTab("raw")}
                 >
-                  真实落盘原件
+                  原始返回
                 </button>
               )}
-              {argsJson && argsJson !== "{}" && (
+              {argsValue !== undefined && (
                 <button
                   type="button"
                   role="tab"
@@ -441,6 +559,17 @@ function NodeDetailPane({ node, run }: { node: ExecutionNodeView; run: RunView |
               >
                 响应
               </button>
+              {isModel && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={detailTab === "thinking"}
+                  className={detailTab === "thinking" ? "is-active" : ""}
+                  onClick={() => setDetailTab("thinking")}
+                >
+                  思考
+                </button>
+              )}
             </>
           )}
         </div>
@@ -455,12 +584,6 @@ function NodeDetailPane({ node, run }: { node: ExecutionNodeView; run: RunView |
 
         {isTool && detailTab === "llm" && (
           <div className="compact-stack">
-            {argsJson && argsJson !== "{}" && (
-              <details className="detail-inline-args" open={!parsedSkills}>
-                <summary className="caption">入参 JSON</summary>
-                <pre className="inspector-json inspector-json--compact">{argsJson}</pre>
-              </details>
-            )}
             {parsedSkills ? (
               <div className="compact-stack">
                 {parsedSkills.alreadyLoaded.length > 0 && (
@@ -509,9 +632,9 @@ function NodeDetailPane({ node, run }: { node: ExecutionNodeView; run: RunView |
             ) : (
               <>
                 <p className="caption">
-                  {hasSeparateModelOut
-                    ? `LLM 实际读到的内容（${delivery?.badge ?? "精简后"} · ${formatBytes(modelOutPayload)} · 约 ${formatTokenDelta(llmTokens)}）`
-                    : `工具返回值（直传 LLM · ${formatBytes(node.output)} · 约 ${formatTokenDelta(llmTokens)}）`}
+                  {entersContext
+                    ? "此消息的工具结果；上方 token 为估算。"
+                    : "内部工具结果，由上级调用加工或转发。"}
                 </p>
                 <pre className="inspector-json" tabIndex={0}>
                   {formatJsonBlock(modelOutPayload) ||
@@ -525,8 +648,8 @@ function NodeDetailPane({ node, run }: { node: ExecutionNodeView; run: RunView |
         {isTool && detailTab === "raw" && hasSeparateModelOut && (
           <div className="compact-stack">
             <p className="caption">
-              真实落盘 / 原始返回（未整段送入模型上下文 · {formatBytes(node.output)} · 约{" "}
-              {formatTokens(rawTokens)} tok）
+              工具处理前的完整返回（约 {number(rawTokens)} tok
+              {savedPct !== null && entersContext ? `，上下文版本少约 ${savedPct}%` : ""}）
             </p>
             <pre className="inspector-json" tabIndex={0}>
               {formatJsonBlock(node.output)}
@@ -538,7 +661,7 @@ function NodeDetailPane({ node, run }: { node: ExecutionNodeView; run: RunView |
           <div className="compact-stack">
             <p className="caption">工具调用入参 JSON</p>
             <pre className="inspector-json" tabIndex={0}>
-              {argsJson}
+              {argsJson || "未记录"}
             </pre>
           </div>
         )}
@@ -554,7 +677,7 @@ function NodeDetailPane({ node, run }: { node: ExecutionNodeView; run: RunView |
               </div>
               <div>
                 <dt>生成速率</dt>
-                <dd className="numeric">{tokPerSec !== null ? `${tokPerSec} tok/s` : "—"}</dd>
+                <dd className="numeric">{tokPerSec !== null ? `${tokPerSec} token/s` : "—"}</dd>
               </div>
               <div>
                 <dt>节点耗时</dt>
@@ -564,34 +687,12 @@ function NodeDetailPane({ node, run }: { node: ExecutionNodeView; run: RunView |
                 <dt>入站排队</dt>
                 <dd className="numeric">{formatDuration(run?.queueWaitMs)}</dd>
               </div>
-              <div>
-                <dt>输入 token</dt>
-                <dd className="numeric">{node.usage ? number(node.usage.input) : "—"}</dd>
-              </div>
-              <div>
-                <dt>输出 token</dt>
-                <dd className="numeric">
-                  {node.usage
-                    ? formatTokenDelta(node.usage.output)
-                    : outTokens > 0
-                      ? formatTokenDelta(outTokens)
-                      : "—"}
-                </dd>
-              </div>
               {node.kind === "llm" && (
                 <>
                   <div>
                     <dt>缓存读取</dt>
                     <dd className="numeric">
                       {node.usage?.cachedInput != null ? number(node.usage.cachedInput) : "未记录"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>缓存命中率</dt>
-                    <dd className="numeric">
-                      {node.usage?.cachedInput != null && node.usage.input > 0
-                        ? formatPercent(node.usage.cachedInput / node.usage.input)
-                        : "未记录"}
                     </dd>
                   </div>
                 </>
@@ -639,23 +740,40 @@ function NodeDetailPane({ node, run }: { node: ExecutionNodeView; run: RunView |
         {!isTool && detailTab === "request" && (
           <div className="compact-stack">
             <p className="caption">
-              平台实际传入适配器的标准化请求快照，不含 API key、认证头或 SDK 内部凭据。
+              {isModel
+                ? "实际传入模型适配器的标准化请求，不含认证信息。"
+                : "实际记录的派单与执行配置。"}
             </p>
             <pre className="inspector-json" tabIndex={0}>
-              {JSON.stringify(node.request ?? null, null, 2)}
+              {formatJsonBlock(node.request) || "未记录"}
             </pre>
           </div>
         )}
 
         {!isTool && detailTab === "response" && (
           <div className="compact-stack">
-            <p className="caption">
-              节点实际响应
-              {outTokens > 0 ? `（输出 ${formatTokenDelta(outTokens)}）` : ""}
-            </p>
+            <p className="caption">{isModel ? "供应商返回的正文和工具调用" : "节点实际响应"}</p>
             <pre className="inspector-json" tabIndex={0}>
-              {JSON.stringify(node.output ?? null, null, 2)}
+              {isModel && modelResponse
+                ? formatJsonBlock({ text: modelResponse.text, toolCalls: modelResponse.toolCalls })
+                : formatJsonBlock(node.output) || "未记录"}
             </pre>
+          </div>
+        )}
+        {isModel && detailTab === "thinking" && (
+          <div className="compact-stack">
+            <p className="caption">
+              {thinking
+                ? `供应商返回的思考文本${thinkingWasTruncated(node) ? "（已截断，最多记录 16,000 字符）" : ""}`
+                : node.state === "running"
+                  ? "尚未收到思考文本。"
+                  : "本次请求没有记录到供应商返回的思考文本。"}
+            </p>
+            {thinking && (
+              <pre className="inspector-json inspector-thinking" tabIndex={0}>
+                {thinking}
+              </pre>
+            )}
           </div>
         )}
       </div>
@@ -682,6 +800,9 @@ export function ExecutionInspector({
 }) {
   const [view, setView] = useState<"chain" | "raw">("chain");
   const [selectedId, setSelectedId] = useState("");
+  const [stepOpen, setStepOpen] = useState(false);
+  const stepTrigger = useRef<HTMLElement | null>(null);
+  const stepBack = useRef<HTMLButtonElement>(null);
   const [settledRunId, setSettledRunId] = useState<string | null>(null);
   const compact = useCompact();
   const useModal = mode === "drawer" && compact;
@@ -689,6 +810,7 @@ export function ExecutionInspector({
 
   useEffect(() => {
     setSelectedId("");
+    setStepOpen(false);
     setSettledRunId(null);
   }, [runId]);
 
@@ -721,31 +843,88 @@ export function ExecutionInspector({
   }, [run, runId]);
 
   const hierarchy = useMemo(() => (nodes.length ? buildRunHierarchy(nodes) : null), [nodes]);
+  const nodesById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+  const branches = useMemo(() => {
+    const result = new Map<string, SubagentGroup[]>();
+    const stepIds = new Set(hierarchy?.mainSteps.map((node) => node.id));
+    for (const sub of hierarchy?.subagents ?? []) {
+      for (const step of sub.steps) stepIds.add(step.id);
+    }
+    for (const sub of hierarchy?.subagents ?? []) {
+      if (sub.node.kind === "dispatch" && sub.steps.length === 0) continue;
+      let parentId = sub.node.kind === "dispatch" ? sub.id : (sub.node.parentId ?? "");
+      while (parentId && !stepIds.has(parentId)) {
+        parentId = nodesById.get(parentId)?.parentId ?? "";
+      }
+      const siblings = result.get(parentId) ?? [];
+      siblings.push(sub);
+      result.set(parentId, siblings);
+    }
+    return result;
+  }, [hierarchy, nodesById]);
   const mainToolChain = useMemo(
-    () => (hierarchy ? groupToolChain(hierarchy.mainTools) : []),
+    () => (hierarchy ? groupToolChain(hierarchy.mainSteps) : []),
     [hierarchy],
   );
-  const finalLlm = useMemo(() => finalCall(nodes), [nodes]);
 
   const defaultSelected = useMemo(() => {
-    if (!nodes.length) return undefined;
-    // Prefer the first interesting tool call or first subagent, else final LLM call.
-    const firstSubTool = hierarchy?.subagents[0]?.tools[0];
-    if (firstSubTool) return firstSubTool;
-    const firstMainTool = hierarchy?.mainTools[0];
-    if (firstMainTool) return firstMainTool;
-    return finalLlm ?? nodes[0];
-  }, [nodes, hierarchy, finalLlm]);
+    return (hierarchy?.mainSteps ?? []).findLast((node) => node.kind === "llm") ?? nodes[0];
+  }, [nodes, hierarchy]);
 
   const selectedNode = nodes.find((n) => n.id === selectedId) ?? defaultSelected;
+  const selectedParent = nodesById.get(selectedNode?.parentId ?? "");
+  const selectStep = (id: string) => {
+    stepTrigger.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSelectedId(id);
+    setStepOpen(true);
+    requestAnimationFrame(() => stepBack.current?.focus());
+  };
+  const selection: ChainSelection = {
+    selectedId: selectedNode?.id ?? "",
+    onSelect: selectStep,
+    branches,
+  };
+  const previousRequest =
+    selectedNode?.kind === "llm"
+      ? nodes
+          .slice(0, nodes.indexOf(selectedNode))
+          .findLast(
+            (node) =>
+              node.kind === "llm" &&
+              node.parentId === selectedNode.parentId &&
+              node.modelId === selectedNode.modelId &&
+              node.providerId === selectedNode.providerId &&
+              node.remoteModelId === selectedNode.remoteModelId,
+          )
+      : undefined;
   const roots = useMemo(
     () => (view === "raw" ? nodes.filter((node) => node.parentId === null) : []),
     [view, nodes],
   );
   const runStateBadge = run ? STATE_BADGE[run.state] : null;
   const stats = hierarchy?.stats;
-  const totalTools = hierarchy ? hierarchy.mainTools.length + hierarchy.totalSubagentTools : 0;
-  const finalOutTokens = finalLlm?.usage?.output ?? 0;
+  const usageSummary = stats && (
+    <div className="inspector-usage-summary numeric">
+      <span>本次用量</span>
+      {nodes.some((node) => node.kind === "llm" && node.usage) ? (
+        <UsagePair
+          input={`${stats.estimated ? "≈" : ""}${formatTokens(stats.inputTokens)}`}
+          output={`${stats.estimated ? "≈" : ""}${formatTokens(stats.outputTokens)} token`}
+        />
+      ) : (
+        <span>未记录</span>
+      )}
+      <span>
+        Cache hit {stats.cacheHitRate === null ? "未记录" : formatPercent(stats.cacheHitRate)}
+      </span>
+      {stats.tokensPerSec !== null && (
+        <span title="模型输出 token 除以各次请求的生成耗时之和">
+          {number(stats.tokensPerSec)} token/s
+        </span>
+      )}
+    </div>
+  );
 
   const content = (
     <>
@@ -757,41 +936,29 @@ export function ExecutionInspector({
             {autoFollowing && <Badge tone="neutral">最新消息</Badge>}
             {run?.modelName && <code className="inspector-model-pill">{run.modelName}</code>}
           </div>
-          <div className="inspector-summary-pills numeric">
-            {run?.ttftMs != null && <span>首字 {formatDuration(run.ttftMs)}</span>}
-            {run?.tokensPerSec != null && <span>{run.tokensPerSec} tok/s</span>}
-            {run?.durationMs != null && <span>耗时 {formatDuration(run.durationMs)}</span>}
-            {stats && (stats.inputTokens > 0 || stats.outputTokens > 0) && (
-              <>
-                <span>入 {formatTokens(stats.inputTokens)}</span>
-                <span className="tok-pill tok-pill--out">
-                  出 {formatTokenDelta(stats.outputTokens)}
-                </span>
-                {stats.cacheHitRate !== null && (
-                  <span>缓存 {formatPercent(stats.cacheHitRate)}</span>
-                )}
-              </>
-            )}
-          </div>
         </div>
         <div className="inspector-head-actions">
           {nodes.length > 0 && (
-            <div className="inspector-view-switch" role="tablist" aria-label="详情视图">
+            <div className="inspector-view-switch" role="group" aria-label="详情视图">
               <button
                 type="button"
-                role="tab"
-                aria-selected={view === "chain"}
+                aria-pressed={view === "chain"}
                 className={view === "chain" ? "is-active" : ""}
-                onClick={() => setView("chain")}
+                onClick={() => {
+                  setView("chain");
+                  setStepOpen(false);
+                }}
               >
                 链路
               </button>
               <button
                 type="button"
-                role="tab"
-                aria-selected={view === "raw"}
+                aria-pressed={view === "raw"}
                 className={view === "raw" ? "is-active" : ""}
-                onClick={() => setView("raw")}
+                onClick={() => {
+                  setView("raw");
+                  setStepOpen(false);
+                }}
               >
                 原始树
               </button>
@@ -870,104 +1037,28 @@ export function ExecutionInspector({
           )}
         </div>
       ) : (
-        <div className="inspector-split">
+        <div className={`inspector-split${stepOpen ? " inspector-split--step-open" : ""}`}>
           <div className="inspector-split-list">
-            <div className="execution-counts inspector-counts-bar">
-              <span>
-                <MessageSquare size={12} strokeWidth={1.75} aria-hidden="true" />
-                {stats?.llmCalls ?? 0} 请求
-              </span>
-              <span>
-                <Layers size={12} strokeWidth={1.75} aria-hidden="true" />
-                {hierarchy?.subagents.length ?? 0} 子 Agent
-              </span>
-              <span>
-                <Wrench size={12} strokeWidth={1.75} aria-hidden="true" />
-                {totalTools} 工具
-              </span>
-              {(hierarchy?.allRecordIds.length ?? 0) > 0 && (
-                <span>
-                  <Archive size={12} strokeWidth={1.75} aria-hidden="true" />
-                  {hierarchy!.allRecordIds.length} 落盘
-                </span>
-              )}
-            </div>
-
             {view === "chain" && hierarchy ? (
               <div className="inspector-chain">
-                {hierarchy.subagents.length > 0 && (
-                  <div className="inspector-section">
-                    <div className="inspector-section-head">
-                      <Layers size={13} strokeWidth={1.75} aria-hidden="true" />
-                      <h3>子 Agent 派发（{hierarchy.subagents.length}）</h3>
+                <section className="inspector-section inspector-main-chain" aria-label="主 Agent">
+                  <CliToolChain entries={mainToolChain} selection={selection} />
+                  {branches.get("")?.map((sub) => (
+                    <SubagentSection key={sub.id} sub={sub} selection={selection} />
+                  ))}
+                  {!mainToolChain.length && !branches.get("")?.length && (
+                    <p className="caption cli-empty-note">尚无调用步骤</p>
+                  )}
+                  {run?.state === "done" && run.output?.trim() && (
+                    <div className="cli-answer-preview">
+                      <TraceIcon path={kinds.llm.icon} />
+                      <p>
+                        <strong>回复</strong> {run.output.trim().replace(/\s+/g, " ")}
+                      </p>
                     </div>
-                    <div className="inspector-subagent-list">
-                      {hierarchy.subagents.map((sub, idx) => (
-                        <SubagentSection
-                          key={sub.id}
-                          sub={sub}
-                          index={idx}
-                          selectedId={selectedNode?.id ?? ""}
-                          onSelect={setSelectedId}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {mainToolChain.length > 0 && (
-                  <div className="inspector-section">
-                    <div className="inspector-section-head">
-                      <Bot size={13} strokeWidth={1.75} aria-hidden="true" />
-                      <h3>主 Agent 工具（{hierarchy.mainTools.length}）</h3>
-                    </div>
-                    <CliToolChain
-                      entries={mainToolChain}
-                      selectedId={selectedNode?.id ?? ""}
-                      onSelect={setSelectedId}
-                    />
-                  </div>
-                )}
-
-                {finalLlm && (
-                  <div className="inspector-section">
-                    <div className="inspector-section-head">
-                      <Sparkles size={13} strokeWidth={1.75} aria-hidden="true" />
-                      <h3>最终输出</h3>
-                    </div>
-                    <button
-                      type="button"
-                      className={`cli-tool-row${selectedNode?.id === finalLlm.id ? " is-selected" : ""}`}
-                      aria-pressed={selectedNode?.id === finalLlm.id}
-                      onClick={() => setSelectedId(finalLlm.id)}
-                    >
-                      <span
-                        className={`cli-dot ${
-                          finalLlm.state === "failed"
-                            ? "cli-dot--danger"
-                            : finalLlm.state === "running"
-                              ? "cli-dot--running"
-                              : "cli-dot--done"
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span className="cli-tool-call">
-                        <strong className="cli-tool-name">Output</strong>
-                        <span className="cli-tool-arg">
-                          ({finalLlm.remoteModelId ?? finalLlm.agentId})
-                        </span>
-                      </span>
-                      <span className="cli-tool-right numeric">
-                        {finalOutTokens > 0 && (
-                          <span className="tok-pill tok-pill--out">
-                            {formatTokenDelta(finalOutTokens)}
-                          </span>
-                        )}
-                        <span className="cli-dur">{formatDuration(finalLlm.durationMs)}</span>
-                      </span>
-                    </button>
-                  </div>
-                )}
+                  )}
+                  {usageSummary}
+                </section>
 
                 {run && run.trace.length > 0 && (
                   <details className="inspector-stages-collapse">
@@ -992,24 +1083,49 @@ export function ExecutionInspector({
                 )}
               </div>
             ) : (
-              <div className="execution-tree execution-tree--full" role="group" aria-label="原始树">
-                {roots.map((root) => (
-                  <ExecutionBranch
-                    key={root.id}
-                    node={root}
-                    nodes={nodes}
-                    selected={selectedNode?.id ?? ""}
-                    onSelect={setSelectedId}
-                    depth={0}
-                  />
-                ))}
-              </div>
+              <>
+                <div
+                  className="execution-tree execution-tree--full"
+                  role="group"
+                  aria-label="原始树"
+                >
+                  {roots.map((root) => (
+                    <ExecutionBranch
+                      key={root.id}
+                      node={root}
+                      nodes={nodes}
+                      selected={selectedNode?.id ?? ""}
+                      onSelect={selectStep}
+                      depth={0}
+                    />
+                  ))}
+                </div>
+                {usageSummary}
+              </>
             )}
           </div>
 
           <div className="inspector-split-detail">
+            <button
+              className="inspector-step-back"
+              type="button"
+              ref={stepBack}
+              onClick={() => {
+                setStepOpen(false);
+                requestAnimationFrame(() => stepTrigger.current?.focus());
+              }}
+            >
+              <ArrowLeft size={14} aria-hidden="true" />
+              返回{view === "chain" ? "链路" : "原始树"}
+            </button>
             {selectedNode ? (
-              <NodeDetailPane node={selectedNode} run={run} />
+              <NodeDetailPane
+                key={selectedNode.id}
+                node={selectedNode}
+                run={run}
+                parent={selectedParent}
+                previousRequest={previousRequest}
+              />
             ) : (
               <p className="caption">点击左侧任意工具或子 Agent 查看详情。</p>
             )}
@@ -1062,19 +1178,12 @@ function ExecutionBranch({
   depth: number;
 }) {
   const isSkillRead = node.kind === "tool" && node.name === "skills_read";
-  const Icon = isSkillRead ? BookOpen : kinds[node.kind].icon;
   const skillNames = isSkillRead ? extractSkillNamesFromRequest(node.request) : [];
   const label = isSkillRead
     ? skillNames.length
-      ? `ReadSkill(${skillNames.join(", ")})`
-      : "ReadSkill"
+      ? `Read skills · ${skillNames.join(", ")}`
+      : "Read skills"
     : node.name;
-  const tokens =
-    node.kind === "llm"
-      ? (node.usage?.output ?? 0)
-      : node.kind === "tool" && node.state === "done"
-        ? estimatePayloadTokens(node.modelOutput !== undefined ? node.modelOutput : node.output)
-        : 0;
   return (
     <>
       <button
@@ -1082,17 +1191,19 @@ function ExecutionBranch({
         type="button"
         aria-pressed={selected === node.id}
         onClick={() => onSelect(node.id)}
-        style={{ paddingInlineStart: `calc(var(--space-2) + ${depth} * var(--space-3))` }}
+        style={{
+          paddingInlineStart: `calc(var(--space-2) + ${Math.min(depth, 5)} * var(--space-2))`,
+        }}
       >
-        <Icon size={14} strokeWidth={1.75} aria-hidden="true" />
-        <span className="execution-node-name">{label}</span>
-        {tokens > 0 && (
-          <span
-            className={`tok-pill ${node.kind === "llm" ? "tok-pill--out" : `tok-pill--${tokenSeverity(tokens)}`} numeric`}
-          >
-            {formatTokenDelta(tokens)}
-          </span>
+        {isSkillRead ? (
+          <BookOpen size={16} aria-hidden="true" />
+        ) : (
+          <TraceIcon path={kinds[node.kind].icon} />
         )}
+        <span className="cli-step">
+          <span className="execution-node-name">{label}</span>
+          <StepUsage node={node} />
+        </span>
         <span className="caption numeric">
           {node.durationMs === undefined ? "进行中" : formatDuration(node.durationMs)}
         </span>

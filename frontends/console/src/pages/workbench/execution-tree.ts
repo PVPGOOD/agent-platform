@@ -106,28 +106,19 @@ function collectRecordIds(value: unknown, out: Set<string>, depth = 0): void {
 
 export interface ToolChainEntry {
   node: ExecutionNodeView;
-  children: ExecutionNodeView[];
+  children: ToolChainEntry[];
 }
 
-/**
- * Nests child MCP tool nodes under their parent `tool_exec` / `tool_call` wrapper node
- * while preserving original execution order so tool chains read like a structured pipeline.
- */
-export function groupToolChain(tools: readonly ExecutionNodeView[]): ToolChainEntry[] {
-  const byId = new Map(tools.map((t) => [t.id, t]));
-  const childMap = new Map<string, ExecutionNodeView[]>();
-  const roots: ExecutionNodeView[] = [];
-  for (const tool of tools) {
-    const parent = tool.parentId ? byId.get(tool.parentId) : undefined;
-    if (parent && (parent.name === "tool_exec" || parent.name === "tool_call")) {
-      const list = childMap.get(parent.id) ?? [];
-      list.push(tool);
-      childMap.set(parent.id, list);
-    } else {
-      roots.push(tool);
-    }
+/** Keep model rounds in sequence and nest calls under the request or tool that issued them. */
+export function groupToolChain(steps: readonly ExecutionNodeView[]): ToolChainEntry[] {
+  const entries = steps.map((node): ToolChainEntry => ({ node, children: [] }));
+  const byId = new Map(entries.map((entry) => [entry.node.id, entry]));
+  const roots: ToolChainEntry[] = [];
+  for (const entry of entries) {
+    const parent = entry.node.parentId ? byId.get(entry.node.parentId) : undefined;
+    (parent?.children ?? roots).push(entry);
   }
-  return roots.map((node) => ({ node, children: childMap.get(node.id) ?? [] }));
+  return roots;
 }
 
 export interface SubagentGroup {
@@ -143,8 +134,11 @@ export interface SubagentGroup {
   outputTokens: number;
   cachedInputTokens: number;
   cacheReportedInputTokens: number;
+  usageCalls: number;
+  usageEstimated: boolean;
   llmCalls: number;
   tools: ExecutionNodeView[];
+  steps: ExecutionNodeView[];
   recordIds: string[];
   node: ExecutionNodeView;
 }
@@ -152,6 +146,7 @@ export interface SubagentGroup {
 export interface RunHierarchy {
   mainAgentId: string;
   mainTools: ExecutionNodeView[];
+  mainSteps: ExecutionNodeView[];
   subagents: SubagentGroup[];
   totalSubagentTools: number;
   allRecordIds: string[];
@@ -270,14 +265,18 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
       outputTokens: 0,
       cachedInputTokens: 0,
       cacheReportedInputTokens: 0,
+      usageCalls: 0,
+      usageEstimated: false,
       llmCalls: 0,
       tools: [],
+      steps: [],
       recordIds: [],
       node: anchor,
     });
   }
 
   const mainTools: ExecutionNodeView[] = [];
+  const mainSteps: ExecutionNodeView[] = [];
   const allRecordSet = new Set<string>();
 
   let inputTokens = 0;
@@ -298,6 +297,15 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
     const ownerAnchor = anchorById.has(node.id)
       ? node
       : findAncestor(node, (candidate) => anchorById.has(candidate.id));
+    if (node.kind !== "agent") {
+      const stepOwner =
+        ownerAnchor === node
+          ? findAncestor(node, (candidate) => anchorById.has(candidate.id))
+          : ownerAnchor;
+      const group = stepOwner ? groupMap.get(stepOwner.id) : undefined;
+      (group?.steps ?? mainSteps).push(node);
+      if (group && node.kind === "llm") group.llmCalls += 1;
+    }
 
     if (node.kind === "tool") {
       if (ownerAnchor) {
@@ -332,7 +340,7 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
         const out = node.usage.output;
         inputTokens += inp;
         outputTokens += out;
-        if (node.usage.estimated) estimated = true;
+        if (node.usage.estimated || node.simulated) estimated = true;
         if (out > 0 && typeof node.durationMs === "number" && node.durationMs > 0) {
           const hasThinking = Boolean(
             node.output &&
@@ -364,7 +372,8 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
           subagentOutputTokens += out;
           const group = groupMap.get(ownerAnchor.id);
           if (group) {
-            group.llmCalls += 1;
+            group.usageCalls += 1;
+            group.usageEstimated ||= Boolean(node.usage.estimated || node.simulated);
             group.inputTokens += inp;
             group.outputTokens += out;
             if (typeof node.usage.cachedInput === "number") {
@@ -400,6 +409,7 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
   return {
     mainAgentId,
     mainTools,
+    mainSteps,
     subagents,
     totalSubagentTools,
     allRecordIds: [...allRecordSet],
