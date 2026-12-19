@@ -3,7 +3,7 @@ name: tech-comparison-decision
 kind: ondemand
 agents: [chat.main]
 title: 技术选型、对比分析与决策建议
-description: 用户要在两个及以上技术栈、框架、数据库、工具、硬件或方案之间做对比选型与决策权衡时读取。单点查版本号或纯闲聊不触发。
+description: 用户要在两个及以上技术栈、框架、数据库、工具、硬件或方案之间做对比选型与决策权衡时读取。大模型测评与榜单比较用 model-benchmark。单点查版本号或纯闲聊不触发。
 ---
 
 # 技术选型、对比分析与决策建议

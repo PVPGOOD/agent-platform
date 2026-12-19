@@ -15,6 +15,7 @@ import {
   readSkills,
   resolvePersonaTier,
 } from "@agent-platform/domains";
+import { messageSchema } from "@agent-platform/protocol";
 import { assembleContext, messageOutputFormat } from "@agent-platform/core";
 import { PlatformStore, type ArchivedMessage } from "@agent-platform/store";
 import { ConfigurationService } from "../backends/server/src/configuration.js";
@@ -622,4 +623,52 @@ test("messageOutputFormat adapts between Markdown-capable platforms and plain IM
     assembleContext(makeMsg("qq-official", "qq-1"), [], "member", [], []),
   ) as { outputFormat?: string };
   assert.equal(qqContext.outputFormat, "plain_im");
+  for (const [platform, supportsMarkdown] of [
+    ["qq", true],
+    ["mock", false],
+  ] as const) {
+    const event = makeMsg(platform, "connector");
+    const current = {
+      ...event,
+      message: messageSchema.parse({ ...event.message, supportsMarkdown }),
+    };
+    assert.equal(
+      JSON.parse(assembleContext(current, [], "member", [], [])).outputFormat,
+      supportsMarkdown ? "markdown" : "plain_im",
+    );
+  }
+});
+
+test("model benchmark instructions load once for the coordinator and researcher only", () => {
+  for (const agentId of ["chat.main", "research.agent"]) {
+    assert.ok(formatSkillsIndexForAgent(agentId).includes("model-benchmark"));
+    const result = readSkills(["model-benchmark", "model-benchmark"], { agentId });
+    assert.deepEqual(
+      result.skills.map((s) => s.name),
+      ["model-benchmark"],
+    );
+    assert.deepEqual(result.missing, []);
+  }
+  const denied = readSkills(["model-benchmark"], { agentId: "coding.specialist" });
+  assert.deepEqual(denied.skills, []);
+  assert.deepEqual(denied.missing, ["model-benchmark"]);
+});
+
+test("benchmark source guides are discoverable, scoped and independently readable", () => {
+  const main = readSkills(["model-benchmark"], { agentId: "research.agent" }).skills[0]!;
+  const refs = [...main.content.matchAll(/model-benchmark\/([a-z-]+\.md)/g)].map((m) => m[1]!);
+  assert.deepEqual(new Set(refs), new Set(main.references));
+  assert.equal(refs.length, 5);
+  for (const ref of refs) {
+    const name = "model-benchmark/" + ref;
+    const resolved = readSkills([name], { agentId: "research.agent" });
+    assert.deepEqual(resolved.missing, []);
+    assert.equal(resolved.skills.length, 0);
+    assert.equal(resolved.references.length, 1);
+    const urls = [...resolved.references[0]!.content.matchAll(/\]\((https:\/\/[^)]+)\)/g)].map(
+      (m) => new URL(m[1]!),
+    );
+    assert.ok(new Set(urls.map((url) => url.hostname)).size >= 3);
+    assert.deepEqual(readSkills([name], { agentId: "coding.specialist" }).missing, [name]);
+  }
 });
