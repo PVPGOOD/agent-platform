@@ -1,3 +1,4 @@
+import { SubagentRepository } from "./subagents.js";
 import { StoreDatabase } from "./database.js";
 import { ArchiveRepository } from "./archive.js";
 import { RunRepository } from "./runs.js";
@@ -24,6 +25,7 @@ export class PlatformStore {
   readonly memory: MemoryRepository;
   readonly research: ResearchRepository;
   readonly usage: UsageRepository;
+  readonly subagents: SubagentRepository;
   readonly knowledge: KnowledgeRepository;
   constructor(path: string) {
     this.database = new StoreDatabase(path);
@@ -37,6 +39,7 @@ export class PlatformStore {
     this.memory = new MemoryRepository(this.database, this.settings, this.users);
     this.research = new ResearchRepository(this.database, path);
     this.usage = new UsageRepository(this.database, this.settings);
+    this.subagents = new SubagentRepository(this.database);
     this.knowledge = new KnowledgeRepository(this.database);
   }
   commitOutput(

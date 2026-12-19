@@ -157,6 +157,85 @@ test("research continuation only offers completed, delivered work from the same 
   }
 });
 
+test("session ownership, delivery, concurrent resumes and local evidence stay isolated", async () => {
+  const store = new PlatformStore(":memory:");
+  try {
+    const original = store.archive.ingest("mock", event(1, "first"))!;
+    const followup = store.archive.ingest("mock", event(2, "next"))!;
+    const run = store.runs.create(original);
+    run.state = "done";
+    run.output = "ok";
+    store.runs.save(run);
+    const { actorId, conversationKey } = run;
+    const session = {
+      sessionId: crypto.randomUUID(),
+      template: "coding",
+      role: "member",
+      runId: run.id,
+      rounds: [{ task: "t", findings: ["verified"], recordIds: [] }],
+    };
+    store.subagents.save(session, conversationKey, actorId);
+    const recent = () => store.subagents.recent(followup, actorId);
+    assert.deepEqual(recent(), []);
+    store.executions.save({
+      id: "match",
+      name: "research_read",
+      kind: "tool",
+      agentId: "chat.main",
+      parentId: null,
+      runId: run.id,
+      state: "done",
+      startedAt: run.createdAt,
+      output: {
+        recordId: "res_a",
+        tool: "github_list_releases",
+        matches: [{ text: "the original", release: "v1" }],
+      },
+    });
+    const excerpts = (actor = actorId) =>
+      store.executions.recentExcerpts(conversationKey, actor, followup.message.sentAt);
+    assert.deepEqual(excerpts(), []);
+    store.deliveries.save({
+      id: "d",
+      runId: run.id,
+      connectorId: "mock",
+      state: "sent",
+      action: {
+        v: 1,
+        kind: "action",
+        id: "a",
+        ts: run.createdAt,
+        payload: {
+          type: "message.send",
+          conversation: original.message.conversation,
+          segments: [],
+        },
+      },
+    });
+    assert.deepEqual(recent(), [session]);
+    assert.equal(excerpts()[0]?.release, "v1");
+    assert.equal(excerpts()[0]?.excerpt, "the original");
+    assert.deepEqual(excerpts("other"), []);
+    assert.deepEqual(store.subagents.recent(followup, "other"), []);
+    assert.deepEqual(
+      store.subagents.recent({ ...followup, conversationKey: "other" }, actorId),
+      [],
+    );
+    const attempt = () =>
+      store.subagents.withSession(session, conversationKey, actorId, async () => "accepted");
+    await store.subagents.withSession(session, conversationKey, actorId, async () => {
+      assert.deepEqual(await attempt(), { status: "busy" });
+    });
+    assert.equal(await attempt(), "accepted");
+    assert.equal(store.subagents.close(session.sessionId, conversationKey, "other"), false);
+    assert.equal(store.subagents.close(session.sessionId, conversationKey, actorId), true);
+    assert.deepEqual(await attempt(), { status: "unavailable" });
+    assert.deepEqual(recent(), []);
+  } finally {
+    store.close();
+  }
+});
+
 test("knowledge finds official model docs and live status independently of RSS and history", () => {
   const store = new PlatformStore(":memory:");
   try {

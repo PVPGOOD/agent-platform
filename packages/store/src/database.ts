@@ -8,6 +8,7 @@ import { memorySchema } from "./migrations/004-memory.js";
 import { researchSchema } from "./migrations/005-research.js";
 import { usersAndGroupsSchema } from "./migrations/006-users-and-groups.js";
 import { llmUsageSchema } from "./migrations/007-llm-usage.js";
+import { subagentSchema } from "./migrations/009-subagents.js";
 import { knowledgeSchema } from "./migrations/008-knowledge.js";
 
 export class StoreDatabase {
@@ -75,6 +76,7 @@ export class StoreDatabase {
     });
     this.transaction(() => this.sql.exec(llmUsageSchema));
     this.transaction(() => this.sql.exec(knowledgeSchema));
+    this.transaction(() => this.sql.exec(subagentSchema));
   }
   transaction<T>(operation: () => T): T {
     this.sql.exec("BEGIN IMMEDIATE");

@@ -76,6 +76,7 @@ export class RunRepository {
            AND json_extract(r.data,'$.actorId')=?
            AND json_extract(r.data,'$.state')='done'
            AND json_extract(r.data,'$.output') IS NOT NULL
+           AND (NOT EXISTS (SELECT 1 FROM subagent_sessions s WHERE s.run_id=r.id) OR EXISTS (SELECT 1 FROM subagent_sessions s WHERE s.run_id=r.id AND s.closed=0 AND json_extract(s.data,'$.template')='research'))
            AND EXISTS (
              SELECT 1 FROM execution_nodes e WHERE e.run_id=r.id
                AND json_extract(e.data,'$.kind')='agent'

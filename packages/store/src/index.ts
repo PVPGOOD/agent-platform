@@ -1,3 +1,4 @@
+export type { SubagentSession } from "./subagents.js";
 export { PlatformStore } from "./store.js";
 export { estimateTextTokens } from "./archive.js";
 export type {

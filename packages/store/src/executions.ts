@@ -77,6 +77,53 @@ export class ExecutionRepository {
       .all(runId)
       .map((row) => JSON.parse(String(row.data)) as ExecutionNode);
   }
+  // Only carry explicit local grep hits from the immediately preceding delivered answer.
+  recentExcerpts(conversationKey: string, actorId: string, before: string) {
+    return this.db.sql
+      .prepare(
+        `
+      WITH latest AS (
+        SELECT r.id FROM messages m JOIN runs r ON r.message_id=m.id
+        WHERE m.conversation_key=? AND json_extract(m.data,'$.message.sentAt')<=?
+          AND json_extract(r.data,'$.actorId')=? AND json_extract(r.data,'$.state')='done'
+          AND EXISTS(SELECT 1 FROM deliveries d WHERE json_extract(d.data,'$.runId')=r.id AND json_extract(d.data,'$.state')='sent')
+        ORDER BY json_extract(m.data,'$.message.sentAt') DESC,m.rowid DESC LIMIT 1)
+      SELECT json_extract(n.data,'$.output.recordId') AS recordId,
+        json_extract(n.data,'$.output.tool') AS source,
+        json_extract(hit.value,'$.release') AS release,
+        substr(json_extract(hit.value,'$.text'),1,420) AS excerpt
+      FROM latest JOIN execution_nodes n ON n.run_id=latest.id,
+           json_each(n.data,'$.output.matches') hit
+      WHERE json_extract(n.data,'$.name')='research_read' AND json_extract(n.data,'$.agentId')='chat.main'
+        AND json_extract(n.data,'$.state')='done' AND json_extract(hit.value,'$.text') IS NOT NULL
+      ORDER BY n.rowid DESC, hit.key LIMIT 4
+    `,
+      )
+      .all(conversationKey, before, actorId);
+  }
+  /** Fetch only completed research handoffs, never the raw model request snapshots. */
+  researchNotes(runId: string) {
+    return this.db.sql
+      .prepare(
+        `SELECT json_extract(data,'$.request.resumedFromRunId') AS previous,
+              json_extract(data,'$.request.input') AS task,
+              CASE WHEN json_extract(data,'$.kind')='agent'
+                   THEN json_extract(data,'$.output')
+                   ELSE json_extract(data,'$.request.args.finding') END AS finding
+       FROM execution_nodes WHERE run_id=?
+         AND json_extract(data,'$.agentId')='research.agent'
+         AND json_extract(data,'$.state')='done'
+         AND (json_extract(data,'$.kind')='agent' OR
+              (json_extract(data,'$.kind')='tool' AND json_extract(data,'$.name')='research_checkpoint'))
+       ORDER BY rowid DESC LIMIT 16`,
+      )
+      .all(runId)
+      .map(({ previous, task, finding }) => ({
+        previous: typeof previous === "string" ? previous : undefined,
+        task: typeof task === "string" ? task : undefined,
+        finding: typeof finding === "string" ? finding : "",
+      }));
+  }
   llmCalls(sinceIso?: string): LlmCallRecord[] {
     const filter = sinceIso ? "AND json_extract(n.data, '$.startedAt') >= ?" : "";
     const params = sinceIso ? [sinceIso] : [];
