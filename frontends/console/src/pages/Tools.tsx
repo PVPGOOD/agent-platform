@@ -22,7 +22,6 @@ import {
   type SearchMcpCheck,
 } from "@agent-platform/api-contracts";
 import { ActionFeedback, PageHeader, Section } from "../components/Layout.js";
-import { InfoFeedsPreviewPanel } from "../components/InfoFeedsPreview.js";
 import { Button } from "../components/ui/Button.js";
 import { Dialog } from "../components/ui/Dialog.js";
 import { Badge, LoadError, Skeleton } from "../components/ui/Feedback.js";
@@ -66,6 +65,7 @@ export function Tools({ api, section }: { api: ApiClient; section: string }) {
   const [resetOpen, setResetOpen] = useState(false);
   const resetAction = useAction();
   const data = resource.data;
+  const builtins = data?.builtins.filter(({ id }) => id !== "info-feeds") ?? [];
   const navItems: Array<{
     id: string;
     label: string;
@@ -73,7 +73,7 @@ export function Tools({ api, section }: { api: ApiClient; section: string }) {
     enabled?: boolean | undefined;
   }> = [
     { id: "search", label: "联网搜索", icon: Search, enabled: data?.search.enabled },
-    ...(data?.builtins ?? []).map((item) => ({
+    ...builtins.map((item) => ({
       id: item.id,
       label: item.navLabel,
       icon: builtinIcons[item.icon] ?? Wrench,
@@ -161,7 +161,7 @@ export function Tools({ api, section }: { api: ApiClient; section: string }) {
                   refresh={resource.refresh}
                 />
               </div>
-              {data.builtins.map((builtin) => (
+              {builtins.map((builtin) => (
                 <div key={builtin.id} hidden={active !== builtin.id}>
                   <BuiltinMcpPanel
                     key={`${builtin.id}:${builtin.revision}`}
@@ -169,9 +169,6 @@ export function Tools({ api, section }: { api: ApiClient; section: string }) {
                     api={api}
                     refresh={resource.refresh}
                   />
-                  {builtin.id === "info-feeds" && active === "info-feeds" && (
-                    <InfoFeedsPreviewPanel api={api} enabled={builtin.enabled} />
-                  )}
                 </div>
               ))}
               <div hidden={active !== "catalog"}>
@@ -533,12 +530,15 @@ function RemoteTool({
   save(approval: McpCatalog["servers"][number]["tools"][number]["approval"]): Promise<void>;
 }) {
   const [reviewed, setReviewed] = useState(Boolean(tool.approval));
+  const fixed = tool.fixedArguments ?? {};
   const required = Array.isArray(tool.inputSchema.required)
-    ? tool.inputSchema.required.filter((item): item is string => typeof item === "string")
+    ? tool.inputSchema.required.filter(
+        (item): item is string => typeof item === "string" && !Object.hasOwn(fixed, item),
+      )
     : [];
   const fields =
     tool.inputSchema.properties && typeof tool.inputSchema.properties === "object"
-      ? Object.keys(tool.inputSchema.properties)
+      ? Object.keys(tool.inputSchema.properties).filter((field) => !Object.hasOwn(fixed, field))
       : [];
   const [allowed, setAllowed] = useState(tool.approval?.allowedArguments ?? required);
   return (
@@ -552,6 +552,11 @@ function RemoteTool({
           <>
             <fieldset className="compact-stack" disabled={disabled}>
               <legend>允许发送到该服务的参数</legend>
+              {Object.entries(fixed).map(([name, value]) => (
+                <p key={name} className="caption">
+                  服务端固定参数：{name} = {String(value)}
+                </p>
+              ))}
               {fields.map((field) => (
                 <Checkbox
                   key={field}
@@ -593,7 +598,7 @@ function RemoteTool({
   );
 }
 
-function BuiltinMcpPanel({
+export function BuiltinMcpPanel({
   view,
   api,
   refresh,

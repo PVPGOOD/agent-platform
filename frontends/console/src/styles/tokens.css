@@ -135,6 +135,8 @@
   --warning-subtle: var(--amber-l-50);
   --danger: var(--red-l-700);
   --danger-subtle: var(--red-l-50);
+  --trace-input: var(--blue-l-700);
+  --trace-output: var(--violet-l-700);
 
   --control-on: var(--accent);
   --control-glyph: var(--accent-foreground);
@@ -173,6 +175,8 @@
   --warning-subtle: var(--amber-d-50);
   --danger: var(--red-d-300);
   --danger-subtle: var(--red-d-50);
+  --trace-input: var(--blue-d-250);
+  --trace-output: var(--violet-d-250);
 
   --control-track: var(--ink-450);
   --control-thumb: var(--ink-50);

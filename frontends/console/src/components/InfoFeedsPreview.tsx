@@ -38,7 +38,7 @@ const toolsetTitles: Record<string, string> = {
   world_news: "国际与全球要闻",
 };
 
-export function InfoFeedsPreviewPanel({ api, enabled }: { api: ApiClient; enabled: boolean }) {
+export function InfoFeedsPreviewPanel({ api }: { api: ApiClient }) {
   const [viewTab, setViewTab] = useState<"items" | "sources">("items");
   const [category, setCategory] = useState<FeedCategory>("all");
   const [timeRange, setTimeRange] = useState<"24h" | "7d" | "30d">("7d");
@@ -57,8 +57,6 @@ export function InfoFeedsPreviewPanel({ api, enabled }: { api: ApiClient; enable
     undefined,
     { scope: api, key: `info-feeds-preview:${category}:${timeRange}:${forceRefreshTick}` },
   );
-
-  if (!enabled) return null;
 
   const data = resource.data;
   const groupedSources = new Map<string, InfoFeedsPreview["sources"]>();

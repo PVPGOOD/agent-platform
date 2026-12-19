@@ -24,16 +24,20 @@ import type { UpdateControl } from "./updates.js";
 import { PlatformControls } from "./platform-controls.js";
 import { SystemBroadcastService } from "./system-broadcast.js";
 import { ModelPricingCatalog } from "./pricing-catalog.js";
+import { KnowledgeRefresh } from "./knowledge-refresh.js";
+import { officialMcpServers } from "./official-mcp.js";
 
 export async function createApplication(
   config: ServerConfig,
   deployment?: { updates: UpdateControl; trial: boolean },
+  options?: { refreshKnowledge?: boolean; officialDocsMcp?: boolean },
 ) {
   assertApiAccessConfig(config.host, config.apiToken);
   if (Object.keys(config.mcpEndpoints ?? {}).length && !config.apiToken.trim())
     throw new Error("MCP_ENDPOINTS requires an API_TOKEN for tool approval");
   const app = Fastify({ bodyLimit: 65_536, logger: false, requestTimeout: 30_000 });
   const store = new PlatformStore(config.databasePath);
+  const knowledgeRefresh = options?.refreshKnowledge ? new KnowledgeRefresh(store) : undefined;
   const vault = new CredentialVault(config.keyPath);
   const configuration = new ConfigurationService(store, vault);
   const searchMcp = new SearchMcpConfiguration(store, vault);
@@ -101,7 +105,11 @@ export async function createApplication(
       ),
     )
     .register(infoFeedsMcp);
-  const mcp = new McpExtensions(store, config.mcpEndpoints ?? {});
+  const mcp = new McpExtensions(
+    store,
+    config.mcpEndpoints ?? {},
+    options?.officialDocsMcp ? officialMcpServers : undefined,
+  );
   const agentMcp = new AgentMcp(store, mcp, searchMcp, builtinMcps);
   store.groups.seedUpdateNoticeDefaults(config.updateNoticeGroups ?? []);
   const regressionDir =
@@ -250,12 +258,14 @@ export async function createApplication(
     platform.recover();
     pricing.ensureFreshInBackground();
     if (serving) {
+      knowledgeRefresh?.start();
       platform.resumePendingMemory();
       connector.start();
     }
   });
   app.addHook("onClose", async () => {
     connector.stop();
+    await knowledgeRefresh?.stop();
     await broadcasts.stop();
     await platform.stop();
     store.close();
@@ -275,6 +285,7 @@ export async function createApplication(
     activate(version: string, options?: { rollback?: boolean; build?: string }) {
       if (serving) return;
       serving = true;
+      knowledgeRefresh?.start();
       platform.resumePendingMemory();
       if (!options?.rollback) broadcasts.activate(version, options?.build);
       connector.start();

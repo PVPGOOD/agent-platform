@@ -12,6 +12,7 @@ import {
 } from "@agent-platform/tools";
 import { mcpEndpointsSchema } from "./config.js";
 import { HttpError } from "./errors.js";
+import { officialMcpEvidence, type OfficialMcpServer } from "./official-mcp.js";
 
 type Tool = McpCatalog["servers"][number]["tools"][number] & { fingerprint: string };
 type Server = {
@@ -23,6 +24,8 @@ type Server = {
 };
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const fingerprint = (tool: RemoteMcpTool) => hash(JSON.stringify(tool));
+const toolIdentifier = (id: string, name: string) =>
+  `mcp_${hash(JSON.stringify([id, name])).slice(0, 32)}`;
 
 export class McpExtensions {
   private readonly endpoints: Map<string, URL>;
@@ -31,17 +34,41 @@ export class McpExtensions {
   constructor(
     private readonly store: PlatformStore,
     endpoints: Record<string, string>,
+    private readonly official: Readonly<Record<string, OfficialMcpServer>> = {},
   ) {
     this.endpoints = new Map(
       Object.entries(mcpEndpointsSchema.parse(endpoints)).map(([id, url]) => [id, new URL(url)]),
     );
+    for (const [id, preset] of Object.entries(official))
+      if (!this.endpoints.has(id)) this.endpoints.set(id, new URL(preset.url));
+  }
+
+  private preset(id: string, endpoint: URL): OfficialMcpServer | undefined {
+    const preset = this.official[id];
+    return preset && endpoint.href === preset.url ? preset : undefined;
   }
 
   private state(id: string, endpoint: URL): Server {
     const stored = this.store.settings.get<Server>(`mcp:${id}`);
-    return stored?.endpoint === endpoint.href
-      ? stored
-      : { endpoint: endpoint.href, revision: (stored?.revision ?? 0) + 1, tools: [] };
+    if (stored?.endpoint === endpoint.href) return stored;
+    const preset = this.preset(id, endpoint);
+    const revision = (stored?.revision ?? 0) + 1;
+    if (!preset) return { endpoint: endpoint.href, revision, tools: [] };
+    const tools = Object.entries(preset.tools).map(([name, tool]): Tool => ({
+      id: toolIdentifier(id, name),
+      remoteName: name,
+      description: tool.description,
+      fingerprint: tool.fingerprint,
+      supported: true,
+      inputSchema: { type: "object", required: tool.required, properties: tool.properties },
+      approval: {
+        readOnly: true,
+        allowedArguments: Object.keys(tool.properties).filter(
+          (field) => !Object.hasOwn(preset.fixedArguments, field),
+        ),
+      },
+    }));
+    return { endpoint: endpoint.href, revision, tools };
   }
 
   private save(id: string, state: Server): void {
@@ -52,6 +79,7 @@ export class McpExtensions {
     return {
       servers: [...this.endpoints].map(([id, endpoint]) => {
         const { revision, tools, enabled, status } = this.state(id, endpoint);
+        const fixedArguments = this.preset(id, endpoint)?.fixedArguments;
         return {
           id,
           revision,
@@ -59,6 +87,7 @@ export class McpExtensions {
           status: status ?? "unchecked",
           tools: tools.map(({ fingerprint: _, approval, ...tool }) => ({
             ...tool,
+            ...(fixedArguments ? { fixedArguments } : {}),
             approval: approval
               ? { readOnly: true, allowedArguments: approval.allowedArguments }
               : null,
@@ -88,26 +117,30 @@ export class McpExtensions {
     try {
       const remote = await discoverMcpTools(endpoint);
       const state = this.state(id, endpoint);
-      const tools = remote.map((tool): Tool => {
-        const digest = fingerprint(tool);
-        const toolId = `mcp_${hash(JSON.stringify([id, tool.name])).slice(0, 32)}`;
-        const previous = state.tools.find((entry) => entry.id === toolId);
-        const supported =
-          tool.name.length <= 128 &&
-          (tool.description?.length ?? 0) <= 1024 &&
-          canImportMcpInput(tool.inputSchema) &&
-          tool.annotations?.readOnlyHint !== false &&
-          tool.annotations?.destructiveHint !== true;
-        return {
-          id: toolId,
-          remoteName: tool.name.slice(0, 128),
-          description: tool.description?.slice(0, 1024) ?? "",
-          inputSchema: supported ? tool.inputSchema : {},
-          supported,
-          fingerprint: digest,
-          approval: supported && previous?.fingerprint === digest ? previous.approval : null,
-        };
-      });
+      const preset = this.preset(id, endpoint);
+      const approvedNames = preset ? new Set(Object.keys(preset.tools)) : undefined;
+      const tools = remote
+        .filter(({ name }) => !approvedNames || approvedNames.has(name))
+        .map((tool): Tool => {
+          const digest = fingerprint(tool);
+          const toolId = toolIdentifier(id, tool.name);
+          const previous = state.tools.find((entry) => entry.id === toolId);
+          const supported =
+            tool.name.length <= 128 &&
+            (tool.description?.length ?? 0) <= 1024 &&
+            canImportMcpInput(tool.inputSchema) &&
+            tool.annotations?.readOnlyHint !== false &&
+            tool.annotations?.destructiveHint !== true;
+          return {
+            id: toolId,
+            remoteName: tool.name.slice(0, 128),
+            description: tool.description?.slice(0, 1024) ?? "",
+            inputSchema: supported ? tool.inputSchema : {},
+            supported,
+            fingerprint: digest,
+            approval: supported && previous?.fingerprint === digest ? previous.approval : null,
+          };
+        });
       this.save(id, { ...state, tools, status: "ok" });
       this.store.settings.audit("mcp.refresh", { id, count: tools.length });
       return this.catalog();
@@ -130,7 +163,11 @@ export class McpExtensions {
         if (!tool.supported)
           throw new HttpError(400, "MCP_APPROVAL_INVALID", "工具或 Agent 不支持此授权");
         try {
-          projectMcpInput(tool.inputSchema, input.approval.allowedArguments);
+          projectMcpInput(
+            tool.inputSchema,
+            input.approval.allowedArguments,
+            this.preset(id, endpoint)?.fixedArguments,
+          );
         } catch {
           throw new HttpError(400, "MCP_ARGUMENTS_INVALID", "参数白名单必须包含全部必填字段");
         }
@@ -143,14 +180,20 @@ export class McpExtensions {
     throw new HttpError(404, "MCP_TOOL_NOT_FOUND", "MCP 工具不存在");
   }
 
-  tools(): ToolCatalogEntry[] {
+  tools(officialOnly = false): ToolCatalogEntry[] {
     return [...this.endpoints].flatMap(([id, endpoint]) => {
+      const preset = this.preset(id, endpoint);
+      if (officialOnly && !preset) return [];
       const server = this.state(id, endpoint);
       if (server.enabled === false) return [];
       return server.tools.flatMap((tool) => {
         const approval = tool.approval;
         if (!tool.supported || !approval) return [];
-        const { modelSchema, parse } = projectMcpInput(tool.inputSchema, approval.allowedArguments);
+        const { modelSchema, parse, fixed } = projectMcpInput(
+          tool.inputSchema,
+          approval.allowedArguments,
+          preset?.fixedArguments,
+        );
         const contract = {
           name: tool.id,
           description: `MCP ${id}/${tool.remoteName}：${tool.description}`,
@@ -160,7 +203,7 @@ export class McpExtensions {
           idempotent: false,
           scope: "conversation",
           timeoutMs: 10_000,
-          category: "external",
+          category: preset ? "research" : "external",
           archiveResult: true,
           serverId: id,
           remoteName: tool.remoteName,
@@ -188,10 +231,11 @@ export class McpExtensions {
               handler: async (args, { signal }) => {
                 verifyApproval();
                 try {
-                  return await invokeMcpTool(
+                  const input = args as Record<string, unknown>;
+                  const result = await invokeMcpTool(
                     endpoint,
                     tool.remoteName,
-                    args as Record<string, unknown>,
+                    { ...input, ...fixed },
                     signal,
                     (remote) => {
                       const { state, active } = verifyApproval();
@@ -203,6 +247,16 @@ export class McpExtensions {
                       }
                     },
                   );
+                  return preset
+                    ? {
+                        ...result,
+                        sources: officialMcpEvidence(
+                          preset,
+                          result.text,
+                          input.query ?? input.type_name,
+                        ),
+                      }
+                    : result;
                 } catch (error) {
                   if (error instanceof ToolPolicyError) throw error;
                   throw new Error("MCP 调用失败");

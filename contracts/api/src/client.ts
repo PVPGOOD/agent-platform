@@ -1,5 +1,11 @@
 import { z } from "zod";
 import {
+  knowledgeItemsSchema,
+  knowledgeQuerySchema,
+  knowledgeSourcesSchema,
+  type KnowledgeQuery,
+} from "./knowledge.js";
+import {
   providerViewSchema,
   providerTestResultSchema,
   providerProbeResultSchema,
@@ -224,6 +230,20 @@ export class ApiClient {
   }
   conversations() {
     return this.request("/conversations", z.array(conversationViewSchema));
+  }
+
+  knowledge(input: KnowledgeQuery = {}) {
+    const { query, tag, since, conversationKey } = knowledgeQuerySchema.parse(input);
+    const params = new URLSearchParams();
+    if (query) params.set("query", query);
+    if (tag) params.set("tag", tag);
+    if (since) params.set("since", since);
+    if (conversationKey) params.set("conversationKey", conversationKey);
+    return this.request(`/knowledge${params.size ? `?${params}` : ""}`, knowledgeItemsSchema);
+  }
+
+  knowledgeSources() {
+    return this.request("/knowledge/sources", knowledgeSourcesSchema);
   }
   renameConversation(id: string, name: string) {
     return this.request(

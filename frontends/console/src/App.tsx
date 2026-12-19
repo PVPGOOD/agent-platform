@@ -6,6 +6,7 @@ import {
   BarChart3,
   Bot,
   BookOpen,
+  Library,
   MessageSquare,
   Moon,
   PanelLeft,
@@ -21,6 +22,7 @@ import { Workbench } from "./pages/Workbench.js";
 import { Runs } from "./pages/Runs.js";
 import { Usage } from "./pages/Usage.js";
 import { Memory } from "./pages/Memory.js";
+import { Knowledge } from "./pages/Knowledge.js";
 import { Tools } from "./pages/Tools.js";
 import { BuildInfo, consoleBuild } from "./components/BuildInfo.js";
 import { Button } from "./components/ui/Button.js";
@@ -38,6 +40,7 @@ const pages = [
   { id: "runs", label: "执行记录", icon: Activity },
   { id: "usage", label: "Token 统计", icon: BarChart3 },
   { id: "memory", label: "记忆", icon: BookOpen },
+  { id: "knowledge", label: "资讯库", icon: Library },
   { id: "providers", label: "供应商与模型", icon: Plug },
   { id: "agents", label: "Agent 配置", icon: Bot },
   { id: "tools", label: "工具与 MCP", icon: Wrench },
@@ -45,13 +48,22 @@ const pages = [
   { id: "identities", label: "用户与群管理", icon: Users },
 ] as const;
 type Page = (typeof pages)[number]["id"];
+const knowledgeSourcesRoute = "knowledge/sources";
+const consoleRoute = () => {
+  const hash = window.location.hash.slice(1);
+  return hash === "tools/info-feeds" ? knowledgeSourcesRoute : hash;
+};
 const pageId = (hash: string) =>
-  hash.startsWith("tools/") || hash.startsWith("settings/") ? hash.split("/")[0] : hash;
+  hash === knowledgeSourcesRoute
+    ? "knowledge"
+    : hash.startsWith("tools/") || hash.startsWith("settings/")
+      ? hash.split("/")[0]
+      : hash;
 const validPage = (value: string): Page =>
   pages.find((page) => page.id === pageId(value))?.id ?? "simulator";
 
 export function App() {
-  const [route, setRoute] = useState(() => window.location.hash.slice(1));
+  const [route, setRoute] = useState(consoleRoute);
   const page = validPage(route);
   const [token, setToken] = useState("");
   const { theme, accent, setTheme, setAccent } = useAppearance();
@@ -89,7 +101,7 @@ export function App() {
   );
   useEffect(() => {
     const updatePage = () => {
-      const hash = window.location.hash.slice(1);
+      const hash = consoleRoute();
       if (hash === route || (hash && !pages.some((item) => item.id === pageId(hash)))) return;
       confirmDiscard(
         () => setRoute(hash),
@@ -99,6 +111,10 @@ export function App() {
     window.addEventListener("hashchange", updatePage);
     return () => window.removeEventListener("hashchange", updatePage);
   }, [confirmDiscard, route]);
+  useEffect(() => {
+    if (route === knowledgeSourcesRoute && window.location.hash === "#tools/info-feeds")
+      window.history.replaceState(window.history.state, "", `#${knowledgeSourcesRoute}`);
+  }, [route]);
   useEffect(() => {
     if (!agentDirty) return;
     const beforeUnload = (event: BeforeUnloadEvent) => {
@@ -254,13 +270,22 @@ export function App() {
         </header>
         <main
           id="main-content"
-          className={`page-container ${page === "simulator" ? "page-container--workbench" : page === "providers" ? "page-container--providers" : ""}`}
+          className={`page-container ${page === "simulator" ? "page-container--workbench" : page === "providers" || page === "knowledge" ? "page-container--wide" : ""}`}
           tabIndex={-1}
         >
           {page === "simulator" && <Workbench api={api} connectors={connectors} />}
           {page === "runs" && <Runs api={api} />}
           {page === "usage" && <Usage api={api} />}
           {page === "memory" && <Memory api={api} />}
+          {page === "knowledge" && (
+            <Knowledge
+              api={api}
+              sourcesOpen={route === knowledgeSourcesRoute}
+              setSourcesOpen={(open) => {
+                window.location.hash = open ? knowledgeSourcesRoute : "knowledge";
+              }}
+            />
+          )}
           {page === "providers" && <Providers api={api} />}
           {page === "agents" && (
             <Agents api={api} onDirtyChange={setAgentDirty} confirmDiscard={confirmDiscard} />

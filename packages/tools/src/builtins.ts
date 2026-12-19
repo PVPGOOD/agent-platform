@@ -73,10 +73,21 @@ export interface BuiltinToolHandlers {
     tasks: string[],
     context: ToolContext,
     budget?: DelegateBudget,
+    resumeResearch?: string,
   ): Promise<unknown>;
   saveMemory?(input: MemorySaveInput, context: ToolContext): unknown;
   recallMemory?(input: MemoryRecallInput, context: ToolContext): unknown;
   searchResearch?(input: ResearchSearchToolInput, context: ToolContext): unknown;
+  searchKnowledge?(
+    input: {
+      query?: string | undefined;
+      tag?: string | undefined;
+      since?: string | undefined;
+      kind?: "official" | "article" | "answer" | undefined;
+      limit?: number | undefined;
+    },
+    context: ToolContext,
+  ): unknown;
   readResearch?(input: ResearchReadToolInput, context: ToolContext): unknown;
   readSkills?(input: SkillsReadInput, context: ToolContext): unknown;
   grepArtifact?(input: ArtifactGrepInput, context: ToolContext): unknown;
@@ -203,6 +214,10 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         .optional()
         .describe("通常留空。仅明确需要扩大取证范围时填写单任务工具调用预算"),
       maxToolRounds: z.number().int().min(1).max(18).optional().describe("单任务工具轮次预算"),
+      resumeResearch: z
+        .uuid()
+        .optional()
+        .describe("追问已有调研时，选本轮 researchThreads 中的 id；仅用于单项 research 派单"),
     })
     .strict();
   const researchSearchSchema = z
@@ -222,7 +237,12 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         .min(1)
         .max(80)
         .describe("本会话研究记录的 recordId（res_…，不能使用 a1 等 artifactId）"),
-      jsonPath: z.string().trim().max(200).optional().describe("可选 JSON 路径"),
+      jsonPath: z
+        .string()
+        .trim()
+        .max(200)
+        .optional()
+        .describe("从落盘字段开始，如 content，不含 result 外层"),
       grep: z.string().trim().min(1).max(200).optional().describe("关键词定位（忽略大小写）"),
       startLine: z.number().int().min(1).default(1),
       endLine: z.number().int().min(1).optional().describe("最多 200 行"),
@@ -238,7 +258,12 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         .regex(/^a\d+$/, "需要 a1 这类本轮 artifactId；res_ 开头请用 research_read")
         .optional()
         .describe("本轮结果的 artifactId 或 rawArtifactId（如 a1）；留空搜全部"),
-      jsonPath: z.string().trim().max(200).optional().describe("可选 JSON 路径"),
+      jsonPath: z
+        .string()
+        .trim()
+        .max(200)
+        .optional()
+        .describe("从落盘字段开始，如 content，不含 result 外层"),
       regex: z.boolean().default(false),
       ignoreCase: z.boolean().default(true),
       contextLines: z.number().int().min(0).max(5).default(2),
@@ -288,7 +313,12 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         .describe(
           "工具名或脚本别名（如 github.list_repos、web.search、platform_status、mcp.<server>.<tool>）",
         ),
-      args: z.record(z.string(), z.unknown()).optional().describe("传给目标工具的 JSON 参数对象"),
+      args: z
+        .record(z.string(), z.unknown())
+        .optional()
+        .describe(
+          "按目标工具签名传 JSON 对象；只传声明的字段，省略不需要的可选参数。签名有 +N 或约束不明时用 tool_discover 查目标。",
+        ),
     })
     .strict();
   const toolExecSchema = z
@@ -370,6 +400,21 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
           : { memories: [], archive: [] },
     ),
     define(
+      "knowledge_search",
+      "检索本地知识库，传少量实体关键词 query，可加标签 tag 或起始日期 since。kind=official 用于找供应商官方文档、模型、价格、变更日志和实时状态入口；搜索产品/模型系列，可配 tag（如 模型、价格、状态）。入口须读原文才能取证。",
+      z
+        .strictObject({
+          query: z.string().trim().min(1).max(160).optional(),
+          tag: z.string().trim().min(1).max(60).optional(),
+          since: z.iso.date().optional(),
+          kind: z.enum(["official", "article", "answer"]).optional(),
+          limit: z.number().int().min(1).max(8).optional(),
+        })
+        .refine(({ query, tag }) => Boolean(query || tag), "至少提供关键词或标签"),
+      async (input, context, handlers) =>
+        handlers.searchKnowledge?.(input, context) ?? { items: [] },
+    ),
+    define(
       "research_search",
       "检索本会话已落盘的本地研究记录。传少量原文关键词或 URL，可同时返回匹配的网页摘录及原链接；足够回答时直接使用，不再调用 research_read 或联网。",
       researchSearchSchema,
@@ -444,7 +489,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     ),
     define(
       "tool_exec",
-      "在受限异步 JS 沙箱中批量编排已授权 MCP 工具（如 github.list_repos、web.search、sandbox.read_file、mcp.<server>.<tool>）：支持 Promise.all 并发、内存正则过滤与聚合，仅输出紧凑摘要。",
+      "在受限异步 JS 沙箱中批量编排已授权的懒加载工具，仅可调用目录中的命名空间方法（如 github.list_repos、web.search）；没有全局 fetch 或直接挂载的工具。支持 Promise.all、内存过滤和聚合；单次调用用 tool_call。",
       toolExecSchema,
       async (input, context, handlers) =>
         handlers.execToolScript
@@ -456,15 +501,21 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       ? [
           define(
             "agent_delegate",
-            "派发独立子任务（1–4 项并发，勿重叠）。research 查公开信息，包括仓库近期更新、提交和发布；coding 用于本地源码级核实、深度 diff 或改代码/测试/PR。已有仓库或提交时直接传给子 Agent，并写清还缺哪条证据。",
+            "默认派一个子任务；明确要求深研且取证范围、交付物互不重叠才并发。research 查公开信息，coding 做源码核实、深度 diff 或改代码/测试/PR。传入已知一手入口、仓库或提交，并写清需要的证据。",
             delegateSchema,
             (input, context, handlers) =>
-              handlers.delegate(input.template, input.tasks, context, {
-                ...(input.maxToolCalls !== undefined ? { maxToolCalls: input.maxToolCalls } : {}),
-                ...(input.maxToolRounds !== undefined
-                  ? { maxToolRounds: input.maxToolRounds }
-                  : {}),
-              }),
+              handlers.delegate(
+                input.template,
+                input.tasks,
+                context,
+                {
+                  ...(input.maxToolCalls !== undefined ? { maxToolCalls: input.maxToolCalls } : {}),
+                  ...(input.maxToolRounds !== undefined
+                    ? { maxToolRounds: input.maxToolRounds }
+                    : {}),
+                },
+                input.resumeResearch,
+              ),
             300_000,
           ),
         ]
