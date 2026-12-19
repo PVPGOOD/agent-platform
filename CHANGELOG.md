@@ -2,6 +2,24 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.12.0] - 2026-12-20
+
+### 新增
+
+- 子任务支持新建、续接和关闭。SQLite 迁移 `009-subagents` 保存会话与阶段性发现，按发起人和对话隔离。工作台执行树展示续接记录。
+- 新增模型测评技能，按型号并发读取原页，保留表头、数值和来源。回归报告记录逐轮回答，检查测评引用与输出格式。
+- 连接器可通过 `supportsMarkdown` 声明当前会话的渲染能力，ShiroBot 根据频道能力和配置选择回复格式。
+
+### 修复与优化
+
+- 追问优先复用已有结论和落盘资料，只有需要补充证据时才续接子任务。调研可保存阶段性摘要。
+- 保留 GitHub 发版正文与 README，区分提交样本和统计窗口，补充标签、代码检索范围及读取失败信息。修复沙箱工作区路径解析。
+- 优化网页正文提取和大结果预览，识别浏览器空响应，保留原页链接。精简 README 核心架构说明。
+
+### 移除
+
+- 移除 `agent_delegate` 的 `resumeResearch` 参数。新建使用 `agent_delegate`，后续操作使用 `agent_resume` 或 `agent_destroy`。
+
 ## [v0.11.0] - 2026-12-19
 
 ### 新增
