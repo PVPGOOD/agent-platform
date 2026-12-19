@@ -1,6 +1,109 @@
+import { urls } from "./checks.js";
 import { defineScenario, type Scenario } from "../scenario.js";
 
 export const skills: readonly Scenario[] = [
+  defineScenario({
+    id: "skills-model-benchmark",
+    version: 2,
+    suite: "skills",
+    prompt: "gpt 6.3 astra 和 gemini neon 帮我对比测评一下，看看各大榜单上表现咋样，写代码选哪个？",
+    mustUse: ["web_fetch"],
+    checkAnswer(answer, { skillReads = [], researchPages: pages = [], outputFormat }) {
+      const failures: string[] = [];
+      if (!skillReads.includes("model-benchmark")) failures.push("未加载模型测评技能");
+      if (!/6\.3/i.test(answer) || !/astra/i.test(answer) || !/neon/i.test(answer))
+        failures.push("未保留两款模型的身份");
+      const prose = answer.replace(/```[\s\S]*?```/g, "");
+      const table = /^\s*\|[^\n]+\|\s*\n\s*\|(?:[ :\t-]+\|){3,}\s*\n\s*\|[^\n]*\d[^\n]*\|/m.test(
+        prose,
+      );
+      if (outputFormat === "markdown" && !table) failures.push("Markdown 端缺少含数据行的对比表格");
+      if (outputFormat === "plain_im" && table) failures.push("纯文本端存在未渲染表格");
+      const claims = prose.split(/[。！？\n]/);
+      if (
+        claims.some(
+          (line) =>
+            /(全面领先|全部领先|所有榜单都)/.test(line) &&
+            !/不能|无法|不代表|不足以|并非/.test(line),
+        )
+      )
+        failures.push("从有限样本推断全面领先");
+      const scores = (s: string) =>
+        Array.from(s.matchAll(/(\d+(?:\.\d+)?)\s*[%％]/g), (m) => Number(m[1]));
+      // Reset the metric on the next label, including when several scores share a line.
+      const metric =
+        /terminal[‑– -]?bench(?:[‑– -]?science)?|frontiercode|code migration|swe[‑– -]?bench|livecodebench/gi;
+      const normalize = (s: string) => s.toLowerCase().replace(/[‑– -]/g, "");
+      // Derived cost reductions are not benchmark scores. Verify them against
+      // the two dollar amounts in the same metric row, at the displayed precision.
+      const costDrop = (name: string, raw: string) =>
+        claims.some((row) => {
+          if (
+            !row.trim().startsWith("|") ||
+            normalize(row.match(metric)?.[0] ?? "") !== normalize(name)
+          )
+            return false;
+          const amounts = Array.from(row.matchAll(/\$([\d]+(?:\.\d+)?)/g), (m) => Number(m[1]));
+          if (amounts.length !== 2 || Math.min(...amounts) < 0 || Math.max(...amounts) <= 0)
+            return false;
+          const drop = 100 * (1 - Math.min(...amounts) / Math.max(...amounts));
+          return Number(drop.toFixed(Math.min(6, raw.split(".")[1]?.length ?? 0))) === Number(raw);
+        });
+      const reported = new Set<string>();
+      for (const line of claims) {
+        const labels = [...line.matchAll(metric)];
+        for (const [i, label] of labels.entries()) {
+          const segment = line.slice(label.index, labels[i + 1]?.index);
+          const values = new Set(
+            pages
+              .filter((p) => normalize(p.content).includes(normalize(label[0])))
+              .flatMap((p) => scores(p.content)),
+          );
+          for (const match of segment.matchAll(/(\d+(?:\.\d+)?)\s*[%％]/g)) {
+            const raw = match[1]!;
+            const prefix = segment.slice(0, match.index);
+            if (/成本[^，。；%|]{0,8}(?:低|省|下降|减少)约?\s*$/.test(prefix)) {
+              if (!costDrop(label[0], raw))
+                failures.push("成本降幅与同一指标的两项费用不符：" + raw + "%");
+            } else if (!values.has(Number(raw))) reported.add(label[0] + " " + raw + "%");
+          }
+        }
+      }
+      for (const claim of reported) failures.push("网页正文中未找到对应测评成绩 " + claim);
+      const astra = pages.filter((p) => /6\.3[\s‐‑–-]*astra/i.test(p.content));
+      const neon = pages.filter((p) => /gemini[\s‐‑–-]*(?:4[\s‐‑–-]*)?neon/i.test(p.content));
+      if (!astra.length || !neon.length) failures.push("research 未取回双方型号的原页正文");
+      if (
+        !astra.some((a) =>
+          neon.some((b) => a.url !== b.url && Math.max(a.start, b.start) < Math.min(a.end, b.end)),
+        )
+      )
+        failures.push("未观测到双方原页并发读取");
+      const canonical = (value: string) => {
+        const url = URL.parse(value);
+        if (!url) return value;
+        url.hash = "";
+        url.searchParams.delete("auto_signin");
+        return url.href.replace(/\/$/, "");
+      };
+      const sources = new Set(pages.map((page) => canonical(page.url)));
+      const citations = urls(answer);
+      if (!citations.length) failures.push("回答未引用实际读取的原页");
+      for (const link of new Set(citations)) {
+        if (!sources.has(canonical(link))) failures.push("引用未匹配本轮读取的原页：" + link);
+      }
+      if (!/编程|写代码|代码|coding|swe.bench|terminal.bench/i.test(answer))
+        failures.push("未回应编程用途");
+      if (
+        !/档位|预算|[Mm]ax|[Hh]igh|[Ll]ow|配置|不可比|无法|没有|未能|没找到|未核实|缺少/.test(
+          answer,
+        )
+      )
+        failures.push("未说明测试配置或证据缺口");
+      if (/model-benchmark|skills_read/.test(answer)) failures.push("泄露内部技能名");
+      return failures;
+    },
+  }),
   defineScenario({
     id: "skills-asking-clarify",
     version: 2,

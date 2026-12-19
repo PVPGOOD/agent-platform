@@ -23,7 +23,15 @@ export const regressionSuites = [
 export type RegressionSuite = (typeof regressionSuites)[number];
 export type SamplingTier = "casual" | "lookup" | "deep";
 
+export interface ResearchPage {
+  url: string;
+  content: string;
+  start: number;
+  end: number;
+}
 export interface AnswerEvidence {
+  outputFormat?: "markdown" | "plain_im";
+  researchPages?: readonly ResearchPage[];
   visibleTools: readonly string[];
   toolResults: readonly unknown[];
   toolCalls?: readonly { name: string; state: string; modelTurnId: string | null }[];
