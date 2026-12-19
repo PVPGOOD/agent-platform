@@ -7,6 +7,7 @@ export const researchAgent: AgentDefinition = {
   purpose: "extract",
   allowedTools: [
     "knowledge_search",
+    "research_checkpoint",
     "research_search",
     "research_read",
     "artifact_grep",

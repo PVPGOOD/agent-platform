@@ -499,11 +499,12 @@ export class AgentRunner {
           input.hasPendingMidRunUpdates?.() &&
           response.calls.some(
             ({ name, args }) =>
-              name === "agent_delegate" &&
-              args !== null &&
-              typeof args === "object" &&
-              "template" in args &&
-              args.template === "research",
+              name === "agent_resume" ||
+              (name === "agent_delegate" &&
+                args !== null &&
+                typeof args === "object" &&
+                "template" in args &&
+                args.template === "research"),
           )
         ) {
           const update = await input.drainMidRunUpdates?.();
@@ -586,7 +587,8 @@ export class AgentRunner {
         );
         for (const [index, call] of response.calls.entries()) {
           if (callsToExecute.length >= batchLimit) break;
-          const remaining = remainingByTool.get(call.name);
+          const budgetKey = call.name === "agent_resume" ? "agent_delegate" : call.name;
+          const remaining = remainingByTool.get(budgetKey);
           if (remaining === 0 || (phase && !phase.tools.includes(call.name))) continue;
           const signature = `${call.name}:${JSON.stringify(call.args)}`;
           if (seenTools.has(signature)) {
@@ -600,7 +602,7 @@ export class AgentRunner {
             continue;
           }
           seenTools.add(signature);
-          if (remaining !== undefined) remainingByTool.set(call.name, remaining - 1);
+          if (remaining !== undefined) remainingByTool.set(budgetKey, remaining - 1);
           callsToExecute.push({ call, index });
         }
         if (phase) {

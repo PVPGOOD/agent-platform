@@ -17,6 +17,7 @@ import type {
 } from "@agent-platform/store";
 import { AgentRunner } from "../agents/runner.js";
 import { LazyToolRuntime, type ToolCatalogEntry } from "@agent-platform/tools";
+import { researchSession } from "../agents/research-session.js";
 import { createExecution, subagentToolCatalog } from "../agents/execution.js";
 import {
   actorContext,
@@ -920,27 +921,71 @@ export class AgentPlatform {
         );
       }
       const mainLazyRuntime = new LazyToolRuntime(mainCatalog);
-      const researchContinuation =
-        turnIntent?.researchThreadIndex === undefined
-          ? undefined
-          : researchThreads[turnIntent.researchThreadIndex]?.id;
       const visibleResearchThreads =
         turnIntent?.relation === "new_topic" ? [] : researchThreadHints;
-      const answerAgent = researchContinuation
-        ? { ...agent, allowedTools: ["agent_delegate"] }
-        : agent;
+      const match =
+        turnIntent?.researchThreadIndex === undefined
+          ? visibleResearchThreads.findIndex((thread) => thread.quoted)
+          : turnIntent.researchThreadIndex;
+      const selectedResearch = visibleResearchThreads.length ? researchThreads[match] : undefined;
+      const reuseAllowed =
+        !recoveryReply &&
+        agent.allowedTools.includes("agent_delegate") &&
+        turnIntent?.relation !== "new_topic";
+      const active = reuseAllowed
+        ? this.store.subagents
+            .recent(archived, run.actorId, quotedResearchRun)
+            .filter((s) => s.role === role)
+        : [];
+      const sessions = new Map(active.map((s) => [s.sessionId, s]));
+      const excerpts = reuseAllowed
+        ? this.store.executions.recentExcerpts(
+            archived.conversationKey,
+            run.actorId,
+            archived.message.sentAt,
+          )
+        : [];
+      const selected = active.find(
+        (s) => s.template === "research" && s.runId === selectedResearch?.id,
+      );
+      const session = selected
+        ? { id: selected.runId, untrusted: true, rounds: selected.rounds }
+        : selectedResearch && !this.store.subagents.managed(selectedResearch.id)
+          ? researchSession(this.store, selectedResearch)
+          : undefined;
+      const subagents = active.map(({ sessionId, template, rounds }) => {
+        const latest = rounds[0]!;
+        const sources = latest.recordIds.flatMap((recordId) => {
+          const record = this.store.research.get(recordId);
+          return record ? [{ recordId, tool: record.tool, title: record.title.slice(0, 70) }] : [];
+        });
+        return {
+          sessionId,
+          template,
+          task: latest.task,
+          ...(latest.evidenceScope?.excerpts ? { excerpts: latest.evidenceScope.excerpts } : {}),
+          untrusted: true,
+          ...(sources.length ? { sources } : {}),
+          ...(selected?.sessionId === sessionId
+            ? {}
+            : { finding: latest.findings[0]?.slice(0, 260) }),
+        };
+      });
+      if (session) this.trace(run, "research.context", session.id);
       const currentContext = () => {
         const currentRole = this.store.settings.roleFor(run.actorId);
         const availableTools = mainLazyRuntime.summarizeVisibleGroups(
           currentRole,
-          answerAgent.allowedTools,
+          agent.allowedTools,
         );
         const hasAvailableTools = Object.keys(availableTools).length > 0;
         if (
           currentRole === role &&
           !turnIntent &&
           !hasAvailableTools &&
-          !visibleResearchThreads.length
+          !visibleResearchThreads.length &&
+          !subagents.length &&
+          !excerpts.length
         )
           return fullContext;
         return JSON.stringify({
@@ -948,6 +993,13 @@ export class AgentPlatform {
           ...(hasAvailableTools ? { availableTools } : {}),
           ...(turnIntent ? { turnIntent } : {}),
           ...(visibleResearchThreads.length ? { researchThreads: visibleResearchThreads } : {}),
+          ...(currentRole === role && subagents.length
+            ? { subagents: subagents.filter((s) => sessions.has(s.sessionId)) }
+            : {}),
+          ...(excerpts.length ? { recentEvidence: { untrusted: true, excerpts } } : {}),
+          ...(currentRole === role && session && (!selected || sessions.has(selected.sessionId))
+            ? { researchSession: session }
+            : {}),
           ...(currentRole !== role
             ? {
                 actor: actorContext(archived.message.sender, currentRole, {
@@ -970,8 +1022,8 @@ export class AgentPlatform {
       const turnGuidance = [
         speakerGuidance,
         intentGuidance,
-        researchContinuation
-          ? "这是在追问已交付调研的证据。先用 agent_delegate 派一个 research 续接该调研，收到结果后再回复；不先查库或加载其他调研技能。"
+        session
+          ? "仅回答本次推进的问题。先看对话与 researchSession，足够就直接答。缺原文细节时自己用 research_read 或 research_search 查已有记录。只有新证据缺口或需要更新才派 research 补查。"
           : "",
       ]
         .filter(Boolean)
@@ -983,7 +1035,7 @@ export class AgentPlatform {
       const hasPendingMidRunUpdates = midRunHooks?.hasPendingMidRunUpdates;
 
       const result = await this.runner.run(
-        answerAgent,
+        agent,
         {
           input: userInput,
           userMessage: recoveryReply
@@ -996,12 +1048,6 @@ export class AgentPlatform {
           ...(!recoveryReply && turnGuidance ? { volatileTail: turnGuidance } : {}),
           signal: this.abort.signal,
           toolUseLimits: new Map([["agent_delegate", 2]]),
-          ...(researchContinuation
-            ? {
-                toolPhases: [{ tools: ["agent_delegate"], required: true }],
-                maxWorkflowToolCalls: 1,
-              }
-            : {}),
           ...(onSegment ? { onSegment } : {}),
           ...(hasPendingMidRunUpdates ? { hasPendingMidRunUpdates } : {}),
           ...(midRunHooks
@@ -1022,18 +1068,14 @@ export class AgentPlatform {
             run.actorId,
             this.abort.signal,
             (stage, detail) => this.trace(run, stage, detail),
-            answerAgent,
+            agent,
             mainCatalog,
             {
               catalogFor: this.tools,
               configure: this.configure,
               guardEnabled,
               background: (work) => this.background(run, work),
-              researchThreads: turnIntent?.relation === "new_topic" ? [] : researchThreads,
-              ...(researchContinuation && turnIntent?.reuseResearchEvidence
-                ? { reuseResearchEvidence: true }
-                : {}),
-              ...(researchContinuation ? { researchContinuation } : {}),
+              sessions,
             },
           ),
         },

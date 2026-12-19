@@ -20,6 +20,8 @@ export const chatAgent: AgentDefinition = {
     "tool_discover",
     "tool_call",
     "agent_delegate",
+    "agent_resume",
+    "agent_destroy",
   ],
   maxToolRounds: 8,
   budget: {
