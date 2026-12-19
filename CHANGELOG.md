@@ -2,6 +2,21 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.11.0] - 2026-12-19
+
+### 新增
+
+- **本地知识库与官方文档 MCP**：新增 `knowledge_search` 工具与 SQLite 迁移 `008-knowledge`，支持检索官方入口（`kind="official"`）、精选 RSS 文章与本会话历史回答；服务端新增 `KnowledgeRefresh` 后台同步、`official-mcp` 官方文档 MCP 接入及 `/api/v1/knowledge` 路由，控制台新增「资讯库」页面（`#knowledge` / `#knowledge/sources`，原 `#tools/info-feeds` 自动重定向）。
+- **调研追问续接（`resumeResearch`）**：回合意图分析器支持识别针对已交付调研的追问并标记证据复用；主 Agent 派单时可续接同一会话与发起人最近 3 轮已投递调研的任务与结论，保留 `resumedFromRunId` 追踪并重新校验当轮预算与权限。
+- **网页检索 `limit` 与 `focus` 落盘摘录**：`web_search` 新增 `limit` 参数（1–12）；`web_fetch` 落盘预览优先定位 `focus` 命中片段并返回 `readContent`、`focusMatch`、`contentTruncated` 等按需读取提示。
+- **紧凑 JSONL 落盘与归档（#45）**：MCP 落盘、研究归档与 Agent 工具交互切换为紧凑 JSONL 格式，并统一通过 `.gitattributes` 与 `.editorconfig` 规范 LF 行尾。
+
+### 变更
+
+- **紧凑工具参数签名与校验提示**：`annotations.ts` 新增 `formatToolParam` 并提取数组元素类型及 `min`/`max` 约束；`ToolRegistry` 校验报错与懒加载目录复用同一套紧凑签名，MCP 客户端支持按需精简固定 Schema。
+- **Skills 与系统指令更新**：同步 `research-followup`、`web-deep-search` 与 `system_agent_chat` / `system_agent_research` / `system_research_reasoning` 指导，补充官方文档入口表、按缺口取证原则及 `knowledge_search` 使用规范。
+- **工作台执行检查器按轮次树形嵌套**：`execution-tree.ts` 与 `ExecutionInspector.tsx` 按模型请求轮次顺序组织调用树，子 Agent 折叠在派发节点下，区分工具真实载荷字节数与送入模型的估算 Token，并支持思考文本就地展开与截断标注。
+
 ## [v0.10.0] - 2026-12-18
 
 ### 新增
