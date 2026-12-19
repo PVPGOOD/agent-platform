@@ -76,6 +76,7 @@ test("research uses its own model, persists full results to disk for secondary r
         assert.deepEqual(
           request.tools?.map(({ name }) => name),
           [
+            "knowledge_search",
             "research_search",
             "research_read",
             "skills_read",

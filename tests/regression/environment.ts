@@ -91,21 +91,25 @@ export async function withRegressionEnvironment<T>(
     await connector.listen({ host: "127.0.0.1", port: 0 });
     const address = connector.server.address();
     if (!address || typeof address === "string") throw new Error("回归连接器没有监听地址");
-    application = await createApplication({
-      ...config,
-      build: buildInfo(projectRoot, true),
-      connectorEndpoints: {},
-      builtinMock: false,
-      updateNoticeGroups: [],
-      host: "127.0.0.1",
-      port: 0,
-      databasePath,
-      apiToken,
-      connectorToken,
-      connectorUrl: `ws://127.0.0.1:${address.port}/ws`,
-      mcpEndpoints,
-      ...(sandboxDockerNamespace ? { sandboxDockerNamespace } : {}),
-    });
+    application = await createApplication(
+      {
+        ...config,
+        build: buildInfo(projectRoot, true),
+        connectorEndpoints: {},
+        builtinMock: false,
+        updateNoticeGroups: [],
+        host: "127.0.0.1",
+        port: 0,
+        databasePath,
+        apiToken,
+        connectorToken,
+        connectorUrl: `ws://127.0.0.1:${address.port}/ws`,
+        mcpEndpoints,
+        ...(sandboxDockerNamespace ? { sandboxDockerNamespace } : {}),
+      },
+      undefined,
+      { officialDocsMcp: withMcp },
+    );
     // Regression harness defaults background memory organization OFF; memory scenarios opt in explicitly.
     application.platform.setMemoryOrganizationEnabled(false);
     const addressUrl = await application.app.listen({ host: "127.0.0.1", port: 0 });

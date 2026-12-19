@@ -12,6 +12,10 @@ import {
   type ModelRequest,
 } from "@agent-platform/models";
 import { chatAgent } from "@agent-platform/domains";
+import {
+  buildRunHierarchy,
+  groupToolChain,
+} from "../frontends/console/src/pages/workbench/execution-tree.js";
 import { event } from "./helpers.js";
 
 function setup(provider: ModelProvider = new MockProvider(0), memory = false) {
@@ -103,6 +107,21 @@ test("subagents execute independent requests under a persisted dispatch node", a
     const nodes = store.executions.list(run.id);
     const dispatch = nodes.find((node) => node.kind === "dispatch");
     assert.ok(dispatch);
+    const continuation = nodes.findLast(
+      (node) => node.kind === "llm" && node.agentId === "chat.main",
+    );
+    assert.ok(continuation && continuation.id !== dispatch.parentId);
+    const { callId } = dispatch.request as { callId: string };
+    assert.ok(
+      (continuation.request as ModelRequest).messages?.some(
+        (message) => message.role === "tool" && message.toolCallId === callId,
+      ),
+    );
+    assert.ok(dispatch.endedAt && continuation.startedAt >= dispatch.endedAt);
+    const mainChain = groupToolChain(buildRunHierarchy(nodes).mainSteps);
+    const caller = mainChain.find((entry) => entry.node.id === dispatch.parentId);
+    assert.ok(caller?.children.some((entry) => entry.node.id === dispatch.id));
+    assert.ok(mainChain.some((entry) => entry.node.id === continuation.id));
     const subs = nodes.filter((node) => node.kind === "agent" && node.agentId === "research.agent");
     assert.equal(subs.length, 2);
     assert.ok(subs.every((node) => node.parentId === dispatch.id && node.state === "done"));

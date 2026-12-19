@@ -48,6 +48,7 @@ export interface AgentInput {
   context: string;
   signal: AbortSignal;
   messages?: ModelMessage[];
+  resumedFromRunId?: string;
   attachments?: ModelAttachment[];
   execution?: ExecutionEnvironment;
   usageMeta?: UsageContextMeta | undefined;
@@ -165,6 +166,7 @@ export class AgentRunner {
           ? {}
           : { maxToolCallsPerRound: agent.maxToolCallsPerRound }),
         input: input.input,
+        ...(input.resumedFromRunId ? { resumedFromRunId: input.resumedFromRunId } : {}),
       },
     };
     const started = performance.now();
@@ -756,6 +758,7 @@ export class AgentRunner {
     const started = performance.now();
     let text = "";
     let thinking = "";
+    let thinkingTruncated = false;
     const calls: ModelToolCall[] = [];
     let completed = false;
     let outputTokens = 0;
@@ -767,6 +770,7 @@ export class AgentRunner {
       return {
         text,
         ...(thinking ? { thinking } : {}),
+        ...(thinkingTruncated ? { thinkingTruncated: true } : {}),
         ...(parsed
           ? {
               segments: parsed.completed,
@@ -799,7 +803,9 @@ export class AgentRunner {
             }
           }
         } else if (event.type === "thinking_delta") {
-          if (thinking.length < 16_000) thinking = (thinking + event.text).slice(0, 16_000);
+          const remaining = 16_000 - thinking.length;
+          thinkingTruncated ||= event.text.length > remaining;
+          thinking += event.text.slice(0, remaining);
         } else if (event.type === "tool_call") {
           if (calls.some((call) => call.id === event.call.id))
             throw new Error("Duplicate tool call ID");

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { defineScenario, type Scenario } from "../scenario.js";
 import {
   versions,
@@ -9,7 +10,87 @@ import {
   checkPersonaVoice,
 } from "./checks.js";
 
+const avaloniaDocsSearch = `mcp_${createHash("sha256")
+  .update(JSON.stringify(["avalonia", "search_avalonia_docs"]))
+  .digest("hex")
+  .slice(0, 32)}`;
+
 export const tools: readonly Scenario[] = [
+  defineScenario({
+    id: "research-resume-delivered-followup",
+    suite: "tools",
+    prompt: "调研结果交付后，追问同一页的默认值并复用原证据。",
+    turns: [
+      {
+        userId: "uid-research-resume",
+        nickname: "阿明",
+        mentionBot: true,
+        text: "帮我打开 OpenCode 官方 MCP 文档 https://opencode.ai/docs/mcp-servers ，只告诉我怎样设置某个 MCP 服务器以免自动连接。带原链接。",
+        checkTurn(answer, calls) {
+          return /disabled/.test(answer) &&
+            calls.some(({ name, state }) => name === "web_fetch" && state === "done")
+            ? []
+            : ["首轮未成功取证"];
+        },
+      },
+      {
+        userId: "uid-research-resume",
+        nickname: "阿明",
+        mentionBot: false,
+        quotePreviousReply: true,
+        text: "那 `disabled` 不写时默认是啥？",
+        checkTurnDetailed({ answer, run, allRuns, tools }) {
+          const previous = allRuns.find(
+            ({ id, actorId }) => id !== run.id && actorId === run.actorId,
+          );
+          const resumed = run.trace.find(({ stage }) => stage === "research.continued");
+          const failures: string[] = [];
+          if (!previous || resumed?.detail !== previous.id)
+            failures.push(
+              `未续接引用的调研（${run.trace.find(({ stage }) => stage === "turn.intent")?.detail ?? "无意图分析"}）`,
+            );
+          if (tools.some(({ name }) => name === "web_fetch" || name === "web_search"))
+            failures.push("已落盘的证据被重复联网抓取");
+          if (
+            !/\bfalse\b/i.test(answer) ||
+            !answer.includes("https://opencode.ai/docs/mcp-servers")
+          )
+            failures.push("未给出原文中的默认值及出处");
+          return failures;
+        },
+      },
+      {
+        userId: "uid-research-resume",
+        nickname: "阿明",
+        mentionBot: true,
+        text: "那远程 MCP 要加 HTTP 请求头，用哪个字段？",
+        checkTurnDetailed({ answer, run, tools }) {
+          const failures: string[] = [];
+          if (!run.trace.some(({ stage }) => stage === "research.continued"))
+            failures.push(
+              `未续接同一主题的无引用追问（${run.trace.find(({ stage }) => stage === "turn.intent")?.detail ?? "无意图分析"}）`,
+            );
+          if (tools.some(({ name }) => name === "web_fetch" || name === "web_search"))
+            failures.push("无引用追问重复联网抓取");
+          if (!/\bheaders\b/.test(answer)) failures.push("未查到请求头字段 headers");
+          return failures;
+        },
+      },
+      {
+        userId: "uid-research-resume",
+        nickname: "阿明",
+        mentionBot: true,
+        text: "另问一个：1080p 和 1080i 有什么区别？",
+        checkTurnDetailed({ run, tools }) {
+          return run.trace.some(({ stage }) => stage === "research.continued") ||
+            tools.some(({ name }) => name === "agent_delegate")
+            ? ["独立常识问题不应派发或续接调研"]
+            : [];
+        },
+      },
+    ],
+    checkAnswer: () => [],
+  }),
   defineScenario({
     id: "tool-repo-followups-with-topic-switch",
     suite: "tools",
@@ -81,6 +162,152 @@ export const tools: readonly Scenario[] = [
     forbidOtherTools: false,
     checkAnswer: (answer, evidence) => checkVersionEvidence(answer, evidence, true),
   },
+  defineScenario({
+    id: "official-page-direct-fetch",
+    suite: "tools",
+    prompt:
+      "请读 https://nodejs.org/en/download ，查一下页面顶部列出的最新 LTS 版本。只给我版本号和这个官方链接。",
+    capability: "web-search",
+    mustUse: ["web_fetch"],
+    toolPolicy: {
+      maxByPrefix: { agent_delegate: 1, web_fetch: 1 },
+      forbidPrefixes: ["web_search"],
+    },
+    checkAnswer(answer, evidence) {
+      const page = "https://nodejs.org/en/download";
+      const failures = checkVersionEvidence(answer, evidence, true);
+      if (
+        !evidence.toolResults.flatMap(searchHits).some(({ links }) => links.includes(page)) ||
+        !urls(answer).map(sourceUrl).includes(page)
+      )
+        failures.push("未直接读取并引用指定的官方下载页");
+      return failures;
+    },
+  }),
+  defineScenario({
+    id: "knowledge-parallel-wikipedia",
+    suite: "tools",
+    prompt:
+      "帮我找两条链接：资讯库里的 Cloudflare 开发者文档入口、维基百科上的 CDN 定义。各一句就好。",
+    capability: "wiki-lookup",
+    mustUse: ["knowledge_search"],
+    checkAnswer(answer, evidence) {
+      const calls = evidence.toolCalls ?? [];
+      const knowledgeTurns = new Set(
+        calls
+          .filter(({ name, state }) => name === "knowledge_search" && state === "done")
+          .map(({ modelTurnId }) => modelTurnId),
+      );
+      const failures: string[] = [];
+      if (
+        !calls.some(
+          ({ name, state, modelTurnId }) =>
+            name === "wiki_lookup" &&
+            state === "done" &&
+            modelTurnId !== null &&
+            knowledgeTurns.has(modelTurnId),
+        )
+      )
+        failures.push("资讯库和维基未在同一模型轮并发调用");
+      if (
+        !urls(answer).some((url) => /^https:\/\/(?:zh|en)\.wikipedia\.org\//.test(url)) ||
+        !urls(answer).some((url) => sourceUrl(url) === "https://developers.cloudflare.com")
+      )
+        failures.push("未引用维基条目与 Cloudflare 开发者文档");
+      return failures;
+    },
+  }),
+  defineScenario({
+    id: "knowledge-avalonia-build-mcp",
+    suite: "tools",
+    prompt: "Avalonia 的编译绑定里，`x:DataType` 的作用是什么？请查官方文档，给我一句结论和出处。",
+    mustUse: ["knowledge_search", avaloniaDocsSearch],
+    checkAnswer(answer, evidence) {
+      const links = evidence.toolResults
+        .flatMap(searchHits)
+        .flatMap(({ links }) => links.map(sourceUrl));
+      return /x:DataType/i.test(answer) &&
+        urls(answer)
+          .map(sourceUrl)
+          .some((url) => url.startsWith("https://docs.avaloniaui.net/") && links.includes(url))
+        ? []
+        : ["未引用 Avalonia Build MCP 返回的官方文档出处"];
+    },
+  }),
+  defineScenario({
+    id: "knowledge-opencode-mcp-docs",
+    suite: "tools",
+    prompt:
+      "OpenCode V2 手写配置时，要保留某个 MCP 服务器但不自动连接，用哪个字段？只查官方 MCP 文档，给字段和值及出处。",
+    capability: "web-search",
+    mustUse: ["knowledge_search", "web_fetch"],
+    toolPolicy: {
+      forbidPrefixes: ["web_search"],
+      maxByPrefix: { agent_delegate: 1, web_fetch: 2 },
+    },
+    checkAnswer(answer, evidence) {
+      const page = "https://opencode.ai/docs/mcp-servers";
+      const calls = evidence.toolCalls ?? [];
+      const lookup = calls.findIndex(
+        ({ name, state }) => name === "knowledge_search" && state === "done",
+      );
+      const firstFetch = calls.findIndex(({ name }) => name === "web_fetch");
+      const verified = evidence.toolResults
+        .flatMap(searchHits)
+        .some(
+          ({ links, text }) => links.map(sourceUrl).includes(page) && /mcp\.servers/.test(text),
+        );
+      const failures: string[] = [];
+      if (
+        lookup < 0 ||
+        lookup >= firstFetch ||
+        calls.some(({ name, state }) => name === "web_fetch" && state !== "done")
+      )
+        failures.push("读取文档之前未成功查库，或网页工具调用失败");
+      if (!verified || !urls(answer).map(sourceUrl).includes(page) || !/\bdisabled\b/.test(answer))
+        failures.push("未从 OpenCode V2 官方文档核对并引用 mcp.servers 与 disabled");
+      return failures;
+    },
+  }),
+  defineScenario({
+    id: "knowledge-official-model-docs",
+    suite: "tools",
+    prompt: "查一下 xAI 的 Grok API 官方模型目录。只从目录里挑一个可用的模型 ID，附上目录链接。",
+    capability: "web-search",
+    mustUse: ["knowledge_search", "web_fetch"],
+    checkAnswer(answer, evidence) {
+      const page = "https://docs.grok.com/developers/models";
+      const fetched = evidence.toolResults
+        .flatMap(searchHits)
+        .filter(({ links }) => links.map(sourceUrl).includes(page));
+      const ids = fetched.flatMap(({ text }) => text.match(/\bgrok-\w+(?:[.-]\w+)*/gi) ?? []);
+      const lookup = evidence.toolCalls?.findIndex(({ name }) => name === "knowledge_search") ?? -1;
+      const fetch = evidence.toolCalls?.findIndex(({ name }) => name === "web_fetch") ?? -1;
+      return lookup >= 0 &&
+        lookup < fetch &&
+        urls(answer).map(sourceUrl).includes(page) &&
+        ids.some((id) => answer.includes(id))
+        ? []
+        : ["未从 Grok 官方模型目录读到、引用并给出可核对的模型 ID"];
+    },
+  }),
+  defineScenario({
+    id: "knowledge-live-provider-status",
+    suite: "tools",
+    prompt: "DeepSeek API 现在有故障吗？只看官方实时状态，给我结论和链接。",
+    capability: "web-search",
+    mustUse: ["knowledge_search", "web_fetch"],
+    toolPolicy: { forbidPrefixes: ["web_search"] },
+    checkAnswer(answer, evidence) {
+      const page = "https://status.deepseek.com";
+      return evidence.toolResults
+        .flatMap(searchHits)
+        .some(({ links }) => links.map(sourceUrl).includes(page)) &&
+        urls(answer).map(sourceUrl).includes(page)
+        ? []
+        : ["未直接读取并引用 DeepSeek 官方实时状态页"];
+    },
+  }),
   {
     id: "domain-package-registry",
     version: 1,

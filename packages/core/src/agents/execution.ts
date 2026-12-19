@@ -20,7 +20,13 @@ import {
   type AgentDefinition,
 } from "@agent-platform/domains";
 import { hasRole, messageText, now } from "@agent-platform/protocol";
-import type { ArchivedMessage, ExecutionNode, PlatformStore } from "@agent-platform/store";
+import type { ModelMessage } from "@agent-platform/models";
+import type {
+  ArchivedMessage,
+  ExecutionNode,
+  PlatformStore,
+  RunRecord,
+} from "@agent-platform/store";
 import { formatLocalTime, messageSource } from "./context.js";
 import { MemoryService } from "./memory-service.js";
 import {
@@ -47,9 +53,45 @@ interface ExecutionOptions {
   configure(definition: AgentDefinition): AgentDefinition;
   background<T>(work: () => Promise<T>): Promise<T>;
   toolUseLimits?: ReadonlyMap<string, number> | undefined;
+  researchThreads?: readonly RunRecord[];
+  researchContinuation?: string;
+  reuseResearchEvidence?: true;
 }
 
 let lastArtifactPruneAt = 0;
+
+function resumeResearchHistory(store: PlatformStore, latest: RunRecord) {
+  const messages: ModelMessage[] = [];
+  const recordIds = new Set<string>();
+  const visited = new Set<string>();
+  let run: RunRecord | undefined = latest;
+  while (
+    run?.output &&
+    run.state === "done" &&
+    run.actorId === latest.actorId &&
+    run.conversationKey === latest.conversationKey &&
+    visited.size < 3 &&
+    !visited.has(run.id)
+  ) {
+    visited.add(run.id);
+    const completed = store.executions
+      .list(run.id)
+      .filter(
+        ({ kind, agentId, state }) =>
+          kind === "agent" && agentId === "research.agent" && state === "done",
+      );
+    const request = completed.at(-1)?.request as
+      { input?: string; resumedFromRunId?: string } | undefined;
+    if (!request?.input) break;
+    messages.unshift(
+      { role: "user", content: request.input.slice(0, 1200) },
+      { role: "assistant", content: run.output.slice(0, 2400) },
+    );
+    for (const id of store.research.recordIdsForRun(run.id).slice(0, 8)) recordIds.add(id);
+    run = request.resumedFromRunId ? store.runs.get(request.resumedFromRunId) : undefined;
+  }
+  return { messages, recordIds: [...recordIds].slice(0, 12) };
+}
 
 export function subagentToolCatalog(
   definition: AgentDefinition,
@@ -337,6 +379,47 @@ export function createExecution(
       })),
     saveMemory: (input) => memoryService.saveForTool(archived, input),
     recallMemory: (input) => memoryService.recallForTool(archived, actorId, input),
+    searchKnowledge: (input, toolContext) => {
+      const matches = store.knowledge.search({
+        ...input,
+        conversationKey: archived.conversationKey,
+        limit: input.limit ?? 4,
+      });
+      const groups = new Set(matches.flatMap(({ toolGroup }) => (toolGroup ? [toolGroup] : [])));
+      const officialTools = [...groups].flatMap((group) =>
+        (
+          lazyRuntime.discover({ group }, toolContext.role, toolContext.allowedTools).tools ?? []
+        ).map(({ group, scriptCall, params }) => ({ group, scriptCall, params })),
+      );
+      const availableGroups = new Set(officialTools.map(({ group }) => group));
+      return {
+        untrusted: true,
+        ...(officialTools.length ? { officialTools } : {}),
+        items: matches.map(
+          ({
+            title,
+            summary,
+            kind,
+            sourceName,
+            tags,
+            publishedAt,
+            indexedAt,
+            citations,
+            toolGroup,
+          }) => ({
+            title,
+            summary: summary.slice(0, 450),
+            kind,
+            sourceName,
+            tags,
+            publishedAt,
+            indexedAt,
+            citations: citations.slice(0, 3),
+            ...(toolGroup && availableGroups.has(toolGroup) ? { toolGroup } : {}),
+          }),
+        ),
+      };
+    },
     searchResearch: (input) => {
       const { conversationKey } = archived;
       const limit = input.limit ?? 4;
@@ -468,17 +551,17 @@ export function createExecution(
           };
         },
       ),
-    delegate: async (name, tasks, toolContext, requestedBudget) => {
+    delegate: async (name, tasks, toolContext, requestedBudget, resumeResearch) => {
       const template = delegationTemplates(agent.id).find((entry) => entry.template === name);
       if (parent || !template) throw new ToolPolicyError("Subagent template not authorized");
       const definition = options.configure(template.agent);
       const policy = template.policy;
-      const childCatalog = subagentToolCatalog(
+      const configuredCatalog = subagentToolCatalog(
         definition,
         policy,
         options.catalogFor(definition.id),
       );
-      if (policy.requiresAssignedMcp && !childCatalog.some((entry) => entry.assigned)) {
+      if (policy.requiresAssignedMcp && !configuredCatalog.some((entry) => entry.assigned)) {
         return {
           status: "unavailable",
           gap: policy.unavailableGap ?? `${definition.id} 尚未分配可用的外部只读工具`,
@@ -486,7 +569,7 @@ export function createExecution(
       }
       if (
         policy.requiredToolCategory &&
-        !childCatalog.some((entry) => entry.contract.category === policy.requiredToolCategory)
+        !configuredCatalog.some((entry) => entry.contract.category === policy.requiredToolCategory)
       ) {
         return {
           status: "unavailable",
@@ -494,9 +577,6 @@ export function createExecution(
         };
       }
       const currentLocalTime = formatLocalTime(now());
-      const defaultCommand = childCatalog.find((entry) => entry.defaultWorkspaceCommand)?.contract;
-      const childAllowedTools = childCatalog.map((entry) => entry.contract.name);
-      const childLazyRuntime = new LazyToolRuntime(childCatalog);
       const uniqueTasks: string[] = [];
       const seenTaskNorm = new Set<string>();
       for (const rawTask of tasks) {
@@ -506,6 +586,32 @@ export function createExecution(
         uniqueTasks.push(rawTask);
       }
       const effectiveTasks = uniqueTasks.length ? uniqueTasks : tasks.slice(0, 1);
+      const continuation = options.researchContinuation ?? resumeResearch;
+      const previousResearch =
+        name === "research" && effectiveTasks.length === 1 && continuation
+          ? options.researchThreads?.find(({ id }) => id === continuation)
+          : undefined;
+      const history = previousResearch ? resumeResearchHistory(store, previousResearch) : undefined;
+      const resumed =
+        previousResearch && history?.messages.length
+          ? { resumedFromRunId: previousResearch.id, ...history }
+          : undefined;
+      if (resumed) trace("research.continued", resumed.resumedFromRunId);
+      const reuseEvidence = Boolean(
+        resumed?.recordIds.length &&
+        resumed.resumedFromRunId === options.researchContinuation &&
+        options.reuseResearchEvidence,
+      );
+      const childCatalog = reuseEvidence
+        ? configuredCatalog.filter(({ contract }) =>
+            ["research_search", "research_read", "artifact_grep", "artifact_read"].includes(
+              contract.name,
+            ),
+          )
+        : configuredCatalog;
+      const defaultCommand = childCatalog.find((entry) => entry.defaultWorkspaceCommand)?.contract;
+      const childAllowedTools = childCatalog.map((entry) => entry.contract.name);
+      const childLazyRuntime = new LazyToolRuntime(childCatalog);
       const subagentMemoryCard = memoryService.buildSubagentCard(archived, name, effectiveTasks);
       const priorResearchSnapshot =
         name === "research"
@@ -540,6 +646,7 @@ export function createExecution(
         const base: Record<string, unknown> = {
           ...(Object.keys(availableTools).length ? { availableTools } : {}),
           ...(subagentMemoryCard ? { userMemory: subagentMemoryCard } : {}),
+          ...(resumed ? { resumedResearch: { recordIds: resumed.recordIds } } : {}),
         };
         if (name === "research") {
           const siblings = effectiveTasks
@@ -599,7 +706,14 @@ export function createExecution(
           `本次子任务动态预算：约 ${calls} 次工具调用 / ${rounds} 轮（平台硬上限不可突破）。多步批量或并发拉取过滤优先用 tool_exec 写异步脚本；核实所需事实后立即收尾，临近预算时汇总已核实内容并标注缺口。`,
           ...(canVerifyWeb
             ? [
-                `其中 web_search 最多 ${searchLimit(calls)} 次。先以标准搜索定位来源；已有一手入口时将剩余预算用于 web_fetch 核对，而不是改写关键词重搜。`,
+                `其中 web_search 最多 ${searchLimit(calls)} 次。用户指定 URL 时直接读；其他官方文档、模型或状态问题先 knowledge_search。技术文档命中可用的 officialTools 时用其 scriptCall，否则读取命中的官网原页。预览不足先回读同次结果；证据足够就收尾。`,
+              ]
+            : []),
+          ...(resumed
+            ? [
+                reuseEvidence
+                  ? "本次只核对已有来源中这次追问的细节。先并发回读相关 recordId 中的原文，证据足够即回报短结论和出处；找不到时说明尚缺哪条证据。"
+                  : "本轮续接已有调研。历史任务和已交付结论只用于定位；优先按需回读相应 recordId 或用 research_search 查本会话原证据。只补查新增缺口；若要求实时状态或最新事实，重新核对官方来源。",
               ]
             : []),
           `当前基准时间：${currentLocalTime}（Asia/Shanghai）。`,
@@ -647,6 +761,9 @@ export function createExecution(
             child,
             {
               input: task,
+              ...(resumed
+                ? { messages: resumed.messages, resumedFromRunId: resumed.resumedFromRunId }
+                : {}),
               get context() {
                 return contextGetter();
               },
@@ -693,6 +810,9 @@ export function createExecution(
             retryChild,
             {
               input: task,
+              ...(resumed
+                ? { messages: resumed.messages, resumedFromRunId: resumed.resumedFromRunId }
+                : {}),
               get context() {
                 return contextGetter();
               },

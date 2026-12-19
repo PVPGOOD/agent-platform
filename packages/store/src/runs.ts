@@ -64,6 +64,37 @@ export class RunRepository {
     const row = this.db.sql.prepare("SELECT data FROM runs WHERE message_id=?").get(messageId);
     return row ? (JSON.parse(String(row.data)) as RunRecord) : undefined;
   }
+  recentDeliveredResearch(
+    message: ArchivedMessage,
+    actorId: string,
+    quotedRunId?: string,
+  ): RunRecord[] {
+    return this.db.sql
+      .prepare(
+        `SELECT r.data FROM messages m JOIN runs r ON r.message_id=m.id
+         WHERE m.conversation_key=? AND json_extract(m.data,'$.message.sentAt')<=? AND m.id!=?
+           AND json_extract(r.data,'$.actorId')=?
+           AND json_extract(r.data,'$.state')='done'
+           AND json_extract(r.data,'$.output') IS NOT NULL
+           AND EXISTS (
+             SELECT 1 FROM execution_nodes e WHERE e.run_id=r.id
+               AND json_extract(e.data,'$.kind')='agent'
+               AND json_extract(e.data,'$.agentId')='research.agent'
+               AND json_extract(e.data,'$.state')='done')
+           AND EXISTS (SELECT 1 FROM deliveries d WHERE json_extract(d.data,'$.runId')=r.id
+               AND json_extract(d.data,'$.state')='sent')
+         ORDER BY CASE WHEN r.id=? THEN 0 ELSE 1 END,
+           json_extract(m.data,'$.message.sentAt') DESC, m.rowid DESC LIMIT 3`,
+      )
+      .all(
+        message.conversationKey,
+        message.message.sentAt,
+        message.id,
+        actorId,
+        quotedRunId ?? null,
+      )
+      .map((row) => JSON.parse(String(row.data)) as RunRecord);
+  }
   hasCompletedForConversation(conversationKey: string, excludeRunId?: string): boolean {
     const row = excludeRunId
       ? this.db.sql

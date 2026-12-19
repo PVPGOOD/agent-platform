@@ -283,7 +283,7 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   const researchSystem = formatSystemSkillsForAgent("research.agent");
   const codingSystem = formatSystemSkillsForAgent("coding.specialist");
   assert.ok(researchSystem.includes("[子 Agent 安全与防泄露边界]"));
-  assert.ok(researchSystem.includes("[关联推理与多跳联网检索规范]"));
+  assert.ok(researchSystem.includes("按证据缺口扩展"));
   assert.ok(codingSystem.includes("[子 Agent 安全与防泄露边界]"));
   assert.ok(!codingSystem.includes("[关联推理与多跳联网检索规范]"));
   assert.ok(!compact.includes("[关联推理与多跳联网检索规范]"));

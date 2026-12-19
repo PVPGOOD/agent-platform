@@ -4,6 +4,7 @@ import { capabilities, type Capability } from "./scenario.js";
 const builtinTools: Partial<Record<Capability, readonly string[]>> = {
   "web-search": ["web_search", "web_fetch"],
   "info-digest": ["info_digest"],
+  "wiki-lookup": ["wiki_lookup"],
   sandbox: [
     "sandbox_status",
     "sandbox_git_prepare",
