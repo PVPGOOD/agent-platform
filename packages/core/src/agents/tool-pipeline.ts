@@ -26,6 +26,7 @@ export function isMcpOffloadTool(toolName: string, entry?: ToolCatalogEntry): bo
 export function mcpOffloadOptions(
   toolName: string,
   entry?: ToolCatalogEntry,
+  args?: unknown,
 ): MaybeOffloadOptions | undefined {
   const category = entry?.contract.category;
   // All MCP data tools (external, research, sandbox) & tool_exec offload to disk and expose only
@@ -40,6 +41,13 @@ export function mcpOffloadOptions(
       thresholdChars: MCP_ALWAYS_OFFLOAD_MIN_CHARS,
       offloadLargeCollections: true,
       alwaysOffload: true,
+      ...(toolName === "web_fetch" &&
+      args &&
+      typeof args === "object" &&
+      "focus" in args &&
+      typeof args.focus === "string"
+        ? { webFocus: args.focus }
+        : {}),
     };
   }
   if (isMcpOffloadTool(toolName, entry)) {
@@ -315,7 +323,7 @@ export function processToolResult(params: ProcessToolResultParams): ProcessedToo
   }
 
   const entry = catalog.find((item) => item.contract.name === toolName);
-  const offloadOpts = mcpOffloadOptions(toolName, entry);
+  const offloadOpts = mcpOffloadOptions(toolName, entry, args);
   const offloaded = canOffload ? artifacts.maybeOffload(toolName, cleanResult, offloadOpts) : null;
   if (offloaded) {
     trace(

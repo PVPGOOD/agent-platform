@@ -178,6 +178,13 @@ test("dated news maps provider filters, excludes out-of-range results and priori
     result.sources.map(({ publishedAt }) => publishedAt),
     ["2026-11-18", null],
   );
+  const limited = await callSearchMcp(
+    search,
+    { exa: "fixture", tavily: "fixture" },
+    { ...input, limit: 1 },
+    signal,
+  );
+  assert.deepEqual(limited.sources, result.sources.slice(0, 1));
   await assert.rejects(
     callSearchMcp(
       search,

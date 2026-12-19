@@ -2,7 +2,11 @@ import vm from "node:vm";
 import { hasRole, type Role } from "@agent-platform/protocol";
 import type { ToolCatalogEntry, ToolDiscoverInput, ToolExecInput } from "./builtins.js";
 import { ToolPolicyError } from "./registry.js";
-import type { CompactParamAnnotation, ToolAnnotation } from "./annotations.js";
+import {
+  formatToolParam,
+  type CompactParamAnnotation,
+  type ToolAnnotation,
+} from "./annotations.js";
 import { ToolHub, type RegisteredToolEntry } from "./tool-hub.js";
 
 const MAX_SCRIPT_TOOL_CALLS = 16;
@@ -70,8 +74,7 @@ export class LazyToolRuntime {
   /**
    * Produces a compact group -> method(params) directory for dynamic `context` tail injection
    * (zero verbose JSON schemas, zero 32-char hashes, strictly role-filtered per speaker).
-   * Including ultra-compact parameter names prevents parameter-guessing retries (e.g. `q` vs `query`)
-   * and eliminates unnecessary `tool_discover` round-trips.
+   * Include compact names, types and short enums so callers can build a valid JSON object.
    */
   summarizeVisibleGroups(role: Role, allowedTools: readonly string[]): Record<string, string[]> {
     const grouped: Record<string, string[]> = {};
@@ -81,10 +84,8 @@ export class LazyToolRuntime {
       if (!paramEntries.length) {
         list.push(annotation.method);
       } else {
-        const shown = paramEntries
-          .slice(0, 6)
-          .map(([name, info]) => (info.required ? name : `${name}?`));
-        if (paramEntries.length > 6) shown.push(`+${paramEntries.length - 6}`);
+        const shown = paramEntries.slice(0, 9).map(([name, info]) => formatToolParam(name, info));
+        if (paramEntries.length > 9) shown.push(`+${paramEntries.length - 9}`);
         list.push(`${annotation.method}(${shown.join(",")})`);
       }
     }

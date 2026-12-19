@@ -6,7 +6,24 @@ export interface CompactParamAnnotation {
   type: string;
   required?: true;
   enum?: unknown[];
+  min?: number;
+  max?: number;
   desc?: string;
+}
+
+export function formatToolParam(name: string, param: CompactParamAnnotation): string {
+  const values = param.enum;
+  const constraint =
+    values?.length &&
+    values.length <= 4 &&
+    values.every((value) => typeof value === "string" && /^[\w.-]{1,16}$/.test(value))
+      ? values.join("|")
+      : param.type;
+  const bounds =
+    param.min !== undefined || param.max !== undefined
+      ? `[${param.min ?? ""}..${param.max ?? ""}]`
+      : "";
+  return `${name}${param.required ? "" : "?"}:${constraint}${bounds}`;
 }
 
 export interface ToolAnnotation {
@@ -64,16 +81,19 @@ export function extractParamAnnotations(
   for (const [key, rawRule] of Object.entries(properties as Record<string, unknown>)) {
     if (!rawRule || typeof rawRule !== "object" || Array.isArray(rawRule)) continue;
     const rule = rawRule as Record<string, unknown>;
+    const item = rule.items as { type?: unknown } | null | undefined;
     const type =
       typeof rule.type === "string" ? rule.type : Array.isArray(rule.anyOf) ? "union" : "any";
     const desc =
       typeof rule.description === "string" ? rule.description.trim().slice(0, 100) : undefined;
     const enumValues = Array.isArray(rule.enum) ? rule.enum.slice(0, 12) : undefined;
     params[key] = {
-      type,
+      type: type === "array" && typeof item?.type === "string" ? `${item.type}[]` : type,
       ...(required.has(key) ? { required: true as const } : {}),
       ...(enumValues ? { enum: enumValues } : {}),
       ...(desc ? { desc } : {}),
+      ...(typeof rule.minimum === "number" ? { min: rule.minimum } : {}),
+      ...(typeof rule.maximum === "number" ? { max: rule.maximum } : {}),
     };
   }
   return params;

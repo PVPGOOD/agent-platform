@@ -137,6 +137,13 @@ test("WebFetchClient extracts clean text/links from static HTML and falls back t
   assert.equal(focused.focusMatched, true);
   assert.equal(focused.truncated, true);
   assert.match(focused.content, /Measured 8 GPU \(H200\)/);
+  const focusedTerms = await focusedClient.fetchPage({
+    url: "https://static.example.com/guide",
+    focus: "H200 GPU 实测数量",
+    maxChars: 500,
+  });
+  assert.equal(focusedTerms.focusMatched, true);
+  assert.match(focusedTerms.content, /Measured 8 GPU \(H200\)/);
 
   // SPA shell automatically falls back to headless browser
   const spaRes = (await callWebFetchMcp(

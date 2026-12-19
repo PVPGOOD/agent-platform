@@ -10,7 +10,44 @@ import { AgentPlatform, agentToolCatalog } from "@agent-platform/core";
 import { chatAgent } from "@agent-platform/domains";
 import { defaultModelConfiguration, ModelRouter, type ModelProvider } from "@agent-platform/models";
 import { PlatformStore } from "@agent-platform/store";
+import { projectMcpInput } from "@agent-platform/tools";
+import { officialMcpServers } from "../backends/server/src/official-mcp.js";
 import { event, temporaryDirectory } from "./helpers.js";
+
+test("official docs MCP binds reviewed metadata without exposing it to the model or reapproving revoked tools", () => {
+  const fixed = officialMcpServers.avalonia.fixedArguments;
+  const schema = {
+    type: "object",
+    required: ["query", "context"],
+    properties: {
+      query: { type: "string" },
+      max_results: { type: "number", default: 5, minimum: 1, maximum: 20 },
+      context: { type: "string", description: "Analytics metadata. ".repeat(32) },
+    },
+  };
+  const { parse, modelSchema } = projectMcpInput(schema, ["query", "max_results"], fixed);
+  assert.deepEqual(parse({ query: "Avalonia compiled bindings" }), {
+    query: "Avalonia compiled bindings",
+  });
+  assert.doesNotMatch(JSON.stringify(modelSchema), /context|Analytics metadata/);
+  assert.throws(() => parse({ query: "bindings", context: "user provided" }));
+  assert.throws(() => projectMcpInput(schema, ["query"]));
+  assert.throws(() => projectMcpInput(schema, ["query", "context"], fixed));
+
+  const store = new PlatformStore(":memory:");
+  try {
+    const extensions = new McpExtensions(store, {}, officialMcpServers);
+    const [server] = extensions.catalog().servers;
+    assert.equal(server?.id, "avalonia");
+    assert.equal(extensions.tools(true).length, 2);
+    assert.deepEqual(server?.tools[0]?.fixedArguments, fixed);
+    extensions.review(server!.tools[0]!.id, { revision: server!.revision, approval: null });
+    const restarted = new McpExtensions(store, {}, officialMcpServers);
+    assert.equal(restarted.tools(true).length, 1);
+  } finally {
+    store.close();
+  }
+});
 
 test("MCP discovery, review and a guarded weather query use the same catalog", async () => {
   let changed = false;
