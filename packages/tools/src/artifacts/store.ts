@@ -50,6 +50,7 @@ export interface OffloadedToolPayload {
   truncatedOnDisk?: true;
   schema: unknown;
   preview?: WebEvidenceExcerpt[];
+  readFields?: { artifactId: string; jsonPath: string }[];
   readContent?: Pick<ArtifactReadInput, "artifactId" | "jsonPath" | "startLine" | "endLine">;
   focusMatch?: "exact" | "terms" | "none";
   contentTruncated?: true;
@@ -510,6 +511,19 @@ export class ToolArtifactStore {
         ? { [sourcePath]: { length: (web?.[sourcePath] as unknown[]).length } }
         : summarizeJsonSchema(storedValue);
     const schemaJson = JSON.stringify(schema);
+    const readFields =
+      tool.startsWith("github_") && !truncatedOnDisk
+        ? [
+            "readme",
+            "recentCommits",
+            "maintenance.recentCommits",
+            "releases",
+            "content",
+            "pullRequests",
+          ]
+            .filter((path) => resolveJsonPath(storedValue, path) != null)
+            .map((jsonPath) => ({ artifactId, jsonPath }))
+        : [];
     return {
       offloaded: true,
       artifactId,
@@ -523,11 +537,14 @@ export class ToolArtifactStore {
       ...(readContent ? { readContent } : {}),
       ...(readContent && focus ? { focusMatch: match?.match ?? "none" } : {}),
       ...(readContent && web?.truncated === true ? { contentTruncated: true } : {}),
-      hint: readContent
-        ? 'preview 是原文摘录。缺少实体或字段时先用 artifact_grep(jsonPath="content", pattern=精确标识符)，有行号时用 artifact_read 按行读；正文被截断且仍未命中时，再查 rawArtifactId。'
-        : sourcePath
-          ? "预览用于选择来源。先读相关原页；确需更多搜索摘要时，用 artifact_read 按 sourcePath 或数组切片读取所需条目。"
-          : "结果已按 JSONL 落盘；预览不足时用 artifact_read(artifactId, jsonPath/startLine/endLine) 分段读取，不知位置才用 artifact_grep(artifactId, pattern)。jsonPath 从工具字段开始。",
+      ...(readFields.length ? { readFields } : {}),
+      hint: readFields.length
+        ? "用 readFields 中的参数调用 artifact_read；字段从根开始，不加 result 前缀。rawArtifactId 是另一份原始响应。"
+        : readContent
+          ? 'preview 是原文摘录。缺少实体或字段时先用 artifact_grep(jsonPath="content", pattern=精确标识符)，有行号时用 artifact_read 按行读；正文被截断且仍未命中时，再查 rawArtifactId。'
+          : sourcePath
+            ? "预览用于选择来源。先读相关原页；确需更多搜索摘要时，用 artifact_read 按 sourcePath 或数组切片读取所需条目。"
+            : "结果已按 JSONL 落盘；预览不足时用 artifact_read(artifactId, jsonPath/startLine/endLine) 分段读取，不知位置才用 artifact_grep(artifactId, pattern)。jsonPath 从工具字段开始。",
     };
   }
 

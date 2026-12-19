@@ -470,7 +470,10 @@ export class WebFetchClient {
       timeoutMs,
       ...(signal ? { signal } : {}),
     });
+    if (!dom.trim()) throw new Error("浏览器未返回网页内容，请改查公开静态来源");
     const extracted = await extractReadableHtmlContent(dom, url, input.includeLinks ?? false);
+    if (!extracted.text.trim() && !extracted.links.length)
+      throw new Error("渲染页面无可读正文，请改查公开静态来源");
     const sliced = excerpt(extracted.text, input);
     const rawArtifact = buildRawArtifact(
       url,

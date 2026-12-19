@@ -370,3 +370,32 @@ test("WebFetchClient sanitizes HTML/Markdown tables via defuddle+linkedom, decod
     "Open AI's GPT 'quote' — clean",
   );
 });
+
+test("empty rendered leaderboard pages do not count as fetched evidence", async () => {
+  for (const dom of ["  ", "<html><body><div id='root'></div></body></html>"]) {
+    const client = new WebFetchClient({
+      resolveDns: async () => ["93.184.216.34"],
+      renderWithBrowser: async () => dom,
+    });
+    await assert.rejects(
+      client.fetchPage(
+        { url: "https://board.example.com/", mode: "browser" },
+        { browserPath: process.execPath, enableBrowserFallback: true },
+      ),
+      /未返回网页内容|无可读正文/,
+    );
+  }
+});
+
+test("leaderboard metadata does not match across tags or scan through hydration data", () => {
+  const body =
+    '<script type="application/json">' +
+    JSON.stringify(Array(16000).fill({ name: "model", score: 42 })) +
+    "</script>";
+  const html = '<meta content="unrelated" name="theme"><meta name="description">' + body;
+  const read = (value: string) =>
+    extractHtmlContent(value, "https://example.org", false).description;
+  assert.equal(read(html), null);
+  assert.equal(read('<meta content="A > B &amp; C" name="description">' + html), "A > B & C");
+  assert.equal(read('<meta name="description" content="one"><meta content="two">'), "one");
+});
