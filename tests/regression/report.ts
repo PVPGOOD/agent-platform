@@ -168,15 +168,19 @@ export function evaluate(
   const firstRequest = mainCalls.find(({ state }) => state === "done") ?? mainCalls[0];
   const visibleTools =
     (firstRequest?.request as ModelRequest | undefined)?.tools?.map(({ name }) => name) ?? [];
+  const toolParents = new Map(
+    nodes.filter(({ kind }) => kind === "tool").map(({ id, parentId }) => [id, parentId]),
+  );
   const tools = nodes
     .filter(({ kind }) => kind === "tool" || kind === "dispatch")
-    .map(({ id, agentId, name, state, durationMs, kind, error }) => ({
+    .map(({ id, agentId, name, state, durationMs, kind, error, parentId }) => ({
       agentId,
       name,
       kind,
       state,
       error: error ?? null,
       durationMs: durationMs ?? null,
+      modelTurnId: parentId ? (toolParents.get(parentId) ?? parentId) : null,
       guard:
         nodes.find(
           (node) =>
@@ -261,7 +265,7 @@ export function evaluate(
     failures.push(
       ...scenario.checkAnswer(answer, {
         visibleTools,
-        toolCalls: tools.map(({ name, state }) => ({ name, state })),
+        toolCalls: tools.map(({ name, state, modelTurnId }) => ({ name, state, modelTurnId })),
         skillReads: [...new Set(nodes.flatMap(loadedSkills))],
         samplingTier,
         ...(research

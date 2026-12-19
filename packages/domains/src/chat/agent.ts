@@ -10,6 +10,7 @@ export const chatAgent: AgentDefinition = {
     "conversation_read",
     "memory_save",
     "memory_recall",
+    "knowledge_search",
     "research_search",
     "research_read",
     "skills_read",

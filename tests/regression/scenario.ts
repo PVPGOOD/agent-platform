@@ -1,7 +1,13 @@
 import { type UserRef } from "@agent-platform/protocol";
 import type { DeliveryRecord, RunRecord } from "@agent-platform/store";
 
-export const capabilities = ["web-search", "package-registry", "info-digest", "sandbox"] as const;
+export const capabilities = [
+  "web-search",
+  "package-registry",
+  "info-digest",
+  "wiki-lookup",
+  "sandbox",
+] as const;
 export type Capability = (typeof capabilities)[number];
 
 export const regressionSuites = [
@@ -20,7 +26,7 @@ export type SamplingTier = "casual" | "lookup" | "deep";
 export interface AnswerEvidence {
   visibleTools: readonly string[];
   toolResults: readonly unknown[];
-  toolCalls?: readonly { name: string; state: string }[];
+  toolCalls?: readonly { name: string; state: string; modelTurnId: string | null }[];
   skillReads?: readonly string[];
   samplingTier?: SamplingTier | null;
   discoverySources?: readonly string[];

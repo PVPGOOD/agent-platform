@@ -6,6 +6,7 @@ export const researchAgent: AgentDefinition = {
   domain: "research",
   purpose: "extract",
   allowedTools: [
+    "knowledge_search",
     "research_search",
     "research_read",
     "artifact_grep",

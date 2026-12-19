@@ -9,7 +9,7 @@ export function versions(text: string) {
 }
 
 export function urls(text: string) {
-  return (text.match(/https?:\/\/[^\s<>"\\)\]）】，。；！？、]+/g) ?? []).map((url) =>
+  return (text.match(/https?:\/\/[^\s<>"`\\()（）\]】，。；！？、]+/g) ?? []).map((url) =>
     url.replace(/[.,;!?，。]+$/, ""),
   );
 }

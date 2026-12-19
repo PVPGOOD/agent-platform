@@ -847,6 +847,30 @@ export class AgentPlatform {
         name,
         description: whenToUse,
       }));
+      const quotedReply = quoted.find(({ self }) => self);
+      const quotedResearchRun = quotedReply
+        ? this.store.deliveries.runForMessage(
+            quotedReply.connectorId,
+            quotedReply.message.conversation.platform,
+            quotedReply.message.conversation.conversationId,
+            quotedReply.message.messageId,
+          )
+        : undefined;
+      const researchThreads =
+        !recoveryReply && agent.allowedTools.includes("agent_delegate")
+          ? this.store.runs.recentDeliveredResearch(archived, run.actorId, quotedResearchRun)
+          : [];
+      const researchThreadHints = researchThreads.map(({ id, messageId, createdAt }) => {
+        const original = this.store.archive.messageById(archived.conversationKey, messageId);
+        return {
+          id,
+          askedAt: createdAt,
+          question: original
+            ? contextualMessageText(original.message, this.botUserId).slice(0, 200)
+            : "",
+          ...(id === quotedResearchRun ? { quoted: true as const } : {}),
+        };
+      });
       const pendingTurnIntent =
         !recoveryReply &&
         !execOptions?.followUpHint &&
@@ -862,6 +886,10 @@ export class AgentPlatform {
                 userHabits,
                 memoryIndex: memoryHints,
                 availableSkills: skillHints,
+                researchThreads: researchThreadHints.map(({ question, quoted }) => ({
+                  question,
+                  ...(quoted ? { quoted } : {}),
+                })),
               },
               this.abort.signal,
               (event) => this.store.usage.record({ ...event, runId: run.id }),
@@ -882,24 +910,44 @@ export class AgentPlatform {
           JSON.stringify({
             relation: turnIntent.relation,
             confidence: turnIntent.confidence,
+            ...(researchThreads.length ? { researchCandidates: researchThreads.length } : {}),
+            ...(turnIntent.researchThreadIndex !== undefined
+              ? { researchThread: turnIntent.researchThreadIndex }
+              : {}),
             ...(turnIntent.suggestedSkills?.length ? { skills: turnIntent.suggestedSkills } : {}),
             ...(turnIntent.memorySlots?.length ? { memorySlots: turnIntent.memorySlots } : {}),
           }),
         );
       }
       const mainLazyRuntime = new LazyToolRuntime(mainCatalog);
+      const researchContinuation =
+        turnIntent?.researchThreadIndex === undefined
+          ? undefined
+          : researchThreads[turnIntent.researchThreadIndex]?.id;
+      const visibleResearchThreads =
+        turnIntent?.relation === "new_topic" ? [] : researchThreadHints;
+      const answerAgent = researchContinuation
+        ? { ...agent, allowedTools: ["agent_delegate"] }
+        : agent;
       const currentContext = () => {
         const currentRole = this.store.settings.roleFor(run.actorId);
         const availableTools = mainLazyRuntime.summarizeVisibleGroups(
           currentRole,
-          agent.allowedTools,
+          answerAgent.allowedTools,
         );
         const hasAvailableTools = Object.keys(availableTools).length > 0;
-        if (currentRole === role && !turnIntent && !hasAvailableTools) return fullContext;
+        if (
+          currentRole === role &&
+          !turnIntent &&
+          !hasAvailableTools &&
+          !visibleResearchThreads.length
+        )
+          return fullContext;
         return JSON.stringify({
           ...JSON.parse(fullContext),
           ...(hasAvailableTools ? { availableTools } : {}),
           ...(turnIntent ? { turnIntent } : {}),
+          ...(visibleResearchThreads.length ? { researchThreads: visibleResearchThreads } : {}),
           ...(currentRole !== role
             ? {
                 actor: actorContext(archived.message.sender, currentRole, {
@@ -919,7 +967,15 @@ export class AgentPlatform {
         ? `专注回应「${currentName}」本条消息${activeThreadHint}${followUpDirective}${personaAnchor ? `，${personaAnchor}` : ""}`
         : [personaAnchor, execOptions?.followUpHint].filter(Boolean).join("；");
       const intentGuidance = turnIntent ? formatTurnIntentGuidance(turnIntent) : "";
-      const turnGuidance = [speakerGuidance, intentGuidance].filter(Boolean).join("\n");
+      const turnGuidance = [
+        speakerGuidance,
+        intentGuidance,
+        researchContinuation
+          ? "这是在追问已交付调研的证据。先用 agent_delegate 派一个 research 续接该调研，收到结果后再回复；不先查库或加载其他调研技能。"
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
       const currentUserMessage = isGroup
         ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n${contextualInput}`
         : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint} ${contextualInput}`;
@@ -927,7 +983,7 @@ export class AgentPlatform {
       const hasPendingMidRunUpdates = midRunHooks?.hasPendingMidRunUpdates;
 
       const result = await this.runner.run(
-        agent,
+        answerAgent,
         {
           input: userInput,
           userMessage: recoveryReply
@@ -940,6 +996,12 @@ export class AgentPlatform {
           ...(!recoveryReply && turnGuidance ? { volatileTail: turnGuidance } : {}),
           signal: this.abort.signal,
           toolUseLimits: new Map([["agent_delegate", 2]]),
+          ...(researchContinuation
+            ? {
+                toolPhases: [{ tools: ["agent_delegate"], required: true }],
+                maxWorkflowToolCalls: 1,
+              }
+            : {}),
           ...(onSegment ? { onSegment } : {}),
           ...(hasPendingMidRunUpdates ? { hasPendingMidRunUpdates } : {}),
           ...(midRunHooks
@@ -960,13 +1022,18 @@ export class AgentPlatform {
             run.actorId,
             this.abort.signal,
             (stage, detail) => this.trace(run, stage, detail),
-            agent,
+            answerAgent,
             mainCatalog,
             {
               catalogFor: this.tools,
               configure: this.configure,
               guardEnabled,
               background: (work) => this.background(run, work),
+              researchThreads: turnIntent?.relation === "new_topic" ? [] : researchThreads,
+              ...(researchContinuation && turnIntent?.reuseResearchEvidence
+                ? { reuseResearchEvidence: true }
+                : {}),
+              ...(researchContinuation ? { researchContinuation } : {}),
             },
           ),
         },
@@ -1002,7 +1069,11 @@ export class AgentPlatform {
         run.state = failed ? "failed" : "done";
         if (failed?.error) run.error = failed.error;
       }
-      this.store.commitOutput(run, remainingDeliveries);
+      this.store.commitOutput(
+        run,
+        remainingDeliveries,
+        !controlTurn && !recoveryReply ? messageText(archived.message) : undefined,
+      );
       if (remainingDeliveries.length > 0) await this.delivery.flush(archived.connectorId);
       const researchRecordIds = this.store.research.recordIdsForRun(run.id);
       if (researchRecordIds.length > 0) {

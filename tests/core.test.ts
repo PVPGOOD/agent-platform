@@ -718,6 +718,18 @@ test("turn intent analyzer distinguishes continue, new_topic, ambiguous, multi_i
     health: async () => ({ ok: true }),
     async *stream(request) {
       const { text } = JSON.parse(request.input) as { text: string };
+      if (text === "那默认值呢？" || text === "旧调研索引无效") {
+        yield {
+          type: "text_delta",
+          text: JSON.stringify({
+            relation: "continue",
+            confidence: "high",
+            researchThread: text === "那默认值呢？" ? 0 : 2,
+          }),
+        };
+        yield { type: "end", reason: "stop" };
+        return;
+      }
       const response =
         text === "帮我看下这个仓库架构"
           ? {
@@ -759,6 +771,7 @@ test("turn intent analyzer distinguishes continue, new_topic, ambiguous, multi_i
         userHabits: ["[表达习惯] 喜欢简写，聊开发时常直接说“它”代指维护项目"],
         memoryIndex: [{ slot: "维护项目", tags: ["agent-platform", "github"] }],
         availableSkills: [{ name: "github-api-guide", description: "GitHub 查询指南" }],
+        researchThreads: [{ question: "官方 MCP 配置是什么？" }],
       },
       new AbortController().signal,
       () => {},
@@ -777,6 +790,8 @@ test("turn intent analyzer distinguishes continue, new_topic, ambiguous, multi_i
   assert.equal((await analyze("错误摘录"))?.relation, "ambiguous");
   assert.equal((await analyze("错误摘录"))?.confidence, "low");
   assert.equal((await analyze("失效索引"))?.relation, "ambiguous");
+  assert.equal((await analyze("那默认值呢？"))?.researchThreadIndex, 0);
+  assert.equal((await analyze("旧调研索引无效"))?.researchThreadIndex, undefined);
 
   // Topic shift filters out invalid skills/slots and produces clear isolation guidance.
   const shifted = await analyze("帮我看下这个仓库架构");

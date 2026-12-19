@@ -21,8 +21,21 @@ description: 需要多源资讯聚合、维基百科核对、大结果落盘检�
 1. **按场景选工具**：
    - 科技/国际近期要闻速览 → 优先 1 次 `info_digest`，缺细节再补定向 `web_search`；
    - 稳定百科/概念定义 → 优先 1 次 `wiki_lookup`；
-   - 开放事实、时效状态、跨渠道核实 → 优先双轨并发 `web_search`（1 路无 `timeRange` 定位实体/官网 + 1 路带 `timeRange` 核实近期变动，复杂问题直接用 `depth="deep"`）。
-2. **精准抓原文与落盘复用**：拿到一手核心链接后最多 `web_fetch` **1–2 篇**核对关键条款、数字或日期；已被落盘的大结果优先用 `artifact_grep` / `artifact_read` 定位片段，不重复抓取同一 URL。
+   - 开放事实、时效状态 → 有明确的一手入口就先 `web_fetch`；未知入口做一次定向 `web_search`，清楚官方域名时可限域。
+2. **精准抓原文与落盘复用**：从最相关的一手页面开始。用 `focus` 核实单个细节；返回的短摘录已足够时直接交付。仅在证据不足、冲突或用户要求多来源时读其他页面。已落盘且字段已知时直接 `artifact_read`，仅在不知道位置时用 `artifact_grep`。
 3. **止损与时区对齐**：
-   - `403 / 404 / 429` 或登录墙连续失败 **2 次**立即换源并标注精确缺口。
+   - `403 / 404 / 429` 或登录墙：跳过该入口，找同一机构的可访问正文或其他一手来源，标注仍未核实的缺口。
    - 严格核对发布时间与当前基准时间（`Asia/Shanghai`），区分 UTC 与北京时间，不把旧闻当现状。
+
+## 官方来源入口
+
+以下入口用于定位；按问题选择最相关的机构与页面，引用实际读取的正文。
+
+| 主题 | 优先入口 |
+| --- | --- |
+| 运行时、语言与平台 | [Node.js Releases](https://nodejs.org/en/about/previous-releases)、[Python 文档](https://docs.python.org/)、[Rust 文档](https://doc.rust-lang.org/)、[Microsoft Learn](https://learn.microsoft.com/)、[Kubernetes 文档](https://kubernetes.io/docs/) |
+| Web 与互联网标准 | [WHATWG](https://spec.whatwg.org/)、[W3C Standards](https://www.w3.org/standards/)、[RFC Editor](https://www.rfc-editor.org/)、[ECMA 标准](https://ecma-international.org/publications-and-standards/standards/) |
+| 包发布与版本 | [npm Registry](https://registry.npmjs.org/)、[PyPI](https://pypi.org/)、[Maven Central](https://central.sonatype.com/)、[NuGet](https://www.nuget.org/)、[crates.io](https://crates.io/) |
+| 学术与公共数据 | [arXiv](https://arxiv.org/)、[PubMed](https://pubmed.ncbi.nlm.nih.gov/)、[World Bank Data](https://data.worldbank.org/)、[国家数据](https://data.stats.gov.cn/) |
+| 公共卫生与天气 | [WHO](https://www.who.int/)、[中国疾控中心](https://www.chinacdc.cn/)、[中国气象局](https://www.cma.gov.cn/)、[NOAA](https://www.noaa.gov/) |
+| 法规与监管原文 | [国家法律法规数据库](https://flk.npc.gov.cn/)、[EUR-Lex](https://eur-lex.europa.eu/)、[Federal Register](https://www.federalregister.gov/) |
