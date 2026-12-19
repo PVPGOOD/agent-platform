@@ -40,6 +40,7 @@ export const segmentSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("unknown"), raw: z.unknown() }),
 ]);
 export const messageSchema = z.object({
+  supportsMarkdown: z.boolean().optional(),
   messageId: z.string().min(1),
   conversation: conversationRefSchema,
   sender: userRefSchema,

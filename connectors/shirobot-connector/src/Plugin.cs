@@ -358,7 +358,10 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
                 PlatformRole: role,
                 AvatarUrl: avatarUrl ?? user?.AvatarUrl),
             Segments: segments,
-            SentAt: message.Timestamp.ToUniversalTime().ToString("O"));
+            SentAt: message.Timestamp.ToUniversalTime().ToString("O"),
+            SupportsMarkdown: Settings.PreferMarkdownReply &&
+                !string.IsNullOrEmpty(message.InstanceId) &&
+                MarkdownCapabilities(new ChannelReference(message.InstanceId, message.Channel)) is not null);
     }
 
     private async Task<T?> ReadProfileAsync<T>(object key, Func<CancellationToken, Task<T?>> load)
@@ -448,24 +451,24 @@ public sealed class Plugin : PluginBase<ConnectorConfig>
                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps || uri.IsFile);
     }
 
-    private List<MessageSegment>? TryBuildMarkdownSegments(
-        ChannelReference target,
-        IReadOnlyList<ProtocolSegment> segments)
+    private MessageCapabilities? MarkdownCapabilities(ChannelReference target)
     {
-        MessageCapabilities capabilities;
         try
         {
-            capabilities = Context.Message.GetMessageCapabilities(target);
+            var capabilities = Context.Message.GetMessageCapabilities(target);
+            return capabilities.NativeFeatures.HasFlag(MessageFeatures.Markdown) ? capabilities : null;
         }
         catch
         {
             return null;
         }
+    }
 
-        if (!capabilities.NativeFeatures.HasFlag(MessageFeatures.Markdown))
-        {
-            return null;
-        }
+    private List<MessageSegment>? TryBuildMarkdownSegments(
+        ChannelReference target,
+        IReadOnlyList<ProtocolSegment> segments)
+    {
+        if (MarkdownCapabilities(target) is not { } capabilities) return null;
 
         var hasText = segments.Any(s => s.Type == "text" && !string.IsNullOrWhiteSpace(s.Text));
         if (!hasText)
