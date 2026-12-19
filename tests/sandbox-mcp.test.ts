@@ -7,6 +7,7 @@ import {
   callSandboxMcp,
   DockerSandboxClient,
   sandboxExecInput,
+  sandboxToolSpecs,
   type BuiltinToolHandlers,
   type DockerRunner,
   type SandboxOptions,
@@ -634,16 +635,26 @@ test("Host workspace mode runs git insights (recent_commits + diff), read/write/
     assert.equal(hostRun.runtime, "host");
     assert.equal(hostRun.stdout.trim(), "2");
 
+    runGit(["tag", "v1", "HEAD~1"]);
+    runGit(["tag", "v2", "HEAD"]);
     // Structured recent_commits and diff work without any shell exec.
     const recent = (await client.gitInsights(
       { cwd: "demo-repo", action: "recent_commits", limit: 5, unshallow: false },
       opts,
     )) as {
       count: number;
-      commits: Array<{ authorDate: string; subject: string; insertions: number }>;
+      tagEvidence: { tag: string; containsSample: string[] }[];
+      commits: Array<{ sha: string; authorDate: string; subject: string; insertions: number }>;
       hourDistribution: Record<string, number>;
     };
     assert.equal(recent.count, 2);
+    assert.deepEqual(recent.tagEvidence.find((t) => t.tag === "v1")?.containsSample, [
+      recent.commits[1]!.sha,
+    ]);
+    assert.deepEqual(
+      recent.tagEvidence.find((t) => t.tag === "v2")?.containsSample,
+      recent.commits.map((c) => c.sha),
+    );
     assert.equal(recent.commits[0]?.subject, "feat: add host workspace note");
     assert.ok(recent.commits[0]?.authorDate.startsWith("2026-04-02T21:15:00"));
     assert.equal(recent.hourDistribution["21"], 1);
@@ -841,4 +852,28 @@ test("SANDBOX_TOPOLOGY_SCRIPT emits asciiTopology/coreModules and SANDBOX_CALLGR
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("sandbox model calls canonicalize virtual read paths without accepting traversal or extending writes", () => {
+  const parse = (name: string, args: unknown) =>
+    sandboxToolSpecs.find((spec) => spec.name === name)!.parse(args);
+  assert.deepEqual(parse("sandbox_read_file", { cwd: "demo", path: "src/a.ts", startLine: 2 }), {
+    path: "demo/src/a.ts",
+    startLine: 2,
+  });
+  assert.deepEqual(parse("sandbox_read_file", { path: "/workspace/demo/src/a.ts" }), {
+    path: "demo/src/a.ts",
+  });
+  assert.deepEqual(
+    parse("sandbox_code_inspect", { cwd: "/workspace/demo" }),
+    parse("sandbox_code_inspect", { cwd: "demo" }),
+  );
+  for (const cwd of ["/tmp/demo", "/workspace/../demo", "/workspace//etc", "../demo", "bad\\path"])
+    assert.throws(() => parse("sandbox_read_file", { cwd, path: "file.ts" }));
+  assert.throws(() => parse("sandbox_read_file", { cwd: "demo", path: "../secret" }));
+  assert.throws(() => parse("sandbox_read_file", { cwd: "demo", path: "/etc/file" }));
+  assert.throws(() => parse("sandbox_write_file", { path: "/workspace/demo/file", content: "x" }));
+  assert.throws(() =>
+    parse("sandbox_git_prepare", { cwd: "/workspace/demo", branch: "feat/test" }),
+  );
 });

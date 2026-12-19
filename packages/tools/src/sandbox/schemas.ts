@@ -413,6 +413,22 @@ export interface SandboxToolSpec {
   readonly parse: (input: unknown) => unknown;
 }
 
+// Accept the virtual prefix printed by sandbox_status. Never translate host paths or
+// resolve "..". The original strict schemas must still validate the normalized input.
+function workspaceArgs(input: unknown, readFile = false): unknown {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return input;
+  const args = input as Record<string, unknown>;
+  if (args.branch !== undefined) return input;
+  const { cwd, ...rest } = args;
+  const directory = typeof cwd === "string" ? cwd.replace(/^\/workspace\/(?=.)/, "") : cwd;
+  if (!readFile) return cwd === undefined ? input : { ...rest, cwd: directory };
+  if (typeof args.path !== "string") return input;
+  if (cwd === undefined) return { ...rest, path: args.path.replace(/^\/workspace\//, "") };
+  const base = relativeCwd.min(1).parse(directory);
+  const file = relativeCwd.min(1).parse(args.path);
+  return { ...rest, path: base + "/" + file };
+}
+
 export const sandboxToolSpecs: readonly SandboxToolSpec[] = [
   {
     name: sandboxExecName,
@@ -436,7 +452,7 @@ export const sandboxToolSpecs: readonly SandboxToolSpec[] = [
     name: sandboxReadFileName,
     description: sandboxReadFileDescription,
     schema: sandboxReadFileSchema,
-    parse: (input) => sandboxReadFileInput.parse(input),
+    parse: (input) => sandboxReadFileInput.parse(workspaceArgs(input, true)),
   },
   {
     name: sandboxWriteFileName,
@@ -466,31 +482,31 @@ export const sandboxToolSpecs: readonly SandboxToolSpec[] = [
     name: sandboxRepoTopologyName,
     description: sandboxRepoTopologyDescription,
     schema: sandboxRepoTopologySchema,
-    parse: (input) => sandboxRepoTopologyInput.parse(input),
+    parse: (input) => sandboxRepoTopologyInput.parse(workspaceArgs(input)),
   },
   {
     name: sandboxCallGraphName,
     description: sandboxCallGraphDescription,
     schema: sandboxCallGraphSchema,
-    parse: (input) => sandboxCallGraphInput.parse(input),
+    parse: (input) => sandboxCallGraphInput.parse(workspaceArgs(input)),
   },
   {
     name: sandboxCodeInspectName,
     description: sandboxCodeInspectDescription,
     schema: sandboxCodeInspectSchema,
-    parse: (input) => sandboxCodeInspectInput.parse(input),
+    parse: (input) => sandboxCodeInspectInput.parse(workspaceArgs(input)),
   },
   {
     name: sandboxGitInsightsName,
     description: sandboxGitInsightsDescription,
     schema: sandboxGitInsightsSchema,
-    parse: (input) => sandboxGitInsightsInput.parse(input),
+    parse: (input) => sandboxGitInsightsInput.parse(workspaceArgs(input)),
   },
   {
     name: sandboxGitPrepareName,
     description: sandboxGitPrepareDescription,
     schema: sandboxGitPrepareSchema,
-    parse: (input) => sandboxGitPrepareInput.parse(input),
+    parse: (input) => sandboxGitPrepareInput.parse(workspaceArgs(input)),
   },
   {
     name: sandboxGitPrName,

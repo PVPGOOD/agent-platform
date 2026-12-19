@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { mcpOffloadOptions } from "../packages/core/src/agents/tool-pipeline.js";
 import {
   formatToolMessageContent,
   formatValueAsJsonlLines,
@@ -614,4 +615,48 @@ test("PayloadRefTable compacts repeated URLs, path/namespace prefixes, and long 
     table.expandText(`详见 ${repoRef}/tag/v0.9.0 以及未知 $r999`),
     `详见 ${repoPrefix}/tag/v0.9.0 以及未知 $r999`,
   );
+});
+
+test("script summaries stay inline up to the serialized size limit", () => {
+  const baseDir = mkdtempSync(join(tmpdir(), "agent-platform-artifact-test-"));
+  try {
+    const store = new ToolArtifactStore("script", baseDir, 240);
+    const options = mcpOffloadOptions("tool_exec");
+    const logs = Array.from({ length: 16 }, () => "finding".repeat(6));
+    assert.equal(store.maybeOffload("tool_exec", { logs }, options), null);
+    assert.ok(
+      store.maybeOffload("tool_exec", { logs: [...logs, "x".repeat(1500)] }, options)?.artifactId,
+    );
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test("GitHub field handles read the structured result even when raw responses exist", () => {
+  const baseDir = mkdtempSync(join(tmpdir(), "agent-platform-artifact-test-"));
+  try {
+    const store = new ToolArtifactStore("github-fields", baseDir, 240);
+    for (const [tool, data, path] of [
+      ["github_repo_info", { readme: "overview" }, "readme"],
+      ["github_repo_commits", { recentCommits: [{ subject: "overview" }] }, "recentCommits"],
+      [
+        "github_repo_digest",
+        { maintenance: { recentCommits: [{ subject: "overview" }] } },
+        "maintenance.recentCommits",
+      ],
+      ["github_list_releases", { releases: [{ body: "overview" }] }, "releases"],
+    ] as const) {
+      const raw = store.saveRaw(tool, {
+        contentType: "application/json",
+        rawText: "{}",
+        rawBytes: 2,
+      });
+      const result = store.maybeOffload(tool, { ...data, padding: "x".repeat(400) })!;
+      assert.notEqual(raw.artifactId, result.artifactId);
+      assert.deepEqual(result.readFields, [{ artifactId: result.artifactId, jsonPath: path }]);
+      assert.match(store.read(result.readFields![0]!).content, /overview/);
+    }
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
 });

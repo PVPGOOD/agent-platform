@@ -91,7 +91,9 @@ export class GitHubClientBase {
     token?: string,
     signal?: AbortSignal,
     accept?: string,
-  ): Promise<{ ok: true; data: T } | { ok: false; status: number; message: string }> {
+  ): Promise<
+    { ok: true; data: T; hasNextPage: boolean } | { ok: false; status: number; message: string }
+  > {
     const deadline = AbortSignal.timeout(12_000);
     const merged = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const response = await this.request(`${API_BASE}${path}`, {
@@ -134,7 +136,11 @@ export class GitHubClientBase {
     }
     const data = (await response.json()) as T;
     this.captureJson?.(data);
-    return { ok: true, data };
+    return {
+      ok: true,
+      data,
+      hasNextPage: /\brel="next"/i.test(response.headers.get("link") ?? ""),
+    };
   }
 
   async createPullRequest(

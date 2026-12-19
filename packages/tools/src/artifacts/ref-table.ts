@@ -169,6 +169,11 @@ export class PayloadRefTable {
     return Object.fromEntries(this.idToValue.entries());
   }
 
+  /** Bind the whole fetched URL, including its path and query, for a live citation. */
+  citeUrl(url: string): string {
+    return this.getOrRegister(url);
+  }
+
   private getOrRegister(pattern: string): string {
     const existing = this.valueToId.get(pattern);
     if (existing) return existing;

@@ -29,14 +29,9 @@ export function mcpOffloadOptions(
   args?: unknown,
 ): MaybeOffloadOptions | undefined {
   const category = entry?.contract.category;
-  // All MCP data tools (external, research, sandbox) & tool_exec offload to disk and expose only
-  // their noise-stripped JSON schema + artifactId so the model selectively greps/reads what it needs.
-  if (
-    toolName === "tool_exec" ||
-    category === "external" ||
-    category === "research" ||
-    category === "sandbox"
-  ) {
+  // Script output has already been filtered by the worker. Keep compact summaries inline.
+  if (toolName === "tool_exec") return { thresholdChars: MCP_OFFLOAD_THRESHOLD_CHARS };
+  if (category === "external" || category === "research" || category === "sandbox") {
     return {
       thresholdChars: MCP_ALWAYS_OFFLOAD_MIN_CHARS,
       offloadLargeCollections: true,

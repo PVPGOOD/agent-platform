@@ -334,10 +334,16 @@ export class ResearchRepository {
         }
       }
       const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+      const rank =
+        mode === "or"
+          ? terms.map(() => "CASE WHEN " + termClause + " THEN 1 ELSE 0 END").join(" + ") +
+            " DESC, "
+          : "";
+      if (rank) for (const term of terms) params.push(term, term, term, term);
       return this.db.sql
         .prepare(
           `SELECT id, conversation_key, run_id, tool, query, urls, title, summary, file_path, bytes, lines, created_at
-           FROM research_records ${where} ORDER BY created_at DESC LIMIT ?`,
+           FROM research_records ${where} ORDER BY ${rank}created_at DESC LIMIT ?`,
         )
         .all(...params, limit);
     };
@@ -423,8 +429,22 @@ export class ResearchRepository {
     }
     const raw = readFileSync(meta.filePath, "utf8");
     let text = raw;
+    let sourceIncomplete = false;
+    const releaseLines = new Map<number, string>();
     try {
       const rootPayload = this.parseRecordPayload(meta.filePath, raw);
+      if (rootPayload && typeof rootPayload === "object") {
+        const data = rootPayload as Record<string, unknown>;
+        // Legacy GitHub records may contain only the first 900 characters of each release.
+        sourceIncomplete =
+          data._truncatedOnDisk === true ||
+          (meta.tool === "github_list_releases" &&
+            (data.hasMore !== false ||
+              !Array.isArray(data.releases) ||
+              data.releases.some(
+                (item) => typeof item?.body === "string" && item.body.endsWith("...(truncated)"),
+              )));
+      }
       if (input.jsonPath?.trim()) {
         const target = resolveSimplePath(rootPayload, input.jsonPath.trim());
         if (target === undefined) {
@@ -434,6 +454,26 @@ export class ResearchRepository {
           };
         }
         text = typeof target === "string" ? target : serializeValueToJsonl(target).lines.join("\n");
+      } else if (
+        meta.tool === "github_list_releases" &&
+        rootPayload &&
+        typeof rootPayload === "object" &&
+        "releases" in rootPayload &&
+        Array.isArray(rootPayload.releases)
+      ) {
+        // Use the same line coordinates for grep and range reads, even for multi-line release bodies.
+        const { releases, ...metadata } = rootPayload;
+        const lines = [JSON.stringify(metadata)];
+        for (const item of releases) {
+          if (!item || typeof item !== "object") continue;
+          const { body, ...header } = item;
+          for (const line of [JSON.stringify(header), ...String(body ?? "").split(/\r?\n/)]) {
+            if (typeof item.tagName === "string")
+              releaseLines.set(lines.length, item.tagName.slice(0, 100));
+            lines.push(line);
+          }
+        }
+        text = lines.join("\n");
       } else {
         text =
           typeof rootPayload === "string"
@@ -445,11 +485,17 @@ export class ResearchRepository {
         return { error: `记录 ${meta.recordId} 不是可解析的 JSON/JSONL`, recordId: meta.recordId };
       }
     }
+    const coverage = sourceIncomplete
+      ? {
+          sourceIncomplete: true,
+          warning: "原始资料可能截断或仍有未读页。零命中不代表原文不存在，需读取完整来源再判断。",
+        }
+      : {};
     const maxChars = Math.max(500, Math.min(20_000, input.maxChars ?? 10_000));
     if (input.grep?.trim()) {
       const needle = input.grep.trim().toLowerCase();
       // Unescape literal \n inside JSON string fields so grep matches readable lines cleanly.
-      const searchableLines = text.replace(/\\n/g, "\n").split("\n");
+      const searchableLines = (releaseLines.size ? text : text.replace(/\\n/g, "\n")).split("\n");
       const matches: Array<{ line: number; text: string; context: string[] }> = [];
       let totalMatches = 0;
       let usedChars = 0;
@@ -472,13 +518,25 @@ export class ResearchRepository {
           const ctxText = j === i ? preview : searchableLines[j]!.slice(0, 480);
           context.push(`${marker}${j + 1}: ${ctxText}`);
         }
-        const entry = { line: i + 1, text: preview, context };
+        const entry = {
+          line: i + 1,
+          ...(releaseLines.has(i) ? { release: releaseLines.get(i) } : {}),
+          text: preview,
+          context,
+        };
         usedChars += JSON.stringify(entry).length;
         matches.push(entry);
       }
       return {
         recordId: meta.recordId,
         tool: meta.tool,
+        ...coverage,
+        ...(meta.tool === "github_list_releases"
+          ? {
+              scope: input.jsonPath?.trim() || "本记录已保存的发布页",
+              matchMode: "仅字面匹配该关键词，不代表所有同义说法",
+            }
+          : {}),
         grep: input.grep.trim(),
         totalLines: searchableLines.length,
         totalMatches,
@@ -507,6 +565,7 @@ export class ResearchRepository {
       totalLines,
       startLine,
       endLine,
+      ...coverage,
       truncated: truncatedByChars || endLine < totalLines,
       content,
     };

@@ -281,6 +281,7 @@ function parseCSharpSymbols(parser, relPath, content) {
       action,
       query,
       scannedFiles: files.length,
+      scope: "代码引用，不等于定义数量",
       totalMatches,
       topFiles: perFile.slice(0, 15),
       matches,
@@ -351,6 +352,7 @@ function parseCSharpSymbols(parser, relPath, content) {
       action,
       query,
       scannedFiles: files.length,
+      scope: "仅匹配解析出的符号定义，零命中不能排除引用、字符串或其他命名的实现。",
       totalMatches: combined.length,
       items: combined.slice(0, limit),
     }));

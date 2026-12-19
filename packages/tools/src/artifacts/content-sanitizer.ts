@@ -163,12 +163,22 @@ export function extractHtmlContent(
     ? decodeHtmlEntities(titleMatch[1].replace(/\s+/g, " ").trim())
     : null;
 
-  const descMatch =
-    html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([\s\S]*?)["'][^>]*>/i) ??
-    html.match(/<meta[^>]+content=["']([\s\S]*?)["'][^>]+name=["']description["'][^>]*>/i);
-  const description = descMatch?.[1]
-    ? decodeHtmlEntities(descMatch[1].replace(/\s+/g, " ").trim())
-    : null;
+  // Keep attribute matching within one tag. Scanning through hydration JSON
+  // for a missing name attribute can otherwise block all parallel fetches.
+  let description: string | null = null;
+  for (const [tag] of html.matchAll(/<meta\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)) {
+    let name = "",
+      content = "";
+    for (const attr of tag.matchAll(/\s([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+      const value = attr[2] ?? attr[3] ?? attr[4] ?? "";
+      if (attr[1]!.toLowerCase() === "name") name = value;
+      if (attr[1]!.toLowerCase() === "content") content = value;
+    }
+    if (name.toLowerCase() === "description" && content) {
+      description = decodeHtmlEntities(content.replace(/\s+/g, " ").trim());
+      break;
+    }
+  }
 
   const links: { text: string; url: string }[] = [];
   if (includeLinks) {
@@ -283,6 +293,7 @@ export async function extractReadableHtmlContent(
   const fallback = extractHtmlContent(html, baseUrl, includeLinks);
   try {
     const { document } = parseHTML(html);
+    if (!document.documentElement) return fallback;
     const parsed = await Defuddle(document as unknown as Parameters<typeof Defuddle>[0], baseUrl, {
       markdown: true,
     });
