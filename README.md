@@ -1,15 +1,15 @@
 # Agent Platform
 
-面向多人群聊的智能体平台，支持多模型路由、分层记忆、渐进式 Skills、内置 MCP 与隔离沙箱执行。
+面向多人群聊与复杂任务的智能体编排平台。
 
-## 主要能力
+## 核心架构
 
-- **多人群聊闭环**：连接器接入、多用户并发焦点协调、持久化归档与投递恢复。
-- **多供应商路由与速率统计**：OpenAI、Anthropic、Gemini、DeepSeek 与兼容网关，支持思考流、首字延迟（TTFT）、`tok/s` 速率与缓存命中统计。
-- **256k 上下文与分层记忆**：个人长期记忆、群话题记忆、Token 阈值压缩及契约升级自动 Compact。
-- **默认配置自动同步与一键恢复**：`skills/system` 人设、Subagent 预算与 MCP 工具默认配置解耦，升级开箱即用，支持一键恢复默认与遗留数据扫描清理。
-- **子 Agent 与内置 MCP**：`research`（联网搜索 / 网页抓取 / 资讯 / GitHub 只读）与 `coding`（宿主机 Git 工作区 / Docker 沙箱编程与开 PR）隔离执行。
-- **调试台与诊断接口**：工作台、统一执行详情追踪、用量统计与 `GET /api/v1/diagnostics/recent` 调试接口。
+- **Progressive Skills** — 模块化外置指令与分层参考文档，按角色隔离作用域、同轮去重按需加载，默认配置随升级自动同步。
+- **Unified MCP & Tool Use** — 内置与外部审核 MCP 收敛至 `ToolHub` 懒加载运行时；经 `tool_discover` / `tool_call` 按需调用，并支持受限 `node:vm` 脚本编排（`tool_exec`）与大结果按需检阅。
+- **Isolated Subagents** — `research` / `coding` 独立上下文与预算并发执行。
+- **Prompt Cache Engine** — 统一前缀编排、多供应商断点与击穿预警。
+- **Knowledge Base** — 统一检索官方入口（含官方文档 MCP）、精选 RSS 与历史回答，支撑一手取证与跨轮复用。
+- **Memory & Observability** — 分层记忆、成本核算与轮次级执行树。
 
 ## 下载与安装（推荐）
 
