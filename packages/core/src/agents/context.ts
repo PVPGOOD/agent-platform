@@ -383,6 +383,8 @@ const MARKDOWN_PLATFORMS = new Set([
 ]);
 
 export function messageOutputFormat(archived: ArchivedMessage): "markdown" | "plain_im" {
+  if (archived.message.supportsMarkdown !== undefined)
+    return archived.message.supportsMarkdown ? "markdown" : "plain_im";
   const platform = (
     archived.message.conversation.platform ||
     archived.message.sender.platform ||

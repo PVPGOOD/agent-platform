@@ -1,3 +1,4 @@
+import { messageOutputFormat } from "@agent-platform/core";
 import { setTimeout } from "node:timers/promises";
 import { evaluateCacheAlerts, type CacheAlertOptions } from "@agent-platform/models";
 import { conversationKey, type ConversationRef } from "@agent-platform/protocol";
@@ -46,6 +47,7 @@ export async function runScenario(
   const messages: string[] = [];
   const requiredOrganizerIds: string[] = [];
   const evidence: {
+    answer: string | null;
     messageId: string;
     sentAt: string;
     receivedAt: string | null;
@@ -189,6 +191,7 @@ export async function runScenario(
       failures.push(`${label}应保持沉默`);
     }
     evidence.push({
+      answer: run?.output ?? null,
       messageId: input.id,
       sentAt: input.message.sentAt,
       receivedAt: input.receivedAt ?? null,
@@ -230,7 +233,14 @@ export async function runScenario(
         }) ?? []),
       );
     }
-    return { run, nodes, deliveryMs, lastEcho: echoed().at(-1), expected };
+    return {
+      run,
+      nodes,
+      deliveryMs,
+      outputFormat: messageOutputFormat(input),
+      lastEcho: echoed().at(-1),
+      expected,
+    };
   }
 
   try {
@@ -292,6 +302,7 @@ export async function runScenario(
       final.deliveryMs,
       target,
       guardEnabled,
+      final.outputFormat,
     );
     let memory;
     if (needsMemory) {

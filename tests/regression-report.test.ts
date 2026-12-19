@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExecutionNode, RunRecord } from "@agent-platform/store";
-import { compare, evaluate } from "./regression/report.js";
+import { compare, evaluate, researchPages } from "./regression/report.js";
 import { scenarios } from "./regression/scenarios.js";
 import { parseToolMappings, resolveTool } from "./regression/tools.js";
 import { executionObservations, executionSteps, loadedSkills } from "./regression/trace.js";
@@ -533,4 +533,83 @@ test("persona scenarios catch dry FAQ bypass with tacked-on suffix and enforce t
   );
   assert.equal(wrongTier.passed, false);
   assert.equal(wrongTier.samplingTier, "casual");
+});
+
+test("model benchmark needs overlapping research page bodies, not search snippets or repeated reads", () => {
+  const page = (name: string, content: string, lo: number, hi: number): ExecutionNode => ({
+    ...root,
+    kind: "tool",
+    name: "web_fetch",
+    agentId: "research.agent",
+    id: name,
+    startedAt: new Date(lo).toISOString(),
+    endedAt: new Date(hi).toISOString(),
+    output: {
+      recordId: name,
+      result: { modeUsed: "http", content, url: "https://example.org/" + name },
+    },
+  });
+  const first = page("a", "GPT-6.3 Astra", 1, 10);
+  const second = page("b", "Gemini 4 Neon", 6, 12);
+  const ignored = [
+    { ...second, agentId: "chat.main" },
+    { ...second, name: "web_search" },
+    page("empty", " ", 6, 12),
+  ];
+  assert.deepEqual(researchPages(ignored), []);
+  const scenario = scenarios.find((s) => s.id === "skills-model-benchmark")!;
+  const check = (nodes: ExecutionNode[]) =>
+    scenario.checkAnswer("GPT-6.3 Astra 和 Gemini 4 Neon 编程档位 https://example.org/a", {
+      visibleTools: [],
+      toolResults: [],
+      skillReads: ["model-benchmark"],
+      researchPages: researchPages(nodes),
+    });
+  assert.deepEqual(check([first, second]), []);
+  assert.ok(
+    check([first, page("b", "Gemini 4 Neon", 10, 15), page("a", "GPT-6.3 Astra", 11, 13)]).length,
+  );
+  assert.ok(check([first, page("b", "Gemini unrelated", 6, 12)]).length);
+});
+
+test("benchmark rejects unsupported scores and Markdown tables hidden in code fences", () => {
+  const scenario = scenarios.find((s) => s.id === "skills-model-benchmark")!;
+  const intro = "编程档位 https://example.org/a\n";
+  const table =
+    "| 评测 | GPT-6.3 Astra | Gemini 4 Neon |\n|---|---:|---:|\n| Terminal-Bench | 50% | 40% |";
+  const check = (answer: string, outputFormat: "markdown" | "plain_im" = "markdown") =>
+    scenario.checkAnswer(intro + answer, {
+      visibleTools: [],
+      toolResults: [],
+      skillReads: ["model-benchmark"],
+      outputFormat,
+      researchPages: [
+        {
+          url: "https://example.org/a",
+          content: "GPT-6.3 Astra Terminal-Bench 50%",
+          start: 0,
+          end: 10,
+        },
+        {
+          url: "https://example.org/b",
+          content: "Gemini 4 Neon Terminal-Bench 40%",
+          start: 1,
+          end: 12,
+        },
+      ],
+    });
+  assert.deepEqual(check(table), []);
+  const costs = table.replace("50%", "50% / $4.40").replace("40%", "40% / $5.82");
+  assert.deepEqual(
+    check(costs + "\nTerminal‑Bench 上分数高 6.1 个百分点，每任务成本还低约 24%"),
+    [],
+  );
+  assert.ok(check(costs + "\nTerminal-Bench 每任务成本低约 25%").length);
+  assert.ok(check(costs + "\nTerminal-Bench 得分 24%").length);
+  assert.ok(check(table + "\n[wrong](https://example.org/wrong)").length);
+  assert.ok(check(table.replace("50%", "59%")).length);
+  assert.ok(check(table + "\nTerminal-Bench 50%，SWE-bench 43.1%").length);
+  assert.ok(check(table, "plain_im").length);
+  const fence = String.fromCharCode(96).repeat(3);
+  assert.ok(check(fence + "md\n" + table + "\n" + fence).length);
 });

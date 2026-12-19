@@ -52,7 +52,8 @@ public sealed record ProtocolMessage(
     ProtocolConversationRef Conversation,
     ProtocolUserRef Sender,
     IReadOnlyList<ProtocolSegment> Segments,
-    string SentAt);
+    string SentAt,
+    bool? SupportsMarkdown = null);
 
 public sealed record ProtocolCapabilities(
     bool MessageEdit,

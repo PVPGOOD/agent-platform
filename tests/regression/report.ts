@@ -1,6 +1,6 @@
 import type { ExecutionNode, RunRecord } from "@agent-platform/store";
 import type { ModelRequest } from "@agent-platform/models";
-import { isContextRead, type SamplingTier, type Scenario } from "./scenario.js";
+import { type ResearchPage, isContextRead, type SamplingTier, type Scenario } from "./scenario.js";
 import { checkPersonaVoice } from "./scenarios/checks.js";
 import type { ToolTarget } from "./tools.js";
 import { loadedSkills } from "./trace.js";
@@ -41,7 +41,7 @@ function checkResearchPlan(
   const dispatches = nodes.filter(
     (node) =>
       node.kind === "dispatch" &&
-      node.name === "agent_delegate" &&
+      (node.name === "agent_delegate" || node.name === "agent_resume") &&
       mainTurn(node) >= 0 &&
       nodes.some(
         ({ parentId, agentId }) =>
@@ -154,6 +154,39 @@ function checkResearchPlan(
   };
 }
 
+/** Only completed first reads count. A cache hit must not manufacture another parallel request. */
+export function researchPages(nodes: readonly ExecutionNode[]): ResearchPage[] {
+  const pages = new Map<string, ResearchPage>();
+  for (const node of nodes) {
+    if (
+      node.agentId !== "research.agent" ||
+      node.kind !== "tool" ||
+      node.name !== "web_fetch" ||
+      node.state !== "done" ||
+      !node.endedAt
+    )
+      continue;
+    const result = unwrapArchivedOutput(node.output) as Record<string, unknown> | null;
+    if (
+      !result ||
+      typeof result.url !== "string" ||
+      typeof result.content !== "string" ||
+      !result.content.trim() ||
+      !["http", "browser"].includes(String(result.modeUsed))
+    )
+      continue;
+    const url = URL.parse(result.url);
+    if (!url || !["https:", "http:"].includes(url.protocol)) continue;
+    url.hash = "";
+    const start = Date.parse(node.startedAt),
+      end = Date.parse(node.endedAt);
+    const prev = pages.get(url.href);
+    if (!prev || start < prev.start)
+      pages.set(url.href, { url: url.href, content: result.content, start, end });
+  }
+  return [...pages.values()];
+}
+
 export function evaluate(
   scenario: Scenario,
   run: RunRecord,
@@ -161,7 +194,9 @@ export function evaluate(
   deliveryMs: number | null,
   target?: ToolTarget,
   guardEnabled = false,
+  outputFormat?: "markdown" | "plain_im",
 ) {
+  const pages = scenario.mustUse.includes("web_fetch") ? researchPages(nodes) : [];
   const root = nodes.find(({ kind, parentId }) => kind === "agent" && parentId === null);
   const calls = nodes.filter(({ kind }) => kind === "llm");
   const mainCalls = calls.filter(({ parentId }) => parentId === root?.id);
@@ -267,6 +302,8 @@ export function evaluate(
         visibleTools,
         toolCalls: tools.map(({ name, state, modelTurnId }) => ({ name, state, modelTurnId })),
         skillReads: [...new Set(nodes.flatMap(loadedSkills))],
+        researchPages: pages,
+        ...(outputFormat ? { outputFormat } : {}),
         samplingTier,
         ...(research
           ? { discoverySources: research.discoverySources, digResults: research.digResults }
@@ -320,12 +357,23 @@ export function evaluate(
     runError: root?.error ?? null,
     samplingTier,
     answer,
+    ...(outputFormat ? { outputFormat } : {}),
     finalModelId: run.modelId ?? null,
     target: target ?? null,
     guardEnabled,
     visibleTools,
     tools,
     ...(research ? { research: research.trace } : {}),
+    ...(pages.length
+      ? {
+          fetchedPages: pages.map(({ url, content, start, end }) => ({
+            url,
+            start,
+            end,
+            characters: content.length,
+          })),
+        }
+      : {}),
     metrics: {
       deliveryMs,
       agentMs: root?.durationMs ?? null,
