@@ -36,18 +36,28 @@ function tableSample(content: string, task: string) {
       .split(/(?<!\\)\|/)
       .map((c) => c.trim());
   const lines = content.split(/\r?\n/);
-  const terms = new Set(task.match(/[a-z][a-z0-9-]{2,}|[\u4e00-\u9fff]{2,6}/g) ?? []);
-  const samples: { header: string[]; values: string[]; line: number; relevance: number }[] = [];
+  const normalize = (value: string) => value.toLowerCase().replace(/[‑–—‐]/g, "-");
+  const terms = new Set(normalize(task).match(/[a-z][a-z0-9-]{2,}|[\u4e00-\u9fff]{2,6}/g) ?? []);
+  const samples: {
+    header: string[];
+    values: string[];
+    line: number;
+    section?: string;
+    relevance: number;
+  }[] = [];
   let header: string[] = [];
-  for (let i = 1; i < lines.length; i++) {
+  let section = "";
+  for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!.trim();
+    const title = line.match(/^#{1,6}\s+(.+)/)?.[1];
+    if (title) section = title.slice(0, 120);
     if (!line.includes("|")) {
       header = [];
       continue;
     }
     const row = cells(line);
     if (row.length >= 2 && row.every((c) => /^:?-{2,}:?$/.test(c))) {
-      header = cells(lines[i - 1]!);
+      header = cells(lines[i - 1] ?? "");
       if (header.length !== row.length || !header.some(Boolean)) header = [];
       continue;
     }
@@ -59,14 +69,17 @@ function tableSample(content: string, task: string) {
     )
       continue;
     if (header.join("").length + line.length > 560) continue;
-    const key = (header.join(" ") + " " + line).toLowerCase();
-    const relevance = [...terms].filter((term) => key.includes(term)).length;
-    samples.push({ header, values: row, line: i + 1, relevance });
+    const key = normalize(header.join(" ") + " " + line);
+    const label = normalize(row[0]);
+    // Repeated model headers must not crowd a requested metric out of the sample.
+    let relevance = 0;
+    for (const term of terms) relevance += label.includes(term) ? 4 : key.includes(term) ? 1 : 0;
+    samples.push({ header, values: row, line: i + 1, ...(section ? { section } : {}), relevance });
   }
   return samples
     .sort((a, b) => b.relevance - a.relevance)
     .slice(0, 3)
-    .map(({ header, values, line }) => ({ header, values, line }));
+    .map(({ relevance: _, ...sample }) => sample);
 }
 
 /** Carry observed tool coverage alongside model prose, including calls nested in tool_exec. */
@@ -109,6 +122,7 @@ export class TaskEvidence {
   }[] = [];
   private readonly history: Record<string, unknown>[] = [];
   private readonly documents: Record<string, unknown>[] = [];
+  private readonly filePaths = new Set<string>();
   private readFiles = 0;
   private failedReads = 0;
   private readonly releases = new Map<
@@ -122,6 +136,9 @@ export class TaskEvidence {
     if (name === "sandbox_read_file") {
       this.readFiles++;
       if (output && typeof output === "object") {
+        const path = (output as { path?: unknown }).path;
+        if (typeof path === "string" && this.filePaths.size < 16)
+          this.filePaths.add(path.slice(0, 180));
         const excerpt = documentExcerpt(output as Record<string, unknown>, this.task);
         if (excerpt && (excerpt.matched || !this.excerpts.has(excerpt.path)))
           this.excerpts.set(excerpt.path, excerpt);
@@ -148,11 +165,14 @@ export class TaskEvidence {
           rows,
         });
     }
+    if (name === "github_repo_info" && typeof data.createdAt === "string")
+      this.history.push({ repo: data.fullName, createdAt: data.createdAt, recordId });
     if (name === "github_repo_digest" && data.maintenance && typeof data.maintenance === "object") {
       const { sampledCommits, commits7d, commits30d } = data.maintenance as Record<string, unknown>;
       this.history.push({
         repo: data.repo,
         recordId,
+        createdAt: data.createdAt,
         sampledCommits,
         withinSample: { commits7d, commits30d },
         scope: "仅最近提交样本，不能据此比较仓库活跃度。",
@@ -166,6 +186,14 @@ export class TaskEvidence {
         branch: data.branch,
         since,
         until,
+        selection: data.selection,
+        scope:
+          data.coverage ??
+          (since || until
+            ? "只覆盖筛选时间，不能推算全历史。"
+            : data.truncated
+              ? "有截断，不能推算全历史。"
+              : "仅所选分支"),
         totalFetched: data.totalFetched,
         truncated: data.truncated,
         earliestCommitAt: data.earliestCommitAt,
@@ -175,6 +203,24 @@ export class TaskEvidence {
     if (name === "sandbox_git_insights") {
       const cwd = (args as { cwd?: string } | null)?.cwd;
       const scope = { cwd: cwd?.slice(0, 180), selection: data.selection };
+      if (data.action === "profile" && Array.isArray(data.monthly)) {
+        this.history.push({
+          ...scope,
+          action: data.action,
+          head: data.head,
+          topAuthors: Array.isArray(data.topAuthors) ? data.topAuthors.slice(0, 4) : [],
+          branch: data.branch,
+          basis: data.basis,
+          selectedCommits: data.totalCommits,
+          mergeCommits: data.mergeCommits,
+          uniqueAuthors: data.uniqueAuthors,
+          suspectedBots: data.suspectedBots,
+          firstCommit: data.firstCommit,
+          latestCommit: data.latestCommit,
+          peak: data.peak,
+          recentMonths: data.monthly.slice(-12),
+        });
+      }
       if (data.action === "activity" || data.action === "overview") {
         this.history.push({
           ...scope,
@@ -183,13 +229,13 @@ export class TaskEvidence {
           window: data.last30DaysWindow,
         });
       }
-      if (
-        data.action === "recent_commits" &&
-        Array.isArray(data.tagEvidence) &&
-        data.tagEvidence.length
-      ) {
+      if (data.action === "recent_commits" && Array.isArray(data.tagEvidence)) {
         this.history.push({
           ...scope,
+          selectedCommits: data.totalCommits,
+          returned: data.count,
+          truncated: data.truncated,
+          head: data.head,
           tagScope: data.tagScope,
           tags: data.tagEvidence.slice(0, 4).map((t) => ({
             tag: String(t.tag).slice(0, 80),
@@ -258,6 +304,12 @@ export class TaskEvidence {
     };
   }
 
+  guidance() {
+    if (this.history.some((h) => h.action === "profile") && !this.readFiles)
+      return "已取得历史画像。若需评估实现或鲁棒性，优先直接读核心源码与对应测试，勿重复统计。";
+    return undefined;
+  }
+
   handoff() {
     if (
       !this.pages.size &&
@@ -279,7 +331,7 @@ export class TaskEvidence {
                 .sort((a, b) => Number(!a.rows.length) - Number(!b.rows.length))
                 .slice(0, 6),
               tableScope:
-                "仅为抓取片段中的候选行，按表头与型号核对。空行集不能断言未上榜。缺口用 recordId 回查正文。",
+                "候选行仅供核对，values[i] 对应 header[i]，保留 section 的框架和档位。对手列不是目标型号则该型号缺测。只比较同版本、同子集及预算可比的行。空行集不能断言未上榜。",
             }
           : {}),
         ...(this.excerpts.size
@@ -289,7 +341,12 @@ export class TaskEvidence {
                 .slice(0, 2),
             }
           : {}),
-        ...(this.history.length ? { git: this.history.slice(-5) } : {}),
+        ...(this.history.length
+          ? {
+              git: this.history.slice(-5),
+              ...(this.filePaths.size ? { inspectedFiles: [...this.filePaths] } : {}),
+            }
+          : {}),
         ...(this.documents.length ? { readmes: this.documents.slice(-4) } : {}),
         ...(this.documents.length || this.releases.size
           ? { coverage: "公开文档仅证明所述行为，不能据未提及断言某实现不存在。" }

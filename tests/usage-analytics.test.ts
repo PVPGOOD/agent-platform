@@ -449,6 +449,34 @@ test("batch conversation deletion (mock + external) and batch/scope memory delet
     instance.store.runs.save({ ...r1, state: "done" });
     const r2 = instance.store.runs.create(extMsg);
     instance.store.runs.save({ ...r2, state: "done" });
+    // The execution timeline only resolves IDs within the run's own conversation.
+    instance.store.runs.save({
+      ...r1,
+      state: "done",
+      mergedInputs: [{ messageId: extMsg.id, kind: "append", at: nowIso }],
+    });
+    const timeline = await instance.app.inject({
+      method: "GET",
+      url: "/api/v1/runs/" + r1.id + "/execution",
+    });
+    assert.equal(timeline.statusCode, 200);
+    assert.deepEqual(
+      timeline.json().prompts.map((p: { id: string }) => p.id),
+      [mockMsg.id],
+    );
+    for (const run of [r1, r2]) {
+      instance.store.subagents.save(
+        {
+          sessionId: "session-" + run.id,
+          runId: run.id,
+          template: "coding",
+          role: "member",
+          rounds: [],
+        },
+        run.conversationKey,
+        run.actorId,
+      );
+    }
 
     const batchConvRes = await instance.app.inject({
       method: "POST",
@@ -456,6 +484,8 @@ test("batch conversation deletion (mock + external) and batch/scope memory delet
       payload: { ids: [mockMsg.conversationKey, extMsg.conversationKey, "nonexistent"] },
     });
     assert.equal(batchConvRes.statusCode, 200);
+    assert.equal(instance.store.subagents.managed(r1.id), false);
+    assert.equal(instance.store.subagents.managed(r2.id), false);
     const batchConv = batchConvRes.json();
     assert.deepEqual(batchConv.deletedIds, [mockMsg.conversationKey, extMsg.conversationKey]);
     assert.deepEqual(batchConv.skippedIds, [{ id: "nonexistent", reason: "missing" }]);

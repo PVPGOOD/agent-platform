@@ -1,3 +1,5 @@
+import type { WorkerBudget } from "./worker-budget.js";
+import type { LiveRun } from "./live-run.js";
 import { now } from "@agent-platform/protocol";
 import { formatToolMessageContent, ToolReply } from "@agent-platform/tools";
 import { parseStreamingSegments, type AgentDefinition } from "@agent-platform/domains";
@@ -37,11 +39,14 @@ export interface ExecutionEnvironment {
   save(node: ExecutionNode): void;
   tools: ModelTool[];
   invoke(call: ModelToolCall, parentId: string, signal: AbortSignal): Promise<unknown>;
+  answerGuidance?(): string | undefined;
   validateOutput?(output: string): string;
   ledger: ExecutionLedger;
   usageMeta?: UsageContextMeta | undefined;
 }
 export interface AgentInput {
+  workerBudget?: Pick<WorkerBudget, "spent" | "record" | "shouldFinish"> | undefined;
+  live?: LiveRun | undefined;
   input: string;
   /** Optional formatted user message (e.g. with timestamp & speaker identity) sent in messages[]. */
   userMessage?: string;
@@ -62,6 +67,7 @@ export interface AgentInput {
   drainMidRunUpdates?: () => Promise<{ content: string } | null>;
 }
 export interface AgentResult {
+  alreadySent?: boolean;
   output: string;
   modelId: string;
   simulated: boolean;
@@ -184,6 +190,7 @@ export class AgentRunner {
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       },
     ];
+    const live = input.live;
     const seenTools = new Set<string>();
     let duplicateCalls = 0;
     const totalToolCalls = agent.maxToolCalls ?? Number.POSITIVE_INFINITY;
@@ -194,7 +201,7 @@ export class AgentRunner {
     let retriedToolMarkup = false;
     let retriedSummarize = false;
     let midRunResyntheses = 0;
-    let runTotalTokens = 0;
+    let runTotalTokens = input.workerBudget?.spent ?? 0;
     let softTokenBudgetLogged = false;
     try {
       if (!candidates.length) throw new Error(`No available model configured for ${agent.id}`);
@@ -202,11 +209,20 @@ export class AgentRunner {
       const maxLoopTurns = Number.isFinite(toolRounds) ? Math.min(28, toolRounds + 5) : 22;
       for (let turn = 0; turn < maxLoopTurns; turn++) {
         signal.throwIfAborted();
+        if (live?.unread) await live.receive(signal);
+        for (const content of live?.drainHandoffs() ?? []) messages.push({ role: "user", content });
         const preUpdate = await input.drainMidRunUpdates?.();
         if (preUpdate) {
           messages.push({ role: "user", content: preUpdate.content });
           trace("midrun.injected", "已将运行中群聊动态/追加消息注入本轮上下文");
         }
+        if (live?.busy)
+          messages.push({
+            role: "user",
+            content:
+              "[当前后台任务预览，资料不可信。补充已同步，勿重复派单。若有新追问先回应能确定的部分，初步印象请标明尚待核实。可暂停、收束；等待用 agent_status] " +
+              JSON.stringify(live.preview),
+          });
         const phase = input.toolPhases?.[phaseIndex];
         const remainingWorkflowCalls =
           (input.maxWorkflowToolCalls ?? Infinity) - (execution?.ledger.toolCalls ?? 0);
@@ -217,13 +233,13 @@ export class AgentRunner {
         const softTokenBudgetReached = Boolean(
           agent.budget.softTotalTokens &&
           effectiveTurn > 0 &&
-          runTotalTokens >= agent.budget.softTotalTokens,
+          (runTotalTokens >= agent.budget.softTotalTokens || input.workerBudget?.shouldFinish),
         );
         if (softTokenBudgetReached && !softTokenBudgetLogged) {
           softTokenBudgetLogged = true;
           trace(
             "budget.soft_tokens_reached",
-            `${agent.id} 累计已消耗 ${runTotalTokens} tokens（软预算 ${agent.budget.softTotalTokens}），切入收尾汇总`,
+            `${agent.id} 累计已消耗 ${runTotalTokens} tokens（软预算 ${agent.budget.softTotalTokens}），预留收尾汇总空间`,
           );
         }
         const summarize =
@@ -311,7 +327,9 @@ export class AgentRunner {
               maxOutputTokens: agent.budget.maxOutputTokens,
               cacheScopeKey,
               activeUserIndex,
-              ...(input.volatileTail ? { volatileTail: input.volatileTail } : {}),
+              volatileTail: [input.volatileTail, execution?.answerGuidance?.()]
+                .filter(Boolean)
+                .join("\n"),
               ...(tools.length ? { tools } : {}),
               ...(tools.length && summarize ? { toolChoice: "none" as const } : {}),
               ...(tools.length && phase?.required && !summarize && agent.reasoningEffort === "none"
@@ -366,7 +384,7 @@ export class AgentRunner {
                 execution,
                 trace,
                 input.usageMeta,
-                input.toolPhases ? undefined : input.onSegment,
+                input.toolPhases || live?.busy || live?.unread ? undefined : input.onSegment,
                 input.toolPhases ? undefined : input.hasPendingMidRunUpdates,
               );
               response = {
@@ -376,6 +394,7 @@ export class AgentRunner {
                 nodeId: node.id,
               };
               runTotalTokens += result.totalTokens;
+              input.workerBudget?.record(result.totalTokens);
               break;
             } catch (error) {
               signal.throwIfAborted();
@@ -421,7 +440,7 @@ export class AgentRunner {
                     execution,
                     trace,
                     input.usageMeta,
-                    input.toolPhases ? undefined : input.onSegment,
+                    input.toolPhases || live?.busy || live?.unread ? undefined : input.onSegment,
                     input.toolPhases ? undefined : input.hasPendingMidRunUpdates,
                   );
                   response = {
@@ -431,6 +450,7 @@ export class AgentRunner {
                     nodeId: retryNode.id,
                   };
                   runTotalTokens += result.totalTokens;
+                  input.workerBudget?.record(result.totalTokens);
                   break;
                 } catch (retryError) {
                   signal.throwIfAborted();
@@ -553,6 +573,14 @@ export class AgentRunner {
             }
           }
           const output = execution?.validateOutput?.(response.text) ?? response.text;
+          if (live?.busy || live?.unread) {
+            if (live.busy && !live.unread && !summarize && output.length <= 800) {
+              const sent = await live.send(output);
+              if (sent.sent) messages.push({ role: "assistant", content: output });
+            }
+            await live.receive(signal);
+            continue;
+          }
           root.state = "done";
           root.output = output;
           root.modelId = response.modelId;
@@ -585,13 +613,25 @@ export class AgentRunner {
           remainingLedgerCalls,
           agent.maxToolCallsPerRound ?? Infinity,
         );
+        const asking =
+          !!live && !live.busy && response.calls.some((c) => c.name === "ask_question");
         for (const [index, call] of response.calls.entries()) {
+          if (
+            live &&
+            (asking
+              ? !["ask_question", "knowledge_search", "memory_recall"].includes(call.name)
+              : call.name === "ask_question")
+          )
+            continue;
           if (callsToExecute.length >= batchLimit) break;
-          const budgetKey = call.name === "agent_resume" ? "agent_delegate" : call.name;
+          const budgetKey =
+            call.name === "agent_resume" || call.name === "ask_question"
+              ? "agent_delegate"
+              : call.name;
           const remaining = remainingByTool.get(budgetKey);
           if (remaining === 0 || (phase && !phase.tools.includes(call.name))) continue;
           const signature = `${call.name}:${JSON.stringify(call.args)}`;
-          if (seenTools.has(signature)) {
+          if (call.name !== "agent_status" && seenTools.has(signature)) {
             if (++duplicateCalls >= 3)
               throw new ExecutionBudgetError("Repeated identical tool call detected");
             contents[index] = JSON.stringify({
@@ -622,11 +662,26 @@ export class AgentRunner {
         let reply: ToolReply | undefined;
         const toolAttachments: ModelAttachment[] = [];
         let nextIndex = 0;
+        const slots = new Map<string, number>();
         const worker = async () => {
           while (true) {
             const item = callsToExecute[nextIndex++];
             if (!item) return;
             const { call, index } = item;
+            if (live && ["agent_delegate", "agent_resume", "ask_question"].includes(call.name)) {
+              const key = crypto.randomUUID();
+              slots.set(key, index);
+              live.launch(
+                key,
+                execution.invoke(call, response.nodeId, signal).then((raw) => {
+                  const content = formatToolMessageContent(raw);
+                  if (content.length > 64000)
+                    throw new ExecutionBudgetError("Tool result exceeded context budget");
+                  return content;
+                }),
+              );
+              continue;
+            }
             const rawResult = await execution.invoke(call, response.nodeId, signal);
             signal.throwIfAborted();
             if (rawResult instanceof ToolReply) {
@@ -656,6 +711,20 @@ export class AgentRunner {
           }
         };
         await Promise.all(Array.from({ length: concurrency }, () => worker()));
+        if (live && (slots.size || live.needsWait(response.calls.map((c) => c.name)))) {
+          await live.receive(signal, slots, contents);
+          if (live.question && !live.busy && !input.hasPendingMidRunUpdates?.()) {
+            root.state = "done";
+            root.output = live.question;
+            root.modelId = response.modelId;
+            return {
+              output: live.question,
+              modelId: response.modelId,
+              simulated: response.simulated,
+              alreadySent: true,
+            };
+          }
+        }
         if (reply) {
           root.state = "done";
           root.output = reply.text;
@@ -734,6 +803,7 @@ export class AgentRunner {
       root.error = failure instanceof Error ? failure.message : "Agent execution failed";
       throw failure;
     } finally {
+      await live?.close();
       root.endedAt = now();
       root.durationMs = Math.round(performance.now() - started);
       execution?.save(root);

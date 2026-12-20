@@ -1,3 +1,4 @@
+import { restoreGuides } from "../packages/core/src/agents/skill-reuse.js";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
@@ -72,6 +73,10 @@ test("research uses its own model, persists full results to disk for secondary r
         assert.equal(request.modelId, "mock-chat");
         yield { type: "text_delta", text: '{"allow":true}' };
       } else if (request.purpose === "extract" && request.input === "核实功耗") {
+        assert.match(
+          request.cache?.volatileTail ?? "",
+          /已读指南要点[\s\S]*github-api-guide[\s\S]*筛选窗口/,
+        );
         const prior = JSON.parse(request.context!).resumedResearch.rounds[0];
         assert.deepEqual(prior.recordIds, [capturedRecordId]);
         assert.match(prior.findings[0], /尚未核实功耗上限/);
@@ -98,6 +103,10 @@ test("research uses its own model, persists full results to disk for secondary r
         if (!toolMsg) {
           assert.doesNotMatch(request.system ?? "", /本次子任务动态预算/);
           assert.match(request.cache?.volatileTail ?? "", /本次子任务动态预算/);
+          yield {
+            type: "tool_call",
+            call: { id: "guide", name: "skills_read", args: { names: ["github-api-guide"] } },
+          };
           yield {
             type: "tool_call",
             call: {
@@ -326,6 +335,10 @@ test("research uses its own model, persists full results to disk for secondary r
       assert.equal(
         JSON.parse(req.context!).researchSession?.id,
         sender === "alice" ? researchRun.id : undefined,
+      );
+      assert.equal(
+        JSON.parse(req.context!).researchSession?.sessionId,
+        sender === "alice" ? sessionId : undefined,
       );
       assert.ok(req.tools?.some((t) => t.name === "research_read"));
       assert.notEqual(req.toolChoice, "required");
@@ -733,4 +746,30 @@ test("only restore unique fetched Markdown links with decimal version spelling c
   const variants = new Set(["https://t.io/1-2-3", "https://t.io/1.2-3"]);
   const ambiguous = link("https://t.io/1-2.3");
   assert.equal(restoreBenchmarkLinks(ambiguous, variants), ambiguous);
+});
+
+test("visible sessions reuse workflow guides across main turns and same-template dispatches without importing unrelated skills", () => {
+  const session = {
+    sessionId: "s",
+    template: "coding",
+    runId: "r",
+    role: "member",
+    rounds: [],
+    skillKeys: ["workspace-coding", "github-workspace-research/git-history-and-diff.md"],
+  };
+  const loaded = new Set<string>();
+  const main = restoreGuides(
+    "chat.main",
+    loaded,
+    [],
+    ["research-followup", "research-followup", "model-benchmark", "workspace-coding"],
+  );
+  assert.deepEqual([...loaded], ["research-followup"]);
+  assert.equal(main?.split("追问优先复用已有证据").length, 2);
+  const worker = new Set<string>();
+  assert.match(restoreGuides("coding.specialist", worker, [session]) ?? "", /sandbox_git_prepare/);
+  assert.deepEqual([...worker], ["workspace-coding"]);
+  assert.ok(main && main.length <= 400 && !main.includes("##"));
+  assert.equal(restoreGuides("research.agent", new Set(), [session]), undefined);
+  assert.equal(restoreGuides("chat.main", new Set(), []), undefined);
 });

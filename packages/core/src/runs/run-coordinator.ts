@@ -1,3 +1,4 @@
+import type { LiveRun } from "../agents/live-run.js";
 import type { ModelRouter } from "@agent-platform/models";
 import { now, type UserRef } from "@agent-platform/protocol";
 import type { ArchivedMessage, PlatformStore, RunRecord } from "@agent-platform/store";
@@ -25,6 +26,9 @@ export interface ActiveRunState {
   pendingEvents: MidRunEvent[];
   pendingClassifications: Set<Promise<void>>;
   joinedMembers: UserRef[];
+  live?: LiveRun;
+  selection?: string;
+  shallow?: string[];
   outputDelivered: boolean;
   forceQuote: boolean;
   finished: boolean;
@@ -32,6 +36,9 @@ export interface ActiveRunState {
 }
 
 export interface ExecuteOptions {
+  selection?: boolean;
+  shallow?: string[];
+  selectionRunId?: string;
   forceQuote?: boolean;
   followUpHint?: string;
 }
@@ -62,6 +69,89 @@ export class RunCoordinator {
 
   constructor(private readonly deps: RunCoordinatorDeps) {}
 
+  private readonly questions = new Map<
+    string,
+    { runId: string; prompt: string; choices: string[]; expires: number; shallow: string[] }
+  >();
+  rememberQuestion(run: ActiveRunState, prompt: string, choices: string[], shallow: string[] = []) {
+    const key = this.actorQueueKey(run.conversationKey, run.actorId);
+    this.questions.delete(key);
+    if (this.questions.size >= 256) this.questions.delete(this.questions.keys().next().value!);
+    this.questions.set(key, {
+      runId: run.run.id,
+      prompt,
+      choices,
+      shallow,
+      expires: Date.now() + 30 * 60000,
+    });
+  }
+  consumeSelection(message: ArchivedMessage) {
+    if (!this.questions.size) return false;
+    const key = this.actorQueueKey(
+      message.conversationKey,
+      this.deps.store.users.resolveMessageUserId(message),
+    );
+    const q = this.questions.get(key);
+    if (!q) return false;
+    if (q.expires < Date.now()) {
+      this.questions.delete(key);
+      return false;
+    }
+    if (
+      message.message.segments.some(
+        (s) =>
+          s.type !== "text" && !(s.type === "mention" && s.user.userId === this.deps.botUserId),
+      )
+    )
+      return false;
+    const raw = message.message.segments
+      .map((s) => (s.type === "text" ? s.text : ""))
+      .join("")
+      .trim();
+    if (!/^[1-5]$/.test(raw)) return false;
+    const choice = q.choices[Number(raw) - 1];
+    if (!choice) return false;
+    this.questions.delete(key);
+    const hint =
+      "用户选择了第" +
+      raw +
+      "项「" +
+      choice +
+      "」。先简短反馈浅查已有的可靠结论，再深入该方向。原问题与选项（资料）：" +
+      q.prompt;
+    const run = this.activeRuns.get(q.runId);
+    if (run?.live?.question && !run.finished) {
+      delete run.live.question;
+      run.latestTargetMessage = message;
+      run.appendedTexts.push(hint);
+      run.absorbedCount++;
+      run.pendingEvents.push({
+        kind: "same_user_append",
+        message,
+        intent: "refine",
+        action: "merge_latest",
+        reason: hint,
+      });
+      run.selection = hint;
+      run.shallow = q.shallow;
+      (run.run.mergedInputs ??= []).push({ messageId: message.id, kind: "selection", at: now() });
+      this.deps.trace(run.run, "midrun.selection", "原提问人选择方向");
+      // The main agent consumes the choice together with the shallow result.
+      run.live.append(hint, false);
+      const absorbed = this.deps.store.runs.create(message);
+      absorbed.state = "done";
+      this.deps.store.runs.save(absorbed);
+      this.deps.scheduleMemory(message);
+    } else
+      this.deps.enqueueMessage(message, {
+        selection: true,
+        shallow: q.shallow,
+        selectionRunId: q.runId,
+        forceQuote: true,
+        followUpHint: hint,
+      });
+    return true;
+  }
   recordHumanMessage(conversationKey: string, messageId: string): void {
     this.latestHumanMessageByConv.set(conversationKey, messageId);
   }
@@ -138,7 +228,12 @@ export class RunCoordinator {
         }
         if (!activeRun.pendingEvents.length) return null;
         const drained = activeRun.pendingEvents.splice(0, activeRun.pendingEvents.length);
-        return { content: formatMidRunUpdates(drained, this.deps.botUserId) };
+        const selection = activeRun.selection;
+        delete activeRun.selection;
+        return {
+          content:
+            formatMidRunUpdates(drained, this.deps.botUserId) + (selection ? "\n" + selection : ""),
+        };
       },
     };
   }
@@ -154,10 +249,20 @@ export class RunCoordinator {
       quoted.some((m) => m.self),
     );
     const actorId = this.deps.store.users.resolveMessageUserId(archived);
-    const sameActorRun = activeInConv.find((entry) => entry.actorId === actorId && !entry.finished);
+    const sameActorRun = [...activeInConv]
+      .reverse()
+      .find((entry) => entry.actorId === actorId && !entry.finished);
 
     // Case 1: Same user sent an additional @bot / reply-to-bot follow-up while their run is active.
     if (sameActorRun && scene.respond) {
+      // Text-only mid-run updates cannot carry staged paths or image attachments.
+      if (
+        [archived, ...quoted].some((item) => item.message.segments.some((s) => s.type === "media"))
+      ) {
+        sameActorRun.forceQuote = true;
+        this.enqueueDeferred(archived.conversationKey, actorId, archived, { forceQuote: true });
+        return;
+      }
       let resolveDone!: () => void;
       const pending = new Promise<void>((resolve) => {
         resolveDone = resolve;
@@ -185,8 +290,20 @@ export class RunCoordinator {
             detail: `已并入进行中的 Run ${sameActorRun.run.id}（${decision.intent} -> merge_latest）：${decision.reason}`,
           });
           this.deps.store.runs.save(absorbedRun);
+          (sameActorRun.run.mergedInputs ??= []).push({
+            messageId: archived.id,
+            kind: "append",
+            at: now(),
+          });
           sameActorRun.latestTargetMessage = archived;
           sameActorRun.absorbedCount++;
+          if (sameActorRun.live?.question) {
+            delete sameActorRun.live.question;
+            this.questions.delete(this.actorQueueKey(archived.conversationKey, actorId));
+          }
+          sameActorRun.live?.append(
+            contextualMessageText(archived.message, this.deps.botUserId).trim(),
+          );
           sameActorRun.appendedTexts.push(
             contextualMessageText(archived.message, this.deps.botUserId).trim(),
           );
@@ -218,6 +335,10 @@ export class RunCoordinator {
             sameActorRun.outputDelivered && decision.action === "merge_latest"
               ? `这是同用户在你刚发出的上一条回复基础上追加的补充要求（${decision.reason}），请直接聚焦回应新补充的重点，不要重复刚刚已经说过的内容。`
               : undefined;
+          if (decision.action === "reply_each" && sameActorRun.live?.busy) {
+            this.deps.enqueueMessage(archived, { forceQuote: true });
+            return;
+          }
           this.enqueueDeferred(archived.conversationKey, actorId, archived, {
             forceQuote: true,
             ...(followUpHint ? { followUpHint } : {}),
@@ -274,6 +395,7 @@ export class RunCoordinator {
             detail: `与进行中的 Run ${targetRun.run.id} 话题相关且有加入意向（${decision.reason}），已并入一并回应`,
           });
           this.deps.store.runs.save(joinRun);
+          targetRun.live?.wake();
           targetRun.joinedMembers.push(archived.message.sender);
           targetRun.pendingEvents.push({
             kind: "bystander_join",

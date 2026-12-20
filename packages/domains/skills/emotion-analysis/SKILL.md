@@ -3,7 +3,8 @@ name: emotion-analysis
 kind: ondemand
 agents: [chat.main]
 title: 情绪分析与日记复盘
-description: 用户想弄清自己为什么难受、分辨混合情绪、梳理触发点和内耗、分析日记或一段时间的心情变化时读取。也适用于先安慰再分析、分析后想试一个调整办法。单纯倾诉优先 emotional-support，侧重双方互动或代写回复优先 relationship-chat-review。
+description: 明确要求梳理情绪原因、触发点或日记变化时使用。倾诉陪伴用 emotional-support，不默认同时读取两份。
+resumeHint: 仅在用户要分析时区分事件、感受、解释和需要。解释用试探语气，允许纠正；倾诉时先听。涉及安全风险优先核对危机指引。
 ---
 
 # 情绪分析与日记复盘

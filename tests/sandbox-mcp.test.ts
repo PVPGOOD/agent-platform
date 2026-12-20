@@ -734,7 +734,7 @@ test("Host workspace mode runs git insights (recent_commits + diff), read/write/
   }
 });
 
-test("Markdown reading supports .md variants in readSkills and fenced/UTF-16/octet-stream .md attachments in loadConversationMedia", async () => {
+test("Skills support Markdown variants and conversation files stay out of model input", async () => {
   // 1. readSkills handles <skill>/SKILL.md, <skill>.md, and backslash reference paths
   const skillRes = readSkills(
     [
@@ -753,7 +753,7 @@ test("Markdown reading supports .md variants in readSkills and fenced/UTF-16/oct
     ),
   );
 
-  // 2. loadConversationMedia reads .md with inner triple backticks, UTF-16 LE BOM, and recent md follow-up
+  // Recent files pass only a sandbox path. A missing resolver never falls back to local text.
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-platform-md-media-"));
   try {
     const mdWithCode = "# 笔记\n\n```ts\nconst x = 1;\n```\n";
@@ -803,12 +803,12 @@ test("Markdown reading supports .md variants in readSkills and fenced/UTF-16/oct
       [],
       [sentFileMsg, followUpMsg],
       new AbortController().signal,
+      async () => ({ path: "uploads/test/notes.bin" }),
     );
     assert.equal(loadedRecent.textBlocks.length, 1);
-    // Outer fence must use 4 backticks so inner ```ts does not break markdown framing.
-    assert.match(loadedRecent.textBlocks[0]!, /````\n# 笔记/);
-    assert.match(loadedRecent.textBlocks[0]!, /const x = 1;/);
-
+    assert.ok(loadedRecent.textBlocks[0]!.includes("uploads/test/notes.bin"));
+    assert.ok(!JSON.stringify(loadedRecent).includes("const x = 1"));
+    assert.deepEqual(loadedRecent.attachments, []);
     const utf16Msg = makeMsg("m3", "2026-12-16T10:01:00Z", [
       {
         type: "media",
@@ -825,7 +825,8 @@ test("Markdown reading supports .md variants in readSkills and fenced/UTF-16/oct
       new AbortController().signal,
     );
     assert.equal(loadedUtf16.textBlocks.length, 1);
-    assert.match(loadedUtf16.textBlocks[0]!, /UTF16 标题/);
+    assert.match(loadedUtf16.textBlocks[0]!, /未能加载/);
+    assert.ok(!JSON.stringify(loadedUtf16).includes("UTF16 标题"));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

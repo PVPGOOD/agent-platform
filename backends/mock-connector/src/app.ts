@@ -50,7 +50,7 @@ export function createMockConnector(options: {
           typing: false,
           quote: true,
           mention: true,
-          segments: options.fixture?.segments ?? ["text", "mention", "quote"],
+          segments: options.fixture?.segments ?? ["text", "mention", "quote", "media"],
           maxTextLength: options.fixture?.maxTextLength ?? 20_000,
           historyFetch: false,
         },
@@ -136,7 +136,7 @@ export function createMockConnector(options: {
     const parsed = mockMessageSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "Invalid simulator message" });
     const input = parsed.data;
-    const segments: Segment[] = [{ type: "text", text: input.text }];
+    const segments: Segment[] = [{ type: "text", text: input.text }, ...(input.media ?? [])];
     if (input.mentionBot)
       segments.unshift({ type: "mention", user: { platform: "mock", userId: "bot" } });
     if (input.quoteMessageId) segments.unshift({ type: "quote", messageId: input.quoteMessageId });

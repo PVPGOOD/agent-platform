@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { FastifyInstance, FastifyRequest, HTTPMethods } from "fastify";
-import { errorSchema, type BuildInfo } from "@agent-platform/api-contracts";
+import { errorSchema, maxUploadBase64Length, type BuildInfo } from "@agent-platform/api-contracts";
 import { messageText } from "@agent-platform/protocol";
 import type { AgentPlatform, agentToolCatalog } from "@agent-platform/core";
 import type { PlatformStore } from "@agent-platform/store";
@@ -18,6 +18,7 @@ import { LegacyMaintenanceService } from "../../maintenance.js";
 import type { ModelPricingCatalog } from "../../pricing-catalog.js";
 
 export interface RouteDependencies {
+  inboundMedia: import("../../inbound-media.js").InboundMedia;
   store: PlatformStore;
   platform: AgentPlatform;
   build: BuildInfo | undefined;
@@ -130,6 +131,8 @@ export function createRouteContext(app: FastifyInstance, deps: RouteDependencies
     app.route({
       method,
       url,
+      // Allow for Base64 expansion, per-file padding and JSON metadata only on this route.
+      ...(path === "/simulator/messages" ? { bodyLimit: maxUploadBase64Length + 128 * 1024 } : {}),
       handler: async (request, reply) => {
         if (body) body.parse(request.body);
         if (query) request.query = query.parse(request.query);

@@ -1,3 +1,4 @@
+import { WorkerBudget } from "../packages/core/src/agents/worker-budget.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -590,62 +591,72 @@ test("hitting ledger tool cap and accidental tool call on summarize turn salvage
   assert.equal(result.output, "salvaged from facts 1 and 2");
 });
 
-test("runner triggers automatic summarize turn when softTotalTokens budget is reached", async () => {
-  let calls = 0;
-  const traces: string[] = [];
-  const provider: ModelProvider = {
-    id: "mock",
-    health: async () => ({ ok: true }),
-    async *stream(request) {
-      calls++;
-      if (calls === 1) {
-        yield { type: "tool_call", call: { id: "c1", name: "read", args: { q: "1" } } };
-        yield { type: "usage", input: 6_000, output: 1_000 };
-        yield { type: "end", reason: "tool_use" };
-        return;
-      }
-      // Second turn must already be forced into summarize mode because 7,000 >= softTotalTokens (5,000)
-      assert.equal(request.toolChoice, "none");
-      yield { type: "text_delta", text: "concise summary after soft token cap" };
-      yield { type: "usage", input: 6_500, output: 120 };
-      yield { type: "end", reason: "stop" };
-    },
-  };
-  const result = await new AgentRunner(() => router(provider)).run(
-    {
-      ...chatAgent,
-      allowedTools: ["read"],
-      maxToolRounds: 6,
-      maxToolCalls: 10,
-      budget: { ...chatAgent.budget, softTotalTokens: 5_000 },
-    },
-    {
-      input: "investigate deeply",
-      context: "",
-      signal: new AbortController().signal,
-      execution: {
-        runId: "test-soft-budget",
-        parentId: null,
-        depth: 0,
-        save() {},
-        tools: [{ name: "read", description: "Read", inputSchema: { type: "object" } }],
-        invoke: async () => ({ ok: true }),
-        ledger: {
-          modelCalls: 0,
-          maxModelCalls: 8,
-          toolCalls: 0,
-          maxToolCalls: 10,
-          outputTokens: 0,
-          maxOutputTokens: 20_000,
+for (const predictive of [false, true])
+  test(
+    predictive
+      ? "research resume shares previous spending and reserves its last response"
+      : "runner triggers automatic summarize turn when softTotalTokens budget is reached",
+    async () => {
+      const budget = predictive ? new WorkerBudget(30000) : undefined;
+      budget?.record(11000);
+      let calls = 0;
+      const traces: string[] = [];
+      const provider: ModelProvider = {
+        id: "mock",
+        health: async () => ({ ok: true }),
+        async *stream(request) {
+          calls++;
+          if (calls === 1) {
+            yield { type: "tool_call", call: { id: "c1", name: "read", args: { q: "1" } } };
+            yield { type: "usage", input: 6_000, output: 1_000 };
+            yield { type: "end", reason: "tool_use" };
+            return;
+          }
+          // Either over the normal threshold or too close to it for a tool round plus final answer.
+          assert.equal(request.toolChoice, "none");
+          yield { type: "text_delta", text: "concise summary after soft token cap" };
+          yield { type: "usage", input: 6_500, output: 120 };
+          yield { type: "end", reason: "stop" };
         },
-      },
+      };
+      const result = await new AgentRunner(() => router(provider)).run(
+        {
+          ...chatAgent,
+          allowedTools: ["read"],
+          maxToolRounds: 6,
+          maxToolCalls: 10,
+          budget: { ...chatAgent.budget, softTotalTokens: budget?.limit ?? 5_000 },
+        },
+        {
+          workerBudget: budget,
+          input: "investigate deeply",
+          context: "",
+          signal: new AbortController().signal,
+          execution: {
+            runId: "test-soft-budget",
+            parentId: null,
+            depth: 0,
+            save() {},
+            tools: [{ name: "read", description: "Read", inputSchema: { type: "object" } }],
+            invoke: async () => ({ ok: true }),
+            ledger: {
+              modelCalls: 0,
+              maxModelCalls: 8,
+              toolCalls: 0,
+              maxToolCalls: 10,
+              outputTokens: 0,
+              maxOutputTokens: 20_000,
+            },
+          },
+        },
+        (stage) => traces.push(stage),
+      );
+      assert.equal(calls, 2);
+      if (budget) assert.equal(budget.spent, 24620);
+      assert.equal(result.output, "concise summary after soft token cap");
+      assert.ok(traces.includes("budget.soft_tokens_reached"));
     },
-    (stage) => traces.push(stage),
   );
-  assert.equal(calls, 2);
-  assert.equal(result.output, "concise summary after soft token cap");
-  assert.ok(traces.includes("budget.soft_tokens_reached"));
-});
 
 test("a group update arriving during planning replans research before spending a tool call", async () => {
   let pending = false;

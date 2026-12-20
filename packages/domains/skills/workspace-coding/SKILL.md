@@ -1,6 +1,7 @@
 ---
 name: workspace-coding
 kind: ondemand
+resumeHint: 核对缓存，必要时 sandbox_git_prepare(repo,cwd)，只读不传 branch。
 agents: [coding.specialist]
 title: 工作区源码同步、架构拓扑、ASCII 调用链与沙箱执行指南
 description: 需要克隆/同步 GitHub 仓库、快速看项目架构拓扑、生成 ASCII 调用链、分析源码/近期 git diff 或验证沙箱命令时读取
@@ -18,7 +19,7 @@ description: 需要克隆/同步 GitHub 仓库、快速看项目架构拓扑、�
 - **快速摸清项目架构、核心模块与调用链**：
   - `sandbox_repo_topology(cwd)`：一键产出目录树、核心高扇入模块排行（`coreModules`）、**纯文本 `asciiTopology` 依赖图**与 Mermaid 图。
   - `sandbox_call_graph(cwd, entry?, symbol?, direction?)`：快速生成**静态 ASCII 调用链 / 模块导入链**（带 `file:line` 锚点），可自动从入口展开或围绕核心函数双向追踪上下游。
-  - `sandbox_git_insights(action='overview' | 'recent_commits' | 'diff' | 'authors' | 'activity' | 'hotspots')`：结构化查看近期维护节奏、提交记录与 diff（已精简为 7 位短 SHA、无邮箱噪音），细看单文件传 `path`。
+  - `sandbox_git_insights(action='profile' | 'overview' | 'recent_commits' | 'diff' | 'authors' | 'activity' | 'hotspots')`：结构化查看近期维护节奏、提交记录与 diff（已精简为 7 位短 SHA、无邮箱噪音），细看单文件传 `path`。
 - 核实单项行为时先用 `sandbox_code_inspect` 定位定义与引用，再用 `sandbox_read_file` 只读命中行段；非全局问题不扫描全仓。
 
 ## 3. 自由命令执行与渐进式 PR 边界

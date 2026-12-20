@@ -68,7 +68,7 @@ const TURN_INTENT_SYSTEM = [
   '4) relation="multi_intent"：单条发言混合了多个独立意图（例如既追问 A 又新问 B），在 intents 中拆成 2–4 条简短子意图。',
   '5) confidence："high"（结合上下文或 userHabits 把握充分）或 "low"（存在歧义、不确定是否切题或简写把握不足，应先查记忆或反问确认）。',
   "6) memorySlots：仅列出 memoryIndex 中与本轮话题或消歧有明确直接关联的槽位名（0–4 个）；通用概念问答与无关话题一律省略。",
-  "7) suggestedSkills：仅在明确命中复杂专项场景时列出 availableSkills 中的技能名（0–1 个，最多 2 个，如复杂平台配置/排障填 platform-ops、多轮联网追问填 research-followup、情绪分析填 emotion-analysis 等）；普通闲聊、通用常识问答、以及简单只读自检（如查版本、查身份、查当前上下文占用）一律不填。",
+  "7) suggestedSkills：仅在明确命中复杂专项场景时列出 availableSkills 中的技能名（0–1 个，最多 2 个，如复杂平台配置/排障填 platform-ops、多轮联网追问填 research-followup、仅明确要求分析情绪原因才填 emotion-analysis，延续倾诉不重复推荐等）；普通闲聊、通用常识问答、以及简单只读自检（如查版本、查身份、查当前上下文占用）一律不填。",
   "只输出一个严格 JSON 对象，不要附加解释。",
 ].join("\n");
 
