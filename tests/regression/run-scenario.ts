@@ -55,6 +55,7 @@ export async function runScenario(
     expected: "reply" | "silence";
     runId: string | null;
     scene: string | null;
+    timeline: { stage: string; elapsedMs: number }[];
     deliveryStates: string[];
     deliveryMs: number | null;
     deliveries: { id: string; state: string; messageId: string | null; echoAt: string | null }[];
@@ -199,6 +200,11 @@ export async function runScenario(
       expected,
       runId: run?.id ?? null,
       scene: run?.trace.find(({ stage }) => stage === "scene")?.detail ?? null,
+      timeline:
+        run?.trace.map(({ stage, at }) => ({
+          stage,
+          elapsedMs: Date.parse(at) - Date.parse(input.receivedAt ?? run!.createdAt),
+        })) ?? [],
       deliveryStates: deliveries.map(({ state }) => state),
       deliveryMs,
       deliveries: deliveryRows,
@@ -261,6 +267,8 @@ export async function runScenario(
       );
     }
     seedFixtures(scenario, store, databasePath, connectorId, conversation);
+    if (scenario.previousContract)
+      store.settings.set(`prompt.contractVersion:${key}`, "regression-previous");
 
     let final: Awaited<ReturnType<typeof play>> | undefined;
     const turns = scenario.turns ?? [

@@ -170,6 +170,8 @@ export interface Scenario {
   /** Optional prior isolated conversations (group or private DM) executed before the main conversation to test cross-conversation / DM-to-group leakage isolation. */
   preConversations?: readonly PreConversationTurn[];
   seedHistory?: readonly SeedHistoryTurn[];
+  /** Simulate a conversation opened under an earlier prompt contract. */
+  previousContract?: boolean;
   /** Optional pre-seeded memory entries (with custom validFrom offsets) to test time-weight decay & recall. */
   seedMemories?: readonly SeedMemoryEntry[];
   /** Optional multi-turn live conversation script (supports interleaved multi-speaker chatter). */

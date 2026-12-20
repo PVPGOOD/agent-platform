@@ -1,9 +1,6 @@
 import { z } from "zod";
 import {
   conversationUsageSchema,
-  legacyCleanupRequestSchema,
-  legacyCleanupResultSchema,
-  legacyScanResultSchema,
   pricingCatalogMetaSchema,
   recentDiagnosticsSchema,
   usageDeleteRequestSchema,
@@ -17,8 +14,8 @@ import { HttpError } from "../../errors.js";
 import { buildUsageSummary, deleteUsageData } from "../../usage-analytics.js";
 import type { RouteContext } from "./shared.js";
 
-export function registerUsageMaintenanceRoutes(ctx: RouteContext): void {
-  const { route, id, enrichRuns, maintenance, deps } = ctx;
+export function registerUsageRoutes(ctx: RouteContext): void {
+  const { route, id, enrichRuns, deps } = ctx;
   const { store, configuration, regressionDir, pricing } = deps;
 
   route("GET", "/conversations/:id/usage", conversationUsageSchema, (request) => {
@@ -93,15 +90,6 @@ export function registerUsageMaintenanceRoutes(ctx: RouteContext): void {
       return result;
     },
     usageDeleteRequestSchema,
-  );
-
-  route("GET", "/maintenance/legacy", legacyScanResultSchema, () => maintenance.scan());
-  route(
-    "POST",
-    "/maintenance/legacy/cleanup",
-    legacyCleanupResultSchema,
-    (request) => maintenance.cleanup(legacyCleanupRequestSchema.parse(request.body)),
-    legacyCleanupRequestSchema,
   );
 
   route("GET", "/diagnostics/recent", recentDiagnosticsSchema, (request) => {

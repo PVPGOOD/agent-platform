@@ -1,15 +1,7 @@
-import {
-  chatAgent,
-  memoryAgent,
-  computePromptContractVersion,
-  delegationTemplates,
-  type AgentDefinition,
-} from "@agent-platform/domains";
+import { chatAgent, memoryAgent, type AgentDefinition } from "@agent-platform/domains";
 import type { ModelRouter } from "@agent-platform/models";
-import type { PlatformStore, ArchivedMessage, RunRecord } from "@agent-platform/store";
-import type { ToolCatalogEntry } from "@agent-platform/tools";
-import type { AgentRunner, TraceSink } from "../agents/runner.js";
-import { subagentToolCatalog } from "../agents/execution.js";
+import type { PlatformStore, ArchivedMessage } from "@agent-platform/store";
+import type { AgentRunner } from "../agents/runner.js";
 import { formatLocalTime } from "../agents/context.js";
 import {
   compactConversationIfNeeded,
@@ -26,12 +18,11 @@ interface CompactionDeps {
   signal: AbortSignal;
   agent: () => AgentDefinition;
   configure: (agent: AgentDefinition) => AgentDefinition;
-  tools: (id: string) => readonly ToolCatalogEntry[];
   memoryScheduler: MemoryBatchScheduler;
   track: (job: Promise<void>) => void;
 }
 
-/** Serialize explicit, automatic and contract-upgrade compaction per conversation. */
+/** Serialize explicit and automatic compaction per conversation. */
 export class CompactionScheduler {
   private readonly compactJobs = new Map<string, Promise<void>>();
   constructor(private readonly deps: CompactionDeps) {}
@@ -41,82 +32,10 @@ export class CompactionScheduler {
     return resolveContextBudget(primary?.contextWindow, configured.budget.maxContextTokens);
   }
 
-  async window({
-    archived,
-    run,
-    configured,
-    mainCatalog,
-    recoveryReply,
-    trace,
-  }: {
-    archived: ArchivedMessage;
-    run: RunRecord;
-    configured: AgentDefinition;
-    mainCatalog: ToolCatalogEntry[];
-    recoveryReply: boolean;
-    trace: TraceSink;
-  }) {
+  window(archived: ArchivedMessage) {
     const contextBudget = this.contextBudgetTokens();
     const historyTokenBudget = Math.max(8_000, Math.floor(contextBudget * 0.8));
-    let compactedThroughId = this.deps.store.memory.compactedThrough(archived.conversationKey);
-    if (!recoveryReply) {
-      const contractKey = `prompt.contractVersion:${archived.conversationKey}`;
-      const toolContracts = (catalog: readonly ToolCatalogEntry[]) =>
-        catalog.map(({ contract, inputSchema }) => ({ contract, inputSchema }));
-      const specialists = configured.allowedTools.includes("agent_delegate")
-        ? delegationTemplates(configured.id).map(({ template, agent, policy }) => ({
-            template,
-            instruction: agent.instruction,
-            policy,
-            tools: toolContracts(subagentToolCatalog(agent, policy, this.deps.tools(agent.id))),
-          }))
-        : [];
-      const currentContractVersion = computePromptContractVersion(
-        configured.instruction,
-        JSON.stringify({ tools: toolContracts(mainCatalog), specialists }),
-      );
-      const previousContractVersion = this.deps.store.settings.get<string>(contractKey);
-      if (previousContractVersion !== currentContractVersion) {
-        const pendingStats = this.deps.store.archive.uncompactedStats(
-          archived.conversationKey,
-          compactedThroughId,
-          archived.id,
-        );
-        const hasPriorRuns =
-          previousContractVersion !== undefined ||
-          this.deps.store.runs.hasCompletedForConversation(archived.conversationKey, run.id);
-        let synchronized = pendingStats.count <= 1 || !hasPriorRuns;
-        if (!synchronized) {
-          try {
-            const upgraded = await this.compactConversation(
-              archived.conversationKey,
-              archived.id,
-              this.deps.signal,
-              { keepRecent: 0, mode: "all" },
-            );
-            synchronized = upgraded.remainingMessages <= 1;
-            if (upgraded.compactedMessages > 0) {
-              trace(
-                "contract.upgraded",
-                `检测到指令、Skills 或工具契约更新（${previousContractVersion ?? "legacy"} → ${currentContractVersion}），已自动压缩 ${upgraded.compactedMessages} 条旧对话`,
-              );
-              this.deps.store.settings.audit("prompt.contract_upgraded", {
-                conversationKey: archived.conversationKey,
-                previousVersion: previousContractVersion ?? "legacy",
-                currentVersion: currentContractVersion,
-                compactedMessages: upgraded.compactedMessages,
-              });
-            }
-          } catch {
-            // Fail-open: never block answering if upgrade compaction fails.
-          }
-          compactedThroughId = this.deps.store.memory.compactedThrough(archived.conversationKey);
-          if (!synchronized)
-            trace("contract.pending", "已加载最新契约，旧对话将在后续回合继续压缩");
-        }
-        if (synchronized) this.deps.store.settings.set(contractKey, currentContractVersion);
-      }
-    }
+    const compactedThroughId = this.deps.store.memory.compactedThrough(archived.conversationKey);
     const compactedThroughMsg = compactedThroughId
       ? this.deps.store.archive.messageById(archived.conversationKey, compactedThroughId)
       : undefined;
@@ -132,8 +51,15 @@ export class CompactionScheduler {
       archived.id,
     );
 
-    return { contextBudget, compactedThroughId, compactedThroughMsg, recent, uncompacted };
+    return {
+      contextBudget,
+      compactedThroughId,
+      compactedThroughMsg,
+      recent,
+      uncompacted,
+    };
   }
+
   schedule(archived: ArchivedMessage): void {
     const signal = this.deps.signal;
     if (signal.aborted) return;

@@ -29,9 +29,8 @@
 - `POST /users/{id}/accounts` 将任意连接器账号绑定或合并到指定平台用户，记录完整回滚快照，自动归并记忆并在启用 `system.memory` 时按时间权重调用 LLM 整理合并冲突；`GET /users/merges` 列出最近可撤回的合并记录；`POST /users/merges/{mergeId}/undo` 原子撤回该次合并并恢复合并前的记忆版本；`DELETE /users/accounts/{accountId}` 解除绑定；`POST /users/{id}/consolidate-memory` 手动触发该用户的按时间 LLM 记忆归并整理。
 - `GET /groups?kind=group|private` 与 `PATCH /groups/{id}` 管理从连接器同步的群聊/会话实体、群别名锁定、备注、更新通知订阅开关（`updateNotices`）与已映射为平台用户的成员列表。
 - `GET /updates/notice-groups` 与 `PUT /updates/notice-groups` 直接读写平台群实体（`platform_groups.conversationKey`）的更新通知订阅集合，不再维护独立的连接器三元组配置。
-- `GET /conversations/{id}/memory?includeRetired=true` 列出会话的当前记忆版本（可选包含已静默退役的历史槽位），由服务端 `MemoryService` 统一附带 `weight`、`heat`、`ageLabel`、`recordedAt`、`horizon`、`activation`、`scopeMode`、`tags` 与 `legacy` 标记。
+- `GET /conversations/{id}/memory?includeRetired=true` 列出会话的当前记忆版本（可选包含已静默退役的历史槽位），由服务端 `MemoryService` 统一附带 `weight`、`heat`、`ageLabel`、`recordedAt`、`horizon`、`activation`、`scopeMode` 与 `tags`。
 - `GET /memory/subjects` 列出所有已观测用户的跨会话记忆统计；`GET /memory/subjects/{subject}?includeRetired=true` 按用户聚合列出全部跨会话记忆。
-- `GET /memory/migration-status` 查看遗留未迁移记忆条数；`POST /memory/migrate` 一键将遗留旧记忆规范迁移到最新结构。
 - `GET /conversations/{id}/memory/participants` 列出当前会话中已归档的非机器人发言人。
 - `POST /conversations/{id}/memory` 用 `scope`、`kind`、`slot`、`content`（及可选 `horizon`、`activation`、`scopeMode`、`tags`）新增群友或群记忆；群友记忆还需 `subject`，且该成员必须在当前会话发过言。同范围、同成员和同类别下的同名条目返回 409。
 - `GET /conversations/{id}/memory/{memoryId}` 列出版本和同会话的证据节选；条目不存在或不属于当前会话返回 404。

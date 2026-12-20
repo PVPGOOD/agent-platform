@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -222,37 +221,6 @@ export function formatSystemSkillsForAgent(agentId: string): string {
     .map((skill) => skill.content.trim())
     .filter(Boolean)
     .join("\n\n");
-}
-
-const skillsByName = new Map(ALL_SKILLS.map((skill) => [skill.name, skill]));
-const SKILLS_CONTENT_DIGEST = createHash("sha256")
-  .update(
-    JSON.stringify(
-      ALL_SKILLS.map((skill) => ({
-        ...skill,
-        references: skill.references?.map((file) => [
-          file,
-          resolveReference(`${skill.name}/${file}`, skillsByName)?.content.replace(/\r\n/g, "\n"),
-        ]),
-      })),
-    ),
-  )
-  .digest("hex")
-  .slice(0, 12);
-
-/**
- * Computes a deterministic short fingerprint covering the active system
- * instruction, bundled skills and the supplied delegation/tool contract.
- */
-export function computePromptContractVersion(instruction: string, toolsContract = ""): string {
-  return createHash("sha256")
-    .update(SKILLS_CONTENT_DIGEST)
-    .update("\n===\n")
-    .update(instruction)
-    .update("\n===\n")
-    .update(toolsContract)
-    .digest("hex")
-    .slice(0, 12);
 }
 
 function resolveReference(

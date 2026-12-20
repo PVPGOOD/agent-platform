@@ -76,7 +76,6 @@ export function MemoryCard({
           )}
           {item.status === "disputed" && <Badge tone="warning">有争议</Badge>}
           {retired && <Badge tone="neutral">已退役</Badge>}
-          {item.legacy && <Badge tone="warning">旧版</Badge>}
         </div>
         {!selecting && (
           <div className="memory-row-actions">

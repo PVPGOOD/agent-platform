@@ -4,7 +4,7 @@ import { registerSystemUpdateRoutes } from "./routes/system-updates.js";
 import { registerProviderAgentRoutes } from "./routes/providers-agents.js";
 import { registerIdentityRoutes } from "./routes/identities.js";
 import { registerMemoryRoutes } from "./routes/memory.js";
-import { registerUsageMaintenanceRoutes } from "./routes/usage-maintenance.js";
+import { registerUsageRoutes } from "./routes/usage.js";
 import { registerWorkbenchRoutes } from "./routes/workbench.js";
 import { registerMcpRoutes } from "./routes/mcp.js";
 import { registerKnowledgeRoutes } from "./routes/knowledge.js";
@@ -18,7 +18,7 @@ export function registerRoutes(app: FastifyInstance, dependencies: RouteDependen
   registerProviderAgentRoutes(ctx);
   registerIdentityRoutes(ctx);
   registerMemoryRoutes(ctx);
-  registerUsageMaintenanceRoutes(ctx);
+  registerUsageRoutes(ctx);
   registerWorkbenchRoutes(ctx);
   registerMcpRoutes(ctx);
   registerKnowledgeRoutes(ctx);

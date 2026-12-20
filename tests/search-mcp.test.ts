@@ -89,7 +89,7 @@ test("loopback console saves search and Agent MCP configuration without requirin
   }
 });
 
-test("legacy search keys are preserved and health checks can target one provider or one key", async () => {
+test("saved search keys are preserved and health checks can target one provider or one key", async () => {
   const directory = await temporaryDirectory("search-key-list");
   const store = new PlatformStore(":memory:");
   const calls: string[] = [];
@@ -98,8 +98,24 @@ test("legacy search keys are preserved and health checks can target one provider
     store.settings.set("builtin-search:configuration", {
       revision: 7,
       enabled: true,
-      keys: { exa: vault.encrypt("fixture-old-exa"), tavily: vault.encrypt("fixture-tavily") },
-      health: {},
+      credentials: {
+        exa: [
+          {
+            id: crypto.randomUUID(),
+            encrypted: vault.encrypt("fixture-old-exa"),
+            status: "unchecked",
+            checkedAt: null,
+          },
+        ],
+        tavily: [
+          {
+            id: crypto.randomUUID(),
+            encrypted: vault.encrypt("fixture-tavily"),
+            status: "unchecked",
+            checkedAt: null,
+          },
+        ],
+      },
     });
     const search = new SearchMcpConfiguration(
       store,
@@ -112,11 +128,11 @@ test("legacy search keys are preserved and health checks can target one provider
           : Response.json({ results: [] });
       }),
     );
-    const legacy = search.view().providers.exa.credentials[0]!;
+    const savedKey = search.view().providers.exa.credentials[0]!;
     const saved = search.patch({
       revision: 7,
       enabled: true,
-      credentials: { exa: [{ id: legacy.id }, { key: "fixture-new-exa" }] },
+      credentials: { exa: [{ id: savedKey.id }, { key: "fixture-new-exa" }] },
     });
     assert.equal(saved.providers.tavily.credentials.length, 1);
     const checked = await search.check({ provider: "exa" });
@@ -127,7 +143,7 @@ test("legacy search keys are preserved and health checks can target one provider
     );
     assert.equal(checked.providers.tavily.credentials[0]?.checkedAt, null);
     calls.length = 0;
-    await search.check({ provider: "exa", credentialId: legacy.id });
+    await search.check({ provider: "exa", credentialId: savedKey.id });
     assert.deepEqual(calls, ["Bearer fixture-old-exa"]);
     assert.ok(!JSON.stringify(search.view()).includes("fixture-old-exa"));
   } finally {

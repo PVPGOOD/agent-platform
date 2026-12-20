@@ -14,7 +14,6 @@ import type { InfoFeedsMcpConfiguration } from "../../info-feeds-mcp.js";
 import type { AgentMcp } from "../../agent-mcp.js";
 import type { UpdateControl } from "../../updates.js";
 import type { SystemBroadcastService } from "../../system-broadcast.js";
-import { LegacyMaintenanceService } from "../../maintenance.js";
 import type { ModelPricingCatalog } from "../../pricing-catalog.js";
 
 export interface RouteDependencies {
@@ -48,7 +47,6 @@ export type RouteFn = (
 export interface RouteContext {
   app: FastifyInstance;
   deps: RouteDependencies;
-  maintenance: LegacyMaintenanceService;
   paths: Record<string, Record<string, unknown>>;
   route: RouteFn;
   id: (request: FastifyRequest) => string;
@@ -79,13 +77,7 @@ export interface RouteContext {
 const CREATED_POST_PATHS = new Set(["/providers", "/models", "/simulator/messages"]);
 
 export function createRouteContext(app: FastifyInstance, deps: RouteDependencies): RouteContext {
-  const { store, configuration, agentMcp } = deps;
-  const maintenance = new LegacyMaintenanceService(
-    store,
-    configuration,
-    agentMcp,
-    deps.regressionDir,
-  );
+  const { store, configuration } = deps;
   const paths: Record<string, Record<string, unknown>> = {};
   const schemaJson = (schema: z.ZodType) =>
     z.toJSONSchema(schema, { target: "draft-7", unrepresentable: "any" });
@@ -210,5 +202,5 @@ export function createRouteContext(app: FastifyInstance, deps: RouteDependencies
     });
   };
 
-  return { app, deps, maintenance, paths, route, id, cursor, enrichRuns };
+  return { app, deps, paths, route, id, cursor, enrichRuns };
 }

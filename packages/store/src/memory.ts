@@ -62,7 +62,6 @@ type RawEntry = Key &
     activation: string | null;
     scopeMode: string | null;
     tags: string | null;
-    metaVersion: number | null;
   };
 export type MemoryEntry = Key &
   Version &
@@ -71,7 +70,6 @@ export type MemoryEntry = Key &
     conversationId: string;
     conversationName: string | null;
     subjectName: string | null;
-    legacy: boolean;
   };
 
 const CURRENT_META_VERSION = 1;
@@ -143,26 +141,9 @@ function parseTags(raw: string | null | undefined): string[] {
   }
 }
 
-function inferLegacyTags(slot: string, kind: MemoryKind): string[] {
-  const cleaned = slot
-    .replace(/^(?:近期|阶段|话题|项目|生态|偏好|喜好|设备|宠物)[：:\s]+/, "")
-    .trim();
-  const base: string[] = [];
-  if (cleaned) base.push(cleaned.slice(0, 16));
-  if (kind === "preference") base.push("偏好");
-  else if (kind === "profile") base.push("画像");
-  return normalizeTags(base);
-}
-
 function hydrate(row: RawEntry): MemoryEntry {
-  const isLegacy = (row.metaVersion ?? 0) < CURRENT_META_VERSION;
-  const horizon = parseHorizon(isLegacy ? undefined : row.horizon, row.slot, row.kind);
-  const activation = parseActivation(
-    isLegacy ? undefined : row.activation,
-    row.slot,
-    row.kind,
-    row.subject,
-  );
+  const horizon = parseHorizon(row.horizon, row.slot, row.kind);
+  const activation = parseActivation(row.activation, row.slot, row.kind, row.subject);
   const scopeMode: MemoryScopeMode =
     row.subject === "group"
       ? "conversation"
@@ -188,14 +169,13 @@ function hydrate(row: RawEntry): MemoryEntry {
     activation,
     scopeMode,
     tags: parseTags(row.tags),
-    legacy: isLegacy,
   };
 }
 
 const entries = `SELECT m.id, m.conversation_key AS conversationId,
   coalesce(pg.name, (SELECT json_extract(cm.data,'$.message.conversation.name') FROM messages cm WHERE cm.conversation_key=m.conversation_key ORDER BY cm.rowid DESC LIMIT 1)) AS conversationName,
   m.subject, m.kind, m.slot,
-  m.horizon, m.activation, m.scope_mode AS scopeMode, m.tags, m.meta_version AS metaVersion,
+  m.horizon, m.activation, m.scope_mode AS scopeMode, m.tags,
   pu.display_name AS subjectName, v.revision, v.content, v.status, v.source, v.evidence_id AS evidenceId,
   v.valid_from AS validFrom, v.valid_to AS validTo FROM memory_items m
   JOIN memory_versions v ON v.item_id=m.id
@@ -354,66 +334,6 @@ export class MemoryRepository {
         )
         .all(resolved) as RawEntry[]
     ).map(hydrate);
-  }
-
-  legacyCount(): number {
-    const row = this.db.sql
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM memory_items m
-         JOIN memory_versions v ON v.item_id=m.id
-         WHERE m.meta_version < ? AND v.valid_to IS NULL`,
-      )
-      .get(CURRENT_META_VERSION) as { cnt?: number } | undefined;
-    return Number(row?.cnt ?? 0);
-  }
-
-  migrateLegacy(): { migratedCount: number } {
-    return this.db.transaction(() => {
-      const rows = this.db.sql
-        .prepare(
-          `SELECT id, conversation_key AS conversationKey, subject, kind, slot, horizon, activation, scope_mode AS scopeMode, tags
-           FROM memory_items WHERE meta_version < ?`,
-        )
-        .all(CURRENT_META_VERSION) as {
-        id: string;
-        conversationKey: string;
-        subject: string;
-        kind: MemoryKind;
-        slot: string;
-        horizon: string | null;
-        activation: string | null;
-        scopeMode: string | null;
-        tags: string | null;
-      }[];
-      const update = this.db.sql.prepare(
-        `UPDATE memory_items SET horizon=?, activation=?, scope_mode=?, tags=?, meta_version=? WHERE id=?`,
-      );
-      const privateCache = new Map<string, boolean>();
-      for (const row of rows) {
-        let isPrivate = privateCache.get(row.conversationKey);
-        if (isPrivate === undefined) {
-          isPrivate = this.isPrivateConversation(row.conversationKey);
-          privateCache.set(row.conversationKey, isPrivate);
-        }
-        const horizon = parseHorizon(undefined, row.slot, row.kind);
-        const activation = parseActivation(undefined, row.slot, row.kind, row.subject);
-        const scopeMode = parseScopeMode(undefined, row.subject, isPrivate);
-        const existingTags = parseTags(row.tags);
-        const tags = existingTags.length ? existingTags : inferLegacyTags(row.slot, row.kind);
-        update.run(
-          horizon,
-          activation,
-          scopeMode,
-          JSON.stringify(tags),
-          CURRENT_META_VERSION,
-          row.id,
-        );
-      }
-      if (rows.length > 0) {
-        this.settings.audit("memory.legacy_migrated", { migratedCount: rows.length });
-      }
-      return { migratedCount: rows.length };
-    });
   }
 
   history(conversation: string, id: string): MemoryEntry[] {
@@ -797,15 +717,11 @@ export class MemoryRepository {
     )
       return false;
     this.updateMeta(id, {
-      horizon:
-        meta?.horizon ?? (current && !current.legacy ? current.horizon : resolvedMeta.horizon),
-      activation:
-        meta?.activation ??
-        (current && !current.legacy ? current.activation : resolvedMeta.activation),
+      horizon: meta?.horizon ?? current?.horizon ?? resolvedMeta.horizon,
+      activation: meta?.activation ?? current?.activation ?? resolvedMeta.activation,
       scopeMode: group
         ? "conversation"
-        : (meta?.scopeMode ??
-          (current && !current.legacy ? current.scopeMode : resolvedMeta.scopeMode)),
+        : (meta?.scopeMode ?? current?.scopeMode ?? resolvedMeta.scopeMode),
       tags: meta?.tags?.length
         ? normalizeTags(meta.tags)
         : current?.tags.length
@@ -883,7 +799,6 @@ export class MemoryRepository {
         tags: meta?.tags !== undefined ? normalizeTags(meta.tags) : current.tags,
       };
       const metaChanged =
-        current.legacy ||
         nextMeta.horizon !== current.horizon ||
         nextMeta.activation !== current.activation ||
         nextMeta.scopeMode !== current.scopeMode ||

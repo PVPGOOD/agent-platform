@@ -289,46 +289,6 @@ export const runViewSchema = z.object({
   llmCalls: tokenCount.optional(),
   toolCalls: tokenCount.optional(),
 });
-export const legacyCategorySchema = z.enum([
-  "agent_executions",
-  "regression_agents",
-  "agent_mcp",
-  "specialist_bindings",
-  "default_snapshots",
-  "search_keys",
-  "provider_refs",
-  "contract_versions",
-]);
-export const legacyItemSchema = z.object({
-  id: z.string(),
-  category: legacyCategorySchema,
-  label: z.string(),
-  detail: z.string(),
-  count: tokenCount,
-  action: z.enum(["delete", "migrate"]),
-  agentId: z.string().optional(),
-});
-export const legacyScanResultSchema = z.object({
-  scannedAt: z.string(),
-  totalCount: tokenCount,
-  items: z.array(legacyItemSchema),
-});
-export const legacyCleanupRequestSchema = z
-  .object({
-    categories: z.array(legacyCategorySchema).optional(),
-    agentIds: z.array(z.string().min(1)).optional(),
-  })
-  .strict();
-export const legacyCleanupResultSchema = z.object({
-  cleanedCount: tokenCount,
-  actions: z.array(z.string()),
-  remaining: legacyScanResultSchema,
-});
-export type LegacyCategory = z.infer<typeof legacyCategorySchema>;
-export type LegacyItem = z.infer<typeof legacyItemSchema>;
-export type LegacyScanResult = z.infer<typeof legacyScanResultSchema>;
-export type LegacyCleanupRequest = z.infer<typeof legacyCleanupRequestSchema>;
-export type LegacyCleanupResult = z.infer<typeof legacyCleanupResultSchema>;
 export const diagnosticRunSchema = z.object({
   run: runViewSchema,
   failedNodes: z.array(executionNodeSchema),

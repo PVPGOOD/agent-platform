@@ -25,37 +25,7 @@ export class AgentMcp {
     private readonly mcp: McpExtensions,
     private readonly search: SearchMcpConfiguration,
     private readonly builtins?: BuiltinMcpRegistry,
-  ) {
-    this.migrateBuiltInDefaults();
-  }
-
-  /**
-   * Decouples built-in Agent MCP tool defaults from persisted SQLite records
-   * and drops removed legacy agent keys, so upgrades automatically propagate
-   * newly added built-in tools to matching subagents unless explicitly customized.
-   */
-  private migrateBuiltInDefaults(): void {
-    const validIds = new Set(
-      configurableAgents.filter(({ kind }) => kind !== "internal").map(({ agent }) => agent.id),
-    );
-    let changed = false;
-    for (const key of this.store.settings.keys("agent-mcp:")) {
-      const agentId = key.slice("agent-mcp:".length);
-      if (!validIds.has(agentId)) {
-        this.store.settings.delete(key);
-        changed = true;
-        continue;
-      }
-      const stored = this.store.settings.get<StoredAgentMcp>(key);
-      if (stored && !stored.custom && stored.toolIds?.length) {
-        this.store.settings.set(key, { revision: stored.revision, toolIds: [] });
-        changed = true;
-      }
-    }
-    if (changed) {
-      this.store.settings.audit("agent.mcp.defaults_synced", {});
-    }
-  }
+  ) {}
 
   private defaultToolIds(id: string): string[] {
     const categories = subagentPolicy(id)?.defaultToolCategories;

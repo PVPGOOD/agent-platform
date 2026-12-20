@@ -23,10 +23,6 @@ type State = {
   enabled: boolean;
   credentials: Record<SearchProvider, Credential[]>;
 };
-type LegacyState = Omit<State, "credentials"> & {
-  keys: Partial<Record<SearchProvider, string>>;
-  health: Partial<Record<SearchProvider, Pick<CredentialView, "status" | "checkedAt">>>;
-};
 const setting = "builtin-search:configuration";
 export const searchMcpToolId = "web_search";
 const contract = {
@@ -53,28 +49,9 @@ export class SearchMcpConfiguration {
   ) {}
 
   private read(): State {
-    const state = this.store.settings.get<State | LegacyState>(setting);
-    if (!state) return { revision: 1, enabled: true, credentials: { exa: [], tavily: [] } };
-    if ("credentials" in state) return state;
-    const migrate = (provider: SearchProvider): Credential[] => {
-      const encrypted = state.keys[provider];
-      return encrypted
-        ? [
-            {
-              id: `${provider}-legacy`,
-              encrypted,
-              status: "unchecked",
-              checkedAt: null,
-              ...state.health[provider],
-            },
-          ]
-        : [];
-    };
-    return {
-      revision: state.revision,
-      enabled: state.enabled,
-      credentials: { exa: migrate("exa"), tavily: migrate("tavily") },
-    };
+    const state = this.store.settings.get<State>(setting);
+    if (state && !state.credentials) throw new Error("搜索配置需要先用 v0.13.0 转换为凭据列表");
+    return state ?? { revision: 1, enabled: true, credentials: { exa: [], tavily: [] } };
   }
 
   view(): SearchMcpView {

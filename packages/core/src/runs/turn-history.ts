@@ -27,7 +27,7 @@ export async function prepareTurnHistory({
   resolveMedia,
   systemEvents,
 }: {
-  window: Awaited<ReturnType<CompactionScheduler["window"]>>;
+  window: ReturnType<CompactionScheduler["window"]>;
   store: PlatformStore;
   botUserId: string;
   run: RunRecord;

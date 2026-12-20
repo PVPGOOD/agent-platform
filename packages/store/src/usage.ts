@@ -1,5 +1,4 @@
 import type { StoreDatabase } from "./database.js";
-import type { SettingsRepository } from "./settings.js";
 
 export interface LlmUsageEvent {
   id: string;
@@ -52,61 +51,12 @@ export interface NewLlmUsageEvent {
   estimated?: boolean | undefined;
 }
 
-const BACKFILL_KEY = "usage.ledger_backfilled_v1";
-
 function toNullableInt(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : null;
 }
 
 export class UsageRepository {
-  constructor(
-    private readonly db: StoreDatabase,
-    private readonly settings: SettingsRepository,
-  ) {
-    this.backfillFromExecutionsOnce();
-  }
-
-  private backfillFromExecutionsOnce(): void {
-    if (this.settings.get<boolean>(BACKFILL_KEY)) return;
-    this.db.transaction(() => {
-      this.db.sql.exec(`
-        INSERT OR IGNORE INTO llm_usage_events (
-          id, execution_node_id, run_id, conversation_key, connector_id, platform,
-          agent_id, purpose, source, provider_id, model_id, remote_model_id,
-          state, simulated, started_at, ttft_ms, duration_ms,
-          input_tokens, output_tokens, cached_input_tokens, estimated
-        )
-        SELECT
-          n.id,
-          n.id,
-          n.run_id,
-          m.conversation_key,
-          m.connector_id,
-          coalesce(json_extract(m.data, '$.message.conversation.platform'), 'unknown'),
-          coalesce(json_extract(n.data, '$.agentId'), 'unknown'),
-          coalesce(json_extract(n.data, '$.purpose'), 'unknown'),
-          'runtime',
-          json_extract(n.data, '$.providerId'),
-          json_extract(n.data, '$.modelId'),
-          json_extract(n.data, '$.remoteModelId'),
-          coalesce(json_extract(n.data, '$.state'), 'done'),
-          coalesce(json_extract(n.data, '$.simulated'), 0),
-          coalesce(json_extract(n.data, '$.startedAt'), ''),
-          json_extract(n.data, '$.ttftMs'),
-          json_extract(n.data, '$.durationMs'),
-          json_extract(n.data, '$.usage.input'),
-          json_extract(n.data, '$.usage.output'),
-          json_extract(n.data, '$.usage.cachedInput'),
-          coalesce(json_extract(n.data, '$.usage.estimated'), 0)
-        FROM execution_nodes n
-        JOIN runs r ON r.id = n.run_id
-        JOIN messages m ON m.id = r.message_id
-        WHERE json_extract(n.data, '$.kind') = 'llm'
-        ORDER BY n.rowid ASC
-      `);
-    });
-    this.settings.set(BACKFILL_KEY, true);
-  }
+  constructor(private readonly db: StoreDatabase) {}
 
   record(event: NewLlmUsageEvent): void {
     const id = event.id ?? crypto.randomUUID();
@@ -265,16 +215,6 @@ export class UsageRepository {
     );
   }
 
-  deleteByAgents(agentIds: readonly string[]): number {
-    if (!agentIds.length) return 0;
-    const placeholders = agentIds.map(() => "?").join(",");
-    return Number(
-      this.db.sql
-        .prepare(`DELETE FROM llm_usage_events WHERE agent_id IN (${placeholders})`)
-        .run(...agentIds).changes,
-    );
-  }
-
   deleteByConversation(conversationKey: string, sinceIso?: string): number {
     if (sinceIso) {
       return Number(
@@ -288,22 +228,5 @@ export class UsageRepository {
         .prepare("DELETE FROM llm_usage_events WHERE conversation_key = ?")
         .run(conversationKey).changes,
     );
-  }
-
-  legacyAgentCounts(validAgentIds: readonly string[]): { agentId: string; nodeCount: number }[] {
-    const placeholders = validAgentIds.map(() => "?").join(",");
-    const rows = this.db.sql
-      .prepare(
-        `SELECT agent_id AS agentId, count(*) AS nodeCount
-         FROM llm_usage_events
-         WHERE agent_id NOT IN (${placeholders})
-         GROUP BY agent_id
-         ORDER BY nodeCount DESC`,
-      )
-      .all(...validAgentIds);
-    return rows.map((row) => ({
-      agentId: String(row.agentId),
-      nodeCount: Number(row.nodeCount),
-    }));
   }
 }

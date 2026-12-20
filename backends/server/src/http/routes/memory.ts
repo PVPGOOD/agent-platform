@@ -5,8 +5,6 @@ import {
   memoryBatchDeleteSchema,
   memoryCreateSchema,
   memoryDeleteResultSchema,
-  memoryMigrateResultSchema,
-  memoryMigrationStatusSchema,
   memoryParticipantSchema,
   memoryPatchSchema,
   memorySubjectSummarySchema,
@@ -47,10 +45,6 @@ export function registerMemoryRoutes(ctx: RouteContext): void {
       store.memory.listBySubject(subjectParam(request), includeRetiredQuery(request)),
     ),
   );
-  route("GET", "/memory/migration-status", memoryMigrationStatusSchema, () => ({
-    legacyCount: store.memory.legacyCount(),
-  }));
-  route("POST", "/memory/migrate", memoryMigrateResultSchema, () => store.memory.migrateLegacy());
   route("GET", "/conversations/:id/memory", z.array(memoryViewSchema), (request) =>
     platform.memory.enrichViews(store.memory.list(id(request), includeRetiredQuery(request))),
   );

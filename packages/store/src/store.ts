@@ -38,7 +38,7 @@ export class PlatformStore {
     this.executions = new ExecutionRepository(this.database);
     this.memory = new MemoryRepository(this.database, this.settings, this.users);
     this.research = new ResearchRepository(this.database, path);
-    this.usage = new UsageRepository(this.database, this.settings);
+    this.usage = new UsageRepository(this.database);
     this.subagents = new SubagentRepository(this.database);
     this.knowledge = new KnowledgeRepository(this.database);
   }

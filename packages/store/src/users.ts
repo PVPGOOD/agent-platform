@@ -63,106 +63,7 @@ export class UsersRepository {
   constructor(
     private readonly db: StoreDatabase,
     private readonly settings: SettingsRepository,
-  ) {
-    this.backfillFromLegacy();
-  }
-
-  /**
-   * Idempotently backfills legacy observed_identities / identities and legacy memory_items.subject
-   * rows into canonical platform_users + user_accounts on startup so downstream code only ever
-   * consumes canonical platform user IDs (`user:<uuid>`).
-   */
-  private backfillFromLegacy(): void {
-    this.db.transaction(() => {
-      const legacyRows = this.db.sql
-        .prepare(
-          `SELECT o.id, o.platform, o.user_id AS userId, o.nickname, o.linked_to AS linkedTo,
-                  coalesce(i.role, 'member') AS role
-           FROM observed_identities o
-           LEFT JOIN identities i ON i.id = coalesce(o.linked_to, o.id)
-           LEFT JOIN user_accounts ua ON ua.account_id = o.id
-           WHERE ua.account_id IS NULL
-           ORDER BY (o.linked_to IS NOT NULL) ASC, o.id ASC`,
-        )
-        .all() as {
-        id: string;
-        platform: string;
-        userId: string;
-        nickname: string;
-        linkedTo: string | null;
-        role: Role;
-      }[];
-
-      const at = now();
-      const insertUser = this.db.sql.prepare(
-        `INSERT INTO platform_users (id, display_name, role, notes, revision, created_at, updated_at)
-         VALUES (?,?,?,'',1,?,?)`,
-      );
-      const insertAccount = this.db.sql.prepare(
-        `INSERT OR IGNORE INTO user_accounts (account_id, platform_user_id, platform, external_user_id, nickname, last_seen_at)
-         VALUES (?,?,?,?,?,?)`,
-      );
-      const findAccountUser = this.db.sql.prepare(
-        `SELECT platform_user_id AS id FROM user_accounts WHERE account_id=?`,
-      );
-
-      for (const row of legacyRows) {
-        let targetUserId: string | null = null;
-        if (row.linkedTo) {
-          const linked = findAccountUser.get(row.linkedTo) as { id?: string } | undefined;
-          if (linked?.id) targetUserId = linked.id;
-        }
-        if (!targetUserId) {
-          targetUserId = makeUserId();
-          insertUser.run(targetUserId, row.nickname || row.userId, row.role, at, at);
-        }
-        insertAccount.run(
-          row.id,
-          targetUserId,
-          row.platform,
-          row.userId,
-          row.nickname || row.userId,
-          at,
-        );
-      }
-
-      // Migrate any legacy memory_items whose subject is still a raw connector account_id.
-      const legacyMemories = this.db.sql
-        .prepare(
-          `SELECT m.id, m.conversation_key AS conversationKey, m.kind, m.slot,
-                  ua.platform_user_id AS targetUserId
-           FROM memory_items m
-           JOIN user_accounts ua ON ua.account_id = m.subject
-           WHERE m.subject != 'group' AND m.subject NOT LIKE 'user:%'`,
-        )
-        .all() as {
-        id: string;
-        conversationKey: string;
-        kind: string;
-        slot: string;
-        targetUserId: string;
-      }[];
-
-      if (legacyMemories.length) {
-        const checkCollision = this.db.sql.prepare(
-          `SELECT id FROM memory_items WHERE conversation_key=? AND subject=? AND kind=? AND slot=?`,
-        );
-        const moveItem = this.db.sql.prepare(
-          `UPDATE memory_items SET subject=?, slot=? WHERE id=?`,
-        );
-        for (const item of legacyMemories) {
-          let nextSlot = item.slot;
-          let suffix = 1;
-          while (checkCollision.get(item.conversationKey, item.targetUserId, item.kind, nextSlot)) {
-            const tag = suffix === 1 ? " (合并)" : ` (合并${suffix})`;
-            nextSlot = `${item.slot.slice(0, Math.max(1, 48 - tag.length))}${tag}`;
-            suffix++;
-          }
-          moveItem.run(item.targetUserId, nextSlot, item.id);
-        }
-      }
-    });
-  }
+  ) {}
 
   /**
    * Connector boundary entry point: maps a connector account `(platform, externalUserId)` to its
@@ -278,22 +179,7 @@ export class UsersRepository {
          LIMIT 1`,
       )
       .get(conversationKey, trimmed, trimmed, trimmed) as { id?: string } | undefined;
-    if (row?.id) return this.get(row.id);
-    // Fallback for legacy archived messages before group_members was populated.
-    const msgRow = this.db.sql
-      .prepare(
-        `SELECT json_extract(data,'$.message.sender.platform') AS platform,
-                json_extract(data,'$.message.sender.userId') AS externalUserId
-         FROM messages
-         WHERE conversation_key = ? AND json_extract(data,'$.self') = 0
-           AND (json_extract(data,'$.userId') = ? OR json_extract(data,'$.message.sender.userId') = ?)
-         LIMIT 1`,
-      )
-      .get(conversationKey, trimmed, trimmed) as
-      { platform?: string; externalUserId?: string } | undefined;
-    if (!msgRow?.platform || !msgRow.externalUserId) return undefined;
-    const resolved = this.resolveAccountUserId(msgRow.platform, msgRow.externalUserId);
-    return resolved ? this.get(resolved) : undefined;
+    return row?.id ? this.get(row.id) : undefined;
   }
 
   hasMemberInConversation(conversationKey: string, userId: string): boolean {
@@ -305,25 +191,7 @@ export class UsersRepository {
          LIMIT 1`,
       )
       .get(conversationKey, userId);
-    if (row) return true;
-    const accounts = this.db.sql
-      .prepare(
-        "SELECT platform, external_user_id AS externalUserId FROM user_accounts WHERE platform_user_id=?",
-      )
-      .all(userId) as { platform: string; externalUserId: string }[];
-    for (const acc of accounts) {
-      const hit = this.db.sql
-        .prepare(
-          `SELECT 1 FROM messages
-           WHERE conversation_key = ? AND json_extract(data,'$.self') = 0
-             AND json_extract(data,'$.message.sender.platform') = ?
-             AND json_extract(data,'$.message.sender.userId') = ?
-           LIMIT 1`,
-        )
-        .get(conversationKey, acc.platform, acc.externalUserId);
-      if (hit) return true;
-    }
-    return false;
+    return !!row;
   }
 
   displayNameFor(userOrAccountId: string): string | null {

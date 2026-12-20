@@ -97,7 +97,15 @@ export async function analyzeTurnIntent(
     signal,
     onUsage,
     usageMeta,
-    { deadlineMs: 2_500, target },
+    {
+      deadlineMs:
+        input.researchThreads?.length ||
+        input.memoryIndex?.length ||
+        input.references.some((ref) => ref.source === "quote")
+          ? 2_500
+          : 1_000,
+      target,
+    },
   );
   if (!parsed) return null;
 
