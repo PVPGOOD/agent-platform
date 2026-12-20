@@ -109,6 +109,8 @@ export type DockerRunner = (
   input?: Buffer,
 ) => Promise<DockerRunResult>;
 
+const maxMediaBytes = 100 * 1024 * 1024;
+
 async function defaultDockerRunner(
   args: string[],
   timeoutMs: number,
@@ -124,7 +126,7 @@ async function defaultDockerRunner(
       const outChunks: Buffer[] = [];
       const errChunks: Buffer[] = [];
       let totalOut = 0;
-      const maxOut = 22 * 1024 * 1024;
+      const maxOut = maxMediaBytes + 1;
       let killedByTimeout = false;
       const timer = setTimeout(() => {
         killedByTimeout = true;
@@ -162,6 +164,11 @@ async function defaultDockerRunner(
         });
       });
       if (input !== undefined) {
+        child.stdin.on("error", (err) => {
+          clearTimeout(timer);
+          child.kill();
+          resolve({ exitCode: 1, stdout: "", stderr: err.message });
+        });
         child.stdin.end(input);
       } else {
         child.stdin.end();
@@ -720,7 +727,7 @@ export class DockerSandboxClient {
     ].join(" ");
     const res = await this.runDocker(
       ["exec", "-i", "-w", "/workspace", options.containerName, "node", "-e", script, "--", target],
-      20_000,
+      90_000,
       signal,
       bytes,
     );
@@ -859,8 +866,8 @@ export class DockerSandboxClient {
       throw new Error(`从连接器下载文件失败（HTTP ${response.status}）`);
     }
     const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > 20 * 1024 * 1024) {
-      throw new Error("文件超过 20MB 导入上限");
+    if (bytes.length > maxMediaBytes) {
+      throw new Error("文件超过 100MB 导入上限");
     }
     const cleanPath = input.targetPath.replace(/^\/+|\/+$/g, "");
     const written = await this.writeBytes(cleanPath, bytes, options, signal);
@@ -903,8 +910,8 @@ export class DockerSandboxClient {
       }
       bytes = res.stdoutBuffer ?? Buffer.from(res.stdout, "utf8");
     }
-    if (bytes.length > 20 * 1024 * 1024) {
-      throw new Error("文件超过 20MB 上传上限");
+    if (bytes.length > maxMediaBytes) {
+      throw new Error("文件超过 100MB 上传上限");
     }
     const fileName = input.fileName ?? (basename(cleanPath) || "output.bin");
     const mimeType = input.mimeType ?? guessMimeFromFileName(fileName);

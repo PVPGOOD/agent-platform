@@ -377,7 +377,7 @@ public sealed class ConnectorWebSocketServer : IAsyncDisposable
                     kind,
                     decodedFileName,
                     context.Request.ContentType,
-                    maxMegabytes: 20,
+                    maxMegabytes: 100,
                     retentionHours: 24,
                     ct);
                 if (saved is null)

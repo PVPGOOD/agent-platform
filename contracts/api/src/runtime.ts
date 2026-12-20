@@ -3,7 +3,12 @@ import { executionNodeSchema } from "./execution.js";
 
 export const identityRoleSchema = z.enum(["member", "admin", "owner"]);
 
-export const mockMessageSchema = z
+export const maxUploadBytes = 100 * 1024 * 1024;
+export const maxUploadBase64Length = Math.ceil(maxUploadBytes / 3) * 4;
+export const maxUploadFiles = 4;
+export const maxInlineImageBytes = 8 * 1024 * 1024;
+
+const mockInput = z
   .object({
     userId: z.string().trim().min(1).max(100),
     nickname: z.string().trim().min(1).max(100),
@@ -13,7 +18,35 @@ export const mockMessageSchema = z
     quoteMessageId: z.string().optional(),
   })
   .strict();
-export const simulatorMessageSchema = mockMessageSchema.extend({
+export const mockMessageSchema = mockInput.extend({
+  media: z
+    .array(
+      z
+        .object({
+          type: z.literal("media"),
+          kind: z.enum(["image", "file"]),
+          mediaId: z.string().regex(/^[a-f0-9]{32}$/),
+          fileName: z.string().max(255),
+          mimeType: z.string(),
+          size: z.number().int().nonnegative(),
+        })
+        .strict(),
+    )
+    .max(maxUploadFiles)
+    .optional(),
+});
+export const simulatorMessageSchema = mockInput.extend({
+  uploads: z
+    .array(
+      z
+        .object({
+          fileName: z.string().trim().min(1).max(255),
+          dataBase64: z.string().min(1).max(maxUploadBase64Length),
+        })
+        .strict(),
+    )
+    .max(maxUploadFiles)
+    .optional(),
   connectorId: z.string().min(1).optional(),
 });
 export const simulatorResultSchema = z.object({ messageId: z.string() });
