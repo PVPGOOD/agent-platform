@@ -91,6 +91,66 @@ function tagEvidence(commits) {
   });
 }
 
+if (action === "profile") {
+  if (ref) throw new Error("profile 统计当前 HEAD，不能指定 ref");
+  const head = git(["rev-parse", "--verify", "HEAD"]);
+  const branch = git(["branch","--show-current"]);
+  // Stream large logs instead of mistaking maxBuffer overflow for an empty history.
+  const child = require("node:child_process").spawn("git",
+    ["log","--no-show-signature","--format=%h%x09%ct%x09%aN%x09%aE%x09%P%x09%s", ...rangeArgs,head,"--",...(targetPath?[targetPath]:[])],
+    {windowsHide:true,stdio:["ignore","pipe","inherit"]});
+  const authors = new Map(), months = new Map();
+  let firstCommit=null, latestCommit=null, totalCommits=0, mergeCommits=0;
+  const lines = require("node:readline").createInterface({input:child.stdout, crlfDelay:Infinity});
+  lines.on("line",line=>{
+    const [sha,time,author,email,parents,...subject]=line.split("\t");
+    const date=new Date(Number(time)*1000).toISOString();
+    const month=date.slice(0,7);
+    const merge=parents.includes(" ");
+    const key=(email||author||"unknown").toLowerCase();
+    const identity=authors.get(key)||{author:author.slice(0,80),suspectedBot:/\[bot\]$/i.test(author),commits:0,merges:0};
+    identity.commits++;
+    if(merge) {mergeCommits++;identity.merges++;}
+    authors.set(key,identity);
+    const sample={sha,date,subject:subject.join(" ").slice(0,120)};
+    if(!firstCommit||date<firstCommit.date)firstCommit=sample;
+    if(!latestCommit||date>latestCommit.date)latestCommit=sample;
+    const bucket=months.get(month)||{month,ordinary:0,merges:0};
+    if(merge) bucket.merges++;
+    else {bucket.ordinary++; if(!bucket.sample||date>bucket.sample.date)bucket.sample=sample;}
+    months.set(month,bucket);
+    totalCommits++;
+  });
+  child.on("close",code=>{
+    if(code!==0)throw new Error("Git 历史读取失败，不能汇总");
+    const monthly=[],samples=[];
+    let peak=null;
+    if(firstCommit){
+      const cursor=new Date(firstCommit.date.slice(0,7)+"-01T00:00:00Z");
+      const end=latestCommit.date.slice(0,7);
+      while(cursor.toISOString().slice(0,7)<=end){
+        const month=cursor.toISOString().slice(0,7);
+        const {ordinary=0,merges=0,sample}=months.get(month)||{};
+        if(sample)samples.push(sample);
+        const row={month,ordinary,merges};
+        monthly.push(row);
+        if(ordinary&&(!peak||ordinary>peak.ordinary))peak=row;
+        cursor.setUTCMonth(cursor.getUTCMonth()+1);
+        if(monthly.length>120000)throw new Error("Git 月份超出范围");
+      }
+    }
+    const identities=[...authors.values()].sort((a,b)=>b.commits-a.commits);
+    // Evenly spaced active months are leads, not inferred milestones.
+    const count=Math.min(6,samples.length,limit);
+    const examples=Array.from({length:count},(_,i)=>samples[Math.round(i*(samples.length-1)/Math.max(1,count-1))]);
+    process.stdout.write(JSON.stringify({
+      action,head,branch,selection,isShallow,note:unshallowNote,
+      basis:"HEAD 可达历史，提交时间 UTC，首末按时间。按 mailmap 作者邮箱（缺失用名称）计身份，含疑似 [bot]，不等于人数。样本是等距活跃月的末次普通提交。",
+      totalCommits,mergeCommits,uniqueAuthors:authors.size,suspectedBots:identities.filter(a=>a.suspectedBot).length,
+      topAuthors:identities.slice(0,Math.min(limit,8)),firstCommit,latestCommit,examples,peak,monthly
+    }));
+  });
+}
 if (action === "overview") {
   const totalCommits = Number.parseInt(git(["rev-list", "--count", "HEAD", ...rangeArgs, ...pathArgs], true) || "0", 10);
   const firstCommit = getFirstCommit([...rangeArgs, ...pathArgs]);
@@ -210,6 +270,8 @@ if (action === "hotspots") {
 
 if (action === "recent_commits") {
   const count = Math.min(50, limit);
+  const head=git(["rev-parse","--verify","HEAD"]);
+  const totalCommits=Number(git(["rev-list","--count",...rangeArgs,head,"--",...(targetPath?[targetPath]:[])]));
   const raw = git(
     [
       "log",
@@ -217,11 +279,10 @@ if (action === "recent_commits") {
       String(count),
       "--format=%x1e%H%x09%h%x09%aI%x09%cI%x09%an%x09%ae%x09%s",
       "--numstat",
-      ...rangeArgs,
+      ...rangeArgs,head,
       ...pathArgs,
-    ],
-    true,
-  ) || "";
+    ]
+  );
   const commits = [];
   const hourBuckets = Object.create(null);
   const weekdayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -283,7 +344,8 @@ if (action === "recent_commits") {
     branch,
     isShallow,
     selection,
-    count: commits.length,
+    head,totalCommits,count: commits.length,truncated:totalCommits>commits.length,
+    coverage:"totalCommits 是所选范围总数，count 是返回明细数（最多 50），无需分段重数。",
     tagEvidence:tagEvidence(commits),
     tagScope:"本地 HEAD 可达的近期标签。commitDate 是标签指向提交的日期，不是发版时间。containsSample 仅列已核实包含的样本，未列出不代表不包含。",
     statsScope: "insertions/deletions 是整次提交合计，单文件只用 files 中该路径的 (+/-)；作者名不代表独立人数。",
@@ -374,5 +436,5 @@ if (action === "file_history") {
   process.exit(0);
 }
 
-throw new Error("不支持的 action: " + action);
+if (action !== "profile") throw new Error("不支持的 action: " + action);
 `;

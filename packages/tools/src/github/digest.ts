@@ -134,6 +134,7 @@ export async function fetchGitHubRepoDigest(
     topics?: string[];
     license?: { spdx_id?: string } | null;
     pushed_at: string | null;
+    created_at?: string;
     html_url: string;
   };
   type RawCommit = {
@@ -255,6 +256,7 @@ export async function fetchGitHubRepoDigest(
 
   return {
     repo: meta.full_name,
+    createdAt: meta.created_at ?? null,
     url: meta.html_url,
     description: meta.description,
     defaultBranch,

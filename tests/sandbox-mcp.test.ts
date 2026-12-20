@@ -635,6 +635,20 @@ test("Host workspace mode runs git insights (recent_commits + diff), read/write/
     assert.equal(hostRun.runtime, "host");
     assert.equal(hostRun.stdout.trim(), "2");
 
+    const profile = (await client.gitInsights(
+      { cwd: "demo-repo", action: "profile", limit: 5, unshallow: false },
+      opts,
+    )) as {
+      monthly: unknown[];
+      totalCommits: number;
+      uniqueAuthors: number;
+      firstCommit: { subject: string };
+    };
+    assert.deepEqual(profile.monthly, [{ month: "2026-04", ordinary: 2, merges: 0 }]);
+    assert.equal(profile.totalCommits, 2);
+    assert.equal(profile.uniqueAuthors, 1);
+    assert.equal(profile.firstCommit.subject, "chore: initial commit");
+    assert.doesNotMatch(JSON.stringify(profile), /alice@example/);
     runGit(["tag", "v1", "HEAD~1"]);
     runGit(["tag", "v2", "HEAD"]);
     // Structured recent_commits and diff work without any shell exec.
@@ -648,6 +662,13 @@ test("Host workspace mode runs git insights (recent_commits + diff), read/write/
       hourDistribution: Record<string, number>;
     };
     assert.equal(recent.count, 2);
+    const limited = (await client.gitInsights(
+      { cwd: "demo-repo", action: "recent_commits", limit: 1, unshallow: false },
+      opts,
+    )) as { count: number; totalCommits: number; truncated: boolean };
+    assert.equal(limited.count, 1);
+    assert.equal(limited.totalCommits, 2);
+    assert.equal(limited.truncated, true);
     assert.deepEqual(recent.tagEvidence.find((t) => t.tag === "v1")?.containsSample, [
       recent.commits[1]!.sha,
     ]);
