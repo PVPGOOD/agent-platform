@@ -695,6 +695,28 @@ test("Host workspace mode runs git insights (recent_commits + diff), read/write/
     );
     assert.match(read.content, /Added host workspace note/);
 
+    const june = {
+      GIT_AUTHOR_DATE: "2026-06-02T10:00:00Z",
+      GIT_COMMITTER_DATE: "2026-06-02T10:00:00Z",
+    };
+    const base = runGit(["branch", "--show-current"]).trim();
+    runGit(["checkout", "-qb", "side"]);
+    runGit(["commit", "--allow-empty", "-m", "test: second Alice"], {
+      ...june,
+      GIT_AUTHOR_EMAIL: "other@example.org",
+    });
+    runGit(["checkout", "-q", base]);
+    runGit(["merge", "--no-ff", "side", "-m", "merge side"], june);
+    const timeline = (await client.gitInsights(
+      { cwd: "demo-repo", action: "profile", limit: 1, unshallow: false },
+      opts,
+    )) as typeof profile;
+    assert.equal(timeline.uniqueAuthors, 2);
+    assert.deepEqual(timeline.monthly, [
+      { month: "2026-04", ordinary: 2, merges: 0 },
+      { month: "2026-05", ordinary: 0, merges: 0 },
+      { month: "2026-06", ordinary: 1, merges: 1 },
+    ]);
     const patched = await client.patchFile(
       {
         path: "demo-repo/README.md",
