@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import type { ApiClient, MemorySubjectSummaryView } from "@agent-platform/api-contracts";
-import { BookOpen, MessageSquare, RefreshCw, Sparkles, Trash2, Users } from "lucide-react";
+import { BookOpen, MessageSquare, RefreshCw, Trash2, Users } from "lucide-react";
 import { ActionFeedback, PageHeader, Section } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
 import { Dialog } from "../components/ui/Dialog.js";
@@ -23,11 +23,6 @@ export function Memory({ api }: { api: ApiClient }) {
     undefined,
     { scope: api, key: "memory:subjects" },
   );
-  const migrationStatus = useResource(
-    useCallback(() => api.memoryMigrationStatus(), [api]),
-    undefined,
-    { scope: api, key: "memory:migration" },
-  );
   const [selectedConversation, setSelectedConversation] = useState("");
   const [selectedSubject, setSelectedSubject] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
@@ -36,7 +31,6 @@ export function Memory({ api }: { api: ApiClient }) {
   );
   const [scopeNotice, setScopeNotice] = useState("");
   const clearingScope = useAction();
-  const migrating = useAction();
 
   const convItems = useMemo(
     () =>
@@ -53,12 +47,10 @@ export function Memory({ api }: { api: ApiClient }) {
     convItems.find((item) => item.id === selectedConversation) ?? convItems[0] ?? null;
   const currentSubject =
     subjectItems.find((item) => item.id === selectedSubject) ?? subjectItems[0] ?? null;
-  const legacyCount = migrationStatus.data?.legacyCount ?? 0;
 
   const refresh = () => {
     conversations.refresh();
     subjects.refresh();
-    migrationStatus.refresh();
     setRefreshTick((value) => value + 1);
   };
 
@@ -79,17 +71,6 @@ export function Memory({ api }: { api: ApiClient }) {
     refresh();
   }
 
-  async function handleMigrateLegacy() {
-    const result = await migrating.execute(() => api.migrateLegacyMemories(), "已完成旧记忆迁移");
-    if (!result.ok) return;
-    setScopeNotice(
-      result.value.migratedCount > 0
-        ? `已将 ${number(result.value.migratedCount)} 条遗留记忆一键迁移至最新三档时效与渐进结构`
-        : "没有需要迁移的遗留记忆",
-    );
-    refresh();
-  }
-
   const busy = conversations.loading || subjects.loading;
   const hasAnyData = viewMode === "users" ? Boolean(currentSubject) : Boolean(currentConv);
 
@@ -105,25 +86,7 @@ export function Memory({ api }: { api: ApiClient }) {
         }
       />
       <div className="stack" aria-busy={busy}>
-        <ActionFeedback error={migrating.error} success={scopeNotice || null} />
-        {legacyCount > 0 && (
-          <div className="memory-migration-banner" role="region" aria-label="旧记忆迁移提示">
-            <div className="inline-heading">
-              <Sparkles size={16} strokeWidth={1.75} aria-hidden="true" />
-              <span className="word-wrap">
-                检测到 <strong className="numeric">{number(legacyCount)}</strong>{" "}
-                条遗留记忆尚未升级到最新「三档时间权重 + 渐进加载 + 作用域」结构
-              </span>
-            </div>
-            <Button
-              variant="primary"
-              loading={migrating.pending}
-              onClick={() => void handleMigrateLegacy()}
-            >
-              一键迁移到最新
-            </Button>
-          </div>
-        )}
+        <ActionFeedback error={null} success={scopeNotice || null} />
         {conversations.error && (
           <LoadError message={conversations.error} retry={conversations.refresh} />
         )}

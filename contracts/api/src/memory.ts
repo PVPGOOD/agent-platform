@@ -33,7 +33,6 @@ export const memoryViewSchema = z.object({
   activation: memoryActivationSchema,
   scopeMode: memoryScopeModeSchema,
   tags: z.array(z.string()),
-  legacy: z.boolean(),
   weight: z.number().min(0).max(1),
   heat: memoryHeatSchema,
   ageLabel: z.string(),
@@ -81,14 +80,6 @@ export const memorySubjectSummarySchema = z.object({
   activeCount: z.number().int().nonnegative(),
   retiredCount: z.number().int().nonnegative(),
   latestAt: z.string().nullable(),
-});
-
-export const memoryMigrationStatusSchema = z.object({
-  legacyCount: z.number().int().nonnegative(),
-});
-
-export const memoryMigrateResultSchema = z.object({
-  migratedCount: z.number().int().nonnegative(),
 });
 
 export const memoryVersionSchema = memoryViewSchema.extend({

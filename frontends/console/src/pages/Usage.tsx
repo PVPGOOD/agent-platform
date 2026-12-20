@@ -8,14 +8,13 @@ import {
   LayoutGrid,
   MessageSquare,
   RefreshCw,
-  Sparkles,
   Trash2,
 } from "lucide-react";
 import type { ApiClient, UsageRange } from "@agent-platform/api-contracts";
 import { ActionFeedback, PageHeader, Section } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
 import { RadioGroup } from "../components/ui/Fields.js";
-import { Badge, EmptyState, LoadError, Skeleton } from "../components/ui/Feedback.js";
+import { EmptyState, LoadError, Skeleton } from "../components/ui/Feedback.js";
 import { useAction } from "../hooks/useAction.js";
 import { useResource } from "../hooks/useResource.js";
 import { dateTime, number } from "../lib/format.js";
@@ -40,14 +39,13 @@ import {
   ModelsBreakdownSection,
   RegressionBreakdownSection,
 } from "./usage/UsageBreakdownTables.js";
-import { LegacyCleanupDialog, UsageDeleteDialog } from "./usage/UsageDialogs.js";
+import { UsageDeleteDialog } from "./usage/UsageDialogs.js";
 
 export function Usage({ api }: { api: ApiClient }) {
   const [range, setRange] = useState<UsageRange>("all");
   const [currency, setCurrency] = useState<CurrencyMode>("CNY");
   const [category, setCategory] = useState<UsageCategory>("overview");
   const [convScope, setConvScope] = useState<"all" | "production" | "test">("all");
-  const [legacyOpen, setLegacyOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteConfirmTarget | null>(null);
   const cleanupAction = useAction();
 
@@ -56,20 +54,7 @@ export function Usage({ api }: { api: ApiClient }) {
     undefined,
     { scope: api, key: `usage:${range}` },
   );
-  const legacyResource = useResource(
-    useCallback(() => api.legacyScan(), [api]),
-    undefined,
-    { scope: api, key: "maintenance:legacy" },
-  );
-
   const data = resource.data;
-  const legacy = legacyResource.data;
-
-  const refreshAll = () => {
-    resource.refresh();
-    legacyResource.refresh();
-  };
-
   const refreshPricing = async () => {
     const result = await cleanupAction.execute(async () => {
       const meta = await api.refreshUsagePricing();
@@ -94,18 +79,7 @@ export function Usage({ api }: { api: ApiClient }) {
     );
     if (result.ok) {
       setDeleteTarget(null);
-      refreshAll();
-    }
-  };
-
-  const cleanupAllLegacy = async () => {
-    const result = await cleanupAction.execute(
-      () => api.cleanupLegacy({}),
-      "已完成遗留数据迁移与清理。",
-    );
-    if (result.ok) {
-      setLegacyOpen(false);
-      refreshAll();
+      resource.refresh();
     }
   };
 
@@ -192,22 +166,7 @@ export function Usage({ api }: { api: ApiClient }) {
               <Coins size={16} strokeWidth={1.75} aria-hidden="true" />
               同步价格表
             </Button>
-            <Button
-              variant="ghost"
-              disabled={cleanupAction.pending}
-              onClick={() => {
-                cleanupAction.reset();
-                legacyResource.refresh();
-                setLegacyOpen(true);
-              }}
-            >
-              <Sparkles size={16} strokeWidth={1.75} aria-hidden="true" />
-              遗留扫描清理
-              {legacy && legacy.items.length > 0 && (
-                <Badge tone="warning">{legacy.items.length}</Badge>
-              )}
-            </Button>
-            <Button onClick={refreshAll} disabled={resource.loading}>
+            <Button onClick={resource.refresh} disabled={resource.loading}>
               <RefreshCw size={16} strokeWidth={1.75} aria-hidden="true" />
               同步统计
             </Button>
@@ -386,18 +345,6 @@ export function Usage({ api }: { api: ApiClient }) {
         error={cleanupAction.error}
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => void confirmDeleteUsage()}
-      />
-
-      <LegacyCleanupDialog
-        open={legacyOpen}
-        legacy={legacy}
-        loading={legacyResource.loading}
-        loadError={legacyResource.error}
-        busy={cleanupAction.pending}
-        actionError={cleanupAction.error}
-        onRetry={legacyResource.refresh}
-        onClose={() => setLegacyOpen(false)}
-        onCleanupAll={() => void cleanupAllLegacy()}
       />
     </>
   );

@@ -311,17 +311,6 @@
   color: var(--foreground);
   font-weight: 500;
 }
-.memory-migration-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-5);
-  border-radius: var(--radius-control);
-  border: 1px solid var(--border);
-  background: var(--surface);
-}
 .memory-filter-strip {
   display: flex;
   align-items: center;

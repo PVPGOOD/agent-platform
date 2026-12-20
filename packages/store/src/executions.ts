@@ -316,35 +316,6 @@ export class ExecutionRepository {
     }
     return result;
   }
-  legacyAgentCounts(validAgentIds: readonly string[]): { agentId: string; nodeCount: number }[] {
-    const placeholders = validAgentIds.map(() => "?").join(",");
-    const rows = this.db.sql
-      .prepare(
-        `SELECT coalesce(json_extract(data, '$.agentId'), 'unknown') AS agentId,
-                count(*) AS nodeCount
-         FROM execution_nodes
-         WHERE coalesce(json_extract(data, '$.agentId'), 'unknown') NOT IN (${placeholders})
-         GROUP BY agentId
-         ORDER BY nodeCount DESC`,
-      )
-      .all(...validAgentIds);
-    return rows.map((row) => ({
-      agentId: String(row.agentId),
-      nodeCount: Number(row.nodeCount),
-    }));
-  }
-  deleteByAgentIds(agentIds: readonly string[]): number {
-    if (!agentIds.length) return 0;
-    const placeholders = agentIds.map(() => "?").join(",");
-    return Number(
-      this.db.sql
-        .prepare(
-          `DELETE FROM execution_nodes
-           WHERE coalesce(json_extract(data, '$.agentId'), 'unknown') IN (${placeholders})`,
-        )
-        .run(...agentIds).changes,
-    );
-  }
   conversationUsage(conversationKey: string, agentId: string) {
     const sql = this.db.sql;
     if (

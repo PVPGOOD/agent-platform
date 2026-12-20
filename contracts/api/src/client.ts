@@ -27,8 +27,6 @@ import { executionViewSchema, toolViewSchema } from "./execution.js";
 import {
   memoryBatchDeleteResultSchema,
   memoryDeleteResultSchema,
-  memoryMigrateResultSchema,
-  memoryMigrationStatusSchema,
   memoryParticipantSchema,
   memorySubjectSummarySchema,
   memoryVersionSchema,
@@ -83,10 +81,7 @@ import {
   usageSummarySchema,
   pricingCatalogMetaSchema,
   type UsageDeleteRequest,
-  legacyScanResultSchema,
-  legacyCleanupResultSchema,
   recentDiagnosticsSchema,
-  type LegacyCleanupRequest,
   type UsageRange,
   deliveryViewSchema,
   errorSchema,
@@ -341,12 +336,6 @@ export class ApiClient {
       z.array(memoryViewSchema),
     );
   }
-  memoryMigrationStatus() {
-    return this.request("/memory/migration-status", memoryMigrationStatusSchema);
-  }
-  migrateLegacyMemories() {
-    return this.request("/memory/migrate", memoryMigrateResultSchema, "POST");
-  }
   memoryParticipants(conversation: string) {
     return this.request(
       `/conversations/${encodeURIComponent(conversation)}/memory/participants`,
@@ -416,12 +405,6 @@ export class ApiClient {
   }
   deleteUsage(input: UsageDeleteRequest) {
     return this.request("/usage/delete", usageDeleteResultSchema, "POST", input);
-  }
-  legacyScan() {
-    return this.request("/maintenance/legacy", legacyScanResultSchema);
-  }
-  cleanupLegacy(input: LegacyCleanupRequest = {}) {
-    return this.request("/maintenance/legacy/cleanup", legacyCleanupResultSchema, "POST", input);
   }
   recentDiagnostics(params?: {
     limit?: number;

@@ -496,8 +496,8 @@ test("batch conversation deletion (mock + external) and batch/scope memory delet
   }
 });
 
-test("legacy maintenance scans and cleans removed agent executions/regression calls and diagnostics endpoint exposes raw failed runs and recent conversations", async () => {
-  const directory = await temporaryDirectory("legacy-and-diagnostics");
+test("diagnostics expose failed runs and usage identifies retired agents", async () => {
+  const directory = await temporaryDirectory("usage-and-diagnostics");
   const config = {
     host: "127.0.0.1",
     port: 3100,
@@ -586,33 +586,6 @@ test("legacy maintenance scans and cleans removed agent executions/regression ca
       output: { status: 422 },
       error: "HTTP 422",
     });
-    // Orphan contract version key + legacy regression report
-    instance.store.settings.set("prompt.contractVersion:deleted-conv", "oldhash");
-    const regDir = join(directory, "regression");
-    await mkdir(regDir, { recursive: true });
-    await writeFile(
-      join(regDir, "legacy-reg.json"),
-      JSON.stringify({
-        version: 1,
-        createdAt: nowIso,
-        results: [
-          {
-            id: "s1",
-            passed: true,
-            metrics: {
-              modelCalls: [
-                {
-                  agentId: "research.dig",
-                  remoteModelId: "deepseek-flash",
-                  usage: { input: 100, output: 20 },
-                },
-              ],
-            },
-          },
-        ],
-      }),
-    );
-
     // 1. Diagnostics API returns failed runs + raw tool request/output + recent conversations
     const diagRes = await instance.app.inject({
       method: "GET",
@@ -641,18 +614,6 @@ test("legacy maintenance scans and cleans removed agent executions/regression ca
     ).json();
     assert.equal(compactDiag.failedRuns[0].failedNodes[0].request, undefined);
 
-    // 2. Legacy scan detects research.dig in SQLite, regression report, and orphan contract version
-    const scan = (
-      await instance.app.inject({ method: "GET", url: "/api/v1/maintenance/legacy" })
-    ).json();
-    assert.ok(
-      scan.items.some((item: { id: string }) => item.id === "agent_executions:research.dig"),
-    );
-    assert.ok(
-      scan.items.some((item: { id: string }) => item.id === "regression_agents:research.dig"),
-    );
-    assert.ok(scan.items.some((item: { id: string }) => item.id === "contract_versions:orphans"));
-
     // Usage summary flags research.dig as isLegacy=true
     const beforeUsage = (
       await instance.app.inject({ method: "GET", url: "/api/v1/usage/summary" })
@@ -660,26 +621,6 @@ test("legacy maintenance scans and cleans removed agent executions/regression ca
     assert.equal(
       beforeUsage.byAgent.find((a: { agentId: string }) => a.agentId === "research.dig")?.isLegacy,
       true,
-    );
-
-    // 3. One-click cleanup removes all legacy data cleanly
-    const cleanRes = await instance.app.inject({
-      method: "POST",
-      url: "/api/v1/maintenance/legacy/cleanup",
-      payload: {},
-    });
-    assert.equal(cleanRes.statusCode, 200);
-    const cleaned = cleanRes.json();
-    assert.ok(cleaned.cleanedCount >= 3);
-    assert.equal(cleaned.remaining.items.length, 0);
-
-    // research.dig is gone from Usage summary
-    const afterUsage = (
-      await instance.app.inject({ method: "GET", url: "/api/v1/usage/summary" })
-    ).json();
-    assert.equal(
-      afterUsage.byAgent.find((a: { agentId: string }) => a.agentId === "research.dig"),
-      undefined,
     );
   } finally {
     await instance.app.close();

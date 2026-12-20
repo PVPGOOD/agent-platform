@@ -1111,7 +1111,7 @@ test("three-tier time-weight decay, progressive memoryIndex, scopeMode, and suba
   }
 });
 
-test("memory organizer handles short replies, 8h time gaps, multi-msg evidence, silent retire, duplicate consolidation, and legacy migration", async () => {
+test("memory organizer handles short replies, 8h time gaps, multi-msg evidence, silent retire, and duplicate consolidation", async () => {
   const store = new PlatformStore(":memory:");
   const seenInputs: string[] = [];
   const provider: ModelProvider = {
@@ -1192,7 +1192,7 @@ test("memory organizer handles short replies, 8h time gaps, multi-msg evidence, 
     { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
   );
   try {
-    // 08:00 morning message + pre-existing active memories (including a duplicate & a legacy row)
+    // 08:00 morning message + pre-existing active memories (including a duplicate)
     const morning = event(1, "早上有点低烧刚吃了布洛芬", false);
     morning.payload.message.sentAt = "2026-12-17T00:00:00Z"; // 08:00 Asia/Shanghai
     platform.receive("mock", morning);
@@ -1243,10 +1243,6 @@ test("memory organizer handles short replies, 8h time gaps, multi-msg evidence, 
     const restored = store.memory.restore(convKey, retiredHealth!.id);
     assert.notEqual(restored, "missing");
     assert.ok(store.memory.list(convKey).some((m) => m.slot === "近期：健康状况"));
-
-    // Legacy migration upgrades meta_version=0 rows cleanly.
-    assert.equal(store.memory.legacyCount(), 0);
-    assert.deepEqual(store.memory.migrateLegacy(), { migratedCount: 0 });
   } finally {
     await platform.stop();
     store.close();

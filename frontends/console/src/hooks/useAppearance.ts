@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 
 const storageKey = "agent-console-appearance-v3";
-const previousStorageKey = "agent-console-appearance-v2";
 export function useAppearance() {
   const [theme, setTheme] = useState("dark");
   const [accent, setAccent] = useState("neutral");
@@ -14,12 +13,6 @@ export function useAppearance() {
         if (value.theme === "light" || value.theme === "dark") setTheme(value.theme);
         if (value.accent === "neutral" || value.accent === "violet" || value.accent === "blue")
           setAccent(value.accent);
-      } else {
-        const legacy = localStorage.getItem(previousStorageKey);
-        if (legacy) {
-          const value = JSON.parse(legacy) as { theme?: string };
-          if (value.theme === "light" || value.theme === "dark") setTheme(value.theme);
-        }
       }
     } catch {
       /* Preferences are optional; defaults remain usable. */

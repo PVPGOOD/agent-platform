@@ -215,16 +215,6 @@ export class UsageRepository {
     );
   }
 
-  deleteByAgents(agentIds: readonly string[]): number {
-    if (!agentIds.length) return 0;
-    const placeholders = agentIds.map(() => "?").join(",");
-    return Number(
-      this.db.sql
-        .prepare(`DELETE FROM llm_usage_events WHERE agent_id IN (${placeholders})`)
-        .run(...agentIds).changes,
-    );
-  }
-
   deleteByConversation(conversationKey: string, sinceIso?: string): number {
     if (sinceIso) {
       return Number(
@@ -238,22 +228,5 @@ export class UsageRepository {
         .prepare("DELETE FROM llm_usage_events WHERE conversation_key = ?")
         .run(conversationKey).changes,
     );
-  }
-
-  legacyAgentCounts(validAgentIds: readonly string[]): { agentId: string; nodeCount: number }[] {
-    const placeholders = validAgentIds.map(() => "?").join(",");
-    const rows = this.db.sql
-      .prepare(
-        `SELECT agent_id AS agentId, count(*) AS nodeCount
-         FROM llm_usage_events
-         WHERE agent_id NOT IN (${placeholders})
-         GROUP BY agent_id
-         ORDER BY nodeCount DESC`,
-      )
-      .all(...validAgentIds);
-    return rows.map((row) => ({
-      agentId: String(row.agentId),
-      nodeCount: Number(row.nodeCount),
-    }));
   }
 }

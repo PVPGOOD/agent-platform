@@ -92,13 +92,9 @@ export function classifyMemoryHorizon(item: {
   kind: string;
   slot: string;
   horizon?: MemoryHorizon | undefined;
-  legacy?: boolean | undefined;
 }): DecayHorizon {
   if (item.subject === "group" && item.kind === "summary") return "short_summary";
-  if (
-    !item.legacy &&
-    (item.horizon === "short" || item.horizon === "medium" || item.horizon === "long")
-  ) {
+  if (item.horizon === "short" || item.horizon === "medium" || item.horizon === "long") {
     return item.horizon;
   }
   if (item.subject !== "group") {
