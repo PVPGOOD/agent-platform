@@ -185,34 +185,14 @@ test("ConfigurationService persists chat.main persona & responseSegment and reje
     });
     const storedAfterReset = store.settings.get<{
       binding: { persona?: unknown; responseSegment?: unknown };
-      personaCustom?: boolean;
     }>("configuration");
     assert.equal(storedAfterReset?.binding.persona, undefined);
     assert.equal(storedAfterReset?.binding.responseSegment, undefined);
-    assert.equal(storedAfterReset?.personaCustom, undefined);
 
-    // Simulate an older production DB with a frozen stale ATRI snapshot (no personaCustom flag).
-    store.settings.set("configuration", {
-      ...storedAfterReset,
-      binding: {
-        ...storedAfterReset!.binding,
-        persona: {
-          ...DEFAULT_CHAT_PERSONA,
-          pronoun: "ATRI / 我",
-          style: "旧版本冻结人设快照",
-        },
-      },
-    });
-    const upgraded = new ConfigurationService(store, vault);
-    assert.equal(
-      upgraded.agents().find((item) => item.id === "chat.main")?.binding.persona?.style,
-      DEFAULT_CHAT_PERSONA.style,
-    );
-    assert.equal(
-      store.settings.get<{ binding: { persona?: unknown } }>("configuration")?.binding.persona,
-      undefined,
-    );
-
+    const snapshot = store.settings.get("configuration");
+    const restarted = new ConfigurationService(store, vault);
+    assert.deepEqual(store.settings.get("configuration"), snapshot);
+    assert.equal(restarted.agent().id, "chat.main");
     const researcher = config.agents().find((item) => item.id === "research.agent");
     assert.ok(researcher);
     assert.throws(
