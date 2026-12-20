@@ -22,6 +22,11 @@ export const chatAgent: AgentDefinition = {
     "agent_delegate",
     "agent_resume",
     "agent_destroy",
+    "agent_status",
+    "agent_pause",
+    "agent_finalize",
+    "send_message",
+    "ask_question",
   ],
   maxToolRounds: 8,
   budget: {

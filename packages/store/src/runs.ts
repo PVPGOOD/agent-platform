@@ -64,6 +64,26 @@ export class RunRepository {
     const row = this.db.sql.prepare("SELECT data FROM runs WHERE message_id=?").get(messageId);
     return row ? (JSON.parse(String(row.data)) as RunRecord) : undefined;
   }
+  recentGuides(current: RunRecord, role: string): string[] {
+    const since = new Date(Date.parse(current.createdAt) - 30 * 60_000).toISOString();
+    const rows = this.db.sql
+      .prepare(
+        `SELECT CASE WHEN json_extract(r.data,'$.guideReads.role')=? THEN json_extract(r.data,'$.guideReads.names') END AS names
+      FROM messages m JOIN runs r ON r.message_id=m.id
+      WHERE m.conversation_key=? AND json_extract(r.data,'$.actorId')=?
+        AND json_extract(r.data,'$.createdAt') BETWEEN ? AND ?
+        AND json_extract(r.data,'$.state')='done' AND json_extract(r.data,'$.output') IS NOT NULL
+        AND r.id<>? ORDER BY m.rowid DESC LIMIT 4`,
+      )
+      .all(role, current.conversationKey, current.actorId, since, current.createdAt, current.id);
+    return [
+      ...new Set(
+        rows.flatMap((row) =>
+          typeof row.names === "string" ? (JSON.parse(row.names) as string[]) : [],
+        ),
+      ),
+    ];
+  }
   recentDeliveredResearch(
     message: ArchivedMessage,
     actorId: string,

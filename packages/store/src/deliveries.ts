@@ -9,6 +9,12 @@ export class DeliveryRepository {
       .all()
       .map((row) => JSON.parse(String(row.data)) as DeliveryRecord);
   }
+  forRun(runId: string): DeliveryRecord[] {
+    return this.db.sql
+      .prepare("SELECT data FROM deliveries WHERE json_extract(data,'$.runId')=? ORDER BY rowid")
+      .all(runId)
+      .map((row) => JSON.parse(String(row.data)) as DeliveryRecord);
+  }
   save(delivery: DeliveryRecord): void {
     this.db.sql
       .prepare(

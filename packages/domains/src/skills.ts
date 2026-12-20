@@ -12,6 +12,7 @@ export interface SkillDefinition {
   category?: string;
   title: string;
   whenToUse: string;
+  resumeHint?: string;
   content: string;
   /** Optional agent ID allowlist (e.g. ["chat.main", "research.agent"]). Empty/omitted means all agents. */
   agents?: readonly string[];
@@ -126,6 +127,7 @@ function loadSkills(): {
             title,
             whenToUse,
             content: body,
+            ...(meta.resumeHint ? { resumeHint: meta.resumeHint } : {}),
             ...(agents.length ? { agents } : {}),
             ...(references.length ? { references } : {}),
           });
@@ -191,7 +193,7 @@ export function formatSkillsIndex(skills: readonly SkillDefinition[] = ONDEMAND_
   // Level 1 progressive disclosure: keep the base system prompt compact by exposing only
   // name/title/trigger description. References are disclosed inside each SKILL.md (Level 2).
   const lines = [
-    "[按需 Skills 目录（命中场景单次批量 skills_read；主文档已够用时不追读子文档，已加载勿重读）]",
+    "[按需 Skills 目录（首次需要时批量 skills_read，续聊优先沿用已有要点，仅补缺项）]",
     ...skills.map((skill) => `- ${skill.name}: ${skill.whenToUse}`),
   ];
   return lines.join("\n");
