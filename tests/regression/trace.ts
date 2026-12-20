@@ -11,6 +11,17 @@ export function loadedSkills(node: ExecutionNode): string[] {
   ];
 }
 
+export function loadedSkillPaths(node: ExecutionNode): string[] {
+  if (node.kind !== "tool" || node.name !== "skills_read" || node.state !== "done") return [];
+  const out = node.output as
+    | { skills?: { name: string }[]; references?: { skill: string; reference: string }[] }
+    | undefined;
+  return [
+    ...(out?.skills ?? []).map((s) => s.name),
+    ...(out?.references ?? []).map((r) => r.skill + "/" + r.reference),
+  ];
+}
+
 export function executionSteps(nodes: readonly ExecutionNode[]) {
   return nodes.map((node) => {
     const modelRequest =
@@ -46,7 +57,14 @@ export function executionSteps(nodes: readonly ExecutionNode[]) {
       ...(toolRequest
         ? { callId: toolRequest.callId ?? null, argumentNames: Object.keys(toolRequest.args ?? {}) }
         : {}),
-      ...(node.name === "skills_read" ? { loadedSkills: loadedSkills(node) } : {}),
+      ...(node.name === "sandbox_git_insights" &&
+      typeof toolRequest?.args?.action === "string" &&
+      /^[a-z_]{1,24}$/.test(toolRequest.args.action)
+        ? { action: toolRequest.args.action }
+        : {}),
+      ...(node.name === "skills_read"
+        ? { loadedSkills: loadedSkills(node), loadedSkillPaths: loadedSkillPaths(node) }
+        : {}),
     };
   });
 }

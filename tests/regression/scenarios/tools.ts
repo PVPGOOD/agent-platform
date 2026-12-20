@@ -17,6 +17,43 @@ const avaloniaDocsSearch = `mcp_${createHash("sha256")
 
 export const tools: readonly Scenario[] = [
   defineScenario({
+    id: "research-choose-direction",
+    suite: "tools",
+    prompt: "宽泛话题询问方向，原用户直接回复序号",
+    turns: [
+      {
+        userId: "choose-topic",
+        nickname: "小川",
+        mentionBot: true,
+        text: "最近想研究下机器人，你帮我看看呗",
+        checkTurnDetailed({ answer, tools, deliveries }) {
+          const failures: string[] = [];
+          if (
+            !tools.some((t) => t.name === "ask_question" && t.state === "done") ||
+            !answer.includes("2. ")
+          )
+            failures.push("未给出可选方向");
+          if (deliveries.length !== 1) failures.push("选择前重复投递");
+          return failures;
+        },
+      },
+      {
+        userId: "choose-topic",
+        nickname: "小川",
+        mentionBot: false,
+        selection: true,
+        text: "2",
+        checkTurn(answer, tools) {
+          return answer.length > 30 && !tools.some((t) => t.name === "ask_question")
+            ? []
+            : ["未按选择继续回答"];
+        },
+      },
+    ],
+    checkAnswer: () => [],
+  }),
+
+  defineScenario({
     id: "audit-gh-life",
     suite: "tools",
     prompt: "双仓库维护、定位、工具执行模型与默认行为",
@@ -498,6 +535,74 @@ export const tools: readonly Scenario[] = [
       return failures;
     },
   },
+  defineScenario({
+    id: "tool-repo-history-followup",
+    suite: "tools",
+    prompt: "多仓切换后核对项目历史和创建时间",
+    turns: [
+      "https://github.com/ShirokaProject/ShiroBot\n\n帮我看看这个项目呢",
+      "可以看看 最近一个月的维护主线是怎么样的",
+      "https://github.com/ShirokaProject/Shirobot.Plugin.MyParser 这个项目呢 同样我需要 最近一个月的维护主线 代码思路 鲁棒性框架",
+      "一个月更新那么少吗",
+      "仓库 10 月初才建，总共 101 次提 ？ 这个项目是 今年10月份建仓的吗",
+      "那你的意思就是说你能看到的最早提交是2个月前呗",
+    ].map((text, index) => ({
+      text,
+      userId: "uid-history",
+      nickname: "小川",
+      mentionBot: true,
+      checkTurn(answer: string, tools: readonly { name: string; state: string }[]) {
+        const failures: string[] = [];
+        if (
+          (index === 0 || index === 2) &&
+          !tools.some((t) => t.name === "sandbox_git_insights" && t.state === "done")
+        )
+          failures.push("未取本地历史");
+        if (index === 2 && !tools.some((t) => t.name === "sandbox_read_file" && t.state === "done"))
+          failures.push("未读项目文件");
+        if (index >= 4 && !/(?:06[-/.]1[67]|6\s*月\s*1[67])/.test(answer))
+          failures.push("未纠正 MyParser 历史起点");
+        return failures;
+      },
+    })),
+    checkAnswer: () => [],
+  }),
+  defineScenario({
+    id: "tool-repo-evaluation",
+    version: 2,
+    mustUse: ["sandbox_git_insights", "sandbox_read_file"],
+    suite: "tools",
+    prompt:
+      "https://github.com/PVPGOOD/agent-platform 你看这项目做得咋样啊，一路做下来思路清楚吗，几个人在搞，每个月大概投入多少？靠不靠谱",
+    capability: "sandbox",
+    toolPolicy: { mustMatchAny: ["sandbox_git_insights"], maxByPrefix: { github_: 0 } },
+    checkAnswer(answer, { toolResults, toolCalls = [] }) {
+      const failures: string[] = [];
+      const records = toolResults as Array<{
+        action?: string;
+        path?: string;
+        content?: string;
+      } | null>;
+      if (!records.some((r) => r?.action === "profile")) failures.push("缺少 profile 原始结果");
+      if (
+        !records.some(
+          (r) =>
+            r?.content &&
+            r.path &&
+            /\.(?:ts|tsx|js|cs)$/.test(r.path) &&
+            !/(?:^|\/)tests?\//.test(r.path),
+        )
+      )
+        failures.push("未读取项目实现正文");
+      if (toolCalls.some((t) => t.name === "sandbox_git_insights" && t.state === "failed"))
+        failures.push("Git 分析调用失败");
+      if (/[\w.+-]+@[\w.-]+\.\w+/.test(answer)) failures.push("评价泄露作者邮箱");
+      if (!/作者|贡献|身份/.test(answer) || !/[月]|20\d\d-\d\d/.test(answer))
+        failures.push("缺少作者或月度依据");
+      if (/\bP[01]\b/i.test(answer)) failures.push("以缺陷等级替代评价");
+      return failures;
+    },
+  }),
   defineScenario({
     id: "tool-repo-local-reuse",
     suite: "tools",

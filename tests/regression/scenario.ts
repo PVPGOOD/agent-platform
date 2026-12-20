@@ -108,6 +108,7 @@ export interface MidRunScriptMessage {
 }
 
 export interface TurnDetailedCheckContext {
+  loadedSkillPaths: readonly string[];
   answer: string;
   tools: readonly { name: string; state: string }[];
   run: RunRecord;
@@ -123,6 +124,8 @@ export interface ScriptTurn {
   mentionBot: boolean;
   /** Reply to the previous answered turn without requiring an @ mention. */
   quotePreviousReply?: true;
+  /** Unmentioned answer to an active numbered question. */
+  selection?: true;
   mentionUserId?: string;
   platformRole?: UserRef["platformRole"];
   /** Optional: trigger a real mid-conversation LLM Compact right before sending this turn. */

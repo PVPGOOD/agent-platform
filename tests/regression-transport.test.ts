@@ -3,10 +3,33 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { createApplication } from "../backends/server/src/app.js";
-import { temporaryDirectory, waitFor } from "./helpers.js";
+import { PlatformStore } from "@agent-platform/store";
+import { event, temporaryDirectory, waitFor } from "./helpers.js";
 import { runScenario } from "./regression/run-scenario.js";
 import { scenarios } from "./regression/scenarios.js";
 import { createRegressionConnector } from "./regression/transport.js";
+
+test("regression finds older echoes by external ID within the original conversation", () => {
+  const store = new PlatformStore(":memory:");
+  try {
+    const echo = event(1);
+    echo.payload.self = true;
+    const first = store.archive.ingest("fixture", echo)!;
+    for (let seq = 2; seq <= 201; seq++) store.archive.ingest("fixture", event(seq));
+    const other = event(202);
+    other.payload.message.messageId = first.message.messageId;
+    other.payload.message.conversation.conversationId = "other";
+    const second = store.archive.ingest("fixture", other)!;
+    assert.ok(!store.archive.messages(first.conversationKey).some(({ id }) => id === first.id));
+    const lookup = (key: string, connector = "fixture") =>
+      store.archive.messageByExternalId(connector, key, first.message.messageId);
+    assert.equal(lookup(first.conversationKey)?.id, first.id);
+    assert.equal(lookup(second.conversationKey)?.id, second.id);
+    assert.equal(lookup(first.conversationKey, "unrelated"), undefined);
+  } finally {
+    store.close();
+  }
+});
 
 test("QQ regression exercises silent, mentioned and quoted turns through WebSocket; Mock cannot pass quality", async () => {
   const directory = await temporaryDirectory("regression-transport");
