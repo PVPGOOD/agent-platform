@@ -12,6 +12,7 @@ export interface BuiltinMockMessageInput {
   nickname: string;
   text: string;
   mentionBot: boolean;
+  media?: Segment[] | undefined;
   quoteMessageId?: string | undefined;
 }
 
@@ -111,6 +112,7 @@ export class ConnectorManager implements Transport {
           ]
         : []),
       { type: "text", text: input.text },
+      ...(input.media ?? []),
     ];
     const event: MessageEvent = {
       v: 1,

@@ -1,0 +1,177 @@
+import type { AgentDefinition } from "@agent-platform/domains";
+import { messageText, type Role } from "@agent-platform/protocol";
+import type { ArchivedMessage, PlatformStore, RunRecord } from "@agent-platform/store";
+import {
+  assembleContext,
+  contextualMessageText,
+  formatLocalTime,
+  mentionLabel,
+  partitionGroupHistory,
+  type SystemEventContextItem,
+} from "../agents/context.js";
+import { loadConversationMedia } from "../agents/media.js";
+import { AUTO_COMPACT_RATIO } from "../agents/memory.js";
+import type { CompactionScheduler } from "./compaction-scheduler.js";
+
+/** Build a single message/history snapshot. Only per-step evidence and permissions are dynamic. */
+export async function prepareTurnHistory({
+  window,
+  store,
+  botUserId,
+  run,
+  archived,
+  quoted,
+  agent,
+  role,
+  signal,
+  resolveMedia,
+  systemEvents,
+}: {
+  window: Awaited<ReturnType<CompactionScheduler["window"]>>;
+  store: PlatformStore;
+  botUserId: string;
+  run: RunRecord;
+  archived: ArchivedMessage;
+  quoted: ArchivedMessage[];
+  agent: AgentDefinition;
+  role: Role;
+  signal: AbortSignal;
+  resolveMedia: Parameters<typeof loadConversationMedia>[4];
+  systemEvents: readonly SystemEventContextItem[] | undefined;
+}) {
+  const { contextBudget, compactedThroughId, compactedThroughMsg, recent, uncompacted } = window;
+  const isGroup = archived.message.conversation.kind !== "private",
+    recoveryReply = archived.replay === "reply",
+    segmentConfig = agent.responseSegment?.enabled ? agent.responseSegment : undefined;
+  const media = recoveryReply
+    ? { textBlocks: [], attachments: [], summary: null, sandboxPaths: [], attachmentOnly: false }
+    : await loadConversationMedia(archived, quoted, recent, signal, resolveMedia);
+
+  const platformIdentity = {
+    userIdFor: (msg: ArchivedMessage) => store.users.resolveMessageUserId(msg),
+    displayNameFor: (userId: string) => store.users.displayNameFor(userId),
+    groupNameFor: (conversationKey: string) => store.groups.nameFor(conversationKey),
+  };
+  const formatSpeaker = (msg: ArchivedMessage) => {
+    const userId = platformIdentity.userIdFor(msg);
+    return platformIdentity.displayNameFor(userId) || msg.message.sender.nickname?.trim() || userId;
+  };
+  const formatHistoryTag = (msg: ArchivedMessage["message"]) => {
+    if (!isGroup) return "";
+    const mentions = msg.segments.flatMap((seg) => (seg.type === "mention" ? [seg.user] : []));
+    if (!mentions.length) return " [群内闲聊]";
+    if (mentions.every((user) => user.userId === botUserId)) return "";
+    return ` -> ${mentions.map((user) => mentionLabel(user, botUserId)).join(" ")}`;
+  };
+  const userInput = [messageText(archived.message), ...media.textBlocks]
+    .filter(Boolean)
+    .join("\n\n");
+  const contextualInput = [contextualMessageText(archived.message, botUserId), ...media.textBlocks]
+    .filter(Boolean)
+    .join("\n\n")
+    .trim();
+  const currentName =
+    store.users.displayNameFor(run.actorId) ||
+    archived.message.sender.nickname?.trim() ||
+    run.actorId;
+  const currentSpeaker = currentName;
+  const personaAnchor = agent.personaName
+    ? `以 ${agent.personaName} 自己的活人熟人口吻自然回应（若对方在 memory 或本轮有明确风格偏好或雷点，优先顺着对方调整）。`
+    : "";
+  const quoteHint = quoted[0]
+    ? `\n（引用 ${quoted[0].self ? "你" : formatSpeaker(quoted[0])}：「${contextualMessageText(quoted[0].message, botUserId).replace(/\s+/g, " ").trim().slice(0, 120)}」）`
+    : "";
+  const recalledMemory = recoveryReply ? [] : store.memory.recall(archived);
+  const partitioned = partitionGroupHistory(recent, archived, quoted, botUserId, platformIdentity);
+  const knownParticipants = [
+    ...recent.filter((item) => !item.self).map((item) => item.message.sender),
+    archived.message.sender,
+  ];
+  const previousBeforeCurrent = recent.length >= 2 ? recent[recent.length - 2] : undefined;
+  const switchedSpeaker = Boolean(
+    isGroup &&
+    previousBeforeCurrent &&
+    (previousBeforeCurrent.self
+      ? partitioned.direct.at(-1)?.id !== previousBeforeCurrent.id
+      : store.users.resolveMessageUserId(previousBeforeCurrent) !== run.actorId),
+  );
+  const compactedReplies = store.research.compactedReplyMap(archived.conversationKey);
+  const historyMessages: { role: "user" | "assistant"; content: string }[] = [];
+  for (const item of partitioned.direct) {
+    if (item.self) {
+      const compacted = compactedReplies.get(item.message.messageId);
+      if (compacted) {
+        if (compacted.primaryExternalId !== item.message.messageId) continue;
+        const refs = compacted.recordIds.length
+          ? ` | 原文已落盘: ${compacted.recordIds.join(", ")}`
+          : "";
+        historyMessages.push({
+          role: "assistant",
+          content: `[已压缩联网调研回复${refs}] ${compacted.summary}（如需细节请用 research_read / research_search 回查本地原文）`,
+        });
+        continue;
+      }
+      historyMessages.push({
+        role: "assistant",
+        content: contextualMessageText(item.message, botUserId),
+      });
+    } else {
+      historyMessages.push({
+        role: "user",
+        content: `[${formatLocalTime(item.message.sentAt)} ${formatSpeaker(item)}${formatHistoryTag(item.message)}] ${messageText(item.message)}`,
+      });
+    }
+  }
+  const activeSummaryCount = recalledMemory.filter(
+    (item) => item.subject === "group" && item.kind === "summary",
+  ).length;
+  const pollutedResearchTurns = store.research.listTaintedTurns(
+    archived.conversationKey,
+    true,
+  ).length;
+  const contextWindowSummary = {
+    uncompactedMessages: uncompacted.count,
+    loadedHistoryMessages: recent.length,
+    estimatedActiveTokens: uncompacted.estimatedTokens,
+    contextBudgetTokens: contextBudget,
+    autoCompactThresholdPercent: Math.round(AUTO_COMPACT_RATIO * 100),
+    pollutedResearchTurns,
+    hasCompacted: Boolean(compactedThroughId),
+    compactedThroughAt: compactedThroughMsg
+      ? formatLocalTime(compactedThroughMsg.message.sentAt)
+      : null,
+    activeSummaryCount,
+  };
+  const fullContext = assembleContext(
+    archived,
+    recent,
+    role,
+    quoted,
+    recalledMemory,
+    segmentConfig
+      ? { start: segmentConfig.startDelimiter, end: segmentConfig.endDelimiter }
+      : undefined,
+    botUserId,
+    partitioned.ambient,
+    contextWindowSummary,
+    partitioned.activeThread,
+    undefined,
+    platformIdentity,
+    systemEvents,
+  );
+
+  return {
+    media,
+    knownParticipants,
+    switchedSpeaker,
+    userInput,
+    contextualInput,
+    currentName,
+    currentSpeaker,
+    personaAnchor,
+    quoteHint,
+    partitioned,
+    historyMessages,
+    fullContext,
+  };
+}

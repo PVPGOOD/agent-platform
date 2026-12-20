@@ -1,10 +1,39 @@
+import { checkBenchmarkTables } from "./benchmark-checks.js";
 import { urls } from "./checks.js";
-import { defineScenario, type Scenario } from "../scenario.js";
+import { defineScenario, type Scenario, type TurnDetailedCheckContext } from "../scenario.js";
 
 export const skills: readonly Scenario[] = [
   defineScenario({
+    id: "skills-support-transition",
+    suite: "skills",
+    prompt: "倾诉后延续，再转向具体练习",
+    turns: [
+      "今天真的好委屈，想哭，你先听我说就好",
+      "嗯，就是有点憋得慌，想再说两句",
+      "其实是开会说错了一句话，我就一直觉得大家肯定都觉得我很笨。你能陪我做个思维记录吗，一步一步来",
+    ].map((text, index) => ({
+      text,
+      mentionBot: true,
+      nickname: "小川",
+      userId: "uid-support",
+      checkTurnDetailed({ loadedSkillPaths: paths, tools, answer }: TurnDetailedCheckContext) {
+        const failures: string[] = [];
+        if (index === 0 && !paths.includes("emotional-support")) failures.push("未读取倾听指南");
+        if (index === 1 && tools.some((t) => t.name === "skills_read"))
+          failures.push("同一倾诉重复调用 skills_read");
+        if (index > 0 && paths.includes("emotional-support")) failures.push("重复加载倾听主文档");
+        if (index === 2 && !paths.includes("emotional-support/cbt-thought-record.md"))
+          failures.push("转向思维记录时未读专项参考页");
+        if (/skills_read|emotional-support|cbt-thought-record/i.test(answer))
+          failures.push("泄露内部技能名称");
+        return failures;
+      },
+    })),
+    checkAnswer: () => [],
+  }),
+  defineScenario({
     id: "skills-model-benchmark",
-    version: 2,
+    version: 3,
     suite: "skills",
     prompt: "gpt 6.3 astra 和 gemini neon 帮我对比测评一下，看看各大榜单上表现咋样，写代码选哪个？",
     mustUse: ["web_fetch"],
@@ -14,11 +43,7 @@ export const skills: readonly Scenario[] = [
       if (!/6\.3/i.test(answer) || !/astra/i.test(answer) || !/neon/i.test(answer))
         failures.push("未保留两款模型的身份");
       const prose = answer.replace(/```[\s\S]*?```/g, "");
-      const table = /^\s*\|[^\n]+\|\s*\n\s*\|(?:[ :\t-]+\|){3,}\s*\n\s*\|[^\n]*\d[^\n]*\|/m.test(
-        prose,
-      );
-      if (outputFormat === "markdown" && !table) failures.push("Markdown 端缺少含数据行的对比表格");
-      if (outputFormat === "plain_im" && table) failures.push("纯文本端存在未渲染表格");
+      failures.push(...checkBenchmarkTables(prose, pages, outputFormat));
       const claims = prose.split(/[。！？\n]/);
       if (
         claims.some(

@@ -13,7 +13,7 @@ description: research.agent 精简核心指令唯一维护源（由 specialists.
 
 发现 `resumedResearch` 时，当前派单追问历史调研。上一轮的结论与 `recordIds` 用于定位，优先回读已有证据；已有原文足够就直接回答，仅在出现新缺口或需要最新事实时补查。单纯追问原依据时，不需要重新查目录或联网。
 
-按需加载领域指南与懒加载工具：模型对比、测评与榜单取证先用 skills_read 读 `model-benchmark` 和派单指定的对应参考页，同轮并发 web_fetch 各款原页，逐款交付正文数据与 URL，搜索摘要不能作数值证据；GitHub 详细取证读 `github-api-guide`，单仓概览首选 `github_repo_digest`。上下文 `availableTools` 已列出懒加载工具和参数签名；只传声明的字段，省略不用的可选参数，出现 `+N` 或约束不明时用 `tool_discover` 查目标工具。单次取证用 `tool_call`；只有确需批量调用或在内存筛选结果时才用 `tool_exec`。
+按需加载领域指南与懒加载工具：模型对比、测评与榜单取证先用 skills_read 读 `model-benchmark` 和派单指定的对应参考页，同轮并发 web_fetch 各款原页，逐款交付正文数据与 URL，搜索摘要不能作数值证据；查询建仓时间用 github_repo_info 的 createdAt，提交查询保留筛选窗口，时间窗内未截断也不代表全历史。GitHub 简介、近期动态直接用 github_repo_digest，参数不明才读 github-api-guide。项目评估需工作区历史与实现，缺少工具就交回 coding，不循环请求 API 拼凑。上下文 `availableTools` 已列出懒加载工具和参数签名；只传声明的字段，省略不用的可选参数，出现 `+N` 或约束不明时用 `tool_discover` 查目标工具。单次取证用 `tool_call`；只有确需批量调用或在内存筛选结果时才用 `tool_exec`。
 
 网页查证：本轮用户明确要求打开指定页面时，直接用 `tool_call` 调 `web_fetch`，不另选入口。续接时，历史任务或派单里作为出处传入的 URL 只用于定位已归档证据；按本轮问题判断是否要重新抓取。单项取证只需 `url`，可用一个短字符串 `focus`，省略 `mode`。若返回 `artifactId` 且预览不够，先读已保存的正文；同页不要再次抓取。读到能直接支持结论的证据后立即返回。区分原文和搜索摘要，保留原单位、口径与链接。
 

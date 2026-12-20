@@ -47,6 +47,7 @@ export interface ResearchReadToolInput {
   maxChars?: number | undefined;
 }
 export interface SkillsReadInput {
+  full?: boolean | undefined;
   names: string[];
 }
 export interface ToolDiscoverInput {
@@ -63,6 +64,7 @@ export interface ToolExecInput {
   timeoutMs?: number | undefined;
 }
 export interface DelegateBudget {
+  progress?: string | undefined;
   maxToolCalls?: number | undefined;
   maxToolRounds?: number | undefined;
 }
@@ -80,6 +82,9 @@ export interface BuiltinToolHandlers {
     context: ToolContext,
     budget: DelegateBudget,
   ): Promise<unknown>;
+  status?(): unknown;
+  stop?(id: string, mode: "pause" | "finalize"): unknown;
+  send?(text: string, choices?: string[]): Promise<{ sent: boolean }>;
   destroy?(sessionId: string): Promise<unknown>;
   saveMemory?(input: MemorySaveInput, context: ToolContext): unknown;
   recallMemory?(input: MemoryRecallInput, context: ToolContext): unknown;
@@ -136,6 +141,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     .strict();
   const skillsReadSchema = z
     .object({
+      full: z.boolean().optional().describe("仅在已读指南要点不足时取完整正文"),
       names: z
         .array(z.string().trim().min(1).max(128))
         .min(1)
@@ -208,6 +214,14 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
   const delegateSchema = z
     .object({
       template: z.enum(templates),
+      progress: z
+        .string()
+        .trim()
+        .max(280)
+        .default("")
+        .describe(
+          "随派单立刻发给用户的一句话。优先答能确定的部分，初步印象明确待核实，说明具体核查点。已反馈或无需打断时填空串。",
+        ),
       tasks: z
         .array(z.string().trim().min(1).max(4000))
         .min(1)
@@ -228,6 +242,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
   });
   const resumeSchema = sessionSchema.extend({
     task: z.string().trim().min(1).max(4000).describe("只写这次新增的证据缺口或工作"),
+    progress: delegateSchema.shape.progress,
     maxToolCalls: delegateSchema.shape.maxToolCalls,
     maxToolRounds: delegateSchema.shape.maxToolRounds,
   });
@@ -369,7 +384,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       requiredRole: "member",
       risk: name === "agent_destroy" ? "write" : "read",
       sideEffects: name === "agent_destroy",
-      idempotent: name !== "agent_delegate" && name !== "agent_resume",
+      idempotent: !name.startsWith("agent_") && name !== "send_message" && name !== "ask_question",
       scope: "conversation",
       timeoutMs,
       category: "builtin",
@@ -524,17 +539,74 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
             "agent_delegate",
             "仅新建独立任务，返回 sessionId。已有证据足够时直接回答。同一任务补查用 agent_resume。缺外部证据才派一个子任务；明确要求深研且取证范围、交付物互不重叠才并发。research 查公开信息，coding 做源码核实、深度 diff 或改代码/测试/PR。传入已知一手入口、仓库或提交，并写清需要的证据。",
             delegateSchema,
-            ({ template, tasks, ...budget }, context, handlers) =>
-              handlers.delegate(template, tasks, context, budget),
+            ({ template, tasks, progress, ...budget }, context, handlers) =>
+              handlers.delegate(
+                template,
+                tasks,
+                context,
+                progress ? { ...budget, progress } : budget,
+              ),
             300_000,
           ),
           define(
             "agent_resume",
             "沿用已有 research 或 coding 任务，只补缺口。已有资料足够时直接回答。与新建合计每轮最多两次。",
             resumeSchema,
-            async ({ sessionId, task, ...budget }, context, handlers) =>
-              handlers.resume?.(sessionId, task, context, budget) ?? { status: "unavailable" },
+            async ({ sessionId, task, progress, ...budget }, context, handlers) =>
+              handlers.resume?.(
+                sessionId,
+                task,
+                context,
+                progress ? { ...budget, progress } : budget,
+              ) ?? { status: "unavailable" },
             300_000,
+          ),
+          define(
+            "agent_status",
+            "查看当前运行中任务的实时进度、阶段发现和 sessionId。事件自动通知，禁止轮询。",
+            z.strictObject({}),
+            async (_, __, h) => h.status?.() ?? [],
+          ),
+          ...(["pause", "finalize"] as const).map((mode) =>
+            define(
+              "agent_" + mode,
+              mode === "pause"
+                ? "暂停当前任务，保留证据供以后续接。"
+                : "立即结束取证并取回现有材料，由你据此回答。",
+              sessionSchema,
+              async ({ sessionId }, _, h) => h.stop?.(sessionId, mode) ?? { status: "unavailable" },
+            ),
+          ),
+          define(
+            "send_message",
+            "向本轮用户发送一条已核实的阶段结论，随后继续工作。不要发占位进度或重复结论。",
+            z.strictObject({ text: z.string().trim().min(1).max(800) }),
+            async ({ text }, _, h) => h.send?.(text) ?? { sent: false },
+          ),
+          define(
+            "ask_question",
+            "仅话题宽泛且记忆和语境都无法确定方向时，给出 2–5 个方向，系统编号并等待用户选择。公开主题填写 query，提问同时后台查库及联网浅查，勿再另派深研。",
+            z.strictObject({
+              question: z.string().trim().min(1).max(360),
+              options: z.array(z.string().trim().min(1).max(100)).min(2).max(5),
+              query: z
+                .string()
+                .trim()
+                .max(300)
+                .default("")
+                .describe("不含私人信息的公开检索主题。仅本地或涉及隐私填空字符串"),
+            }),
+            async ({ question, options, query }, ctx, h) => {
+              const sent = await h.send?.(question, options);
+              if (!sent?.sent || !query) return sent ?? { sent: false };
+              return h.delegate(
+                "research",
+                ["仅浅查概念和可深挖方向，先查知识库再查一手网页，简短交接，不深入：" + query],
+                ctx,
+                { maxToolCalls: 4, maxToolRounds: 2 },
+              );
+            },
+            300000,
           ),
           define(
             "agent_destroy",

@@ -1,3 +1,4 @@
+import { InboundMedia } from "./inbound-media.js";
 import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import { existsSync } from "node:fs";
@@ -52,58 +53,65 @@ export async function createApplication(
     },
   });
   const githubMcp = new GitHubMcpConfiguration(store, vault);
+  const sandbox = new SandboxMcpConfiguration(
+    store,
+    undefined,
+    (conversationKey) => {
+      const sample = store.archive.messages(conversationKey).at(-1);
+      if (!sample) return undefined;
+      const endpoint = connector.endpoint(sample.connectorId);
+      if (!endpoint) return undefined;
+      return {
+        baseUrl: connectorHttpUrl(endpoint).href,
+        token: endpoint.token,
+        publicBasePath: `/api/v1/media/${encodeURIComponent(sample.connectorId)}/`,
+        sendMedia: async (_, media) => {
+          const res = await connector.send(sample.connectorId, {
+            v: 1,
+            kind: "action",
+            id: crypto.randomUUID(),
+            ts: new Date().toISOString(),
+            payload: {
+              type: "message.send",
+              conversation: sample.message.conversation,
+              segments: [
+                {
+                  type: "media",
+                  kind: media.kind,
+                  mediaId: media.mediaId,
+                  ...(media.url ? { url: media.url } : {}),
+                  fileName: media.fileName,
+                  mimeType: media.mimeType,
+                  size: media.size,
+                },
+              ],
+            },
+          });
+          return { sent: true, messageId: res.messageId };
+        },
+      };
+    },
+    () => ({
+      token: githubMcp.getToken(),
+      createPullRequest: (input, signal) => githubMcp.createPullRequest(input, signal),
+    }),
+    config.databasePath && config.databasePath !== ":memory:"
+      ? resolve(dirname(config.databasePath), "workspace")
+      : resolve(projectRoot, ".data", "workspace"),
+    config.sandboxDockerNamespace,
+  );
+  const inboundMedia = new InboundMedia(
+    resolve(
+      dirname(config.databasePath === ":memory:" ? config.keyPath : config.databasePath),
+      "workbench-media",
+    ),
+    sandbox,
+    connector,
+  );
   const builtinMcps = new BuiltinMcpRegistry()
     .register(githubMcp)
     .register(new WebFetchMcpConfiguration(store))
-    .register(
-      new SandboxMcpConfiguration(
-        store,
-        undefined,
-        (conversationKey) => {
-          const sample = store.archive.messages(conversationKey).at(-1);
-          if (!sample) return undefined;
-          const endpoint = connector.endpoint(sample.connectorId);
-          if (!endpoint) return undefined;
-          return {
-            baseUrl: connectorHttpUrl(endpoint).href,
-            token: endpoint.token,
-            publicBasePath: `/api/v1/media/${encodeURIComponent(sample.connectorId)}/`,
-            sendMedia: async (_, media) => {
-              const res = await connector.send(sample.connectorId, {
-                v: 1,
-                kind: "action",
-                id: crypto.randomUUID(),
-                ts: new Date().toISOString(),
-                payload: {
-                  type: "message.send",
-                  conversation: sample.message.conversation,
-                  segments: [
-                    {
-                      type: "media",
-                      kind: media.kind,
-                      mediaId: media.mediaId,
-                      ...(media.url ? { url: media.url } : {}),
-                      fileName: media.fileName,
-                      mimeType: media.mimeType,
-                      size: media.size,
-                    },
-                  ],
-                },
-              });
-              return { sent: true, messageId: res.messageId };
-            },
-          };
-        },
-        () => ({
-          token: githubMcp.getToken(),
-          createPullRequest: (input, signal) => githubMcp.createPullRequest(input, signal),
-        }),
-        config.databasePath && config.databasePath !== ":memory:"
-          ? resolve(dirname(config.databasePath), "workspace")
-          : resolve(projectRoot, ".data", "workspace"),
-        config.sandboxDockerNamespace,
-      ),
-    )
+    .register(sandbox)
     .register(infoFeedsMcp);
   const mcp = new McpExtensions(
     store,
@@ -158,11 +166,7 @@ export async function createApplication(
     tools,
     (definition) => configuration.agent(definition),
     () => configuration.guardEnabled(),
-    (id, url) => {
-      const endpoint = connector.endpoint(id);
-      if (endpoint && new URL(url).origin === connectorHttpUrl(endpoint).origin)
-        return endpoint.token;
-    },
+    (id, seg, signal) => inboundMedia.resolve(id, seg, signal),
     (archived, run) => controls.command(archived, run),
     (conversationKey) => broadcasts.contextEventsFor(conversationKey),
   );
@@ -193,6 +197,17 @@ export async function createApplication(
     reply.header("Cache-Control", "no-store");
   });
   app.setErrorHandler((error, request, reply) => {
+    if (
+      error instanceof z.ZodError &&
+      error.issues.some((issue) => issue.code === "too_big" && issue.path.at(-1) === "dataBase64")
+    )
+      return reply.code(413).send({
+        error: {
+          code: "MEDIA_TOO_LARGE",
+          message: "单个附件不能超过 100 MB",
+          requestId: request.id,
+        },
+      });
     if (error instanceof z.ZodError)
       return reply.code(400).send({
         error: {
@@ -217,12 +232,18 @@ export async function createApplication(
     return reply.code(status).send({
       error: {
         code: status === 500 ? "INTERNAL_ERROR" : "BAD_REQUEST",
-        message: status === 500 ? "服务端处理失败，请查看运行状态" : "请求不合法",
+        message:
+          status === 500
+            ? "服务端处理失败，请查看运行状态"
+            : status === 413 && request.routeOptions.url === "/api/v1/simulator/messages"
+              ? "附件合计超过 100 MB，请减少附件后重试"
+              : "请求不合法",
         requestId: request.id,
       },
     });
   });
   registerRoutes(app, {
+    inboundMedia,
     store,
     platform,
     build: config.build,

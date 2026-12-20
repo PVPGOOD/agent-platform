@@ -169,6 +169,12 @@ export function registerWorkbenchRoutes(ctx: RouteContext): void {
           mediaId: z.string().regex(/^[a-f0-9]{16,40}$/),
         })
         .parse(request.params);
+      const local = connectorId ? await deps.inboundMedia.local(connectorId, mediaId) : undefined;
+      if (local) {
+        reply.header("X-Content-Type-Options", "nosniff");
+        if (!local.mimeType.startsWith("image/")) reply.header("Content-Disposition", "attachment");
+        return reply.type(local.mimeType).send(local.bytes);
+      }
       const endpoint = connector.endpoint(connectorId);
       if (!endpoint) throw new HttpError(404, "CONNECTOR_NOT_FOUND", "连接器不存在");
       const targetUrl = `${connectorHttpUrl(endpoint).href.replace(/\/+$/, "")}/media/${mediaId}`;
@@ -204,9 +210,39 @@ export function registerWorkbenchRoutes(ctx: RouteContext): void {
     const routeTrace = run.trace.find(({ stage }) => stage === "sampling.route");
     const tierMatch = routeTrace ? /\btier=(casual|lookup|deep)\b/.exec(routeTrace.detail) : null;
     const samplingTier = tierMatch ? (tierMatch[1] as "casual" | "lookup" | "deep") : undefined;
+    const inputs = [
+      {
+        messageId: run.messageId,
+        kind: run.selectionOf ? ("selection" as const) : ("initial" as const),
+        at: run.createdAt,
+      },
+      ...(run.mergedInputs ?? []),
+    ];
+    const messages = new Map(
+      store.archive
+        .messagesByIds(
+          run.conversationKey,
+          inputs.map((i) => i.messageId),
+        )
+        .map((m) => [m.id, m.message]),
+    );
     return {
       runId,
       nodes: store.executions.list(runId),
+      prompts: inputs.flatMap(({ messageId, kind, at }) => {
+        const msg = messages.get(messageId);
+        if (!msg) return [];
+        return [
+          {
+            id: messageId,
+            kind,
+            at,
+            sentAt: msg.sentAt,
+            sender: msg.sender.nickname || msg.sender.userId,
+            text: messageText(msg).trim() || "（非文本消息）",
+          },
+        ];
+      }),
       ...(samplingTier ? { samplingTier } : {}),
     };
   });
@@ -225,13 +261,16 @@ export function registerWorkbenchRoutes(ctx: RouteContext): void {
     "/simulator/messages",
     simulatorResultSchema,
     async (request) => {
-      const { connectorId, ...body } = simulatorMessageSchema.parse(request.body);
+      const { connectorId, uploads, ...body } = simulatorMessageSchema.parse(request.body);
       if (
         connector.hasBuiltinMock() &&
         (connectorId === BUILTIN_MOCK_CONNECTOR_ID ||
           (!connectorId && !connector.status().connectorId?.startsWith("mock-")))
       ) {
-        return connector.simulateBuiltinMock(body);
+        return connector.simulateBuiltinMock({
+          ...body,
+          ...(await deps.inboundMedia.upload(BUILTIN_MOCK_CONNECTOR_ID, uploads)),
+        });
       }
       const targetId = connectorId ?? connector.status().connectorId;
       const endpoint = connector.endpoint(connectorId);
@@ -248,7 +287,7 @@ export function registerWorkbenchRoutes(ctx: RouteContext): void {
           "Content-Type": "application/json",
           Authorization: `Bearer ${endpoint.token}`,
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, ...(await deps.inboundMedia.upload(targetId, uploads)) }),
         signal: AbortSignal.timeout(5000),
         redirect: "error",
       });

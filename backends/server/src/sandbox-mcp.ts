@@ -97,6 +97,22 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
     };
   }
 
+  async stageAttachment(fileName: string, bytes: Buffer, signal: AbortSignal) {
+    const state = this.read();
+    if (!state.enabled)
+      throw new HttpError(409, "SANDBOX_DISABLED", "请先启用沙箱，再上传非图片文件");
+    signal.throwIfAborted();
+    const name =
+      fileName
+        .split(/[\\/]/)
+        .at(-1)
+        ?.replace(/[^\p{L}\p{N}_.-]/gu, "_")
+        .slice(-64)
+        .replace(/[.]+$/, "") || "file";
+    const path = "uploads/" + crypto.randomUUID() + "/input-" + name;
+    return (await this.client.writeBytes(path, bytes, this.options(state), signal)).path;
+  }
+
   builtinView(): BuiltinMcpView {
     const state = this.read();
     const mode = this.resolveMode(state);

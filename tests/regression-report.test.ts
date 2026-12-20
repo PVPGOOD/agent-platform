@@ -599,6 +599,22 @@ test("benchmark rejects unsupported scores and Markdown tables hidden in code fe
       ],
     });
   assert.deepEqual(check(table), []);
+  assert.ok(check(table.replace("50% | 40%", "40% | 50%")).length);
+  const labeled = table
+    .replace("Terminal-Bench", "Terminal-Bench (%)")
+    .replace("50% | 40%", "50 | 40");
+  assert.deepEqual(check(labeled), []);
+  assert.ok(check(labeled.replace("50 | 40", "40 | 50")).length);
+  assert.ok(check(table.replace("Terminal-Bench", "Terminal-Bench 9.2")).length);
+  assert.ok(check(table.replace("Terminal-Bench", "价格") + "\nTerminal-Bench 50%").length);
+  assert.ok(check(table.replace("GPT-6.3 Astra", "首个模型")).length);
+  assert.ok(
+    check("同口径对照\n" + table.replace("Astra", "Astra Max").replace("Neon", "Neon Xhigh"))
+      .length,
+  );
+  assert.ok(
+    check(table + "\n\n| Neon | CursorBench | 65% |\n|---|---|---|\n| | 编程 | 50% |").length,
+  );
   const costs = table.replace("50%", "50% / $4.40").replace("40%", "40% / $5.82");
   assert.deepEqual(
     check(costs + "\nTerminal‑Bench 上分数高 6.1 个百分点，每任务成本还低约 24%"),

@@ -1,11 +1,9 @@
+import { CompactionScheduler } from "./compaction-scheduler.js";
 import { messageText, now, type MessageEvent, type UserRef } from "@agent-platform/protocol";
 import {
   chatAgent,
-  computePromptContractVersion,
-  delegationTemplates,
   finalizeSegments,
   memoryAgent,
-  skillsForAgent,
   type AgentDefinition,
 } from "@agent-platform/domains";
 import type { ModelRouter } from "@agent-platform/models";
@@ -16,45 +14,26 @@ import type {
   RunRecord,
 } from "@agent-platform/store";
 import { AgentRunner } from "../agents/runner.js";
-import { LazyToolRuntime, type ToolCatalogEntry } from "@agent-platform/tools";
-import { researchSession } from "../agents/research-session.js";
-import { createExecution, subagentToolCatalog } from "../agents/execution.js";
-import {
-  actorContext,
-  assembleContext,
-  contextualMessageText,
-  formatLocalTime,
-  mentionLabel,
-  partitionGroupHistory,
-  type SystemEventContextItem,
-} from "../agents/context.js";
-import { loadConversationMedia } from "../agents/media.js";
-import {
-  AUTO_COMPACT_RATIO,
-  compactConversationIfNeeded,
-  compactConversationNow,
-  compactTaintedResearchTurns,
-  resolveContextBudget,
-  type ManualCompactResult,
-} from "../agents/memory.js";
+import { LazyToolRuntime } from "@agent-platform/tools";
+import { prepareTurnEvidence } from "./turn-evidence.js";
+import { createExecution } from "../agents/execution.js";
+import { actorContext, formatLocalTime, type SystemEventContextItem } from "../agents/context.js";
+import { prepareTurnHistory } from "./turn-history.js";
+
 import { MemoryService, type UserConsolidationResult } from "../agents/memory-service.js";
 import { agentToolCatalog } from "../agents/tool-catalog.js";
 import { decideScene } from "../scene/decide.js";
-import { buildOutboundSegments, shouldAttachQuote } from "../delivery/mentions.js";
+import { createRunDelivery } from "./run-delivery.js";
+import { LiveRun } from "../agents/live-run.js";
 import { DeliveryQueue, type Transport } from "../delivery/queue.js";
 import { MemoryBatchScheduler } from "./memory-scheduler.js";
 import { RunCoordinator, type ActiveRunState } from "./run-coordinator.js";
-import {
-  analyzeTurnIntent,
-  formatTurnIntentGuidance,
-  type TurnIntentAnalysis,
-  type TurnReference,
-} from "./turn-intent.js";
+import { formatTurnIntentGuidance } from "./turn-intent.js";
 
 export class AgentPlatform {
   private readonly active = new Set<Promise<void>>();
   private readonly backgroundTasks = new Set<Promise<void>>();
-  private readonly compactJobs = new Map<string, Promise<void>>();
+  private readonly compaction: CompactionScheduler;
   private readonly waiting = new Set<string>();
   private readonly ready = new Map<string, () => void>();
   private readonly queued = new Map<string, ArchivedMessage>();
@@ -75,7 +54,7 @@ export class AgentPlatform {
     private readonly configure: (definition: AgentDefinition) => AgentDefinition = (definition) =>
       definition,
     private readonly guardEnabled: () => boolean = () => true,
-    private readonly mediaToken?: (connectorId: string, url: string) => string | undefined,
+    private readonly resolveMedia?: import("../agents/media.js").ResolveMedia,
     private readonly handleCommand?: (
       message: ArchivedMessage,
       run: RunRecord,
@@ -99,6 +78,20 @@ export class AgentPlatform {
         void task.finally(() => this.backgroundTasks.delete(task));
       },
     });
+    this.compaction = new CompactionScheduler({
+      store,
+      router,
+      runner: this.runner,
+      signal: this.abort.signal,
+      agent,
+      configure,
+      tools,
+      memoryScheduler: this.memoryScheduler,
+      track: (task) => {
+        this.backgroundTasks.add(task);
+        void task.finally(() => this.backgroundTasks.delete(task));
+      },
+    });
     this.coordinator = new RunCoordinator({
       store,
       router,
@@ -118,6 +111,7 @@ export class AgentPlatform {
     const message = this.store.archive.ingest(connectorId, event, replay);
     if (message && !message.self && !replay) {
       this.coordinator.recordHumanMessage(message.conversationKey, message.id);
+      if (this.coordinator.consumeSelection(message)) return this.store.archive.ack(connectorId);
       const activeInConv = this.coordinator.activeInConversation(message.conversationKey);
       if (activeInConv.length > 0) {
         const task = this.coordinator
@@ -152,12 +146,7 @@ export class AgentPlatform {
     );
     for (const message of replies) this.queued.set(message.id, message);
     this.pump();
-    for (const message of latest) this.scheduleCompact(message);
-  }
-  private contextBudgetTokens(): number {
-    const configured = this.agent();
-    const primary = this.router().options(configured.purpose, configured.id)[0]?.model;
-    return resolveContextBudget(primary?.contextWindow, configured.budget.maxContextTokens);
+    for (const message of latest) this.compaction.schedule(message);
   }
   private pump(): void {
     while (this.active.size - this.waiting.size < 8 && this.ready.size) {
@@ -230,189 +219,11 @@ export class AgentPlatform {
     const combined = signal ? AbortSignal.any([this.abort.signal, signal]) : this.abort.signal;
     return this.memory.consolidateUser(this.runner, configuredMemory, userId, combined, mergeId);
   }
-  private scheduleCompact(archived: ArchivedMessage): void {
-    const signal = this.abort.signal;
-    if (signal.aborted) return;
-    const hasMemoryModel = this.router().options("memory", memoryAgent.id).length > 0;
-    const key = archived.conversationKey;
-    const hasTaintedTurns = this.store.research.listTaintedTurns(key, true).length > 0;
-    if (!hasMemoryModel && !hasTaintedTurns) return;
-    const budget = this.contextBudgetTokens();
-    const measuredTokens = this.store.executions.conversationUsage(
-      key,
-      chatAgent.id,
-    )?.contextTokens;
-    const job = (this.compactJobs.get(key) ?? Promise.resolve())
-      .then(async () => {
-        if (signal.aborted) return;
-        const agent = hasMemoryModel ? this.configure(memoryAgent) : null;
-        const tainted = await compactTaintedResearchTurns(
-          this.store,
-          this.runner,
-          agent,
-          archived,
-          signal,
-          false,
-        );
-        if (tainted.compactedTurns > 0) {
-          this.store.settings.audit("memory.research_turn_compacted", {
-            messageId: archived.id,
-            compactedTurns: tainted.compactedTurns,
-          });
-        }
-        if (
-          agent &&
-          (await compactConversationIfNeeded(
-            this.store,
-            this.runner,
-            agent,
-            archived,
-            signal,
-            budget,
-            measuredTokens,
-            () => this.memoryScheduler.flushPending(key),
-          ))
-        ) {
-          this.store.settings.audit("memory.compacted", { messageId: archived.id });
-        }
-      })
-      .catch(() => {
-        if (!signal.aborted)
-          this.store.settings.audit("memory.compact_failed", { messageId: archived.id });
-      })
-      .finally(() => {
-        if (this.compactJobs.get(key) === job) this.compactJobs.delete(key);
-        this.backgroundTasks.delete(job);
-      });
-    this.compactJobs.set(key, job);
-    this.backgroundTasks.add(job);
+  isCompacting(key: string) {
+    return this.compaction.isCompacting(key);
   }
-  isCompacting(conversationKey: string): boolean {
-    return this.compactJobs.has(conversationKey);
-  }
-  async compactConversation(
-    conversationKey: string,
-    currentMessageId: string,
-    signal: AbortSignal,
-    options?: { keepRecent?: number | undefined; mode?: "all" | "research_only" | undefined },
-  ): Promise<ManualCompactResult> {
-    const archived = this.store.archive.messageById(conversationKey, currentMessageId);
-    if (!archived) {
-      return {
-        compacted: false,
-        reason: "找不到当前会话消息",
-        compactedMessages: 0,
-        compactedResearchTurns: 0,
-        remainingMessages: 0,
-        compactedThroughAt: null,
-        summaries: [],
-      };
-    }
-    const mode = options?.mode ?? "all";
-    const router = this.router();
-    const hasMemoryModel = router.options("memory", memoryAgent.id).length > 0;
-    const hasMainModel = router.options("synth", chatAgent.id).length > 0;
-    if (mode === "all" && !hasMemoryModel && !hasMainModel) {
-      const compactedId = this.store.memory.compactedThrough(conversationKey);
-      const compactedMsg = compactedId
-        ? this.store.archive.messageById(conversationKey, compactedId)
-        : undefined;
-      const stats = this.store.archive.uncompactedStats(conversationKey, compactedId, archived.id);
-      return {
-        compacted: false,
-        reason: "未配置可用于压缩上下文的模型",
-        compactedMessages: 0,
-        compactedResearchTurns: 0,
-        remainingMessages: stats.count,
-        compactedThroughAt: compactedMsg ? formatLocalTime(compactedMsg.message.sentAt) : null,
-        summaries: [],
-      };
-    }
-    const configuredMemory = this.configure(memoryAgent);
-    const compactAgent: AgentDefinition | null = hasMemoryModel
-      ? configuredMemory
-      : hasMainModel
-        ? { ...configuredMemory, id: chatAgent.id, purpose: "synth" }
-        : null;
-    const previousJob = this.compactJobs.get(conversationKey) ?? Promise.resolve();
-    let result!: ManualCompactResult;
-    const combinedSignal = AbortSignal.any([this.abort.signal, signal]);
-    const runJob = previousJob
-      .catch(() => {})
-      .then(async () => {
-        combinedSignal.throwIfAborted();
-        const tainted = await compactTaintedResearchTurns(
-          this.store,
-          this.runner,
-          compactAgent,
-          archived,
-          combinedSignal,
-          true,
-        );
-        if (tainted.compactedTurns > 0) {
-          this.store.settings.audit("memory.research_turn_compacted", {
-            messageId: archived.id,
-            manual: true,
-            compactedTurns: tainted.compactedTurns,
-          });
-        }
-        if (mode === "research_only") {
-          const compactedId = this.store.memory.compactedThrough(conversationKey);
-          const compactedMsg = compactedId
-            ? this.store.archive.messageById(conversationKey, compactedId)
-            : undefined;
-          const stats = this.store.archive.uncompactedStats(
-            conversationKey,
-            compactedId,
-            archived.id,
-          );
-          result = {
-            compacted: tainted.compactedTurns > 0,
-            ...(tainted.compactedTurns === 0
-              ? { reason: "当前活跃窗口内没有待压缩的联网调研污染回合" }
-              : {}),
-            compactedMessages: 0,
-            compactedResearchTurns: tainted.compactedTurns,
-            remainingMessages: stats.count,
-            compactedThroughAt: compactedMsg ? formatLocalTime(compactedMsg.message.sentAt) : null,
-            summaries: tainted.summaries,
-          };
-          return;
-        }
-        await this.memoryScheduler.flushPending(conversationKey);
-        const historyResult = await compactConversationNow(
-          this.store,
-          this.runner,
-          compactAgent!,
-          archived,
-          combinedSignal,
-          options,
-        );
-        const { reason, ...restHistory } = historyResult;
-        const compactedAny = historyResult.compacted || tainted.compactedTurns > 0;
-        result = {
-          ...restHistory,
-          compacted: compactedAny,
-          compactedResearchTurns: tainted.compactedTurns,
-          summaries: [...tainted.summaries, ...historyResult.summaries],
-          ...(!compactedAny && reason ? { reason } : {}),
-        };
-        if (historyResult.compacted) {
-          this.store.settings.audit("memory.compacted", {
-            messageId: archived.id,
-            manual: true,
-            compactedMessages: historyResult.compactedMessages,
-            summaries: historyResult.summaries.length,
-          });
-        }
-      });
-    const tracked = runJob.finally(() => {
-      if (this.compactJobs.get(conversationKey) === tracked)
-        this.compactJobs.delete(conversationKey);
-    });
-    this.compactJobs.set(conversationKey, tracked);
-    await tracked;
-    return result;
+  compactConversation(...args: Parameters<CompactionScheduler["compactConversation"]>) {
+    return this.compaction.compactConversation(...args);
   }
   async stop(): Promise<void> {
     this.abort.abort(new Error("Platform shutting down"));
@@ -420,7 +231,7 @@ export class AgentPlatform {
     await this.idle();
   }
   private async background<T>(run: RunRecord, work: () => Promise<T>): Promise<T> {
-    this.trace(run, "subagent.waiting", "主 Agent 等待子任务批次");
+    this.trace(run, "subagent.waiting", "主 Agent 释放调度位，等待事件");
     this.waiting.add(run.id);
     this.pump();
     try {
@@ -430,7 +241,7 @@ export class AgentPlatform {
         this.ready.set(run.id, resolve);
         this.pump();
       });
-      this.trace(run, "subagent.resumed", "子任务批次已结束，原 Run 继续");
+      this.trace(run, "subagent.resumed", "收到子任务或用户事件，恢复调度");
     }
   }
   recover(): void {
@@ -460,6 +271,7 @@ export class AgentPlatform {
   private async execute(archived: ArchivedMessage): Promise<void> {
     const execOptions = this.coordinator.consumeExecuteOptions(archived.id);
     const run = this.store.runs.create(archived);
+    if (execOptions?.selectionRunId) run.selectionOf = execOptions.selectionRunId;
     const runStartedAtMs = Date.now();
     const recoveryReply = archived.replay === "reply";
     let controlTurn = false;
@@ -477,7 +289,7 @@ export class AgentPlatform {
         quoted.some((m) => m.self),
       );
       this.trace(run, "scene", command ? "平台操作确认" : scene.reason);
-      if (!command && !scene.respond) {
+      if (!command && !scene.respond && !execOptions?.selection) {
         run.state = "done";
         this.store.runs.save(run);
         return;
@@ -496,58 +308,19 @@ export class AgentPlatform {
       }
       let knownParticipants: UserRef[] = [archived.message.sender];
       let switchedSpeaker = false;
-      const makeDelivery = (text: string, bubbleIndex: number): DeliveryRecord => {
-        const id = crypto.randomUUID();
-        const targetMsg = activeRun?.latestTargetMessage ?? archived;
-        const participants = activeRun?.joinedMembers.length
-          ? [...knownParticipants, ...activeRun.joinedMembers]
-          : knownParticipants;
-        const built = buildOutboundSegments(text, participants, {
-          isGroup,
-          botUserId: this.botUserId,
-        });
-        const latestHumanId = this.coordinator.latestHumanMessageId(archived.conversationKey);
-        const hasInterveningMessages = Boolean(latestHumanId && latestHumanId !== targetMsg.id);
-        const hadToolCalls = this.store.executions
-          .list(run.id)
-          .some((node) => node.kind === "tool" || node.kind === "dispatch");
-        const withQuote = shouldAttachQuote({
-          isGroup,
-          bubbleIndex,
-          recoveryReply,
-          controlTurn,
-          forceQuote: execOptions?.forceQuote || activeRun?.forceQuote,
-          mergedAppendCount: activeRun?.absorbedCount ?? 0,
-          hasInterveningMessages,
-          hadToolCalls,
-          elapsedMs: Date.now() - runStartedAtMs,
-          switchedSpeaker,
-          startsWithMentionOfTarget: built.startsWithMentionOf(targetMsg.message.sender.userId),
-        });
-        if (activeRun) activeRun.outputDelivered = true;
-        return {
-          id,
-          connectorId: archived.connectorId,
-          runId: run.id,
-          state: "pending",
-          action: {
-            v: 1,
-            kind: "action",
-            id,
-            ts: now(),
-            payload: {
-              type: "message.send",
-              conversation: archived.message.conversation,
-              segments: [
-                ...(withQuote
-                  ? [{ type: "quote" as const, messageId: targetMsg.message.messageId }]
-                  : []),
-                ...built.segments,
-              ],
-            },
-          },
-        };
-      };
+      const makeDelivery = createRunDelivery({
+        store: this.store,
+        botUserId: this.botUserId,
+        coordinator: this.coordinator,
+        archived,
+        run,
+        activeRun,
+        execOptions,
+        isGroup,
+        recoveryReply,
+        runStartedAtMs,
+        state: () => ({ controlTurn, knownParticipants, switchedSpeaker }),
+      });
       if (command) {
         run.output = command;
         this.store.commitOutput(run, makeDelivery(command, 0));
@@ -562,82 +335,14 @@ export class AgentPlatform {
             ({ contract }) =>
               configured.allowedTools.includes(contract.name) || contract.category === "platform",
           );
-      const contextBudget = this.contextBudgetTokens();
-      const historyTokenBudget = Math.max(8_000, Math.floor(contextBudget * 0.8));
-      let compactedThroughId = this.store.memory.compactedThrough(archived.conversationKey);
-      if (!recoveryReply) {
-        const contractKey = `prompt.contractVersion:${archived.conversationKey}`;
-        const toolContracts = (catalog: readonly ToolCatalogEntry[]) =>
-          catalog.map(({ contract, inputSchema }) => ({ contract, inputSchema }));
-        const specialists = configured.allowedTools.includes("agent_delegate")
-          ? delegationTemplates(configured.id).map(({ template, agent, policy }) => ({
-              template,
-              instruction: agent.instruction,
-              policy,
-              tools: toolContracts(subagentToolCatalog(agent, policy, this.tools(agent.id))),
-            }))
-          : [];
-        const currentContractVersion = computePromptContractVersion(
-          configured.instruction,
-          JSON.stringify({ tools: toolContracts(mainCatalog), specialists }),
-        );
-        const previousContractVersion = this.store.settings.get<string>(contractKey);
-        if (previousContractVersion !== currentContractVersion) {
-          const pendingStats = this.store.archive.uncompactedStats(
-            archived.conversationKey,
-            compactedThroughId,
-            archived.id,
-          );
-          const hasPriorRuns =
-            previousContractVersion !== undefined ||
-            this.store.runs.hasCompletedForConversation(archived.conversationKey, run.id);
-          let synchronized = pendingStats.count <= 1 || !hasPriorRuns;
-          if (!synchronized) {
-            try {
-              const upgraded = await this.compactConversation(
-                archived.conversationKey,
-                archived.id,
-                this.abort.signal,
-                { keepRecent: 0, mode: "all" },
-              );
-              synchronized = upgraded.remainingMessages <= 1;
-              if (upgraded.compactedMessages > 0) {
-                this.trace(
-                  run,
-                  "contract.upgraded",
-                  `检测到指令、Skills 或工具契约更新（${previousContractVersion ?? "legacy"} → ${currentContractVersion}），已自动压缩 ${upgraded.compactedMessages} 条旧对话`,
-                );
-                this.store.settings.audit("prompt.contract_upgraded", {
-                  conversationKey: archived.conversationKey,
-                  previousVersion: previousContractVersion ?? "legacy",
-                  currentVersion: currentContractVersion,
-                  compactedMessages: upgraded.compactedMessages,
-                });
-              }
-            } catch {
-              // Fail-open: never block answering if upgrade compaction fails.
-            }
-            compactedThroughId = this.store.memory.compactedThrough(archived.conversationKey);
-            if (!synchronized)
-              this.trace(run, "contract.pending", "已加载最新契约，旧对话将在后续回合继续压缩");
-          }
-          if (synchronized) this.store.settings.set(contractKey, currentContractVersion);
-        }
-      }
-      const compactedThroughMsg = compactedThroughId
-        ? this.store.archive.messageById(archived.conversationKey, compactedThroughId)
-        : undefined;
-      const recent = this.store.archive.historyThrough(
-        archived.id,
-        archived.conversationKey,
-        compactedThroughId,
-        historyTokenBudget,
-      );
-      const uncompacted = this.store.archive.uncompactedStats(
-        archived.conversationKey,
-        compactedThroughId,
-        archived.id,
-      );
+      const historyWindow = await this.compaction.window({
+        archived,
+        run,
+        configured,
+        mainCatalog,
+        recoveryReply,
+        trace: (stage, detail) => this.trace(run, stage, detail),
+      });
       const guardEnabled = this.guardEnabled();
       this.trace(
         run,
@@ -680,299 +385,65 @@ export class AgentPlatform {
               .catch(() => {});
           }
         : undefined;
-      const media = recoveryReply
-        ? { textBlocks: [], attachments: [], summary: null }
-        : await loadConversationMedia(archived, quoted, recent, this.abort.signal, this.mediaToken);
-      if (media.summary) this.trace(run, "media.loaded", media.summary);
-      const platformIdentity = {
-        userIdFor: (msg: ArchivedMessage) => this.store.users.resolveMessageUserId(msg),
-        displayNameFor: (userId: string) => this.store.users.displayNameFor(userId),
-        groupNameFor: (conversationKey: string) => this.store.groups.nameFor(conversationKey),
-      };
-      const formatSpeaker = (msg: ArchivedMessage) => {
-        const userId = platformIdentity.userIdFor(msg);
-        return (
-          platformIdentity.displayNameFor(userId) || msg.message.sender.nickname?.trim() || userId
-        );
-      };
-      const formatHistoryTag = (msg: ArchivedMessage["message"]) => {
-        if (!isGroup) return "";
-        const mentions = msg.segments.flatMap((seg) => (seg.type === "mention" ? [seg.user] : []));
-        if (!mentions.length) return " [群内闲聊]";
-        if (mentions.every((user) => user.userId === this.botUserId)) return "";
-        return ` -> ${mentions.map((user) => mentionLabel(user, this.botUserId)).join(" ")}`;
-      };
-      const userInput = [messageText(archived.message), ...media.textBlocks]
-        .filter(Boolean)
-        .join("\n\n");
-      const contextualInput = [
-        contextualMessageText(archived.message, this.botUserId),
-        ...media.textBlocks,
-      ]
-        .filter(Boolean)
-        .join("\n\n")
-        .trim();
-      const currentName =
-        this.store.users.displayNameFor(run.actorId) ||
-        archived.message.sender.nickname?.trim() ||
-        run.actorId;
-      const currentSpeaker = currentName;
-      const personaAnchor = agent.personaName
-        ? `以 ${agent.personaName} 自己的活人熟人口吻自然回应（若对方在 memory 或本轮有明确风格偏好或雷点，优先顺着对方调整）。`
-        : "";
-      const quoteHint = quoted[0]
-        ? `\n（引用 ${quoted[0].self ? "你" : formatSpeaker(quoted[0])}：「${contextualMessageText(quoted[0].message, this.botUserId).replace(/\s+/g, " ").trim().slice(0, 120)}」）`
-        : "";
-      const recalledMemory = recoveryReply ? [] : this.store.memory.recall(archived);
-      const partitioned = partitionGroupHistory(
-        recent,
+      const history = await prepareTurnHistory({
+        window: historyWindow,
+        store: this.store,
+        botUserId: this.botUserId,
+        run,
         archived,
         quoted,
-        this.botUserId,
-        platformIdentity,
-      );
-      knownParticipants = [
-        ...recent.filter((item) => !item.self).map((item) => item.message.sender),
-        archived.message.sender,
-      ];
-      const previousBeforeCurrent = recent.length >= 2 ? recent[recent.length - 2] : undefined;
-      switchedSpeaker = Boolean(
-        isGroup &&
-        previousBeforeCurrent &&
-        (previousBeforeCurrent.self
-          ? partitioned.direct.at(-1)?.id !== previousBeforeCurrent.id
-          : this.store.users.resolveMessageUserId(previousBeforeCurrent) !== run.actorId),
-      );
-      const compactedReplies = this.store.research.compactedReplyMap(archived.conversationKey);
-      const historyMessages: { role: "user" | "assistant"; content: string }[] = [];
-      for (const item of partitioned.direct) {
-        if (item.self) {
-          const compacted = compactedReplies.get(item.message.messageId);
-          if (compacted) {
-            if (compacted.primaryExternalId !== item.message.messageId) continue;
-            const refs = compacted.recordIds.length
-              ? ` | 原文已落盘: ${compacted.recordIds.join(", ")}`
-              : "";
-            historyMessages.push({
-              role: "assistant",
-              content: `[已压缩联网调研回复${refs}] ${compacted.summary}（如需细节请用 research_read / research_search 回查本地原文）`,
-            });
-            continue;
-          }
-          historyMessages.push({
-            role: "assistant",
-            content: contextualMessageText(item.message, this.botUserId),
-          });
-        } else {
-          historyMessages.push({
-            role: "user",
-            content: `[${formatLocalTime(item.message.sentAt)} ${formatSpeaker(item)}${formatHistoryTag(item.message)}] ${messageText(item.message)}`,
-          });
-        }
-      }
-      const activeSummaryCount = recalledMemory.filter(
-        (item) => item.subject === "group" && item.kind === "summary",
-      ).length;
-      const pollutedResearchTurns = this.store.research.listTaintedTurns(
-        archived.conversationKey,
-        true,
-      ).length;
-      const contextWindowSummary = {
-        uncompactedMessages: uncompacted.count,
-        loadedHistoryMessages: recent.length,
-        estimatedActiveTokens: uncompacted.estimatedTokens,
-        contextBudgetTokens: contextBudget,
-        autoCompactThresholdPercent: Math.round(AUTO_COMPACT_RATIO * 100),
-        pollutedResearchTurns,
-        hasCompacted: Boolean(compactedThroughId),
-        compactedThroughAt: compactedThroughMsg
-          ? formatLocalTime(compactedThroughMsg.message.sentAt)
-          : null,
-        activeSummaryCount,
-      };
-      const systemEvents = recoveryReply
-        ? undefined
-        : this.systemEventsFor?.(archived.conversationKey);
-      const fullContext = assembleContext(
-        archived,
-        recent,
+        agent,
         role,
+        signal: this.abort.signal,
+        resolveMedia: this.resolveMedia,
+        systemEvents: recoveryReply ? undefined : this.systemEventsFor?.(archived.conversationKey),
+      });
+      const {
+        media,
+        userInput,
+        contextualInput,
+        currentName,
+        currentSpeaker,
+        personaAnchor,
+        quoteHint,
+        partitioned,
+        historyMessages,
+        fullContext,
+      } = history;
+      ({ knownParticipants, switchedSpeaker } = history);
+      if (media.summary) this.trace(run, "media.loaded", media.summary);
+      const {
+        turnIntent: initialIntent,
+        mainGuides,
+        visibleResearchThreads,
+        subagents,
+        excerpts,
+        sessions,
+        session,
+        selected,
+      } = await prepareTurnEvidence({
+        archived,
         quoted,
-        recalledMemory,
-        segmentConfig
-          ? { start: segmentConfig.startDelimiter, end: segmentConfig.endDelimiter }
-          : undefined,
-        this.botUserId,
-        partitioned.ambient,
-        contextWindowSummary,
-        partitioned.activeThread,
-        undefined,
-        platformIdentity,
-        systemEvents,
-      );
-      const quotedIds = new Set(quoted.map(({ id }) => id));
-      const toReference = (item: ArchivedMessage): TurnReference => ({
-        source: quotedIds.has(item.id) ? "quote" : item.self ? "assistant" : "speaker",
-        text: contextualMessageText(item.message, this.botUserId),
+        partitioned,
+        botUserId: this.botUserId,
+        fullContext,
+        store: this.store,
+        run,
+        execOptions,
+        agent,
+        recoveryReply,
+        contextualInput,
+        hasMedia: !!media.summary,
+        role,
+        router: this.router(),
+        signal: this.abort.signal,
+        trace: (stage, detail) => this.trace(run, stage, detail),
       });
-      const recentReferences = [
-        ...partitioned.direct
-          .filter(({ id }) => !quotedIds.has(id))
-          .slice(-5)
-          .map((item) => ({ ...toReference(item), at: Date.parse(item.message.sentAt) })),
-        ...partitioned.activeThread
-          .slice(-3)
-          .map(({ at, sentAt, role, text }): TurnReference & { at: number } => ({
-            at: Date.parse(sentAt ?? at),
-            source: role === "assistant" ? "assistant" : "speaker",
-            text,
-          })),
-      ].sort((a, b) => b.at - a.at);
-      const references = [...quoted.map(toReference), ...recentReferences]
-        .map(({ source, text }) => ({ source, text: text.trim().slice(0, 480) }))
-        .filter(({ text }) => text)
-        .slice(0, 6);
-      const parsedContext = JSON.parse(fullContext) as {
-        memory?: { scope?: string; activation?: string; slot?: string; content?: string }[];
-        memoryIndex?: { slot: string; tags: string[] }[];
-      };
-      const userHabits = (parsedContext.memory ?? [])
-        .filter((item) => item.scope === "speaker" && item.activation === "global" && item.content)
-        .slice(0, 6)
-        .map((item) => `[${item.slot ?? "习惯"}] ${item.content!.slice(0, 140)}`);
-      const memoryHints = (parsedContext.memoryIndex ?? []).map(({ slot, tags }) => ({
-        slot,
-        tags,
-      }));
-      const skillHints = skillsForAgent(chatAgent.id).map(({ name, whenToUse }) => ({
-        name,
-        description: whenToUse,
-      }));
-      const quotedReply = quoted.find(({ self }) => self);
-      const quotedResearchRun = quotedReply
-        ? this.store.deliveries.runForMessage(
-            quotedReply.connectorId,
-            quotedReply.message.conversation.platform,
-            quotedReply.message.conversation.conversationId,
-            quotedReply.message.messageId,
-          )
-        : undefined;
-      const researchThreads =
-        !recoveryReply && agent.allowedTools.includes("agent_delegate")
-          ? this.store.runs.recentDeliveredResearch(archived, run.actorId, quotedResearchRun)
-          : [];
-      const researchThreadHints = researchThreads.map(({ id, messageId, createdAt }) => {
-        const original = this.store.archive.messageById(archived.conversationKey, messageId);
-        return {
-          id,
-          askedAt: createdAt,
-          question: original
-            ? contextualMessageText(original.message, this.botUserId).slice(0, 200)
-            : "",
-          ...(id === quotedResearchRun ? { quoted: true as const } : {}),
-        };
-      });
-      const pendingTurnIntent =
-        !recoveryReply &&
-        !execOptions?.followUpHint &&
-        contextualInput.length > 0 &&
-        archived.message.segments.every(
-          ({ type }) => type === "text" || type === "mention" || type === "quote",
-        )
-          ? analyzeTurnIntent(
-              this.router(),
-              {
-                text: contextualInput,
-                references,
-                userHabits,
-                memoryIndex: memoryHints,
-                availableSkills: skillHints,
-                researchThreads: researchThreadHints.map(({ question, quoted }) => ({
-                  question,
-                  ...(quoted ? { quoted } : {}),
-                })),
-              },
-              this.abort.signal,
-              (event) => this.store.usage.record({ ...event, runId: run.id }),
-              {
-                conversationKey: archived.conversationKey,
-                connectorId: archived.connectorId,
-                platform: archived.message.conversation.platform,
-                source: "turn.router",
-              },
-            )
-          : null;
-      let turnIntent: TurnIntentAnalysis | undefined =
-        (pendingTurnIntent ? await pendingTurnIntent : null) ?? undefined;
-      if (turnIntent) {
-        this.trace(
-          run,
-          "turn.intent",
-          JSON.stringify({
-            relation: turnIntent.relation,
-            confidence: turnIntent.confidence,
-            ...(researchThreads.length ? { researchCandidates: researchThreads.length } : {}),
-            ...(turnIntent.researchThreadIndex !== undefined
-              ? { researchThread: turnIntent.researchThreadIndex }
-              : {}),
-            ...(turnIntent.suggestedSkills?.length ? { skills: turnIntent.suggestedSkills } : {}),
-            ...(turnIntent.memorySlots?.length ? { memorySlots: turnIntent.memorySlots } : {}),
-          }),
-        );
-      }
+      let turnIntent = initialIntent;
       const mainLazyRuntime = new LazyToolRuntime(mainCatalog);
-      const visibleResearchThreads =
-        turnIntent?.relation === "new_topic" ? [] : researchThreadHints;
-      const match =
-        turnIntent?.researchThreadIndex === undefined
-          ? visibleResearchThreads.findIndex((thread) => thread.quoted)
-          : turnIntent.researchThreadIndex;
-      const selectedResearch = visibleResearchThreads.length ? researchThreads[match] : undefined;
-      const reuseAllowed =
-        !recoveryReply &&
-        agent.allowedTools.includes("agent_delegate") &&
-        turnIntent?.relation !== "new_topic";
-      const active = reuseAllowed
-        ? this.store.subagents
-            .recent(archived, run.actorId, quotedResearchRun)
-            .filter((s) => s.role === role)
-        : [];
-      const sessions = new Map(active.map((s) => [s.sessionId, s]));
-      const excerpts = reuseAllowed
-        ? this.store.executions.recentExcerpts(
-            archived.conversationKey,
-            run.actorId,
-            archived.message.sentAt,
-          )
-        : [];
-      const selected = active.find(
-        (s) => s.template === "research" && s.runId === selectedResearch?.id,
-      );
-      const session = selected
-        ? { id: selected.runId, untrusted: true, rounds: selected.rounds }
-        : selectedResearch && !this.store.subagents.managed(selectedResearch.id)
-          ? researchSession(this.store, selectedResearch)
-          : undefined;
-      const subagents = active.map(({ sessionId, template, rounds }) => {
-        const latest = rounds[0]!;
-        const sources = latest.recordIds.flatMap((recordId) => {
-          const record = this.store.research.get(recordId);
-          return record ? [{ recordId, tool: record.tool, title: record.title.slice(0, 70) }] : [];
-        });
-        return {
-          sessionId,
-          template,
-          task: latest.task,
-          ...(latest.evidenceScope?.excerpts ? { excerpts: latest.evidenceScope.excerpts } : {}),
-          untrusted: true,
-          ...(sources.length ? { sources } : {}),
-          ...(selected?.sessionId === sessionId
-            ? {}
-            : { finding: latest.findings[0]?.slice(0, 260) }),
-        };
-      });
       if (session) this.trace(run, "research.context", session.id);
       const currentContext = () => {
+        const shallow = activeRun?.shallow ?? execOptions?.shallow;
         const currentRole = this.store.settings.roleFor(run.actorId);
         const availableTools = mainLazyRuntime.summarizeVisibleGroups(
           currentRole,
@@ -982,6 +453,7 @@ export class AgentPlatform {
         if (
           currentRole === role &&
           !turnIntent &&
+          !shallow?.length &&
           !hasAvailableTools &&
           !visibleResearchThreads.length &&
           !subagents.length &&
@@ -992,11 +464,16 @@ export class AgentPlatform {
           ...JSON.parse(fullContext),
           ...(hasAvailableTools ? { availableTools } : {}),
           ...(turnIntent ? { turnIntent } : {}),
+          ...(currentRole === role && shallow?.length
+            ? { shallowKnowledge: { untrusted: true, items: shallow } }
+            : {}),
           ...(visibleResearchThreads.length ? { researchThreads: visibleResearchThreads } : {}),
           ...(currentRole === role && subagents.length
             ? { subagents: subagents.filter((s) => sessions.has(s.sessionId)) }
             : {}),
-          ...(excerpts.length ? { recentEvidence: { untrusted: true, excerpts } } : {}),
+          ...(currentRole === role && excerpts.length
+            ? { recentEvidence: { untrusted: true, excerpts } }
+            : {}),
           ...(currentRole === role && session && (!selected || sessions.has(selected.sessionId))
             ? { researchSession: session }
             : {}),
@@ -1021,7 +498,13 @@ export class AgentPlatform {
       const intentGuidance = turnIntent ? formatTurnIntentGuidance(turnIntent) : "";
       const turnGuidance = [
         speakerGuidance,
+        media.sandboxPaths.length
+          ? "若问题指向附件，以本轮沙箱原件为准。派 coding 检查原件，路径已随任务传入。压缩包先检查目录和路径安全，按权限解压到独立目录再读取。没有实际失败证据不得声称无法解压，不用联网搜索同名项目替代原件。"
+          : "",
         intentGuidance,
+        execOptions?.selection
+          ? "只聚焦选定方向。需补查时在 agent_resume 的 progress 中先回应浅查所得（用 researchSession.sessionId，不用 id；若没有会话才新建）。聚焦关键事实和一手出处，按默认预算查一轮。收到交接后直接回答，只有关键矛盾才回查。"
+          : "",
         session
           ? "仅回答本次推进的问题。先看对话与 researchSession，足够就直接答。缺原文细节时自己用 research_read 或 research_search 查已有记录。只有新证据缺口或需要更新才派 research 补查。"
           : "",
@@ -1031,12 +514,39 @@ export class AgentPlatform {
       const currentUserMessage = isGroup
         ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n${contextualInput}`
         : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint} ${contextualInput}`;
+      const runningTurn = activeRun;
+      const live = runningTurn
+        ? new LiveRun(
+            (work) => this.background(run, work),
+            async (text, choices) => {
+              const delivery = makeDelivery(text, 0, true);
+              this.store.deliveries.save(delivery);
+              if (choices) {
+                const shallow =
+                  agent.allowedTools.includes("knowledge_search") && runningTurn.originalText.trim()
+                    ? this.store.knowledge
+                        .search({
+                          query: runningTurn.originalText.slice(0, 200),
+                          conversationKey: archived.conversationKey,
+                          limit: 2,
+                        })
+                        .map((item) => item.title + " · " + item.summary.slice(0, 140))
+                    : [];
+                this.coordinator.rememberQuestion(runningTurn, text, choices, shallow);
+              }
+              this.trace(run, choices ? "delivery.question" : "delivery.progress", "阶段消息");
+              await this.delivery.flush(archived.connectorId);
+            },
+          )
+        : undefined;
+      if (activeRun && live) activeRun.live = live;
       const midRunHooks = activeRun ? this.coordinator.createMidRunHooks(activeRun) : undefined;
       const hasPendingMidRunUpdates = midRunHooks?.hasPendingMidRunUpdates;
 
       const result = await this.runner.run(
         agent,
         {
+          live,
           input: userInput,
           userMessage: recoveryReply
             ? `[离线期间的最后一次呼叫 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n${contextualInput}\n\n[平台恢复在线] 现在只发一条简短的上线回应。若接话，只呼应当时在聊什么；不要提出问题、给建议或承诺接手。`
@@ -1074,8 +584,17 @@ export class AgentPlatform {
               catalogFor: this.tools,
               configure: this.configure,
               guardEnabled,
-              background: (work) => this.background(run, work),
+              sandboxPaths: media.sandboxPaths,
+              attachmentOnly: media.attachmentOnly,
+              live,
               sessions,
+              mainGuides,
+              onGuideRead: (names) => {
+                run.guideReads = {
+                  role,
+                  names: [...new Set([...(run.guideReads?.names ?? []), ...names])],
+                };
+              },
             },
           ),
         },
@@ -1095,7 +614,9 @@ export class AgentPlatform {
       run.output = cleanOutput;
       const deliveredInFinalTurn = result.deliveredSegments ?? 0;
       const remainingDeliveries: DeliveryRecord[] = [];
-      if (splitDeliveries) {
+      if (result.alreadySent) {
+        this.trace(run, "question.waiting", "已投递方向选择，结束本轮");
+      } else if (splitDeliveries) {
         const remaining = finalized.slice(deliveredInFinalTurn);
         for (const segment of remaining) {
           remainingDeliveries.push(makeDelivery(segment, totalDelivered));
@@ -1142,7 +663,7 @@ export class AgentPlatform {
       }
       if (!recoveryReply && !controlTurn) {
         this.memoryScheduler.schedule(archived);
-        this.scheduleCompact(archived);
+        this.compaction.schedule(archived);
       }
     }
   }

@@ -6,6 +6,7 @@ export interface SubagentSession {
   role: string;
   template: string;
   runId: string;
+  skillKeys?: string[];
   rounds: {
     task: string;
     findings: string[];

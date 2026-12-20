@@ -10,7 +10,7 @@ import { checkMemory } from "./memory-evidence.js";
 import { evaluate } from "./report.js";
 import { defineScenario, type Scenario, type ScriptTurn } from "./scenario.js";
 import type { ToolTarget } from "./tools.js";
-import { executionSteps } from "./trace.js";
+import { executionSteps, loadedSkillPaths } from "./trace.js";
 import { publishTurn, regressionConversation, type Transport } from "./transport.js";
 
 export async function runScenario(
@@ -73,9 +73,7 @@ export async function runScenario(
     const convKey = conversationKey(connectorId!, conv);
     let message: ArchivedMessage | undefined;
     await waitFor(() => {
-      message = store.archive
-        .messages(convKey)
-        .find((item) => item.message.messageId === messageId);
+      message = store.archive.messageByExternalId(connectorId!, convKey, messageId);
       return message !== undefined;
     }, 30_000);
     return message!;
@@ -98,7 +96,9 @@ export async function runScenario(
     messages.push(input.id);
     if (scenario.requireMemoryModel && turn.waitForMemory) requiredOrganizerIds.push(input.id);
     const expected =
-      conv.kind === "private" || turn.mentionBot || turn.quotePreviousReply ? "reply" : "silence";
+      conv.kind === "private" || turn.mentionBot || turn.quotePreviousReply || turn.selection
+        ? "reply"
+        : "silence";
     let run: RunRecord | undefined;
     const readRun = () => (run = store.runs.forMessage(input.id));
     const terminal = () => {
@@ -132,41 +132,41 @@ export async function runScenario(
 
     readRun();
     let deliveryMs: number | null = null;
-    const deliveries = () => store.deliveries.list().filter(({ runId }) => runId === run?.id);
-    const deliveryEvidence = () => {
-      const echoes = new Map(
-        store.archive
-          .messages(input.conversationKey)
-          .filter(({ self }) => self)
-          .map(({ message, receivedAt }) => [message.messageId, receivedAt ?? message.sentAt]),
-      );
-      return deliveries().map(({ id, state, messageId: deliveredId }) => ({
-        id,
-        state,
-        messageId: deliveredId ?? null,
-        echoAt: deliveredId ? (echoes.get(deliveredId) ?? null) : null,
-      }));
-    };
-    const echoed = () =>
-      deliveryEvidence().flatMap(({ state, messageId: id, echoAt }) =>
-        state === "sent" && id && echoAt ? [id] : [],
-      );
+    const readDeliveries = () => (run ? store.deliveries.forRun(run.id) : []);
+    const deliveryEvidence = (records: ReturnType<typeof readDeliveries>) =>
+      records.map(({ id, state, messageId }) => {
+        const echo = messageId
+          ? store.archive.messageByExternalId(input.connectorId, input.conversationKey, messageId)
+          : undefined;
+        return {
+          id,
+          state,
+          messageId: messageId ?? null,
+          echoAt: echo?.self ? (echo.receivedAt ?? echo.message.sentAt) : null,
+        };
+      });
     if (run?.state === "done" && run.output && expected === "reply") {
       await waitFor(() => {
-        const records = deliveries();
+        const records = deliveryEvidence(readDeliveries());
         return (
           records.length > 0 &&
           records.every(
-            ({ state }) => state === "sent" || state === "unknown" || state === "failed",
-          ) &&
-          echoed().length === records.filter(({ state }) => state === "sent").length
+            ({ state, echoAt }) =>
+              state === "unknown" || state === "failed" || (state === "sent" && !!echoAt),
+          )
         );
       }, 15_000).catch(() => {});
-      if (deliveries().length > 0 && echoed().length === deliveries().length)
+      const records = deliveryEvidence(readDeliveries());
+      if (records.length && records.every(({ state, echoAt }) => state === "sent" && echoAt))
         deliveryMs = Math.round(performance.now() - started);
     }
     if (turn.waitForMemory) await platform.idle();
     else if (midIds.length) await platform.idle({ flushMemory: needsMemory });
+    const deliveries = readDeliveries();
+    const deliveryRows = deliveryEvidence(deliveries);
+    const echoIds = deliveryRows.flatMap(({ state, messageId, echoAt }) =>
+      state === "sent" && messageId && echoAt ? [messageId] : [],
+    );
     const nodes = run ? store.executions.list(run.id) : [];
     const observed =
       run &&
@@ -187,7 +187,7 @@ export async function runScenario(
         failures.push(
           `${label}：${[...(observed?.failures ?? ["未执行"]), ...(observed?.runError ? [observed.runError] : [])].join("；")}`,
         );
-    } else if (run?.state === "failed" || run?.output || nodes.length || deliveries().length) {
+    } else if (run?.state === "failed" || run?.output || nodes.length || deliveries.length) {
       failures.push(`${label}应保持沉默`);
     }
     evidence.push({
@@ -199,14 +199,12 @@ export async function runScenario(
       expected,
       runId: run?.id ?? null,
       scene: run?.trace.find(({ stage }) => stage === "scene")?.detail ?? null,
-      deliveryStates: deliveries().map(({ state }) => state),
+      deliveryStates: deliveries.map(({ state }) => state),
       deliveryMs,
-      deliveries: deliveryEvidence(),
-      echoIds: echoed(),
+      deliveries: deliveryRows,
+      echoIds,
       midRunMessages: midIds.map((id) => {
-        const message = store.archive
-          .messages(input.conversationKey)
-          .find(({ message }) => message.messageId === id);
+        const message = store.archive.messageByExternalId(connectorId!, input.conversationKey, id);
         const relatedRun = message && store.runs.forMessage(message.id);
         return {
           messageId: id,
@@ -222,10 +220,11 @@ export async function runScenario(
       failures.push(...(turn.checkTurn?.(run.output, observed!.tools) ?? []));
       failures.push(
         ...(turn.checkTurnDetailed?.({
+          loadedSkillPaths: nodes.flatMap(loadedSkillPaths),
           answer: run.output,
           tools: observed!.tools,
           run,
-          deliveries: deliveries(),
+          deliveries,
           allRuns: store.runs
             .list()
             .filter(({ conversationKey }) => conversationKey === input.conversationKey),
@@ -238,7 +237,7 @@ export async function runScenario(
       nodes,
       deliveryMs,
       outputFormat: messageOutputFormat(input),
-      lastEcho: echoed().at(-1),
+      lastEcho: echoIds.at(-1),
       expected,
     };
   }

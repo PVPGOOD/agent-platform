@@ -34,6 +34,18 @@ export const executionNodeSchema = z.object({
   error: z.string().optional(),
 });
 export const executionViewSchema = z.object({
+  prompts: z
+    .array(
+      z.object({
+        id: z.string(),
+        kind: z.enum(["initial", "append", "selection"]),
+        text: z.string(),
+        sender: z.string(),
+        sentAt: z.string(),
+        at: z.string(),
+      }),
+    )
+    .optional(),
   runId: z.string(),
   nodes: z.array(executionNodeSchema),
   samplingTier: z.enum(["casual", "lookup", "deep"]).optional(),

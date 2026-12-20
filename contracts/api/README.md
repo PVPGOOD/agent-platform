@@ -60,3 +60,7 @@ Token 用量统计：`GET /api/v1/usage/summary?range=all|24h|7d|30d` 基于独�
 - `GET /api/v1/knowledge`：按可选 `query`、`tag`、`since`（`YYYY-MM-DD`）、`kind`（`article` / `answer` / `official`）、`conversationKey` 检索。公共资料包括 RSS 与官方入口目录；官方入口不参与纯时间筛选，`indexedAt` 为 `null`。指定会话时可同时检索该会话已成功交付、有外部引用的历史回答。
 - `GET /api/v1/knowledge/sources`：返回精选订阅源、目录出处、标签及最近检查与成功时间。
 - 命中官方文档目录时可能返回 `toolGroup`；实际可调用工具以 Agent 已启用的分配为准。外部 MCP 工具目录可返回 `fixedArguments`，这些字段由服务端随经过审核的调用发送，不在 Agent 参数白名单中。
+
+## 工作台附件
+
+POST /api/v1/simulator/messages 可选 uploads 数组，最多 4 项，每项含 fileName 和 dataBase64。合计最多 100 MiB（104857600 字节），PNG、JPEG、GIF、WebP 单张不超过 8 MiB 时直传。更大的图片和非图片文件需要启用沙箱。模拟连接器只接收媒体元信息，不接收上传正文。

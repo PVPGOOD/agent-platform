@@ -99,6 +99,7 @@ import {
   runViewSchema,
   simulatorResultSchema,
   type HealthView,
+  simulatorMessageSchema,
   type SimulatorMessage,
   type UpdateAction,
 } from "./runtime.js";
@@ -543,7 +544,12 @@ export class ApiClient {
     return this.request("/deliveries", z.array(deliveryViewSchema));
   }
   simulate(input: SimulatorMessage) {
-    return this.request("/simulator/messages", simulatorResultSchema, "POST", input);
+    return this.request(
+      "/simulator/messages",
+      simulatorResultSchema,
+      "POST",
+      simulatorMessageSchema.parse(input),
+    );
   }
   systemBroadcasts(params?: { limit?: number; kind?: SystemEventKind }) {
     const query = new URLSearchParams();

@@ -261,6 +261,18 @@ export class ArchiveRepository {
       )
       .map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
   }
+  messageByExternalId(
+    connectorId: string,
+    key: string,
+    externalId: string,
+  ): ArchivedMessage | undefined {
+    const row = this.db.sql
+      .prepare(
+        "SELECT data FROM messages WHERE connector_id=? AND conversation_key=? AND external_id=?",
+      )
+      .get(connectorId, key, externalId);
+    return row ? (JSON.parse(String(row.data)) as ArchivedMessage) : undefined;
+  }
   messageById(key: string, id: string): ArchivedMessage | undefined {
     const row = this.db.sql
       .prepare("SELECT data FROM messages WHERE conversation_key=? AND id=?")
@@ -456,6 +468,7 @@ export class ArchiveRepository {
          )`,
         )
         .run(key);
+      sql.prepare(`DELETE FROM subagent_sessions WHERE run_id IN (${runs})`).run(key);
       sql.prepare(`DELETE FROM runs WHERE id IN (${runs})`).run(key);
       sql.prepare("DELETE FROM research_records WHERE conversation_key=?").run(key);
       sql.prepare("DELETE FROM research_tainted_turns WHERE conversation_key=?").run(key);

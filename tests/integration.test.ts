@@ -311,6 +311,8 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     assert.equal(messages.items[1].runId, runs.json().items[0].id);
     const execution = await call("GET", `/runs/${runs.json().items[0].id}/execution`);
     assert.equal(execution.statusCode, 200);
+    assert.equal(execution.json().prompts[0].kind, "initial");
+    assert.match(execution.json().prompts[0].text, /端到端测试/);
     assert.ok(execution.json().nodes.some((node: { kind: string }) => node.kind === "llm"));
     assert.ok(!execution.body.includes("never-return-this-secret"));
     const usagePath = `/conversations/${encodeURIComponent(conversations[0].id)}/usage`;

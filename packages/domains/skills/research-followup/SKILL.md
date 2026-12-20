@@ -1,9 +1,10 @@
 ---
 name: research-followup
 kind: ondemand
+resumeHint: 追问优先复用已有证据，只补新增缺口，沿用原会话与引用。
 agents: [chat.main]
 title: 外部调研派发、证据复用与引用规范
-description: 需要派发联网调研（research）、追问前序调研细节、核对原链接/数据口径或综合外部检索结果时读取
+description: 复杂联网调研的出处、冲突与引用规则，常规派单和工作区评价不读
 ---
 
 # 外部调研派发、证据复用与引用规范

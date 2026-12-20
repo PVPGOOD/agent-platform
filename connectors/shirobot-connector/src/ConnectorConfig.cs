@@ -134,7 +134,7 @@ public sealed class ConnectorConfig
         GroupLabel = "媒体与文件",
         GroupOrder = 30,
         Order = 20)]
-    public int MaxMediaDownloadMb { get; set; } = 20;
+    public int MaxMediaDownloadMb { get; set; } = 100;
 
     [ConfigField(
         "本地媒体缓存保留时长（小时），超期文件会在新文件写入时自动清理。",

@@ -3,7 +3,8 @@ name: emotional-support
 kind: ondemand
 agents: [chat.main]
 title: 深度情绪倾听、东亚文化共情与 CBT/DBT 疏导
-description: 用户表达伤心、难过、委屈、低落、想哭、失落、焦虑、压力大、失眠/胸闷、原生家庭冲突或求助心理调节与危机支持时读取（仅排除纯技术语境如“服务器压力大”，以及纯撒娇玩梗“喊妈妈求抱抱”；侧重梳理原因或日记复盘优先 emotion-analysis）
+description: 初次需要情绪陪伴、倾听或危机支持时使用。同一倾诉直接回应。分析原因用 emotion-analysis，玩梗或技术压力不触发。
+resumeHint: 延续倾听，接住感受，不附和自贬，不诊断。先听对方需要，不急着给办法。转为求助时按需读参考页，转念练习读 cbt-thought-record.md，练习拒绝读 dbt-acute-distress.md。出现危险信号优先安全，立即读 crisis-protocol.md。
 ---
 
 # 深度情绪倾听与心理疏导

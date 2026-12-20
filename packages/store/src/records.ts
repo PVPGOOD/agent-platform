@@ -12,6 +12,9 @@ export interface ArchivedMessage {
   replay?: "pending" | "archived" | "reply";
 }
 export interface RunRecord {
+  guideReads?: { role: string; names: string[] };
+  selectionOf?: string;
+  mergedInputs?: { messageId: string; kind: "append" | "selection"; at: string }[];
   id: string;
   ticketId: string;
   messageId: string;
