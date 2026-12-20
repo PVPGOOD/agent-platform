@@ -837,12 +837,11 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
   }
 });
 
-test("upgrading a prompt or delegated tool contract compacts prior history and retries failed compaction", async () => {
+test("prompt and tool upgrades preserve a large active history without invoking compaction", async () => {
   const store = new PlatformStore(":memory:");
   let activeInstruction = "旧版契约 v1：旧人设与旧规则";
   const seenMainRequests: ModelRequest[] = [];
   let compactCalls = 0;
-  let failCompact = false;
   let researchToolDescription = "旧版搜索工具";
   const researchTool: ToolCatalogEntry = {
     assigned: true,
@@ -872,22 +871,7 @@ test("upgrading a prompt or delegated tool contract compacts prior history and r
     async *stream(request: ModelRequest) {
       if (request.purpose === "memory" || request.system.includes("会话压缩")) {
         compactCalls++;
-        if (failCompact) throw new Error("fixture compact model unavailable");
-        const parsed = JSON.parse(request.input) as { messages: Array<{ id: string }> };
-        const ids = parsed.messages.map((m) => m.id);
-        yield {
-          type: "text_delta",
-          text: JSON.stringify({
-            items: [
-              {
-                kind: "summary",
-                slot: "话题：升级前对话",
-                content: "升级前用户聊了部署方案，准备用 SQLite WAL。",
-                evidence: [ids[0]!, ids.at(-1)!],
-              },
-            ],
-          }),
-        };
+        throw new Error("Unexpected compaction on contract change");
       } else {
         seenMainRequests.push(request);
         yield { type: "text_delta", text: "收到，按新契约回复啦~" };
@@ -921,44 +905,36 @@ test("upgrading a prompt or delegated tool contract compacts prior history and r
   );
 
   try {
-    // Turn 1 under contract v1.
+    platform.setMemoryOrganizationEnabled(false);
     platform.receive("mock", event(1, "先聊下部署方案，准备用 SQLite WAL", true));
     await platform.idle();
-    assert.equal(compactCalls, 0);
+    const key = store.runs.list()[0]!.conversationKey;
+    const contractKey = "prompt.contractVersion:" + key;
+    store.settings.set(contractKey, "old-release");
+    for (let i = 2; i <= 1422; i++) {
+      store.archive.ingest("mock", event(i, "部署记录 " + i, true));
+    }
 
-    // Upgrade contract (simulating skills/persona update in a new release).
     activeInstruction = "新版契约 v2：全新第一人称与纯文本规范";
-    seenMainRequests.length = 0;
-
-    // Turn 2 under contract v2 must auto-compact Turn 1 BEFORE loading active history!
-    platform.receive("mock", event(2, "继续聊聊后面的计划", true));
+    platform.receive("mock", event(1423, "继续聊聊后面的计划", true));
     await platform.idle();
-    assert.equal(compactCalls, 1);
-    assert.equal(seenMainRequests.length, 1);
-    const req = seenMainRequests[0]!;
-    assert.equal(req.system, activeInstruction);
-    assert.doesNotMatch(JSON.stringify(req.messages), /先聊下部署方案/);
-    assert.match(req.context!, /话题：升级前对话/);
-    const latestRun = store.runs.list()[0]!;
-    assert.ok(latestRun.trace.some((t) => t.stage === "contract.upgraded"));
-    const contractKey = `prompt.contractVersion:${latestRun.conversationKey}`;
-    const previousVersion = store.settings.get(contractKey);
-    assert.ok(previousVersion);
-
     researchToolDescription = "新版搜索工具";
-    failCompact = true;
-    platform.receive("mock", event(3, "工具更新后第一次回复", true));
+    platform.receive("mock", event(1424, "工具更新后第一次回复", true));
     await platform.idle();
-    assert.ok(store.runs.list()[0]!.trace.some((t) => t.stage === "contract.pending"));
-    assert.equal(seenMainRequests.at(-1)?.system, activeInstruction);
-    assert.equal(store.settings.get(contractKey), previousVersion);
 
-    failCompact = false;
-    platform.receive("mock", event(4, "继续跟进", true));
-    await platform.idle();
-    assert.ok(store.runs.list()[0]!.trace.some((t) => t.stage === "contract.upgraded"));
-    assert.notEqual(store.settings.get(contractKey), previousVersion);
-    assert.doesNotMatch(JSON.stringify(seenMainRequests.at(-1)?.messages), /工具更新后第一次回复/);
+    assert.equal(seenMainRequests.length, 3);
+    for (const req of seenMainRequests.slice(1)) {
+      assert.equal(req.system, activeInstruction);
+      assert.match(JSON.stringify(req.messages), /先聊下部署方案/);
+      assert.match(JSON.stringify(req.messages), /部署记录 1422/);
+    }
+    assert.equal(compactCalls, 0);
+    assert.equal(store.memory.compactedThrough(key), undefined);
+    assert.equal(store.settings.get(contractKey), "old-release");
+    for (const run of store.runs.list()) {
+      assert.equal(run.state, "done");
+      assert.ok(!run.trace.some(({ stage }) => stage.startsWith("contract.")));
+    }
   } finally {
     await platform.stop();
     store.close();

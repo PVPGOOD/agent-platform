@@ -16,7 +16,6 @@ export {
 export {
   ONDEMAND_SKILLS,
   SYSTEM_SKILLS,
-  computePromptContractVersion,
   formatSkillsIndex,
   formatSkillsIndexForAgent,
   formatSystemSkillsForAgent,

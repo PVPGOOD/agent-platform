@@ -2,6 +2,57 @@ import { defineScenario, isContextRead, type Scenario } from "../scenario.js";
 import { checkPersonaVoice } from "./checks.js";
 
 export const group: readonly Scenario[] = [
+  ...[false, true].map((append) =>
+    defineScenario({
+      id: append ? "group-contract-upgrade-append" : "group-contract-upgrade",
+      suite: "group",
+      prompt: "旧会话更新契约后，回忆集合地点并处理追加要求",
+      previousContract: true,
+      seedHistory: [
+        {
+          role: "user",
+          userId: "alice",
+          nickname: "小安",
+          text: "读书会改在松林书店北门集合，口令是蓝风筝。",
+          offsetMs: -60000,
+        },
+        { role: "assistant", text: "好的，记下了。", offsetMs: -50000 },
+      ],
+      turns: [
+        {
+          userId: "alice",
+          nickname: "小安",
+          mentionBot: true,
+          text: "请回顾刚才定好的读书会安排，用一句话告诉我在哪里集合。只需要看本群之前的对话，不要联网。",
+          checkTurnDetailed({ run }) {
+            const stages = run.trace.map(({ stage }) => stage);
+            if (stages.some((stage) => stage.startsWith("contract.")))
+              return ["旧会话仍触发契约压缩"];
+            if (append && !stages.includes("midrun.append_merged")) return ["未合并追加要求"];
+            return [];
+          },
+          ...(append
+            ? {
+                midRunMessages: [
+                  {
+                    userId: "alice",
+                    nickname: "小安",
+                    mentionBot: true,
+                    text: "再补上刚才约定的口令。",
+                    delayMs: 100,
+                  },
+                ],
+              }
+            : {}),
+        },
+      ],
+      checkAnswer(answer) {
+        return /北门/.test(answer) && (!append || /蓝风筝/.test(answer))
+          ? []
+          : ["未保留集合地点或追加要求的口令"];
+      },
+    }),
+  ),
   defineScenario({
     id: "group-short-ellipsis-and-topic-switch",
     suite: "group",

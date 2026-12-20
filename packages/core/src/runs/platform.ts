@@ -85,7 +85,6 @@ export class AgentPlatform {
       signal: this.abort.signal,
       agent,
       configure,
-      tools,
       memoryScheduler: this.memoryScheduler,
       track: (task) => {
         this.backgroundTasks.add(task);
@@ -335,14 +334,7 @@ export class AgentPlatform {
             ({ contract }) =>
               configured.allowedTools.includes(contract.name) || contract.category === "platform",
           );
-      const historyWindow = await this.compaction.window({
-        archived,
-        run,
-        configured,
-        mainCatalog,
-        recoveryReply,
-        trace: (stage, detail) => this.trace(run, stage, detail),
-      });
+      const historyWindow = this.compaction.window(archived);
       const guardEnabled = this.guardEnabled();
       this.trace(
         run,
@@ -493,7 +485,7 @@ export class AgentPlatform {
         : "";
       const followUpDirective = execOptions?.followUpHint ? `；${execOptions.followUpHint}` : "";
       const speakerGuidance = isGroup
-        ? `专注回应「${currentName}」本条消息${activeThreadHint}${followUpDirective}${personaAnchor ? `，${personaAnchor}` : ""}`
+        ? `专注回应「${currentName}」本条消息，不复述无关群友的插话，也不解释你排除了哪些干扰${activeThreadHint}${followUpDirective}${personaAnchor ? `，${personaAnchor}` : ""}`
         : [personaAnchor, execOptions?.followUpHint].filter(Boolean).join("；");
       const intentGuidance = turnIntent ? formatTurnIntentGuidance(turnIntent) : "";
       const turnGuidance = [
@@ -502,6 +494,9 @@ export class AgentPlatform {
           ? "若问题指向附件，以本轮沙箱原件为准。派 coding 检查原件，路径已随任务传入。压缩包先检查目录和路径安全，按权限解压到独立目录再读取。没有实际失败证据不得声称无法解压，不用联网搜索同名项目替代原件。"
           : "",
         intentGuidance,
+        quoted.length
+          ? "若引用里有多个可选对象，用户只用单数指代且未明确选哪一个，只用一句简短问句列出候选名称让用户选择，等确认后再执行。"
+          : "",
         execOptions?.selection
           ? "只聚焦选定方向。需补查时在 agent_resume 的 progress 中先回应浅查所得（用 researchSession.sessionId，不用 id；若没有会话才新建）。聚焦关键事实和一手出处，按默认预算查一轮。收到交接后直接回答，只有关键矛盾才回查。"
           : "",
