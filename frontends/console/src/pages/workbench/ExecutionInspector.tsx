@@ -1,15 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, ArrowLeft, BookOpen, FileText, Maximize2, Minimize2, X } from "lucide-react";
+import {
+  MessageSquare,
+  Activity,
+  ArrowLeft,
+  BookOpen,
+  FileText,
+  Maximize2,
+  Minimize2,
+  X,
+} from "lucide-react";
 import {
   computeDecodeDurationMs,
   type ApiClient,
   type ExecutionNodeView,
+  type ExecutionView,
   type RunView,
 } from "@agent-platform/api-contracts";
 import { Button } from "../../components/ui/Button.js";
 import { Alert, Badge, EmptyState, LoadError, Skeleton } from "../../components/ui/Feedback.js";
 import { useResource } from "../../hooks/useResource.js";
-import { dateTime, formatDuration, formatPercent, formatTokens, number } from "../../lib/format.js";
+import {
+  time,
+  dateTime,
+  formatDuration,
+  formatPercent,
+  formatTokens,
+  number,
+} from "../../lib/format.js";
 import { useCompact } from "../../hooks/useCompact.js";
 import {
   agentDisplayName,
@@ -263,17 +280,67 @@ function ModelRound({ node, selection }: { node: ExecutionNodeView; selection: C
   );
 }
 
+type UserPrompt = NonNullable<ExecutionView["prompts"]>[number];
+
+function PromptEvent({ prompt }: { prompt: UserPrompt }) {
+  const [expanded, setExpanded] = useState(false);
+  const label = { initial: "用户提问", append: "追加消息", selection: "方向选择" }[prompt.kind];
+  const long = prompt.text.length > 180 || prompt.text.split("\n").length > 5;
+  return (
+    <li className="cli-prompt">
+      <div className="cli-prompt-meta">
+        <MessageSquare size={14} strokeWidth={1.75} aria-hidden="true" />
+        <strong>{label}</strong>
+        <span>{prompt.sender}</span>
+        <time className="numeric" dateTime={prompt.sentAt} title={dateTime(prompt.sentAt)}>
+          {time(prompt.sentAt)}
+        </time>
+      </div>
+      <p>
+        {long && !expanded
+          ? prompt.text.split("\n").slice(0, 5).join("\n").slice(0, 180) + "…"
+          : prompt.text}
+      </p>
+      {long && (
+        <button
+          type="button"
+          className="answer-inspect"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "收起" : "展开全文"}
+        </button>
+      )}
+    </li>
+  );
+}
+
 function CliToolChain({
+  prompts = [],
   entries,
   selection,
 }: {
+  prompts?: readonly UserPrompt[] | undefined;
   entries: readonly ToolChainEntry[];
   selection: ChainSelection;
 }) {
-  if (!entries.length) return null;
+  if (!entries.length && !prompts.length) return null;
+  const timeline = prompts.length
+    ? [...entries, ...prompts].sort((a, b) => {
+        const at = (value: ToolChainEntry | UserPrompt) =>
+          "node" in value
+            ? Date.parse(value.node.startedAt)
+            : value.kind === "initial"
+              ? -Infinity
+              : Date.parse(value.at);
+        return at(a) - at(b);
+      })
+    : entries;
   return (
     <ol className="cli-chain">
-      {entries.map(({ node, children }) => {
+      {timeline.map((entry) => {
+        if (!("node" in entry)) return <PromptEvent key={entry.id} prompt={entry} />;
+        const { node, children } = entry;
         const branches = selection.branches.get(node.id);
         const isModel = node.kind === "llm";
         return (
@@ -1042,7 +1109,11 @@ export function ExecutionInspector({
             {view === "chain" && hierarchy ? (
               <div className="inspector-chain">
                 <section className="inspector-section inspector-main-chain" aria-label="主 Agent">
-                  <CliToolChain entries={mainToolChain} selection={selection} />
+                  <CliToolChain
+                    entries={mainToolChain}
+                    selection={selection}
+                    prompts={resource.data?.execution.prompts}
+                  />
                   {branches.get("")?.map((sub) => (
                     <SubagentSection key={sub.id} sub={sub} selection={selection} />
                   ))}

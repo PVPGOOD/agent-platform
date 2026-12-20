@@ -1,0 +1,96 @@
+.workbench-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-6);
+  border-top: 1px solid var(--border);
+}
+.workbench-composer .ui-textarea {
+  min-height: 84px;
+  max-height: 220px;
+}
+.composer-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.composer-options > .ui-button:last-child {
+  margin-left: auto;
+}
+.composer-tools,
+.composer-identity {
+  font-size: var(--text-xs);
+}
+.composer-tools summary,
+.composer-identity summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--control-height-sm);
+  cursor: pointer;
+  color: var(--text-secondary);
+  list-style: none;
+}
+.composer-tools summary::-webkit-details-marker,
+.composer-identity summary::-webkit-details-marker {
+  display: none;
+}
+.composer-tool-list,
+.composer-identity-panel {
+  display: grid;
+  gap: var(--space-3);
+  padding-block: var(--space-3);
+}
+.composer-tool-list p {
+  color: var(--text-secondary);
+  padding-top: var(--space-1);
+  line-height: 1.6;
+}
+
+.conversation-panel {
+  position: relative;
+}
+.composer-drop {
+  position: absolute;
+  inset: var(--space-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  z-index: 2;
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius-panel);
+  background: var(--accent-subtle);
+  color: var(--accent);
+  pointer-events: none;
+}
+.composer-files {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: var(--space-2);
+  max-height: 8rem;
+  overflow-y: auto;
+}
+.composer-file {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-compact);
+  font-size: var(--text-sm);
+}
+.composer-file img {
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  object-fit: cover;
+  border-radius: var(--radius-compact);
+}
+.composer-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
