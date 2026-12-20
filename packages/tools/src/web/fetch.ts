@@ -66,6 +66,52 @@ function excerpt(text: string, { focus, maxChars = focus ? 4_500 : 6_500 }: WebF
     Math.max(0, index - Math.floor(maxChars / 5)),
     Math.max(0, text.length - maxChars),
   );
+  // A focused metric far down a table needs its column labels, even when the
+  // original header is outside the excerpt. Keep only complete contiguous rows.
+  if (match && start > 0) {
+    const rowStart = text.lastIndexOf("\n", index) + 1;
+    const rowEnd = text.indexOf("\n", index);
+    const target = text.slice(rowStart, rowEnd < 0 ? undefined : rowEnd);
+    const columns = (line: string) =>
+      line
+        .trim()
+        .replace(/^\||\|$/g, "")
+        .split(/(?<!\\)\|/);
+    const width = columns(target).length;
+    if (width > 1) {
+      let cursor = rowStart;
+      while (cursor > 0) {
+        const previous = text.lastIndexOf("\n", cursor - 2) + 1;
+        const line = text.slice(previous, cursor - 1);
+        if (columns(line).length !== width) break;
+        if (columns(line).every((c) => /^\s*:?-{2,}:?\s*$/.test(c))) {
+          const headerStart = text.lastIndexOf("\n", previous - 2) + 1;
+          const header = text.slice(headerStart, previous - 1);
+          const prefix = text.slice(headerStart, cursor);
+          if (
+            previous > 0 &&
+            headerStart < start &&
+            columns(header).length === width &&
+            prefix.length + target.length <= maxChars
+          ) {
+            const end = rowStart + maxChars - prefix.length;
+            const tail = end >= text.length ? text.length : text.lastIndexOf("\n", end);
+            return {
+              focusMatched: true,
+              truncated: true,
+              content:
+                "...(truncated)\n" +
+                prefix +
+                text.slice(rowStart, tail) +
+                (tail < text.length ? "\n...(truncated)" : ""),
+            };
+          }
+          break;
+        }
+        cursor = previous;
+      }
+    }
+  }
   const end = start + maxChars;
   return {
     truncated: start > 0 || end < text.length,

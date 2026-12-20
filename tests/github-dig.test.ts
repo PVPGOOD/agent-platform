@@ -43,6 +43,7 @@ test("GitHubClient lists org repos, decodes README, and paginates commits with a
           full_name: "ShirokaProject/ShiroBot",
           description: "C# bot framework",
           default_branch: "main",
+          created_at: "2026-02-15T03:18:43Z",
           stargazers_count: 10,
           forks_count: 2,
           open_issues_count: 1,
@@ -107,6 +108,7 @@ test("GitHubClient lists org repos, decodes README, and paginates commits with a
   assert.equal(repos.repos[0]?.fullName, "ShirokaProject/ShiroBot");
 
   const info = await client.repoInfo({ owner: "ShirokaProject", repo: "ShiroBot" });
+  assert.equal(info.createdAt, "2026-02-15T03:18:43Z");
   assert.equal(info.license, "GPL-3.0");
   assert.ok(info.readme?.includes("docs/guide.md"));
 
@@ -707,4 +709,27 @@ test("Release body survives MCP and archive grep past the preview, with partial 
   } finally {
     store.close();
   }
+});
+
+test("GitHub keeps pagination offsets and distinguishes a complete window from branch history", async () => {
+  const client = new GitHubClient(async (input) => {
+    const query = new URL(String(input)).searchParams;
+    assert.equal(query.get("per_page"), "100");
+    const start = (Number(query.get("page")) - 1) * 100;
+    return Response.json(
+      Array.from({ length: start === 0 ? 100 : 2 }, (_, i) => ({
+        sha: String(start + i),
+        commit: { author: { name: start ? "B" : "A" } },
+      })),
+    );
+  });
+  const params = { owner: "org", repo: "demo", since: "2026-10-01" };
+  const cap = await client.repoCommits({ ...params, maxCommits: 101 });
+  assert.equal(cap.totalFetched, 101);
+  assert.equal(cap.truncated, true);
+  assert.equal(cap.authors[1]?.commits, 1);
+  const result = await client.repoCommits({ ...params, maxCommits: 500 });
+  assert.equal(result.selection.scope, "window");
+  assert.equal(result.selection.complete, true);
+  assert.match(result.coverage, /仅筛选/);
 });

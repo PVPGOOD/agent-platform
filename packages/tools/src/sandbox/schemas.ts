@@ -169,14 +169,23 @@ const safeGitRef = z
 
 export const sandboxGitInsightsName = "sandbox_git_insights";
 export const sandboxGitInsightsDescription =
-  "直接基于工作区本地 .git 分析完整历史与代码 Diff（检测到浅克隆时自动 unshallow，无需 Docker 也不消耗 GitHub API）：支持 overview（最早维护时间与总览）、recent_commits（近期 commit 精确时间戳含时区、改动文件统计与时段分布）、diff（指定提交或范围的真实代码改动与提交时间）、authors（贡献者排行）、activity（按月提交频率）、hotspots（高频改动文件）、file_history（单文件演进历史）。";
+  "直接基于工作区本地 .git 分析完整历史与代码 Diff（检测到浅克隆时自动 unshallow，无需 Docker 也不消耗 GitHub API）：项目评估首选 profile（阶段提交、逐月普通/合并提交、贡献身份），支持 overview（最早维护时间与总览）、recent_commits（近期 commit 精确时间戳含时区、改动文件统计与时段分布）、diff（指定提交或范围的真实代码改动与提交时间）、authors（贡献者排行）、activity（按月提交频率）、hotspots（高频改动文件）、file_history（单文件演进历史）。";
 export const sandboxGitInsightsInput = z.strictObject({
   cwd: relativeCwd.describe("必填：工作区下的相对 git 仓库目录，例如 'agent-platform'"),
   action: z
-    .enum(["overview", "recent_commits", "diff", "authors", "activity", "hotspots", "file_history"])
+    .enum([
+      "profile",
+      "overview",
+      "recent_commits",
+      "diff",
+      "authors",
+      "activity",
+      "hotspots",
+      "file_history",
+    ])
     .default("overview")
     .describe(
-      "分析动作：overview（最早维护时间与总览）、recent_commits（近期提交精确时间与改动统计）、diff（近期或指定 ref 的真实代码 diff）、authors（贡献者排行）、activity（按月活跃度）、hotspots（热点文件）、file_history（单文件演进历史）",
+      "分析动作：profile（项目演进与月表）、overview（最早维护时间与总览）、recent_commits（近期提交精确时间与改动统计）、diff（近期或指定 ref 的真实代码 diff）、authors（贡献者排行）、activity（按月活跃度）、hotspots（热点文件）、file_history（单文件演进历史）",
     ),
   ref: safeGitRef
     .optional()

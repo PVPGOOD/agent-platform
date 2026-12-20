@@ -145,6 +145,19 @@ test("WebFetchClient extracts clean text/links from static HTML and falls back t
   assert.equal(focusedTerms.focusMatched, true);
   assert.match(focusedTerms.content, /Measured 8 GPU \(H200\)/);
 
+  const matrix = await new WebFetchClient({
+    request: async () =>
+      new Response(
+        "| Metric | A | B |\n| --- | --- | --- |\n" +
+          "| Other | 1 | 2 |\n".repeat(80) +
+          "| Coding | 30% | 25% |\n" +
+          "| More | 1 | 2 |\n".repeat(60),
+      ),
+    resolveDns: async () => ["93.184.216.34"],
+  }).fetchPage({ url: "https://static.example.com/results", focus: "Coding", maxChars: 500 });
+  assert.ok(
+    matrix.content.includes("| Metric | A | B |\n| --- | --- | --- |\n| Coding | 30% | 25% |"),
+  );
   // SPA shell automatically falls back to headless browser
   const spaRes = (await callWebFetchMcp(
     client,

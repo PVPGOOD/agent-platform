@@ -15,7 +15,8 @@ export function formatToolParam(name: string, param: CompactParamAnnotation): st
   const values = param.enum;
   const constraint =
     values?.length &&
-    values.length <= 4 &&
+    (values.length <= 4 ||
+      (name === "action" && values.length <= 10 && values.join("|").length <= 100)) &&
     values.every((value) => typeof value === "string" && /^[\w.-]{1,16}$/.test(value))
       ? values.join("|")
       : param.type;

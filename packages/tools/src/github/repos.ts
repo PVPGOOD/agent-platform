@@ -77,6 +77,7 @@ export class GitHubReposClient extends GitHubClientBase {
     const owner = encodeURIComponent(input.owner);
     const repo = encodeURIComponent(input.repo);
     type RawRepo = {
+      created_at?: string;
       full_name: string;
       description: string | null;
       default_branch: string;
@@ -111,6 +112,7 @@ export class GitHubReposClient extends GitHubClientBase {
     }
     return {
       fullName: meta.data.full_name,
+      createdAt: meta.data.created_at ?? null,
       description: meta.data.description ?? "",
       defaultBranch: meta.data.default_branch,
       stars: meta.data.stargazers_count,
@@ -322,7 +324,8 @@ export class GitHubReposClient extends GitHubClientBase {
     for (let page = 1; page <= maxPages; page++) {
       const remaining = maxCommits - collected.length;
       if (remaining <= 0) break;
-      const perPage = Math.min(100, remaining);
+      // Changing per_page changes GitHub's offset for page 2 and duplicates rows.
+      const perPage = Math.min(100, maxCommits);
       const params = new URLSearchParams({
         per_page: String(perPage),
         page: String(page),
@@ -341,12 +344,12 @@ export class GitHubReposClient extends GitHubClientBase {
         throw new Error(res.message);
       }
       if (!res.data.length) break;
-      collected.push(...res.data);
-      if (res.data.length < perPage) break;
+      collected.push(...res.data.slice(0, remaining));
       if (collected.length >= maxCommits) {
-        truncated = true;
+        truncated = res.data.length > remaining || res.hasNextPage;
         break;
       }
+      if (res.data.length < perPage) break;
     }
 
     const authorMap = new Map<
@@ -398,6 +401,18 @@ export class GitHubReposClient extends GitHubClientBase {
       repo: `${input.owner}/${input.repo}`,
       repoUrl: `https://github.com/${owner}/${repo}`,
       branch: input.branch ?? "default",
+      selection: {
+        since: since ?? null,
+        until: until ?? null,
+        scope: since || until ? "window" : "branch",
+        complete: !truncated,
+      },
+      coverage:
+        since || until
+          ? "仅筛选时段。最早命中和数量不能解释为首提交与全历史。"
+          : truncated
+            ? "只返回部分记录，不能推断历史起点。"
+            : "所选分支可达历史，最早提交不等于建仓时间。",
       totalFetched,
       truncated,
       cap: maxCommits,
