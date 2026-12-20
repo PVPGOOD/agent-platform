@@ -1,0 +1,56 @@
+@media (max-width: 1200px) {
+  .workbench--inspecting {
+    grid-template-columns: var(--workbench-directory-width) minmax(0, 1fr);
+  }
+}
+@media (max-width: 768px) {
+  .workbench {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+  .workbench-directory-scroll {
+    max-height: 30dvh;
+  }
+  .workbench .conversation-panel {
+    height: min(720px, 100dvh);
+    min-height: 520px;
+  }
+}
+@media (max-width: 767px) {
+  .page-container--workbench {
+    height: auto;
+    overflow: visible;
+    padding-top: var(--space-5);
+  }
+  .page-container--workbench > .workbench {
+    flex: none;
+    height: auto;
+    min-height: 620px;
+  }
+}
+@media (max-width: 560px) {
+  .workbench-header {
+    align-items: start;
+    flex-direction: column;
+    padding: var(--space-4);
+  }
+  .workbench-conversation {
+    width: 100%;
+  }
+  .workbench-log {
+    padding-inline: var(--space-4);
+  }
+  .workbench-composer {
+    padding: var(--space-4);
+  }
+  .workbench {
+    height: auto;
+    min-height: 0;
+  }
+  .workbench-bubble {
+    max-width: 100%;
+  }
+  .composer-options {
+    gap: var(--space-2);
+  }
+}

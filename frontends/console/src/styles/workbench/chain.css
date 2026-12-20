@@ -1,0 +1,363 @@
+.cli-chain {
+  --trace-icon-width: 14px;
+  --trace-row-gap: var(--space-1);
+  --trace-row-padding: var(--space-2);
+  --trace-row-content: calc(
+    var(--trace-icon-width) + var(--trace-row-gap) + var(--trace-row-padding) + 1px
+  );
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cli-prompt {
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  margin-block: var(--space-1);
+  border-radius: var(--radius-control);
+  background: var(--surface-muted);
+  overflow-wrap: anywhere;
+}
+.cli-prompt-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.cli-prompt-meta strong {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.cli-prompt-meta time {
+  margin-inline-start: auto;
+}
+.cli-prompt p {
+  margin: var(--space-1) 0 0;
+  white-space: pre-wrap;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+.cli-chain-group {
+  display: grid;
+  min-width: 0;
+}
+.cli-chain-children {
+  min-width: 0;
+  margin-inline-start: var(--space-1);
+  padding-inline-start: var(--space-1);
+  border-inline-start: 1px solid var(--border);
+}
+.inspector-main-chain > .cli-chain {
+  margin-inline-start: var(--space-2);
+  padding-inline-start: var(--space-2);
+  border-inline-start: 1px solid var(--border-strong);
+}
+.cli-dispatch-wait {
+  margin: var(--space-1) var(--space-2) var(--space-2) var(--space-6);
+}
+.cli-tool-row,
+.cli-subagent > summary {
+  display: grid;
+  grid-template-columns: var(--trace-icon-width, 14px) minmax(0, 1fr) 5.25ch;
+  align-items: start;
+  gap: var(--trace-row-gap, var(--space-1));
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-1) var(--trace-row-padding, var(--space-2));
+  border: 1px solid transparent;
+  border-radius: var(--radius-compact);
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  line-height: 1.35;
+}
+.cli-subagent > summary::-webkit-details-marker {
+  display: none;
+}
+.cli-subagent {
+  min-width: 0;
+  margin: var(--space-1) 0 var(--space-1) var(--space-2);
+}
+.cli-subagent > summary {
+  background: var(--surface-muted);
+}
+.cli-subagent-label {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+.cli-subagent-body {
+  margin-inline-start: var(--space-2);
+  padding-inline-start: var(--space-1);
+  border-inline-start: 1px solid var(--border-strong);
+}
+.cli-agent-actions {
+  display: flex;
+  gap: var(--space-1);
+  padding: var(--space-1) 0;
+}
+.cli-subagent > summary > svg {
+  color: var(--text-muted);
+}
+.cli-subagent:not([open]) > summary > svg {
+  transform: rotate(-90deg);
+}
+.cli-tool-row:hover,
+.cli-subagent > summary:hover {
+  background: var(--surface-muted);
+}
+.cli-tool-row[aria-pressed="true"] {
+  background: var(--accent-subtle);
+  border-color: var(--border-subtle);
+}
+.cli-chain-group--model > .cli-chain-children {
+  margin-inline-start: var(--space-2);
+  padding-inline-start: var(--space-1);
+}
+.cli-tool-row > .trace-icon,
+.cli-subagent > summary > .trace-icon {
+  width: var(--trace-icon-width, 14px);
+  height: var(--trace-icon-width, 14px);
+  margin-top: 1px;
+}
+.cli-tool-row--inline > .trace-icon {
+  width: 12px;
+  height: 12px;
+  margin-inline-start: 1px;
+  margin-top: 2px;
+}
+.cli-tool-row--inline .cli-step {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: baseline;
+  gap: var(--space-1);
+}
+.cli-tool-row--inline .cli-tool-call {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.cli-tool-row--inline .cli-tool-name {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cli-tool-row--inline .cli-tool-arg {
+  flex: 1 1 auto;
+}
+.cli-tool-row--inline .trace-usage-pair {
+  display: grid;
+  grid-template-columns: 7.8ch 8.6ch;
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+.trace-icon {
+  flex: none;
+  color: var(--text-muted);
+}
+.cli-step {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 0;
+}
+.cli-tool-call {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  min-width: 0;
+}
+.cli-tool-name {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.cli-tool-arg {
+  min-width: 0;
+  flex: 1 0 5ch;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cli-step-meta,
+.cli-thinking {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.cli-step-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+}
+.trace-usage-pair {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+}
+.trace-in,
+.trace-out {
+  font-weight: 500;
+}
+.trace-in {
+  color: var(--trace-input);
+}
+.trace-out {
+  color: var(--trace-output);
+}
+.cli-model-round {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--trace-row-padding) var(--space-1) var(--trace-row-content);
+}
+.cli-round-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+.cli-round-meta > .cli-step-meta {
+  display: contents;
+}
+.cli-request-details {
+  border: 0;
+  border-radius: var(--radius-compact);
+  padding: 0 var(--space-1);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.cli-request-details:hover,
+.cli-request-details[aria-pressed="true"] {
+  background: var(--accent-subtle);
+  color: var(--text-primary);
+}
+.cli-answer-preview {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-compact);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+.cli-answer-preview p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.cli-answer-preview strong {
+  margin-inline-end: var(--space-1);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.cli-thinking summary {
+  position: relative;
+  cursor: pointer;
+  list-style: none;
+}
+.cli-thinking summary::-webkit-details-marker {
+  display: none;
+}
+.cli-thinking summary::before {
+  position: absolute;
+  inset-inline-start: calc(-1 * (var(--trace-icon-width) + var(--trace-row-gap)));
+  width: var(--trace-icon-width);
+  text-align: center;
+  content: "›";
+}
+.cli-thinking[open] summary::before {
+  transform: rotate(90deg);
+}
+.cli-thinking pre {
+  margin: var(--space-2) 0;
+  padding: var(--space-2);
+  background: var(--surface-muted);
+  border-radius: var(--radius-compact);
+  max-height: 16rem;
+  overflow: auto;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cli-mode-badge {
+  font-size: 10px;
+  line-height: 1.4;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.cli-mode-badge--offloaded {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: var(--accent-subtle);
+}
+.tok-pill {
+  font-size: 10.5px;
+  line-height: 1.4;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.tok-pill--low {
+  background: color-mix(in srgb, #16a34a 11%, transparent);
+  color: #15803d;
+}
+.tok-pill--mid {
+  background: color-mix(in srgb, #d97706 13%, transparent);
+  color: #b45309;
+}
+.tok-pill--high {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+.tok-pill--out {
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+.cli-dur {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  text-align: right;
+  white-space: nowrap;
+  line-height: 1.5;
+}
+.cli-err-tag {
+  font-size: 11px;
+  color: var(--danger);
+  font-weight: 500;
+}
+.cli-tool-row > .cli-err-tag {
+  justify-self: end;
+}
+.inspector-detail-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+}

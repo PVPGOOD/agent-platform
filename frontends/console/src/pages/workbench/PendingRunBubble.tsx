@@ -1,26 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Activity,
-  BookOpen,
-  Bot,
-  ChevronDown,
-  ChevronRight,
-  Layers,
-  LoaderCircle,
-  Sparkles,
-  Wrench,
-} from "lucide-react";
+import { Activity, Bot, ChevronRight, LoaderCircle } from "lucide-react";
 import type { ApiClient, ExecutionNodeView, RunView } from "@agent-platform/api-contracts";
-import { Badge } from "../../components/ui/Feedback.js";
 import { useResource } from "../../hooks/useResource.js";
-import { formatDuration, formatTokens } from "../../lib/format.js";
+import { formatDuration } from "../../lib/format.js";
 import { AnswerMarkdown } from "./AnswerMarkdown.js";
-import { agentDisplayName, buildRunHierarchy, type SubagentGroup } from "./execution-tree.js";
-import { summarizeToolRequest, ToolCallTraceItem } from "./ToolCallTraceItem.js";
+import { agentDisplayName, buildRunHierarchy } from "./execution-tree.js";
+import { summarizeToolRequest } from "./ToolCallTraceItem.js";
 
 interface LiveLlmOutput {
   text: string;
-  thinking: string;
   segments?: string[];
   segmentCurrent?: string;
   segmentPending?: boolean;
@@ -29,11 +17,10 @@ interface LiveLlmOutput {
 }
 
 function readLlmOutput(node: ExecutionNodeView | undefined): LiveLlmOutput {
-  if (!node?.output || typeof node.output !== "object") return { text: "", thinking: "" };
+  if (!node?.output || typeof node.output !== "object") return { text: "" };
   const record = node.output as Record<string, unknown>;
   return {
     text: typeof record.text === "string" ? record.text : "",
-    thinking: typeof record.thinking === "string" ? record.thinking : "",
     ...(Array.isArray(record.segments)
       ? { segments: record.segments.filter((item): item is string => typeof item === "string") }
       : {}),
@@ -117,11 +104,9 @@ export function PendingRunBubble({
 }) {
   const execution = useResource(
     useCallback(() => api.execution(run.id), [api, run.id]),
-    100,
+    750,
   );
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [workspaceOpen, setWorkspaceOpen] = useState(true);
-  const workspaceBodyRef = useRef<HTMLDivElement>(null);
   const prevSegmentCount = useRef(0);
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 500);
@@ -159,78 +144,12 @@ export function PendingRunBubble({
       : [];
   const displayText = displayParts.join("\n\n");
 
-  const workspaceItems = useMemo(() => {
-    type WorkspaceEntry =
-      | {
-          kind: "thinking";
-          id: string;
-          startedAt: string;
-          label: string;
-          text: string;
-          active: boolean;
-        }
-      | { kind: "subagent"; id: string; startedAt: string; group: SubagentGroup }
-      | { kind: "tool"; id: string; startedAt: string; node: ExecutionNodeView };
-    const entries: WorkspaceEntry[] = [];
-    let mainTurn = 0;
-    for (const node of nodes) {
-      if (node.kind === "llm" && node.agentId === mainAgentId) {
-        mainTurn++;
-        const out = readLlmOutput(node);
-        if (out.thinking.trim()) {
-          entries.push({
-            kind: "thinking",
-            id: `think-${node.id}`,
-            startedAt: node.startedAt,
-            label: `第 ${mainTurn} 轮思考`,
-            text: out.thinking,
-            active: node.state === "running",
-          });
-        }
-      }
-    }
-    for (const group of hierarchy.subagents) {
-      entries.push({ kind: "subagent", id: group.id, startedAt: group.startedAt, group });
-    }
-    for (const tool of hierarchy.mainTools) {
-      entries.push({ kind: "tool", id: tool.id, startedAt: tool.startedAt, node: tool });
-    }
-    return entries.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-  }, [nodes, mainAgentId, hierarchy.subagents, hierarchy.mainTools]);
-
-  const allTools = useMemo(
-    () => [...hierarchy.mainTools, ...hierarchy.subagents.flatMap((g) => g.tools)],
-    [hierarchy.mainTools, hierarchy.subagents],
-  );
-  const totalThinkingLen = workspaceItems.reduce(
-    (sum, item) => sum + (item.kind === "thinking" ? item.text.length : 0),
-    0,
-  );
-  const skillToolsCount = allTools.filter((node) => node.name === "skills_read").length;
-  const nonSkillTools = allTools.filter((node) => node.name !== "skills_read");
-  const doneTools = nonSkillTools.filter((node) => node.state === "done").length;
-  const runningToolsCount = nonSkillTools.filter((node) => node.state === "running").length;
   const statusLabel = describeStatus(run, nodes, mainAgentId);
   const elapsed = Math.max(0, nowMs - new Date(run.createdAt).getTime());
 
   useEffect(() => {
-    if (displayText || totalThinkingLen || allTools.length || hierarchy.subagents.length)
-      onProgress();
-  }, [
-    displayText.length,
-    totalThinkingLen,
-    allTools.length,
-    hierarchy.subagents.length,
-    onProgress,
-  ]);
-
-  useEffect(() => {
-    const el = workspaceBodyRef.current;
-    if (!el || !workspaceOpen) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
-    if (nearBottom) el.scrollTop = el.scrollHeight;
-  }, [workspaceOpen, workspaceItems.length, totalThinkingLen, allTools.length]);
-
+    if (displayText || nodes.length) onProgress();
+  }, [displayText.length, nodes.length, onProgress]);
   return (
     <article
       className={`workbench-message workbench-message--assistant workbench-message--streaming ${inspected ? "is-inspected" : ""}`}
@@ -250,127 +169,6 @@ export function PendingRunBubble({
           </span>
           <span className="caption numeric live-elapsed">{formatDuration(elapsed)}</span>
         </div>
-        {workspaceItems.length > 0 && (
-          <div className="live-workspace">
-            <button
-              type="button"
-              className="live-workspace-header"
-              onClick={() => setWorkspaceOpen((open) => !open)}
-              aria-expanded={workspaceOpen}
-            >
-              {workspaceOpen ? (
-                <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
-              ) : (
-                <ChevronRight size={13} strokeWidth={2} aria-hidden="true" />
-              )}
-              <Sparkles size={12} strokeWidth={1.75} aria-hidden="true" />
-              <span>执行工作区</span>
-              <span className="live-workspace-counters numeric">
-                {hierarchy.subagents.length > 0 && (
-                  <span>
-                    <Layers size={11} strokeWidth={1.75} aria-hidden="true" /> 子 Agent{" "}
-                    {hierarchy.subagents.filter((g) => g.state === "done").length}/
-                    {hierarchy.subagents.length}
-                  </span>
-                )}
-                {skillToolsCount > 0 && (
-                  <span>
-                    <BookOpen size={11} strokeWidth={1.75} aria-hidden="true" /> Skill{" "}
-                    {skillToolsCount}
-                  </span>
-                )}
-                {nonSkillTools.length > 0 && (
-                  <span>
-                    <Wrench size={11} strokeWidth={1.75} aria-hidden="true" /> {doneTools}/
-                    {nonSkillTools.length}
-                    {runningToolsCount > 0 ? `（进行中 ${runningToolsCount}）` : ""}
-                  </span>
-                )}
-              </span>
-            </button>
-            {workspaceOpen && (
-              <div ref={workspaceBodyRef} className="live-workspace-body">
-                {workspaceItems.map((entry) => {
-                  if (entry.kind === "thinking") {
-                    return (
-                      <div
-                        key={entry.id}
-                        className={`live-workspace-thinking ${entry.active ? "is-active" : ""}`}
-                      >
-                        <div className="live-workspace-step-label">{entry.label}</div>
-                        <p className="live-thinking-body">{entry.text}</p>
-                      </div>
-                    );
-                  }
-                  if (entry.kind === "subagent") {
-                    const { group } = entry;
-                    const subElapsed =
-                      group.durationMs ?? Math.max(0, nowMs - new Date(group.startedAt).getTime());
-                    const tone =
-                      group.state === "done"
-                        ? "success"
-                        : group.state === "failed"
-                          ? "danger"
-                          : "accent";
-                    const stateText =
-                      group.state === "done"
-                        ? "已完成"
-                        : group.state === "failed"
-                          ? "失败"
-                          : "执行中";
-                    return (
-                      <div key={entry.id} className="subagent-card subagent-card--live">
-                        <div className="subagent-card-head">
-                          <span className="subagent-card-title">
-                            <Layers size={12} strokeWidth={1.75} aria-hidden="true" />
-                            <strong>{group.label}</strong>
-                            <code>{group.agentId}</code>
-                          </span>
-                          <span className="subagent-card-meta numeric">
-                            <Badge tone={tone}>{stateText}</Badge>
-                            <span>{formatDuration(subElapsed)}</span>
-                            {(group.inputTokens > 0 || group.outputTokens > 0) && (
-                              <span>
-                                入 {formatTokens(group.inputTokens)} · 出{" "}
-                                {formatTokens(group.outputTokens)}
-                              </span>
-                            )}
-                          </span>
-                        </div>
-                        {group.task && <p className="subagent-card-task">{group.task}</p>}
-                        {group.tools.length > 0 && (
-                          <ul className="live-trace-list">
-                            {group.tools.map((tool) => {
-                              const toolElapsed =
-                                tool.durationMs ??
-                                Math.max(0, nowMs - new Date(tool.startedAt).getTime());
-                              return (
-                                <ToolCallTraceItem
-                                  key={tool.id}
-                                  node={tool}
-                                  elapsedMs={toolElapsed}
-                                  showStateLabel
-                                />
-                              );
-                            })}
-                          </ul>
-                        )}
-                      </div>
-                    );
-                  }
-                  const toolElapsed =
-                    entry.node.durationMs ??
-                    Math.max(0, nowMs - new Date(entry.node.startedAt).getTime());
-                  return (
-                    <ul key={entry.id} className="live-trace-list live-workspace-tool-item">
-                      <ToolCallTraceItem node={entry.node} elapsedMs={toolElapsed} showStateLabel />
-                    </ul>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
         {displayText && (
           <div className="live-answer">
             <AnswerMarkdown text={displayText} />
