@@ -39,107 +39,7 @@ export class GroupsRepository {
   constructor(
     private readonly db: StoreDatabase,
     private readonly settings: SettingsRepository,
-  ) {
-    this.backfillFromMessages();
-  }
-
-  private backfillFromMessages(): void {
-    this.db.transaction(() => {
-      const convRows = this.db.sql
-        .prepare(
-          `SELECT m.conversation_key AS conversationKey,
-                  m.connector_id AS connectorId,
-                  json_extract(m.data,'$.message.conversation.platform') AS platform,
-                  json_extract(m.data,'$.message.conversation.conversationId') AS externalGroupId,
-                  json_extract(m.data,'$.message.conversation.kind') AS kind,
-                  coalesce(nullif(json_extract(m.data,'$.message.conversation.name'),''),
-                           json_extract(m.data,'$.message.conversation.conversationId')) AS name,
-                  max(json_extract(m.data,'$.message.sentAt')) AS lastActiveAt
-           FROM messages m
-           LEFT JOIN platform_groups g ON g.conversation_key = m.conversation_key
-           WHERE g.conversation_key IS NULL
-           GROUP BY m.conversation_key`,
-        )
-        .all() as {
-        conversationKey: string;
-        connectorId: string;
-        platform: string;
-        externalGroupId: string;
-        kind: "group" | "private";
-        name: string;
-        lastActiveAt: string | null;
-      }[];
-
-      if (convRows.length) {
-        const insertGroup = this.db.sql.prepare(
-          `INSERT OR IGNORE INTO platform_groups
-           (conversation_key, connector_id, platform, external_group_id, kind, name, name_locked, notes, revision, last_active_at)
-           VALUES (?,?,?,?,?,?,0,'',1,?)`,
-        );
-        const at = now();
-        for (const row of convRows) {
-          if (!row.platform || !row.externalGroupId) continue;
-          insertGroup.run(
-            row.conversationKey,
-            row.connectorId,
-            row.platform,
-            row.externalGroupId,
-            row.kind === "private" ? "private" : "group",
-            row.name || row.externalGroupId,
-            row.lastActiveAt ?? at,
-          );
-        }
-      }
-
-      // Backfill group_members from human messages.
-      this.db.sql.exec(
-        `INSERT OR IGNORE INTO group_members (conversation_key, account_id, group_role, last_seen_at)
-         SELECT m.conversation_key,
-                json_array(json_extract(m.data,'$.message.sender.platform'),
-                           json_extract(m.data,'$.message.sender.userId')),
-                json_extract(m.data,'$.message.sender.platformRole'),
-                max(json_extract(m.data,'$.message.sentAt'))
-         FROM messages m
-         JOIN platform_groups g ON g.conversation_key = m.conversation_key
-         WHERE json_extract(m.data,'$.self') = 0
-         GROUP BY m.conversation_key,
-                  json_array(json_extract(m.data,'$.message.sender.platform'),
-                             json_extract(m.data,'$.message.sender.userId'))`,
-      );
-
-      // One-time migration of legacy `update_notice_groups` settings blob into platform_groups.update_notices.
-      const legacyNotices =
-        this.settings.get<{ connectorId: string; platform: string; conversationId: string }[]>(
-          "update_notice_groups",
-        );
-      if (legacyNotices !== undefined) {
-        const at = now();
-        const insertNoticeGroup = this.db.sql.prepare(
-          `INSERT INTO platform_groups
-           (conversation_key, connector_id, platform, external_group_id, kind, name, name_locked, notes, update_notices, revision, last_active_at)
-           VALUES (?,?,?,?,'group',?,0,'',1,1,?)
-           ON CONFLICT(conversation_key) DO UPDATE SET update_notices=1`,
-        );
-        for (const item of legacyNotices) {
-          const key = makeConversationKey(item.connectorId, {
-            platform: item.platform,
-            conversationId: item.conversationId,
-            kind: "group",
-          });
-          insertNoticeGroup.run(
-            key,
-            item.connectorId,
-            item.platform,
-            item.conversationId,
-            item.conversationId,
-            at,
-          );
-        }
-        this.settings.set("update.notice_groups.configured", true);
-        this.settings.delete("update_notice_groups");
-      }
-    });
-  }
+  ) {}
 
   /**
    * Seeds default update-notice groups (from environment/config) into `platform_groups` on first boot.
@@ -315,7 +215,6 @@ export class GroupsRepository {
   }
 
   list(kind?: "group" | "private"): PlatformGroupRecord[] {
-    this.backfillFromMessages();
     const rows = (
       kind
         ? this.db.sql

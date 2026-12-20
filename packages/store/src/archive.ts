@@ -34,8 +34,8 @@ function estimateMessageTokens(archived: ArchivedMessage): number {
 export class ArchiveRepository {
   constructor(
     private readonly db: StoreDatabase,
-    private readonly users?: UsersRepository,
-    private readonly groups?: GroupsRepository,
+    private readonly users: UsersRepository,
+    private readonly groups: GroupsRepository,
   ) {}
   ack(connectorId: string): number {
     const row = this.db.sql.prepare("SELECT ack FROM connectors WHERE id=?").get(connectorId);
@@ -54,7 +54,7 @@ export class ArchiveRepository {
       const accountId = event.payload.self ? null : identityKey(sender);
       const userId = event.payload.self
         ? undefined
-        : this.users?.ensureAccount(
+        : this.users.ensureAccount(
             sender.platform,
             sender.userId,
             sender.nickname ?? sender.userId,
@@ -80,7 +80,7 @@ export class ArchiveRepository {
           JSON.stringify(archived),
         );
       if (inserted.changes) {
-        this.groups?.observeMessage(
+        this.groups.observeMessage(
           archived.conversationKey,
           connectorId,
           archived.message.conversation,

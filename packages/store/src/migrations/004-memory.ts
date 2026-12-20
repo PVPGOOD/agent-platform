@@ -3,6 +3,9 @@ export const memorySchema = `
   CREATE TABLE IF NOT EXISTS memory_items (
     id TEXT PRIMARY KEY, conversation_key TEXT NOT NULL, subject TEXT NOT NULL,
     kind TEXT NOT NULL, slot TEXT NOT NULL,
+    horizon TEXT NOT NULL DEFAULT 'long', activation TEXT NOT NULL DEFAULT 'global',
+    scope_mode TEXT NOT NULL DEFAULT 'global', tags TEXT NOT NULL DEFAULT '[]',
+    meta_version INTEGER NOT NULL DEFAULT 0,
     UNIQUE(conversation_key, subject, kind, slot)
   );
   CREATE TABLE IF NOT EXISTS memory_versions (
