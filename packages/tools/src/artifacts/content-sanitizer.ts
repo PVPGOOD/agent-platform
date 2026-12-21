@@ -1,5 +1,6 @@
 import { parseHTML } from "linkedom";
 import { Defuddle } from "defuddle/node";
+import { docsLinks } from "./docs-links.js";
 
 // Attributes can embed quoted JSON containing ">", which does not end the tag.
 const HTML_TAG_REGEX = /<\/?[a-z][\w:-]*(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
@@ -289,11 +290,13 @@ export async function extractReadableHtmlContent(
   html: string,
   baseUrl: string,
   includeLinks: boolean,
+  docsQuery?: string,
 ): Promise<ExtractedHtmlContent> {
-  const fallback = extractHtmlContent(html, baseUrl, includeLinks);
+  const fallback = extractHtmlContent(html, baseUrl, includeLinks && !docsQuery);
   try {
     const { document } = parseHTML(html);
     if (!document.documentElement) return fallback;
+    if (docsQuery) fallback.links = docsLinks(document, baseUrl, docsQuery);
     const parsed = await Defuddle(document as unknown as Parameters<typeof Defuddle>[0], baseUrl, {
       markdown: true,
     });

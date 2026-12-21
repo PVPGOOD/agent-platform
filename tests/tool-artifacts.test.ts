@@ -100,6 +100,20 @@ test("web previews locate a matching table row and expose individual search path
       title: `Result ${index}`,
       snippet: "An archived search excerpt. ".repeat(30),
     }));
+    const items = Array.from({ length: 8 }, (_, index) => ({
+      url: "https://news.example/" + index,
+      title: "item " + index,
+      publishedAt: "2026-12-21",
+      summary: "report " + index,
+    }));
+    for (const tool of ["info_digest", "info_search"]) {
+      const digest = store.maybeOffload(tool, { items })!;
+      assert.equal(digest.preview?.length, 6);
+      assert.equal(digest.preview?.[1]?.excerpt, "report 1");
+      assert.equal(digest.preview?.[1]?.publishedAt, "2026-12-21");
+      assert.equal(digest.preview?.[1]?.sourcePath, "items[1]");
+      assert.equal(webEvidence(tool, { items }, ["report"])[7]?.matches, 1);
+    }
     const search = store.maybeOffload("web_search", { sources })!;
     assert.deepEqual(search.schema, { sources: { length: 6 } });
     assert.deepEqual(
@@ -532,8 +546,8 @@ test("web tool signatures expose the real types and errors keep strict validatio
   const runtime = new LazyToolRuntime(entries);
   const summary = runtime.summarizeVisibleGroups("member", allowedTools).web ?? [];
   assert.deepEqual(summary, [
-    "fetch(url:string,mode?:auto|http|browser,maxChars?:integer[500..30000],includeLinks?:boolean,focus?:string)",
-    "search(query:string,limit?:integer[1..12],scope?:string,timeRange?:string,topic?:general|news|finance|publication,startDate?:string,endDate?:string,domains?:string[],depth?:standard|deep|basic|advanced)",
+    "fetch(url:string,mode?:auto|http|browser,maxChars?:integer[500..30000],includeLinks?:boolean,docsQuery?:string,focus?:string)",
+    "search(query:string,limit?:integer[1..12],scope?:concept|docs|news|publication|finance|general,timeRange?:24h|7d|14d|30d|90d|1y|2y|custom,topic?:general|news|finance|publication,startDate?:string,endDate?:string,domains?:string[],depth?:quick|standard|deep|basic|advanced)",
   ]);
 
   const registry = new ToolRegistry(() => {});

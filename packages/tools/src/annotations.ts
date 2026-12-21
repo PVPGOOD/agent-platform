@@ -9,6 +9,7 @@ export interface CompactParamAnnotation {
   min?: number;
   max?: number;
   desc?: string;
+  requiredItemKeys?: string[];
 }
 
 export function formatToolParam(name: string, param: CompactParamAnnotation): string {
@@ -16,10 +17,14 @@ export function formatToolParam(name: string, param: CompactParamAnnotation): st
   const constraint =
     values?.length &&
     (values.length <= 4 ||
-      (name === "action" && values.length <= 10 && values.join("|").length <= 100)) &&
+      (["action", "scope", "timeRange", "category", "depth"].includes(name) &&
+        values.length <= 10 &&
+        values.join("|").length <= 100)) &&
     values.every((value) => typeof value === "string" && /^[\w.-]{1,16}$/.test(value))
       ? values.join("|")
-      : param.type;
+      : param.requiredItemKeys
+        ? `{${param.requiredItemKeys.join(",")}}[]`
+        : param.type;
   const bounds =
     param.min !== undefined || param.max !== undefined
       ? `[${param.min ?? ""}..${param.max ?? ""}]`
@@ -82,7 +87,16 @@ export function extractParamAnnotations(
   for (const [key, rawRule] of Object.entries(properties as Record<string, unknown>)) {
     if (!rawRule || typeof rawRule !== "object" || Array.isArray(rawRule)) continue;
     const rule = rawRule as Record<string, unknown>;
-    const item = rule.items as { type?: unknown } | null | undefined;
+    const item = rule.items as { type?: unknown; required?: unknown } | null | undefined;
+    const requiredItemKeys =
+      rule.type === "array" &&
+      item?.type === "object" &&
+      Array.isArray(item.required) &&
+      item.required.length > 0 &&
+      item.required.length <= 4 &&
+      item.required.every((key) => typeof key === "string" && /^[a-zA-Z_]\w{0,23}$/.test(key))
+        ? item.required
+        : undefined;
     const type =
       typeof rule.type === "string" ? rule.type : Array.isArray(rule.anyOf) ? "union" : "any";
     const desc =
@@ -90,6 +104,7 @@ export function extractParamAnnotations(
     const enumValues = Array.isArray(rule.enum) ? rule.enum.slice(0, 12) : undefined;
     params[key] = {
       type: type === "array" && typeof item?.type === "string" ? `${item.type}[]` : type,
+      ...(requiredItemKeys ? { requiredItemKeys } : {}),
       ...(required.has(key) ? { required: true as const } : {}),
       ...(enumValues ? { enum: enumValues } : {}),
       ...(desc ? { desc } : {}),

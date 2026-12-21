@@ -13,6 +13,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { RawToolArtifact } from "../artifacts/store.js";
 import { findWebFocus } from "../artifacts/web-evidence.js";
+import { docsLinks } from "../artifacts/docs-links.js";
 import {
   extractHtmlContent,
   extractReadableHtmlContent,
@@ -25,7 +26,7 @@ const execFileAsync = promisify(execFile);
 
 export const webFetchName = "web_fetch";
 export const webFetchDescription =
-  "读取公开网页清洗后的正文与紧凑表格（自动去除 HTML/CSS/导航噪声）；原始未清洗或未截断内容会自动落盘为 rawArtifactId，按需用 artifact_grep/artifact_read 查 rawData。核实单个细节优先用 focus。";
+  "读取公开网页正文与表格。找官方文档子页用 docsQuery，核实正文细节用 focus。原始内容按需用 rawArtifactId 和 artifact_grep/artifact_read 查 rawData。";
 
 export const webFetchInput = z.strictObject({
   url: z
@@ -48,6 +49,15 @@ export const webFetchInput = z.strictObject({
     .optional()
     .describe("返回正文最大字符数，默认 6500"),
   includeLinks: z.boolean().optional().describe("是否提取页面内链接（最多 25 条），默认 false"),
+  docsQuery: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .optional()
+    .describe(
+      "用简短主题或路径词检索当前页面、llms.txt 或 sitemap.xml 的同源链接，覆盖 includeLinks，最多 8 条。需另读目标正文。",
+    ),
   focus: z
     .string()
     .trim()
@@ -407,8 +417,9 @@ export class WebFetchClient {
         headers: {
           "user-agent":
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-          accept:
-            "text/html,application/xhtml+xml,text/markdown,text/plain,application/json;q=0.9,*/*;q=0.5",
+          accept: input.docsQuery
+            ? "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8"
+            : "text/html,application/xhtml+xml,text/markdown,text/plain,application/json;q=0.9,*/*;q=0.5",
           "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
         },
         signal: merged,
@@ -462,12 +473,18 @@ export class WebFetchClient {
         title: null,
         description: null,
         ...sliced,
-        links: [] as { text: string; url: string }[],
+        links: input.docsQuery ? docsLinks(rawText, currentUrl.href, input.docsQuery) : [],
+        ...(input.docsQuery ? { docsQuery: input.docsQuery } : {}),
         ...(rawArtifact ? { __rawArtifact: rawArtifact } : {}),
       };
     }
 
-    const extracted = await extractReadableHtmlContent(rawText, currentUrl.href, includeLinks);
+    const extracted = await extractReadableHtmlContent(
+      rawText,
+      currentUrl.href,
+      includeLinks,
+      input.docsQuery,
+    );
     if (mode === "auto" && allowBrowser && looksLikeSpaShell(rawText, extracted.text)) {
       const browser = detectHeadlessBrowser(options.browserPath);
       if (browser) {
@@ -494,6 +511,7 @@ export class WebFetchClient {
       ...(extracted.published ? { published: extracted.published } : {}),
       ...sliced,
       links: extracted.links,
+      ...(input.docsQuery ? { docsQuery: input.docsQuery } : {}),
       ...(rawArtifact ? { __rawArtifact: rawArtifact } : {}),
     };
   }
@@ -517,7 +535,12 @@ export class WebFetchClient {
       ...(signal ? { signal } : {}),
     });
     if (!dom.trim()) throw new Error("浏览器未返回网页内容，请改查公开静态来源");
-    const extracted = await extractReadableHtmlContent(dom, url, input.includeLinks ?? false);
+    const extracted = await extractReadableHtmlContent(
+      dom,
+      url,
+      input.includeLinks ?? false,
+      input.docsQuery,
+    );
     if (!extracted.text.trim() && !extracted.links.length)
       throw new Error("渲染页面无可读正文，请改查公开静态来源");
     const sliced = excerpt(extracted.text, input);
@@ -539,6 +562,7 @@ export class WebFetchClient {
       ...(extracted.published ? { published: extracted.published } : {}),
       ...sliced,
       links: extracted.links,
+      ...(input.docsQuery ? { docsQuery: input.docsQuery } : {}),
       ...(rawArtifact ? { __rawArtifact: rawArtifact } : {}),
     };
   }

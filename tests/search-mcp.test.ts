@@ -569,3 +569,35 @@ test("free search sources (Bing Web/News, HN Algolia, Wikipedia, arXiv) cross-ve
   assert.equal(conceptResult.providers.wikipedia, "ok");
   assert.ok(conceptResult.sources.some((s) => s.url.includes("wikipedia.org/wiki/WebSocket")));
 });
+
+test("quick scoped news keeps independent same-title articles, filters hosts and bounds snippets", async () => {
+  const calls: string[] = [];
+  const search = new HybridSearch(async (url) => {
+    calls.push(String(url));
+    if (String(url).includes("bing.com/search"))
+      return new Response(
+        "<rss><channel><item><title>Independent article</title><link>https://outside.example/</link></item></channel></rss>",
+      );
+    return Response.json({
+      results: Array.from({ length: 6 }, (_, i) => ({
+        title: "Shared headline with details",
+        url: "https://news.example/" + i,
+        content: "x".repeat(900),
+      })),
+    });
+  });
+  const results = await search.search(
+    { query: "Update", scope: "news", domains: ["news.example"], depth: "quick" },
+    { tavily: "fixture" },
+    new AbortController().signal,
+  );
+  assert.equal(results.sources.length, 5);
+  assert.equal(results.crossVerifiedCount, 0);
+  assert.ok(
+    results.sources.every(
+      (s) => s.snippet.length <= 360 && new URL(s.url).hostname === "news.example",
+    ),
+  );
+  assert.ok(calls.some((url) => url.includes("bing.com/search")));
+  assert.equal(calls.length, 2);
+});
