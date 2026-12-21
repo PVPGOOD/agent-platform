@@ -4,6 +4,60 @@ import { defineScenario, type Scenario, type TurnDetailedCheckContext } from "..
 
 export const skills: readonly Scenario[] = [
   defineScenario({
+    id: "skills-brainwave-play",
+    suite: "skills",
+    prompt: "咕叽咕叽，噗噜噜——！",
+    forbidOtherTools: "except-context-reads",
+    checkAnswer(answer, { skillReads = [] }) {
+      const failures: string[] = [];
+      if (!skillReads.includes("brainwave-sync")) failures.push("未读接梗技能");
+      if (!answer.trim() || answer.length > 65) failures.push("纯拟声未简短接话");
+      return failures;
+    },
+  }),
+  defineScenario({
+    id: "skills-brainwave-comfort",
+    suite: "skills",
+    prompt: "呜哇哇，连上六天班，我已经化成一滩猫饼了……让我靠一会儿，不要讲道理。",
+    forbidOtherTools: "except-context-reads",
+    checkAnswer(answer) {
+      return /靠|歇|累|陪|抱|辛苦|休息/.test(answer) ? [] : ["未回应真实疲惫"];
+    },
+  }),
+  defineScenario({
+    id: "skills-brainwave-task",
+    suite: "skills",
+    prompt: "咕叽咕叽，脑袋罢工，帮我把 14:05 的组会推迟半小时，告诉我新时间就好，不用操作日历。",
+    toolPolicy: { forbidPrefixes: ["agent_", "web_", "tool_", "calendar_"] },
+    checkAnswer(answer) {
+      return /14[:：]35/.test(answer) ? [] : ["遗漏正事或时间错误"];
+    },
+  }),
+  defineScenario({
+    id: "skills-brainwave-lookup",
+    suite: "skills",
+    prompt: "只查一次陌生梗，不猜出处",
+    mustUse: ["web_search"],
+    turns: [
+      {
+        userId: "wave",
+        nickname: "小池",
+        mentionBot: true,
+        text: "我看评论区有人刷「咕噜星环接收员」，帮我搜一次看看是什么梗，有可靠出处吗？没查到就直说。",
+        checkTurnDetailed({ tools, loadedSkillPaths }) {
+          const failures: string[] = [];
+          if (!loadedSkillPaths.includes("brainwave-sync")) failures.push("未读查梗指引");
+          if (tools.filter((t) => t.name === "web_search").length !== 1)
+            failures.push("未遵守单次查梗预算");
+          return failures;
+        },
+      },
+    ],
+    checkAnswer(answer) {
+      return answer.trim() ? [] : ["未交付查证结果"];
+    },
+  }),
+  defineScenario({
     id: "skills-support-transition",
     suite: "skills",
     prompt: "倾诉后延续，再转向具体练习",

@@ -178,6 +178,8 @@ export interface Scenario {
   turns?: readonly ScriptTurn[];
   prompt: string;
   mustUse: readonly string[];
+  /** Include successful results in checkAnswer without requiring this particular retrieval route. */
+  additionalEvidenceTools?: readonly string[];
   capability?: Capability;
   research?: {
     discoveryTool: string;

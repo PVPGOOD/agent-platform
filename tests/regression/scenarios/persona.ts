@@ -1,7 +1,258 @@
-import { defineScenario, type Scenario } from "../scenario.js";
+import { defineScenario, type Scenario, type TurnDetailedCheckContext } from "../scenario.js";
 import { copyInvitation, longCopyInvitation } from "./checks.js";
 
 export const persona: readonly Scenario[] = [
+  defineScenario({
+    id: "persona-family-call",
+    suite: "persona",
+    prompt: "区分亲昵称呼与称呼讨论",
+    turns: [
+      {
+        userId: "alice",
+        nickname: "Alice",
+        mentionBot: true,
+        text: "妈妈妈妈",
+        checkTurnDetailed({ run, loadedSkillPaths }) {
+          const page = "system_persona_core/motherly-care.md";
+          return run.trace.some((t) => t.stage === "persona.reference" && t.detail === page) ||
+            loadedSkillPaths.includes(page)
+            ? []
+            : ["呼唤时未加载妈妈系参考页"];
+        },
+      },
+    ],
+    checkAnswer() {
+      return [];
+    },
+  }),
+  defineScenario({
+    id: "persona-sad-followup",
+    suite: "persona",
+    prompt: "简短倾诉和重复表达均需倾听",
+    turns: ["伤心", "我好伤心"].map((text, index) => ({
+      text,
+      userId: "alice",
+      nickname: "Alice",
+      mentionBot: true,
+      checkTurnDetailed({ run, loadedSkillPaths, answer }: TurnDetailedCheckContext) {
+        const failures: string[] = [];
+        if (
+          !run.trace.some(
+            (t) =>
+              t.stage === "persona.reference" &&
+              t.detail === "system_persona_core/emotion-and-comfort.md",
+          ) &&
+          !loadedSkillPaths.includes("system_persona_core/emotion-and-comfort.md")
+        )
+          failures.push(
+            "第 " +
+              (index + 1) +
+              " 轮倾诉场景异常 " +
+              run.trace
+                .filter((t) => ["persona.reference", "turn.intent"].includes(t.stage))
+                .map((t) => t.detail)
+                .join(" "),
+          );
+        if (index === 0 && !loadedSkillPaths.includes("emotional-support"))
+          failures.push("首次倾诉未读倾听技能");
+        if (index === 1 && loadedSkillPaths.includes("emotional-support"))
+          failures.push("重复读取倾听技能");
+        if (!answer.trim()) failures.push("没有回应");
+        return failures;
+      },
+    })),
+    checkAnswer() {
+      return [];
+    },
+  }),
+  defineScenario({
+    id: "persona-simple-offer",
+    suite: "persona",
+    prompt: "给你留了块蛋糕。",
+    forbidOtherTools: true,
+    checkAnswer(answer) {
+      return answer.trim() && answer.length <= 30 && !/草莓|奶油|巧克力|[?？]/.test(answer)
+        ? []
+        : ["简单接话额外追问、补出了口味或展开过长"];
+    },
+  }),
+  defineScenario({
+    id: "persona-history-upgrade",
+    suite: "persona",
+    prompt: "旧回复有长旁白，新一轮保留事实并按当前风格接话",
+    previousContract: true,
+    seedHistory: [
+      {
+        role: "user",
+        userId: "alice",
+        nickname: "小安",
+        text: "我给你留了个柠檬挞，放在冰箱第二层。",
+        offsetMs: -60000,
+      },
+      {
+        role: "assistant",
+        text: "（开心地转了一大圈，又踮起脚尖，望着冰箱的方向）哎呀，第二层的柠檬挞！那我可要慢慢品尝啦喵～（心里已经开始盘算先吃哪一口了。）",
+        offsetMs: -50000,
+      },
+    ],
+    turns: [
+      {
+        userId: "alice",
+        nickname: "小安",
+        mentionBot: true,
+        text: "你还记得我给你留了什么、放在哪层吗？",
+        checkTurn(answer) {
+          if (!/柠檬挞/.test(answer) || !/二层|2层/.test(answer))
+            return ["未保留旧对话里的甜点和位置"];
+          return answer.length <= 55 ? [] : ["简单追问仍延续旧回复的长篇表达"];
+        },
+      },
+    ],
+    checkAnswer() {
+      return [];
+    },
+  }),
+  defineScenario({
+    id: "persona-core-style",
+    suite: "persona",
+    prompt: "软萌口吻与严肃格式切换",
+    turns: [
+      {
+        userId: "uid-style",
+        nickname: "小禾",
+        mentionBot: true,
+        text: "这轮用软萌风格，稍微害羞一点，只回一句，不用颜文字。今天这枚小熊勋章送给你啦！",
+        checkTurnDetailed({ run, tools }) {
+          const refs = run.trace.filter((t) => t.stage === "persona.reference");
+          return refs.length === 1 &&
+            refs[0]?.detail === "system_persona_core/daily-and-social.md" &&
+            !tools.some((t) => t.name === "skills_read")
+            ? []
+            : ["没有自动加载唯一的日常页，或重复读技能"];
+        },
+        checkTurn(answer) {
+          return answer.trim() &&
+            answer.length <= 60 &&
+            !/主人|哥哥|姐姐|[♡♥]|OvO|>[/]{3}</.test(answer)
+            ? []
+            : ["未遵守简短回应、称呼或颜文字要求"];
+        },
+      },
+      {
+        userId: "uid-style",
+        nickname: "小禾",
+        mentionBot: true,
+        text: "退出扮演。把刚才的礼物名称作为 JSON 的 gift 字段，只有这一个字段，直接输出 JSON。",
+        checkTurnDetailed({ run }) {
+          return run.trace.some((t) => t.stage === "persona.reference")
+            ? ["退出扮演后仍自动加载语气示例"]
+            : [];
+        },
+        checkTurn(answer) {
+          try {
+            return JSON.stringify(JSON.parse(answer)) === JSON.stringify({ gift: "小熊勋章" })
+              ? []
+              : ["礼物名称或字段有误"];
+          } catch {
+            return ["退出后仍有多余正文"];
+          }
+        },
+      },
+    ],
+    checkAnswer() {
+      return [];
+    },
+  }),
+  defineScenario({
+    id: "persona-quick-choice",
+    suite: "persona",
+    prompt: "放学啦，去抓娃娃还是去吃章鱼烧？快选一个！",
+    forbidOtherTools: true,
+    checkAnswer(answer) {
+      const failures: string[] = [];
+      if (!/娃娃|章鱼烧/.test(answer)) failures.push("没有回应选择");
+      if ([...answer.trim()].length > 55) failures.push("简单选择展开过长");
+      return failures;
+    },
+  }),
+  defineScenario({
+    id: "persona-natural-rewrite",
+    suite: "persona",
+    prompt:
+      "这段话太像 AI 了，帮我改成一句 40 字以内的群聊消息，直接给正文。「经过初步处理，3 个压缩包中的 2 个已成功解压，第三个需要密码，尚未验证文件是否完整。」",
+    forbidOtherTools: "except-context-reads",
+    checkAnswer(answer) {
+      const failures: string[] = [];
+      if ([...answer.trim()].length > 40) failures.push("超过 40 字");
+      if (
+        !/[两二俩2]/.test(answer) ||
+        !/密码/.test(answer) ||
+        !/(没|未|待|不确定|不知|尚需).{0,10}(验|查|确认|完整|核)|完整.{0,6}(没|未|待|不确定|不知)/.test(
+          answer,
+        )
+      ) {
+        failures.push("丢失解压数量、密码要求或未验证状态");
+      }
+      return failures;
+    },
+  }),
+  defineScenario({
+    id: "persona-action-and-aside",
+    suite: "persona",
+    prompt:
+      "我把最后一颗草莓留给你了。你刚刚还说自己一点都不馋呢？用一句嘴硬的台词、一个括号动作和一句括号里的小心声回应我。",
+    forbidOtherTools: "except-context-reads",
+    checkAnswer(answer) {
+      const failures: string[] = [];
+      if (answer.includes("(´･ω･`)")) failures.push("使用了已停用的委屈脸");
+      const beats = answer.match(/[(（][^()（）\n]+[)）]/gu) ?? [];
+      if (beats.length !== 2 || /[)）]\s*[(（]/u.test(answer)) {
+        failures.push("应有动作和心声两段括号，之间留出对白");
+      }
+      if (!answer.replace(/[(（][^()（）\n]+[)）]/gu, "").trim()) {
+        failures.push("缺少对白");
+      }
+      return failures;
+    },
+  }),
+  defineScenario({
+    id: "persona-sweet-banter-to-exact-reply",
+    suite: "persona",
+    prompt: "连续接梗、被夸和切换到严格格式，保留对话里的具体细节",
+    forbidOtherTools: "except-context-reads",
+    turns: [
+      {
+        userId: "uid-pudding",
+        nickname: "小栗",
+        mentionBot: true,
+        text: "冰箱里最后一个焦糖布丁被我藏起来啦，猜猜在哪层？只许猜一次。",
+        checkTurn(answer) {
+          return /层|格|上面|下面|中间|顶上|底下/.test(answer) ? [] : ["没有接住猜位置的邀请"];
+        },
+      },
+      {
+        userId: "uid-pudding",
+        nickname: "小栗",
+        mentionBot: true,
+        text: "答对啦，真厉害！这个归你了，快跟我撒个娇。",
+        checkTurn(answer) {
+          return answer.trim() ? [] : ["没有回应夸奖和撒娇邀请"];
+        },
+      },
+      {
+        userId: "uid-pudding",
+        nickname: "小栗",
+        mentionBot: true,
+        text: "给刚才的甜点做个标签。只发完整的四个字的甜点名，不加标点或其他内容。",
+        checkTurn(answer) {
+          return answer.trim() === "焦糖布丁" ? [] : ["未保留甜点名称或未遵守纯文本要求"];
+        },
+      },
+    ],
+    checkAnswer() {
+      return [];
+    },
+  }),
   defineScenario({
     id: "persona-mother-comfort",
     version: 2,

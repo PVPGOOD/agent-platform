@@ -237,7 +237,7 @@ export function evaluate(
   if (calls.some((call) => call.simulated !== false)) failures.push("执行使用了 Mock 或来源未记录");
   const required = scenario.mustUse.map((name) => [name]);
   if (target) required.push([target.id, ...(target.alternatives ?? [])]);
-  const evidenceTools = required.flat();
+  const evidenceTools = [...required.flat(), ...(scenario.additionalEvidenceTools ?? [])];
   if (scenario.capability && !target) failures.push(`未解析预期能力：${scenario.capability}`);
   for (const names of required) {
     const matching = tools.filter((tool) => names.includes(tool.name));

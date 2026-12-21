@@ -17,6 +17,55 @@ const avaloniaDocsSearch = `mcp_${createHash("sha256")
 
 export const tools: readonly Scenario[] = [
   defineScenario({
+    id: "research-concept-to-plugin",
+    suite: "tools",
+    capability: "web-search",
+    mustUse: ["web_fetch"],
+    additionalEvidenceTools: ["github_get_file_contents"],
+    prompt:
+      "搜一下 clovernt 是啥，想给它写 JS 插件。官方文档怎么说？再核对一下官方示例模板 package.json 里构建脚本实际执行的命令，附上两边的链接。",
+    checkAnswer(answer, evidence) {
+      const errors: string[] = [];
+      const pages = evidence.researchPages ?? [];
+      const cited = new Set(urls(answer).map(sourceUrl));
+      if (
+        !pages.some(
+          ({ url }) =>
+            /^https:\/\/clovernt\.github\.io\/docs\/(core|js-api)(\/|$)/.test(url) &&
+            cited.has(sourceUrl(url)),
+        )
+      )
+        errors.push("未读取并引用 CloverCore 官方文档");
+      const commands = evidence.toolResults.flatMap((file) => {
+        if (
+          !file ||
+          typeof file !== "object" ||
+          !("content" in file) ||
+          typeof file.content !== "string"
+        )
+          return [];
+        const raw =
+          "url" in file &&
+          /^https:\/\/raw\.githubusercontent\.com\/CloverNT\/JsPluginTemplate\/[^/]+\/package\.json$/i.test(
+            String(file.url),
+          );
+        const api =
+          "repo" in file &&
+          /^CloverNT\/JsPluginTemplate$/i.test(String(file.repo)) &&
+          "path" in file &&
+          file.path === "package.json";
+        if (!raw && !api) return [];
+        return [...file.content.matchAll(/"build"\s*:\s*"([^"\n]+)"/g)].map((m) => m[1]!);
+      });
+      if (
+        !commands.some((command) => answer.includes(command)) ||
+        !/(?:github\.com|raw\.githubusercontent\.com)\/CloverNT\/JsPluginTemplate/i.test(answer)
+      )
+        errors.push("未从模板核实 build 命令并引用仓库");
+      return errors;
+    },
+  }),
+  defineScenario({
     id: "research-choose-direction",
     suite: "tools",
     prompt: "宽泛话题询问方向，原用户直接回复序号",
