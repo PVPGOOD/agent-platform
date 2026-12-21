@@ -1,6 +1,13 @@
 import { restoreGuides } from "../agents/skill-reuse.js";
 import type { Role } from "@agent-platform/protocol";
-import { chatAgent, skillsForAgent, type AgentDefinition } from "@agent-platform/domains";
+import {
+  chatAgent,
+  SYSTEM_SKILLS,
+  isBuiltInDefaultPersona,
+  readSkills,
+  skillsForAgent,
+  type AgentDefinition,
+} from "@agent-platform/domains";
 import type { ModelRouter } from "@agent-platform/models";
 import type { ArchivedMessage, PlatformStore, RunRecord } from "@agent-platform/store";
 import { contextualMessageText, type partitionGroupHistory } from "../agents/context.js";
@@ -8,6 +15,26 @@ import { researchSession } from "../agents/research-session.js";
 import { analyzeTurnIntent, type TurnIntentAnalysis, type TurnReference } from "./turn-intent.js";
 import type { ExecuteOptions } from "./run-coordinator.js";
 import type { TraceSink } from "../agents/runner.js";
+
+const personaGuide = SYSTEM_SKILLS.find((s) => s.name === "system_persona_core");
+const scenes = personaGuide?.scenePages ?? [];
+
+function usesPersonaPages(agent: AgentDefinition) {
+  return (
+    agent.id === "chat.main" &&
+    agent.persona?.enabled &&
+    isBuiltInDefaultPersona(agent.persona) &&
+    agent.allowedTools.includes("skills_read")
+  );
+}
+
+export function turnPersonaPage(agent: AgentDefinition, scene?: string) {
+  if (!usesPersonaPages(agent) || !scene || !scenes.some((line) => line.split(":")[0] === scene))
+    return;
+  const key = "system_persona_core/" + scene + ".md";
+  const page = readSkills([key], { agentId: agent.id }).references[0];
+  return page && { key, content: page.content };
+}
 
 /** Resolve the turn against delivered, actor-scoped evidence before building the live context. */
 export async function prepareTurnEvidence({
@@ -123,6 +150,7 @@ export async function prepareTurnEvidence({
             userHabits,
             memoryIndex: memoryHints,
             availableSkills: skillHints,
+            ...(usesPersonaPages(agent) ? { personaScenes: scenes } : {}),
             researchThreads: researchThreadHints.map(({ question, quoted }) => ({
               question,
               ...(quoted ? { quoted } : {}),
@@ -150,7 +178,31 @@ export async function prepareTurnEvidence({
               turnIntent?.relation !== "new_topic" || turnIntent.suggestedSkills?.includes(key),
           )
       : [];
-  const mainGuides = { keys, tail: restoreGuides(agent.id, keys, [], recent) };
+  const resume = restoreGuides(agent.id, keys, [], recent);
+  const page =
+    !recoveryReply && !execOptions?.followUpHint
+      ? turnPersonaPage(agent, turnIntent?.personaScene)
+      : undefined;
+  if (page) {
+    keys.add(page.key);
+    trace("persona.reference", page.key);
+  }
+  const fallback =
+    !page &&
+    !recoveryReply &&
+    !execOptions?.followUpHint &&
+    usesPersonaPages(agent) &&
+    turnIntent?.personaScene !== "plain"
+      ? "请根据上下文自行选择语感页，用 skills_read 读取 system_persona_core/页名.md。严格格式或不适用时略过。可选页 " +
+        scenes.join("，")
+      : undefined;
+  const mainGuides = {
+    keys,
+    tail:
+      [resume, fallback, page && "语感参考，服从本轮要求，不照搬示例。\n" + page.content]
+        .filter(Boolean)
+        .join("\n") || undefined,
+  };
   if (turnIntent?.suggestedSkills?.length && keys.size) {
     turnIntent = {
       ...turnIntent,
@@ -163,6 +215,7 @@ export async function prepareTurnEvidence({
       JSON.stringify({
         relation: turnIntent.relation,
         confidence: turnIntent.confidence,
+        ...(turnIntent.personaScene ? { personaScene: turnIntent.personaScene } : {}),
         ...(researchThreads.length ? { researchCandidates: researchThreads.length } : {}),
         ...(turnIntent.researchThreadIndex !== undefined
           ? { researchThread: turnIntent.researchThreadIndex }

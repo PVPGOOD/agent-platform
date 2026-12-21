@@ -60,7 +60,12 @@ export const agentCatalog = [
     template: "coding",
     callers: [chatAgent.id],
     policy: {
-      allowWriteTools: ["sandbox_git_pr", "sandbox_exec", "sandbox_host_exec"],
+      allowWriteTools: [
+        "sandbox_extract_archive",
+        "sandbox_git_pr",
+        "sandbox_exec",
+        "sandbox_host_exec",
+      ],
       allowedToolCategories: ["sandbox"],
       defaultToolCategories: ["sandbox"],
       requiredToolCategory: "sandbox",

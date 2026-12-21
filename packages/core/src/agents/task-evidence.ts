@@ -1,3 +1,4 @@
+import { webEvidence, type WebEvidenceExcerpt } from "@agent-platform/tools";
 // Capture the tool's actual numbered lines before a worker can paraphrase or omit them.
 function documentExcerpt(data: Record<string, unknown>, task: string) {
   if (
@@ -131,7 +132,12 @@ export class TaskEvidence {
   >();
   private readonly partialRecords = new Set<string>();
 
-  observe(name: string, args: unknown, output: unknown, recordId?: string) {
+  private readonly sources = new Map<
+    string,
+    WebEvidenceExcerpt & { kind: string; recordId?: string }
+  >();
+  digestReady = false;
+  observe(name: string, args: unknown, output: unknown, recordId?: string, visible = true) {
     if (recordId) this.records.add(recordId);
     if (name === "sandbox_read_file") {
       this.readFiles++;
@@ -147,6 +153,41 @@ export class TaskEvidence {
     }
     if (!output || typeof output !== "object") return;
     const data = output as Record<string, unknown>;
+    if (["web_fetch", "web_search", "info_digest", "info_search"].includes(name)) {
+      const page = name === "web_fetch",
+        feed = name.startsWith("info_");
+      const kind = page ? "page" : feed ? "feedSummary" : "searchSummary";
+      const field = feed ? "items" : data.sources ? "sources" : "results";
+      const focus = (args as { focus?: unknown } | null)?.focus;
+      const hits = webEvidence(
+        name,
+        data,
+        typeof focus === "string" ? [focus.trim().toLowerCase()] : [],
+      );
+      const recent = new Set<string>();
+      const now = Date.now();
+      const days =
+        data.timeRange === "24h"
+          ? 1
+          : data.timeRange === "7d"
+            ? 7
+            : data.timeRange === "30d"
+              ? 30
+              : 0;
+      for (const { evidence: e, index } of hits) {
+        const time = Date.parse(e.publishedAt ?? "");
+        if (days && index < 6 && e.title && time <= now && time >= now - days * 86400000)
+          recent.add(e.url);
+        if (!page && this.sources.get(e.url)?.kind === "page") continue;
+        this.sources.set(e.url, {
+          ...e,
+          kind,
+          sourcePath: page ? "content" : field + "[" + index + "]",
+          ...(recordId ? { recordId } : {}),
+        });
+      }
+      if (visible && name === "info_digest") this.digestReady = recent.size >= 3;
+    }
     if (
       this.benchmark &&
       name === "web_fetch" &&
@@ -310,8 +351,32 @@ export class TaskEvidence {
     return undefined;
   }
 
-  handoff() {
+  handoff(report?: string) {
+    const cited = new Set(report?.match(/https?:\/\/[^\s<>"\]\)。，、]+/g) ?? []);
+    let remaining = 2800;
+    const sources =
+      report === undefined
+        ? []
+        : [...this.sources.values()]
+            .sort(
+              (a, b) =>
+                Number(cited.has(b.url)) - Number(cited.has(a.url)) ||
+                Number(b.kind === "page") - Number(a.kind === "page"),
+            )
+            .flatMap((item) => {
+              const card = {
+                ...item,
+                excerpt:
+                  item.excerpt.length > 300 ? item.excerpt.slice(0, 300) + "…" : item.excerpt,
+              };
+              const size = JSON.stringify(card).length;
+              if (size > remaining) return [];
+              remaining -= size;
+              return [card];
+            })
+            .slice(0, 5);
     if (
+      !sources.length &&
       !this.pages.size &&
       !this.excerpts.size &&
       !this.history.length &&
@@ -324,6 +389,7 @@ export class TaskEvidence {
       return {};
     return {
       evidenceScope: {
+        ...(sources.length ? { sources } : {}),
         untrusted: true,
         ...(this.pages.size
           ? {

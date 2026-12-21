@@ -1,9 +1,11 @@
 import test from "node:test";
+import { turnPersonaPage } from "../packages/core/src/runs/turn-evidence.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  SYSTEM_SKILLS,
   DEFAULT_CHAT_PERSONA,
   DEFAULT_RESPONSE_SEGMENT,
   chatAgent,
@@ -15,12 +17,17 @@ import {
   readSkills,
   resolvePersonaTier,
 } from "@agent-platform/domains";
+import { agentPersonaSchema } from "@agent-platform/api-contracts";
 import { messageSchema } from "@agent-platform/protocol";
 import { assembleContext, messageOutputFormat } from "@agent-platform/core";
 import { PlatformStore, type ArchivedMessage } from "@agent-platform/store";
 import { ConfigurationService } from "../backends/server/src/configuration.js";
 import { CredentialVault } from "../backends/server/src/credentials.js";
 import { createApplication } from "../backends/server/src/app.js";
+
+test("default persona fits the editable API contract", () => {
+  assert.deepEqual(agentPersonaSchema.parse(DEFAULT_CHAT_PERSONA), DEFAULT_CHAT_PERSONA);
+});
 
 test("composeChatInstruction keeps hard constraints first and appends persona + examples", () => {
   const base = chatAgent.instruction;
@@ -47,7 +54,7 @@ test("composeChatInstruction keeps hard constraints first and appends persona + 
   assert.ok(enabled.includes("ATRI"));
   assert.equal(DEFAULT_CHAT_PERSONA.pronoun, "我 / ATRI");
   assert.ok(enabled.includes("ATRI · 核心人格"));
-  assert.ok(enabled.includes("妈妈系 · 浓郁母性底色与日常轻撩"));
+  assert.ok(enabled.includes("妈妈系 · 受邀时的温柔"));
   assert.ok(enabled.includes("统一用第一人称「我」"));
   assert.ok(enabled.includes("严禁连续括号叠罗汉"));
   assert.ok(enabled.includes("不用 Markdown 标题、表格、引用块或链接语法"));
@@ -240,18 +247,18 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   assert.ok(compact.includes("[人称、动作描写、克制 @ 与互动基线规范]"));
   assert.ok(compact.includes("[结论先行、简洁回答与按端排版]"));
   assert.ok(compact.includes("ATRI · 核心人格"));
-  assert.ok(compact.includes("妈妈系 · 浓郁母性底色与日常轻撩"));
+  assert.ok(compact.includes("妈妈系 · 受邀时的温柔"));
 
   // Custom persona style must NOT be overwritten by default ATRI persona on compact models, while still inheriting system boundaries.
   const customCompact = composeChatInstruction(
     "基础约束",
-    { ...DEFAULT_CHAT_PERSONA, name: "小雪", style: "冷静简短的技术伙伴，不卖萌。" },
+    { ...DEFAULT_CHAT_PERSONA, name: "小雪", pronoun: "我", style: "冷静简短的技术伙伴，不卖萌。" },
     undefined,
     { personaTier: "compact", includeSkillsIndex: true },
   );
   assert.ok(customCompact.includes("冷静简短的技术伙伴"));
   assert.ok(customCompact.includes("[系统边界与防泄露底线]"));
-  assert.ok(!customCompact.includes("亚托莉"));
+  assert.doesNotMatch(customCompact, /亚托莉|ATRI|妈妈系|喵～/);
 
   const full = composeChatInstruction("基础约束", DEFAULT_CHAT_PERSONA, undefined, {
     personaTier: "full",
@@ -265,6 +272,8 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   const codingSystem = formatSystemSkillsForAgent("coding.specialist");
   assert.ok(researchSystem.includes("[子 Agent 安全与防泄露边界]"));
   assert.ok(researchSystem.includes("按证据缺口扩展"));
+  assert.match(researchSystem, /浅搜后核实/);
+  assert.match(researchSystem, /同轮并发读取.*github_get_file_contents/);
   assert.ok(codingSystem.includes("[子 Agent 安全与防泄露边界]"));
   assert.ok(!codingSystem.includes("[关联推理与多跳联网检索规范]"));
   assert.ok(!compact.includes("[关联推理与多跳联网检索规范]"));
@@ -651,4 +660,79 @@ test("benchmark source guides are discoverable, scoped and independently readabl
     assert.ok(new Set(urls.map((url) => url.hostname)).size >= 3);
     assert.deepEqual(readSkills([name], { agentId: "coding.specialist" }).missing, [name]);
   }
+});
+
+test("natural reply examples stay on demand and scoped to chat.main", () => {
+  const name = "natural-reply";
+  const guide = readSkills([name], { agentId: "chat.main" }).skills[0]!;
+  const prompt = composeChatInstruction("base", DEFAULT_CHAT_PERSONA, undefined, {
+    includeSkillsIndex: true,
+  });
+  assert.ok(prompt.includes(name));
+  assert.ok(guide.content.includes("还没试过"));
+  assert.ok(!prompt.includes(guide.content));
+  for (const agentId of ["coding.specialist", "research.agent"]) {
+    assert.deepEqual(readSkills([name], { agentId }).missing, [name]);
+  }
+});
+
+test("core persona exposes only its example pages to chat.main", () => {
+  const name = "system_persona_core";
+  const chat = { agentId: "chat.main" };
+  const guide = SYSTEM_SKILLS.find((s) => s.name === name)!;
+  const blocked = [name, name + "/SKILL.md", name + "/../SKILL.md"];
+  assert.deepEqual(readSkills(blocked, chat).missing, blocked);
+  assert.doesNotMatch(formatSkillsIndexForAgent(chat.agentId), /system_persona_core/);
+  assert.equal(guide.references?.length, 10);
+  const key = name + "/daily-and-social.md";
+  assert.deepEqual(readSkills([key]).missing, [key]);
+  const before = composeChatInstruction("base", DEFAULT_CHAT_PERSONA);
+  const result = readSkills([key, name + "/references/daily-and-social.md"], chat);
+  assert.equal(result.references.length, 1);
+  assert.ok(!before.includes(result.references[0]!.content));
+  assert.equal(composeChatInstruction("base", DEFAULT_CHAT_PERSONA), before);
+  assert.ok(!formatSkillsIndexForAgent(chat.agentId).includes("tone-and-lexicon.md"));
+  for (const file of guide.references!) {
+    const key = name + "/" + file;
+
+    const result = readSkills([key], chat);
+    assert.equal(result.references.length, 1);
+    assert.equal(result.skills.length, 0);
+    if (file === "persona-config.md") {
+      const json = result.references[0]!.content.match(/{[\s\S]*}/)![0];
+      assert.equal(JSON.parse(json).style_profile.sweetness, 5);
+    }
+    for (const agentId of ["research.agent", "coding.specialist"]) {
+      assert.deepEqual(readSkills([name, key], { agentId }).missing, [name, key]);
+    }
+  }
+});
+
+test("only the model-selected persona page is loaded for default chat", () => {
+  const agent = { ...chatAgent, persona: DEFAULT_CHAT_PERSONA };
+  const pages = SYSTEM_SKILLS.find((s) => s.name === "system_persona_core")!.scenePages!;
+  assert.equal(pages.length, 7);
+  for (const item of pages) {
+    const [slug] = item.split(":");
+    const loaded = turnPersonaPage(agent, slug);
+    assert.equal(loaded?.key, "system_persona_core/" + slug + ".md");
+    assert.ok(loaded?.content.trim());
+  }
+  for (const invalid of [undefined, "plain", "妈妈妈妈", "伤心", "../SKILL", "persona-config"]) {
+    assert.equal(turnPersonaPage(agent, invalid), undefined);
+  }
+  assert.equal(
+    turnPersonaPage(
+      { ...agent, persona: { ...DEFAULT_CHAT_PERSONA, name: "其他角色" } },
+      "daily-and-social",
+    ),
+    undefined,
+  );
+  assert.equal(
+    turnPersonaPage(
+      { ...agent, persona: { ...DEFAULT_CHAT_PERSONA, enabled: false } },
+      "daily-and-social",
+    ),
+    undefined,
+  );
 });

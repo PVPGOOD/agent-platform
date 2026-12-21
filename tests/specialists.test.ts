@@ -773,3 +773,152 @@ test("visible sessions reuse workflow guides across main turns and same-template
   assert.equal(restoreGuides("research.agent", new Set(), [session]), undefined);
   assert.equal(restoreGuides("chat.main", new Set(), []), undefined);
 });
+
+test("source handoff preserves page provenance, cited URLs, dates and quantities", () => {
+  const e = new TaskEvidence();
+  const url = "https://example.org/news/1";
+  e.observe(
+    "web_search",
+    {},
+    {
+      sources: [
+        { url: url + "0", title: "other", snippet: "100%" },
+        { url, title: "hit", snippet: "9%" },
+      ],
+    },
+  );
+  e.observe(
+    "web_fetch",
+    { focus: "增长" },
+    {
+      url,
+      title: "原文",
+      content: "未增长 9.2%，仅 3.1 万吨",
+      snippet: "增长",
+      publishedAt: "2026-09-01",
+    },
+    "page-id",
+  );
+  e.observe(
+    "info_search",
+    {},
+    {
+      items: [
+        { url, title: "转载", summary: "增长9%" },
+        { url: "https://user:secret@example.org", title: "private" },
+      ],
+    },
+  );
+  const cards = e.handoff("参考 " + url).evidenceScope?.sources;
+  assert.equal(cards?.length, 2);
+  assert.deepEqual(cards?.[0], {
+    kind: "page",
+    sourcePath: "content",
+    url,
+    title: "原文",
+    excerpt: "未增长 9.2%，仅 3.1 万吨",
+    publishedAt: "2026-09-01",
+    recordId: "page-id",
+  });
+});
+test("quick news only stops on visible distinct timely digest results", () => {
+  const e = new TaskEvidence();
+  const items = [1, 2, 3].map((n) => ({
+    title: "report " + n,
+    url: "https://example.org/" + n,
+    publishedAt: new Date().toISOString(),
+  }));
+  const data = { items, timeRange: "24h" };
+  e.observe("info_digest", {}, data, undefined, false);
+  assert.equal(e.digestReady, false);
+  e.observe(
+    "info_digest",
+    {},
+    { ...data, items: [items[0], items[1], items[1], { ...items[2], publishedAt: "2000-01-01" }] },
+  );
+  assert.equal(e.digestReady, false);
+  e.observe("info_digest", {}, data);
+  assert.equal(e.digestReady, true);
+  assert.equal(e.handoff("brief").evidenceScope?.sources?.[0]?.kind, "feedSummary");
+});
+
+test("single-search counts failed attempts across workers and resets for the next message", async () => {
+  const store = new PlatformStore(":memory:");
+  let attempts = 0;
+  const search: ToolCatalogEntry = {
+    assigned: true,
+    contract: {
+      name: "web_search",
+      description: "Search",
+      requiredRole: "member",
+      risk: "read",
+      scope: "conversation",
+      idempotent: true,
+      sideEffects: false,
+      timeoutMs: 1000,
+    },
+    bind() {
+      return {
+        contract: this.contract,
+        parseInput: (input) => input,
+        handler: async () => {
+          attempts++;
+          if (attempts === 1) throw new Error("search unavailable");
+          return { query: "fixture", results: [] };
+        },
+      };
+    },
+  };
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      const calls = request.messages?.filter((m) => m.role === "tool") ?? [];
+      if (request.purpose === "guard") yield { type: "text_delta", text: '{"allow":true}' };
+      else if (request.purpose === "extract" && !calls.length) {
+        yield {
+          type: "tool_call",
+          call: { id: "search", name: "web_search", args: { query: request.input } },
+        };
+      } else if (request.purpose === "synth" && !calls.length) {
+        yield {
+          type: "tool_call",
+          call: {
+            id: "probe",
+            name: "agent_delegate",
+            args: {
+              template: "research",
+              plan: "single-search",
+              tasks: ["first query", "second query"],
+            },
+          },
+        };
+      } else yield { type: "text_delta", text: "没有可确认的出处。" };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    {
+      ready: () => true,
+      async send() {
+        return { messageId: "out-" + attempts };
+      },
+    },
+    "bot",
+    undefined,
+    (id) => [...agentToolCatalog(id), ...(id === "research.agent" ? [search] : [])],
+  );
+  try {
+    for (const i of [1, 2]) {
+      platform.receive("mock", event(i, "核实公开说法 " + i));
+      await platform.idle();
+      assert.equal(attempts, i);
+    }
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});

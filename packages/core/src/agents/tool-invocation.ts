@@ -72,6 +72,18 @@ export function createToolInvoker({
       }
       remainingToolLimits.set(budgetKey, limit - 1);
     }
+    // Single-search plans share one attempt across parallel workers, retries and resumes.
+    if (toolName === "web_search") {
+      const attempts = ledger.webSearchAttempts ?? 0;
+      if (attempts >= (ledger.maxWebSearchAttempts ?? Infinity)) {
+        const exhausted = {
+          status: "budget_reached",
+          error: "本轮搜索次数已用完，失败也计次。按已有证据回答，无法核实时说明未知。",
+        };
+        return { modelPayload: exhausted, rawCleanResult: exhausted };
+      }
+      ledger.webSearchAttempts = attempts + 1;
+    }
     if (opts?.countLedger && ++ledger.toolCalls > ledger.maxToolCalls) {
       throw new ExecutionBudgetError("Run tool-call budget exceeded");
     }
@@ -146,6 +158,7 @@ export function createToolInvoker({
         args,
         processed.rawCleanResult,
         processed.archivedRecordId,
+        !opts?.skipOffload,
       );
       if (
         !isDispatch &&

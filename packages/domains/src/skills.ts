@@ -16,6 +16,7 @@ export interface SkillDefinition {
   /** Optional agent ID allowlist (e.g. ["chat.main", "research.agent"]). Empty/omitted means all agents. */
   agents?: readonly string[];
   references?: readonly string[];
+  scenePages?: readonly string[];
 }
 
 export interface LoadedReference {
@@ -118,8 +119,15 @@ function loadSkills(): {
           const title = meta.title || name;
           const whenToUse = meta.description || meta.whenToUse || "";
           const agents = parseListField(meta.agents);
-          const references = listReferenceFiles(full);
+          const pages = listReferenceFiles(full);
+          const exposed = parseListField(meta.publicReferences);
+          const references =
+            kind === "system" ? pages.filter((file) => exposed.includes(file)) : pages;
+          const scenePages = parseListField(meta.scenePages).filter((line) =>
+            references.includes(line.split(":")[0] + ".md"),
+          );
           loaded.push({
+            ...(scenePages.length ? { scenePages } : {}),
             name,
             kind,
             ...(category ? { category } : {}),
@@ -158,6 +166,11 @@ function loadSkills(): {
   };
 
   scanDir(SKILLS_DIR);
+  // Keep prompt order stable when folders are reorganized.
+  loaded.sort((a, b) => a.name.localeCompare(b.name, "en"));
+  if (new Set(loaded.map((s) => s.name)).size !== loaded.length) {
+    throw new Error("Duplicate skill name");
+  }
   return { skills: loaded, skillDirs };
 }
 
@@ -223,6 +236,9 @@ export function formatSystemSkillsForAgent(agentId: string): string {
     .join("\n\n");
 }
 
+// Cache only static pages. Authorization and path checks still run on every lookup.
+const pageCache = new Map<string, { version: string; content: string }>();
+
 function resolveReference(
   spec: string,
   allowedSkills: ReadonlyMap<string, SkillDefinition>,
@@ -230,11 +246,13 @@ function resolveReference(
   const parts = spec.split("/").filter(Boolean);
   if (parts.length < 2 || parts.includes("..") || parts.includes(".")) return null;
   const skillName = parts[0]!;
-  if (!allowedSkills.has(skillName)) return null;
+  const skill = allowedSkills.get(skillName);
+  if (!skill) return null;
   const rawRefFile =
     parts[1] === "references" ? parts.slice(2).join("/") : parts.slice(1).join("/");
   if (!rawRefFile || rawRefFile.includes("/") || rawRefFile.includes("\\")) return null;
   const refFile = rawRefFile.endsWith(".md") ? rawRefFile : `${rawRefFile}.md`;
+  if (!skill.references?.includes(refFile)) return null;
   const skillDir = SKILL_DIRS.get(skillName);
   if (!skillDir) return null;
   const refRoot = path.resolve(skillDir, "references");
@@ -245,11 +263,23 @@ function resolveReference(
   // Harden against symlink escapes outside references/.
   const realRoot = fs.realpathSync(refRoot);
   const realTarget = fs.realpathSync(target);
-  if (!realTarget.startsWith(realRoot + path.sep)) return null;
+  if (
+    realRoot !== path.join(fs.realpathSync(skillDir), "references") ||
+    realTarget !== path.join(realRoot, refFile)
+  )
+    return null;
+  const stat = fs.statSync(realTarget, { bigint: true });
+  if (!stat.isFile()) return null;
+  const version = [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+  let cached = pageCache.get(realTarget);
+  if (cached?.version !== version) {
+    cached = { version, content: fs.readFileSync(realTarget, "utf8").trim() };
+    pageCache.set(realTarget, cached);
+  }
   return {
     skill: skillName,
     reference: refFile,
-    content: fs.readFileSync(realTarget, "utf8").trim(),
+    content: cached.content,
   };
 }
 
@@ -264,6 +294,14 @@ export function readSkills(
   // Never expose system-tier skills through the tool surface; enforce optional per-agent scoping.
   const visible = ONDEMAND_SKILLS.filter((skill) => skillAllowedForAgent(skill, options?.agentId));
   const index = new Map(visible.map((skill) => [skill.name, skill]));
+  // System bodies never enter the lookup index. Only explicitly published pages
+  // are addressable, with an explicit agent identity and matching scope.
+  const pages = new Map(index);
+  for (const skill of SYSTEM_SKILLS) {
+    if (options?.agentId && skill.references?.length && skill.agents?.includes(options.agentId)) {
+      pages.set(skill.name, skill);
+    }
+  }
   const skills: SkillDefinition[] = [];
   const references: LoadedReference[] = [];
   const missing: string[] = [];
@@ -294,7 +332,7 @@ export function readSkills(
       continue;
     }
     if (normalized.includes("/")) {
-      const ref = resolveReference(normalized, index);
+      const ref = resolveReference(normalized, pages);
       if (ref) {
         const refKey = `${ref.skill}/${ref.reference}`;
         if (!seenRef.has(refKey)) {

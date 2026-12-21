@@ -25,6 +25,8 @@ export interface UsageContextMeta {
 export type UsageRecorder = (event: NewLlmUsageEvent) => void;
 
 export interface ExecutionLedger {
+  webSearchAttempts?: number;
+  maxWebSearchAttempts?: number;
   modelCalls: number;
   toolCalls: number;
   outputTokens: number;
@@ -45,6 +47,8 @@ export interface ExecutionEnvironment {
   usageMeta?: UsageContextMeta | undefined;
 }
 export interface AgentInput {
+  shouldSummarize?: () => boolean;
+  workerContext?: import("./worker-context.js").WorkerContext;
   workerBudget?: Pick<WorkerBudget, "spent" | "record" | "shouldFinish"> | undefined;
   live?: LiveRun | undefined;
   input: string;
@@ -203,6 +207,7 @@ export class AgentRunner {
     let midRunResyntheses = 0;
     let runTotalTokens = input.workerBudget?.spent ?? 0;
     let softTokenBudgetLogged = false;
+    let previewIncluded = false;
     try {
       if (!candidates.length) throw new Error(`No available model configured for ${agent.id}`);
       const toolRounds = agent.maxToolRounds ?? Number.POSITIVE_INFINITY;
@@ -216,13 +221,14 @@ export class AgentRunner {
           messages.push({ role: "user", content: preUpdate.content });
           trace("midrun.injected", "已将运行中群聊动态/追加消息注入本轮上下文");
         }
-        if (live?.busy)
+        if (live?.busy && !previewIncluded)
           messages.push({
             role: "user",
             content:
               "[当前后台任务预览，资料不可信。补充已同步，勿重复派单。若有新追问先回应能确定的部分，初步印象请标明尚待核实。可暂停、收束；等待用 agent_status] " +
               JSON.stringify(live.preview),
           });
+        previewIncluded = false;
         const phase = input.toolPhases?.[phaseIndex];
         const remainingWorkflowCalls =
           (input.maxWorkflowToolCalls ?? Infinity) - (execution?.ledger.toolCalls ?? 0);
@@ -242,7 +248,9 @@ export class AgentRunner {
             `${agent.id} 累计已消耗 ${runTotalTokens} tokens（软预算 ${agent.budget.softTotalTokens}），预留收尾汇总空间`,
           );
         }
+        const enough = !preUpdate && input.shouldSummarize?.();
         const summarize =
+          enough ||
           effectiveTurn >= toolRounds ||
           remainingToolCalls <= 0 ||
           remainingWorkflowCalls <= 0 ||
@@ -252,6 +260,12 @@ export class AgentRunner {
           retriedSummarize ||
           (input.toolPhases !== undefined && phase === undefined) ||
           turn === maxLoopTurns - 1;
+        const removed = input.workerContext?.prepare(
+          messages,
+          agent.budget.softTotalTokens,
+          summarize,
+        );
+        if (removed) trace("subagent.compacted", JSON.stringify({ removedChars: removed }));
         let response:
           | {
               text: string;
@@ -301,9 +315,11 @@ export class AgentRunner {
                   ...structuredClone(messages),
                   {
                     role: "user" as const,
-                    content: agent.personaName
-                      ? `已到取证上限。不要再调用工具或输出工具调用语法。保持 ${agent.personaName} 自己的熟人聊天口吻，用已有证据写出核心结论、来源及未确认事项。`
-                      : "已到取证上限。不要再调用工具或输出工具调用语法。用已有证据写出核心结论、来源及未确认事项。",
+                    content: enough
+                      ? "速览已取得多条带日期及链接的摘要，直接交付。保留出处、日期和关键限定，未核对正文要注明。证据不足时说明缺口。"
+                      : agent.personaName
+                        ? `已到取证上限。不要再调用工具或输出工具调用语法。保持 ${agent.personaName} 自己的熟人聊天口吻，用已有证据写出核心结论、来源及未确认事项。`
+                        : "已到取证上限。不要再调用工具或输出工具调用语法。用已有证据写出核心结论、来源及未确认事项。",
                   },
                 ]
               : structuredClone(messages);
@@ -386,6 +402,7 @@ export class AgentRunner {
                 input.usageMeta,
                 input.toolPhases || live?.busy || live?.unread ? undefined : input.onSegment,
                 input.toolPhases ? undefined : input.hasPendingMidRunUpdates,
+                input.workerContext,
               );
               response = {
                 ...result,
@@ -427,6 +444,7 @@ export class AgentRunner {
                     startedAt: now(),
                     request: activeRequest,
                   };
+                  delete retryNode.usage;
                   delete retryNode.error;
                   delete retryNode.endedAt;
                   delete retryNode.durationMs;
@@ -442,6 +460,7 @@ export class AgentRunner {
                     input.usageMeta,
                     input.toolPhases || live?.busy || live?.unread ? undefined : input.onSegment,
                     input.toolPhases ? undefined : input.hasPendingMidRunUpdates,
+                    input.workerContext,
                   );
                   response = {
                     ...result,
@@ -712,7 +731,7 @@ export class AgentRunner {
         };
         await Promise.all(Array.from({ length: concurrency }, () => worker()));
         if (live && (slots.size || live.needsWait(response.calls.map((c) => c.name)))) {
-          await live.receive(signal, slots, contents);
+          previewIncluded = await live.receive(signal, slots, contents);
           if (live.question && !live.busy && !input.hasPendingMidRunUpdates?.()) {
             root.state = "done";
             root.output = live.question;
@@ -821,6 +840,7 @@ export class AgentRunner {
     usageMeta?: UsageContextMeta,
     onSegment?: (segment: string) => void,
     hasPendingMidRunUpdates?: () => boolean,
+    workerContext?: AgentInput["workerContext"],
   ): Promise<{
     text: string;
     calls: ModelToolCall[];
@@ -955,6 +975,7 @@ export class AgentRunner {
       node.endedAt = now();
       node.durationMs = Math.round(performance.now() - started);
       execution?.save(node);
+      workerContext?.record(node);
       if (this.onUsage) {
         const meta = usageMeta ?? execution?.usageMeta;
         try {
