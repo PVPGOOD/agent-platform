@@ -67,18 +67,28 @@ export function findWebFocus(text: string, focus: string) {
 export function webEvidence(tool: string, payload: unknown, terms: readonly string[] = []) {
   if (!payload || typeof payload !== "object") return [];
   const result = payload as Record<string, unknown>;
-  const hits = result.sources ?? result.results;
+  const feed = tool === "info_digest" || tool === "info_search";
+  const hits = feed ? result.items : (result.sources ?? result.results);
   const sources = tool === "web_fetch" ? [result] : Array.isArray(hits) ? hits : [];
-  return sources.slice(0, 20).flatMap((item: unknown, index) => {
+  return sources.slice(0, feed ? 30 : 20).flatMap((item: unknown, index) => {
     if (!item || typeof item !== "object") return [];
-    const { url, title, content, snippet, publishedAt, published } = item as Record<
+    const { url, title, content, snippet, publishedAt, published, summary } = item as Record<
       string,
       unknown
     >;
     if (typeof url !== "string" || url.length > 1_000 || !/^https?:\/\//i.test(url)) return [];
     const parsed = URL.parse(url);
     if (!parsed || parsed.username || parsed.password) return [];
-    const body = typeof snippet === "string" ? snippet : typeof content === "string" ? content : "";
+    const body =
+      tool === "web_fetch" && typeof content === "string"
+        ? content
+        : feed && typeof summary === "string"
+          ? summary
+          : typeof snippet === "string"
+            ? snippet
+            : typeof content === "string"
+              ? content
+              : "";
     const text = body.replace(/\s+/g, " ").trim();
     if (tool === "web_fetch" && !text) return [];
     const heading = typeof title === "string" ? title.trim().slice(0, 160) : "";

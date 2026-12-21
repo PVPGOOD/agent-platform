@@ -18,6 +18,78 @@ import { PlatformStore } from "@agent-platform/store";
 import { BuiltinMcpRegistry } from "../backends/server/src/builtin-mcp.js";
 import { WebFetchMcpConfiguration } from "../backends/server/src/web-fetch-mcp.js";
 
+test("docsQuery ranks the full navigation before sampling and preserves hits after offload", async () => {
+  const url = "https://docs.example.com/docs/";
+  const noise = Array.from({ length: 32 }, (_, i) => `<a href="/${i}">Other</a>`).join("");
+  const html = `<html><body><aside>${noise}
+    <a href="https://other.example.com/">流式会话</a>
+    <a href="https://user@docs.example.com/">流式会话</a>
+    <a href="#here">流式会话</a>
+    <a href="stream#x"><!--[--><b>流式会话</b><!--]--></a>
+    <a href="stream">流式会话</a>
+    </aside><main>${"Overview ".repeat(120)}</main></body></html>`;
+  let requests = 0;
+  const client = new WebFetchClient({
+    resolveDns: async () => ["93.184.216.34"],
+    request: async () => {
+      requests++;
+      return new Response(html, { headers: { "content-type": "text/html" } });
+    },
+  });
+  const page = await client.fetchPage({
+    url,
+    docsQuery: "流式会话",
+    includeLinks: true,
+    mode: "http",
+  });
+  assert.equal(requests, 1);
+  assert.deepEqual(page.links, [{ text: "流式会话", url: url + "stream" }]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "docs-links-"));
+  try {
+    const store = new ToolArtifactStore("docs", dir, 240);
+    assert.deepEqual(store.maybeOffload("web_fetch", page)?.links, page.links);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const normal = await client.fetchPage({ url, includeLinks: true, mode: "http" });
+  assert.equal(normal.links.length, 25);
+  assert.ok(!normal.links.some((x) => x.url.endsWith("stream")));
+});
+
+test("docsQuery reads Markdown and sitemap entries beyond the excerpt and rejects false index hits", async () => {
+  const url = "https://docs.example.com/";
+  const client = new WebFetchClient({
+    resolveDns: async () => ["93.184.216.34"],
+    request: async (input) => {
+      if (String(input).endsWith("xml"))
+        return new Response(
+          `<urlset>${Array.from({ length: 12 }, (_, i) => `<url><loc>${url}api-call/${i}</loc></url>`).join("")}</urlset>`,
+          { headers: { "content-type": "text/xml" } },
+        );
+      if (String(input).endsWith("txt"))
+        return new Response(
+          "Intro ".repeat(150) + "\n\n    [MCP servers](/code)\n\n- [**MCP** servers](/mcp)\n",
+        );
+      return new Response("<html><body>Welcome</body></html>", {
+        headers: { "content-type": "text/html" },
+      });
+    },
+  });
+  const md = await client.fetchPage({
+    url: url + "llms.txt",
+    docsQuery: "MCP servers",
+    maxChars: 500,
+  });
+  assert.deepEqual(md.links, [{ text: "MCP servers", url: url + "mcp" }]);
+  const xml = await client.fetchPage({ url: url + "sitemap.xml", docsQuery: "api call" });
+  assert.equal(xml.links.length, 8);
+  assert.equal(xml.links[0]?.url, url + "api-call/0");
+  assert.deepEqual(
+    (await client.fetchPage({ url, docsQuery: "MCP servers", mode: "http" })).links,
+    [],
+  );
+});
+
 test("SSRF guard blocks loopback, private IPv4/IPv6, link-local, and local hostnames", async () => {
   assert.equal(isBlockedIp("127.0.0.1"), true);
   assert.equal(isBlockedIp("10.0.0.5"), true);
