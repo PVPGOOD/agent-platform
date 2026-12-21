@@ -425,3 +425,296 @@
     padding: var(--space-4) var(--space-5);
   }
 }
+
+/* Sandbox workspace */
+.sandbox-browser {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) 10px clamp(
+      116px,
+      var(--sb-height),
+      max(116px, calc(100% - 155px))
+    );
+  height: clamp(420px, 73dvh, 860px);
+  margin-top: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  overflow: hidden;
+  font-size: var(--text-sm);
+  background: var(--surface);
+  color: var(--foreground);
+}
+.sandbox-browser :is(.sb-path, header, form, nav, button:not(.ui-button)) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.sandbox-browser :is(.sb-path, header, form) {
+  padding: var(--space-1) var(--space-3);
+  min-height: 40px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.sb-path,
+.sb-main aside,
+.sb-terminal header {
+  background: var(--surface-muted);
+}
+.sb-path nav {
+  flex: 1;
+  overflow: auto;
+  white-space: nowrap;
+}
+.sandbox-browser button:not(.ui-button) {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  padding: var(--space-2);
+  border-radius: var(--radius-compact);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.sandbox-browser button:not(.ui-button):hover {
+  background: var(--surface-hover);
+}
+.sandbox-browser button:not(.ui-button):disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.sandbox-browser svg {
+  flex-shrink: 0;
+}
+.sb-main {
+  display: grid;
+  grid-template-columns: minmax(210px, 26%) minmax(0, 1fr);
+  border-block: 1px solid var(--border);
+  min-height: 0;
+}
+.sb-main aside,
+.sb-main section,
+.sb-terminal {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.sb-main aside {
+  border-right: 1px solid var(--border);
+  padding: var(--space-2);
+  gap: var(--space-2);
+}
+.sandbox-browser input {
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-compact);
+}
+.sb-entries {
+  overflow: auto;
+  flex: 1;
+}
+.sb-entries button {
+  width: 100%;
+  text-align: left;
+}
+.sandbox-browser :is(header, button) > span,
+.sb-terminal form code {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-entries button:has(.lucide-folder) svg:first-child,
+.sb-terminal code,
+.sb-path nav button:last-child {
+  color: var(--accent);
+}
+.sb-entries button[aria-pressed="true"] {
+  background: var(--accent-subtle);
+  color: var(--accent-strong);
+}
+.sandbox-browser pre {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  font: var(--text-sm)/1.6 var(--font-mono);
+  tab-size: 2;
+  white-space: pre;
+  background: var(--surface);
+  color: var(--foreground);
+}
+.sb-empty {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--space-3);
+  flex: 1;
+}
+.sb-empty,
+.sandbox-browser small,
+.sandbox-browser p,
+.sb-entries svg {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.sandbox-browser [role="alert"] {
+  color: var(--danger);
+  padding: var(--space-2);
+}
+.sb-terminal pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sb-terminal form {
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 0;
+  font-family: var(--font-mono);
+}
+.sb-terminal form code {
+  flex: 0 1 auto;
+  max-width: 35%;
+}
+.sb-terminal input {
+  flex: 1;
+  border: 0;
+}
+@media (max-width: 640px) {
+  .sb-main {
+    grid-template-columns: 1fr;
+    grid-template-rows: 40% 60%;
+  }
+  .sb-main aside {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .sandbox-browser {
+    height: max(540px, 72dvh);
+  }
+  .sandbox-browser :is(header, form, .sb-path) {
+    padding-inline: var(--space-2);
+  }
+  .sb-main header small {
+    max-width: 42%;
+  }
+}
+
+.sb-main {
+  position: relative;
+}
+@media (min-width: 641px) {
+  .sandbox-browser .sb-main {
+    grid-template-columns: clamp(136px, var(--sb-tree), 58%) 10px minmax(0, 1fr);
+  }
+}
+@media (max-width: 640px) {
+  .sb-main > .wb-divider {
+    display: none;
+  }
+}
+.sb-main aside {
+  min-width: 0;
+}
+.sb-main aside input {
+  width: 100%;
+}
+.sb-main .sb-menu,
+.sb-main .sb-drop {
+  position: absolute;
+  z-index: 3;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  padding: var(--space-1);
+}
+.sb-main .sb-drop {
+  inset: var(--space-2);
+  border: 2px dashed var(--accent);
+  background: var(--accent-subtle);
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.sb-menu {
+  width: 150px;
+  box-shadow: 0 6px 22px #0002;
+}
+.sb-menu button {
+  width: 100%;
+}
+.sb-menu button:last-child {
+  color: var(--danger);
+}
+.sb-main .sb-note {
+  font-size: var(--text-xs);
+  overflow: auto;
+  max-height: 75px;
+  overflow-wrap: anywhere;
+  flex-shrink: 0;
+}
+.sb-main iframe,
+.sb-main .sb-png,
+.sb-markdown {
+  min-height: 0;
+  flex: 1;
+  width: 100%;
+  border: none;
+  overflow: auto;
+}
+.sb-main iframe {
+  background: white;
+  color-scheme: light;
+}
+.sb-png {
+  display: grid;
+  place-items: center;
+  background: var(--surface-muted);
+}
+.sb-png img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+.sb-markdown {
+  padding: var(--space-4);
+}
+.sb-markdown p {
+  color: var(--foreground);
+  font-size: inherit;
+}
+.sb-main pre code {
+  font-family: inherit;
+}
+.sb-main :is(.hljs-string, .hljs-attr, .hljs-addition) {
+  color: var(--success);
+}
+.sb-main :is(.hljs-keyword, .hljs-tag, .hljs-name, .hljs-literal) {
+  color: var(--accent-strong);
+}
+.sb-main :is(.hljs-number, .hljs-title, .hljs-built_in) {
+  color: var(--warning);
+}
+.sb-main .hljs-comment {
+  color: var(--text-muted);
+  font-style: italic;
+}
+.sb-xterm {
+  min-height: 0;
+  flex: 1;
+  background: #151817;
+  padding: var(--space-2);
+  overflow: hidden;
+}
+.sb-xterm .xterm {
+  height: 100%;
+}
+.sb-interactive header button:not(.ui-button) {
+  padding: var(--space-1);
+}
+.sb-interactive header {
+  flex-shrink: 0;
+}

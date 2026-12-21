@@ -1,3 +1,4 @@
+import { SandboxWorkspace } from "./SandboxWorkspace.js";
 import { useCallback, useState } from "react";
 import {
   ChevronDown,
@@ -619,6 +620,7 @@ export function BuiltinMcpPanel({
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [clearedSecrets, setClearedSecrets] = useState<Record<string, boolean>>({});
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [workspace, setWorkspace] = useState(false);
   const [toolsExpanded, setToolsExpanded] = useState(false);
   const action = useAction();
 
@@ -715,6 +717,16 @@ export function BuiltinMcpPanel({
       description={view.description}
       action={
         <div className="row">
+          {view.id === "sandbox" && (
+            <Button
+              disabled={dirty || !view.enabled}
+              title={dirty || !view.enabled ? "请先启用并保存配置" : "浏览文件与执行命令"}
+              onClick={() => setWorkspace(true)}
+            >
+              <Terminal size={16} />
+              打开工作区
+            </Button>
+          )}
           {dirty && (
             <Button variant="ghost" disabled={action.pending} onClick={resetLocalDraft}>
               撤销
@@ -732,6 +744,15 @@ export function BuiltinMcpPanel({
       }
     >
       <div className="surface-body compact-stack">
+        {workspace && view.id === "sandbox" && (
+          <SandboxWorkspace
+            key={view.revision}
+            api={api}
+            revision={view.revision}
+            mode={values.useDocker ? "docker" : "host"}
+            close={() => setWorkspace(false)}
+          />
+        )}
         <div className="mcp-status-bar">
           <div className="mcp-status-meta">
             <Checkbox

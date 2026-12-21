@@ -32,6 +32,7 @@ const SYSTEM_EVENT_KIND_LABELS: Record<SystemContextEvent["kind"], string> = {
   "identity.role_changed": "角色变动",
   "identity.merged": "身份合并",
   "identity.merge_undone": "撤回合并",
+  "workspace.changed": "沙箱文件变更",
   "mcp.changed": "MCP 变更",
 };
 
