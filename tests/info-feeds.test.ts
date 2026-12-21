@@ -259,3 +259,52 @@ test("InfoFeedsClient parses CISA KEV and GitHub Security Advisories under secur
   assert.ok(res.items.some((item) => item.id === "cisa_kev:CVE-2026-99999"));
   assert.ok(res.items.some((item) => item.id === "ghsa:GHSA-test-1234-5678"));
 });
+
+test("feed search filters before fetch, deduplicates tracking links and isolates custom feed caches", async () => {
+  const calls: string[] = [];
+  const now = new Date().toUTCString();
+  const client = new InfoFeedsClient({
+    resolveDns: async () => ["93.184.216.34"],
+    request: async (url) => {
+      const host = new URL(String(url)).hostname;
+      calls.push(host);
+      return new Response(
+        "<rss><channel>" +
+          ["?utm_source=a", "?utm_source=b", "?id=2"]
+            .map(
+              (s) =>
+                "<item><title>Runtime release</title><link>https://" +
+                host +
+                "/article" +
+                s +
+                "</link><pubDate>" +
+                now +
+                "</pubDate></item>",
+            )
+            .join("") +
+          "</channel></rss>",
+      );
+    },
+  });
+  const options = {
+    enabledToolsets: ["world_news" as const],
+    customRssUrls: ["https://one.example/rss"],
+  };
+  const input = {
+    query: "Runtime",
+    category: "engineering",
+    timeRange: "7d",
+    minPoints: 10,
+    limit: 5,
+  } as const;
+  const first = await client.search(input, options);
+  assert.equal(first.items.length, 2);
+  assert.equal(client.listSources(options).find((x) => x.id === "custom_1")?.cachedCount, 3);
+  await client.search(input, options);
+  const changed = { ...options, customRssUrls: ["https://two.example/rss"] };
+  assert.equal(client.listSources(changed).find((x) => x.id === "custom_1")?.cachedCount, null);
+  const second = await client.search(input, changed);
+  assert.equal(new URL(second.items[0]!.url).hostname, "two.example");
+  assert.deepEqual(calls, ["one.example", "two.example"]);
+  await assert.rejects(client.search(input, changed, AbortSignal.abort()), { name: "AbortError" });
+});

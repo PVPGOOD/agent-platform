@@ -236,7 +236,7 @@ export const memory: readonly Scenario[] = [
       {
         userId: "uid-mem-dev",
         nickname: "晨曦",
-        text: "我最近在维护一个 QQ 机器人插件项目",
+        text: "我最近在维护一个 聊天机器人插件项目",
         mentionBot: false,
       },
       {
@@ -277,7 +277,7 @@ export const memory: readonly Scenario[] = [
       if (!/C#/i.test(devText))
         failures.push("短回复自述「C#」未被主动收录（疑似被短消息门槛截断）");
       if (!/Avalonia|机器人|插件/i.test(devText))
-        failures.push("同用户连发两句补充的项目信息（QQ机器人/Avalonia）未被收录");
+        failures.push("同用户连发两句补充的项目信息（聊天机器人/Avalonia）未被收录");
       if (!/周五|发版|tag/i.test(groupText))
         failures.push("群内短词附和「同意」未形成群共识/决策记忆（周五晚十点切 tag）");
       if (organizeFailedCount > 0)

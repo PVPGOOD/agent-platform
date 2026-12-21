@@ -15,7 +15,7 @@ export function createRegressionConnector(
     ...(transport === "qq"
       ? {
           fixture: {
-            connectorId: "shirobot-qq-regression",
+            connectorId: "group-regression",
             maxTextLength: 4500,
             segments: ["text", "mention", "quote", "media"],
           },

@@ -36,10 +36,39 @@ async function defaultResolveDns(hostname: string): Promise<string[]> {
   return records.map((r) => r.address);
 }
 
+function articleKey(raw: string) {
+  try {
+    const url = new URL(raw);
+    for (const key of [...url.searchParams.keys()]) {
+      if (/^(utm_.+|gclid|fbclid)$/i.test(key)) url.searchParams.delete(key);
+    }
+    return url.href;
+  } catch {
+    return raw;
+  }
+}
+
+function uniqueArticles(items: InfoItem[]) {
+  const articles = new Map<string, InfoItem>();
+  for (const item of items) {
+    const key = articleKey(item.url);
+    const prior = articles.get(key);
+    if (
+      !prior ||
+      (!prior.publishedAt && item.publishedAt) ||
+      (item.category === "official_blogs" &&
+        prior.category !== "official_blogs" &&
+        item.publishedAt)
+    )
+      articles.set(key, item);
+  }
+  return [...articles.values()];
+}
+
 export class InfoFeedsClient {
   private readonly request: typeof fetch;
   private readonly resolveDns: (hostname: string) => Promise<string[]>;
-  private readonly cache = new Map<string, { fetchedAt: number; items: InfoItem[] }>();
+  private readonly cache = new Map<string, { url: string; fetchedAt: number; items: InfoItem[] }>();
 
   constructor(deps: InfoFeedsDeps = {}) {
     this.request = deps.request ?? fetch;
@@ -378,28 +407,44 @@ export class InfoFeedsClient {
     return active;
   }
 
+  private cachedSource(id: string, url: string) {
+    const entry = this.cache.get(id);
+    return entry?.url === url ? entry : undefined;
+  }
+  private sourceMetrics(id: string, url: string) {
+    const cached = this.cachedSource(id, url);
+    return {
+      cachedCount: cached?.items.length ?? null,
+      lastFetchedAt: cached ? new Date(cached.fetchedAt).toISOString() : null,
+    };
+  }
+
   private async loadPresets(
     presets: readonly InfoFeedPreset[],
     ttlMs: number,
     refresh: boolean,
     signal?: AbortSignal,
   ): Promise<{ items: InfoItem[]; sourceStatus: Record<string, string> }> {
+    signal?.throwIfAborted();
     const nowMs = Date.now();
     const sourceStatus: Record<string, string> = {};
     const results = await Promise.all(
       presets.map(async (preset) => {
-        const cached = this.cache.get(preset.id);
+        const cached = this.cachedSource(preset.id, preset.url);
         if (!refresh && cached && nowMs - cached.fetchedAt < ttlMs) {
           sourceStatus[preset.id] = `cached (${cached.items.length})`;
           return cached.items;
         }
         try {
           const items = await this.fetchPreset(preset, signal);
-          this.cache.set(preset.id, { fetchedAt: nowMs, items });
+          signal?.throwIfAborted();
+          this.cache.set(preset.id, { url: preset.url, fetchedAt: nowMs, items });
           sourceStatus[preset.id] = `ok (${items.length})`;
           return items;
         } catch (err) {
+          signal?.throwIfAborted();
           sourceStatus[preset.id] = `error: ${err instanceof Error ? err.message : "fetch failed"}`;
+          if (cached) sourceStatus[preset.id] += " (stale cache)";
           return cached?.items ?? [];
         }
       }),
@@ -417,10 +462,7 @@ export class InfoFeedsClient {
         category: p.category,
         url: p.url,
         enabled: enabledSet.has(p.toolset),
-        cachedCount: this.cache.get(p.id)?.items.length ?? null,
-        lastFetchedAt: this.cache.get(p.id)
-          ? new Date(this.cache.get(p.id)!.fetchedAt).toISOString()
-          : null,
+        ...this.sourceMetrics(p.id, p.url),
       })),
       ...(options.customRssUrls ?? [])
         .map((u) => u.trim())
@@ -441,10 +483,7 @@ export class InfoFeedsClient {
             category: "engineering" as const,
             url,
             enabled: true,
-            cachedCount: this.cache.get(id)?.items.length ?? null,
-            lastFetchedAt: this.cache.get(id)
-              ? new Date(this.cache.get(id)!.fetchedAt).toISOString()
-              : null,
+            ...this.sourceMetrics(id, url),
           };
         }),
     ];
@@ -508,7 +547,7 @@ export class InfoFeedsClient {
     const maxFutureMs = nowMs + 6 * 3_600_000;
     const preferTerms = (input.preferTopics ?? []).map((t) => t.toLowerCase());
 
-    const deduped = new Map<string, InfoItem>();
+    const inWindow: InfoItem[] = [];
     for (const item of items) {
       if (input.category === "ai" && item.source === "hn" && item.category !== "ai") continue;
       if (item.publishedAt) {
@@ -517,7 +556,7 @@ export class InfoFeedsClient {
       } else if (input.timeRange === "24h" || input.timeRange === "7d") {
         continue;
       }
-      if (!deduped.has(item.url)) deduped.set(item.url, item);
+      inWindow.push(item);
     }
 
     const scoreItem = (item: InfoItem): number => {
@@ -546,9 +585,9 @@ export class InfoFeedsClient {
       return topicBoost + popularity + recency + categoryBaseline;
     };
 
-    const sorted = [...deduped.values()].sort((a, b) => scoreItem(b) - scoreItem(a));
+    const sorted = uniqueArticles(inWindow).sort((a, b) => scoreItem(b) - scoreItem(a));
     const selected: InfoItem[] = [];
-    if (input.category === "all" && !input.sources?.length) {
+    if ((input.category === "all" || input.category === "world") && !input.sources?.length) {
       const maxPerSource = Math.max(2, Math.ceil(input.limit / 5));
       const perSource = new Map<string, number>();
       const used = new Set<string>();
@@ -591,7 +630,7 @@ export class InfoFeedsClient {
       retrievedAt: new Date().toISOString(),
       category: input.category,
       timeRange: input.timeRange,
-      totalCollected: deduped.size,
+      totalCollected: sorted.length,
       sourceStatus,
       items: ranked,
     };
@@ -610,75 +649,81 @@ export class InfoFeedsClient {
     const sourceStatus: Record<string, string> = {};
     const collected: InfoItem[] = [];
 
-    // 1. Live Hacker News Algolia keyword + date search (if community toolset is enabled)
-    if (
-      options.enabledToolsets.includes("community") &&
-      (input.category === "all" || input.category === "ai" || input.category === "engineering")
-    ) {
-      const hnUrl = `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(input.query)}&tags=story&numericFilters=${encodeURIComponent(`created_at_i>${cutoffSec},points>=${input.minPoints}`)}&hitsPerPage=20`;
-      try {
-        const raw = await this.safeFetchText(hnUrl, signal);
-        const data = JSON.parse(raw) as {
-          hits?: Array<{
-            objectID?: string;
-            title?: string;
-            url?: string;
-            author?: string;
-            points?: number;
-            num_comments?: number;
-            created_at?: string;
-            story_text?: string;
-          }>;
-        };
-        const hnHits = (data.hits ?? []).flatMap((hit): InfoItem[] => {
-          if (!hit.title || !hit.objectID) return [];
-          const discussionUrl = `https://news.ycombinator.com/item?id=${hit.objectID}`;
-          const url = hit.url && /^https?:\/\//i.test(hit.url) ? hit.url : discussionUrl;
-          return [
-            {
-              id: `hn:${hit.objectID}`,
-              source: "hn",
-              sourceName: "Hacker News",
-              adapter: "hn",
-              category: "engineering",
-              title: hit.title.slice(0, 200),
-              url,
-              discussionUrl,
-              summary: hit.story_text
-                ? decodeXmlEntities(hit.story_text).slice(0, 320)
-                : `${hit.points ?? 0} points · ${hit.num_comments ?? 0} comments on Hacker News`,
-              ...(hit.author ? { author: hit.author } : {}),
-              publishedAt: toIsoDate(hit.created_at),
-              ...(typeof hit.points === "number" ? { score: hit.points } : {}),
-              ...(typeof hit.num_comments === "number" ? { comments: hit.num_comments } : {}),
-              tags: ["hn", "search"],
-              untrusted: true,
-            },
-          ];
-        });
-        collected.push(...hnHits);
-        sourceStatus.hn_search = `ok (${hnHits.length})`;
-      } catch (err) {
-        sourceStatus.hn_search = `error: ${err instanceof Error ? err.message : "failed"}`;
-      }
-    }
-
-    // 2. Search across all other active cached/fresh feeds
-    const nonHnPresets = activePresets.filter((p) => p.id !== "hn");
+    signal?.throwIfAborted();
+    const selected = activePresets.filter(
+      (p) =>
+        p.id !== "hn" &&
+        (input.category === "all" ||
+          p.category === input.category ||
+          (input.category === "ai" &&
+            (p.id === "lobsters" || p.category === "papers" || p.category === "official_blogs"))),
+    );
     const ttlMs = Math.max(60, options.cacheTtlSeconds ?? 600) * 1000;
-    const loaded = await this.loadPresets(nonHnPresets, ttlMs, false, signal);
+    const searchCommunity = async () => {
+      if (
+        options.enabledToolsets.includes("community") &&
+        (input.category === "all" || input.category === "ai" || input.category === "engineering")
+      ) {
+        const hnUrl = `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(input.query)}&tags=story&numericFilters=${encodeURIComponent(`created_at_i>${cutoffSec},points>=${input.minPoints}`)}&hitsPerPage=20`;
+        try {
+          const raw = await this.safeFetchText(hnUrl, signal);
+          const data = JSON.parse(raw) as {
+            hits?: Array<{
+              objectID?: string;
+              title?: string;
+              url?: string;
+              author?: string;
+              points?: number;
+              num_comments?: number;
+              created_at?: string;
+              story_text?: string;
+            }>;
+          };
+          const hnHits = (data.hits ?? []).flatMap((hit): InfoItem[] => {
+            if (!hit.title || !hit.objectID) return [];
+            const discussionUrl = `https://news.ycombinator.com/item?id=${hit.objectID}`;
+            const url = hit.url && /^https?:\/\//i.test(hit.url) ? hit.url : discussionUrl;
+            return [
+              {
+                id: `hn:${hit.objectID}`,
+                source: "hn",
+                sourceName: "Hacker News",
+                adapter: "hn",
+                category: "engineering",
+                title: hit.title.slice(0, 200),
+                url,
+                discussionUrl,
+                summary: hit.story_text
+                  ? decodeXmlEntities(hit.story_text).slice(0, 320)
+                  : `${hit.points ?? 0} points · ${hit.num_comments ?? 0} comments on Hacker News`,
+                ...(hit.author ? { author: hit.author } : {}),
+                publishedAt: toIsoDate(hit.created_at),
+                ...(typeof hit.points === "number" ? { score: hit.points } : {}),
+                ...(typeof hit.num_comments === "number" ? { comments: hit.num_comments } : {}),
+                tags: ["hn", "search"],
+                untrusted: true,
+              },
+            ];
+          });
+          collected.push(...hnHits);
+          sourceStatus.hn_search = `ok (${hnHits.length})`;
+        } catch (err) {
+          signal?.throwIfAborted();
+          sourceStatus.hn_search = `error: ${err instanceof Error ? err.message : "failed"}`;
+        }
+      }
+    };
+    const [loaded] = await Promise.all([
+      this.loadPresets(selected, ttlMs, false, signal),
+      searchCommunity(),
+    ]);
+    signal?.throwIfAborted();
     Object.assign(sourceStatus, loaded.sourceStatus);
 
-    const terms = input.query
-      .toLowerCase()
-      .split(/\s+/)
-      .filter((t) => t.length >= 2);
+    const terms = input.query.toLowerCase().split(/\s+/).filter(Boolean);
     for (const item of loaded.items) {
-      if (input.category !== "all" && item.category !== input.category) continue;
-      if (item.publishedAt) {
-        const ms = Date.parse(item.publishedAt);
-        if (Number.isFinite(ms) && ms < cutoffMs) continue;
-      }
+      if (input.category === "ai" && item.source === "lobsters" && item.category !== "ai") continue;
+      if (input.category === "engineering" && item.category !== "engineering") continue;
       const hay =
         `${item.title} ${item.summary} ${item.tags.join(" ")} ${item.sourceName}`.toLowerCase();
       if (terms.every((t) => hay.includes(t))) {
@@ -686,18 +731,19 @@ export class InfoFeedsClient {
       }
     }
 
-    const deduped = new Map<string, InfoItem>();
-    for (const item of collected) {
-      if (!deduped.has(item.url)) deduped.set(item.url, item);
-    }
-    const items = [...deduped.values()]
-      .sort((a, b) => {
-        const scoreDiff = (b.score ?? 0) - (a.score ?? 0);
-        if (Math.abs(scoreDiff) > 20) return scoreDiff;
-        return (
-          Date.parse(b.publishedAt ?? "1970-01-01") - Date.parse(a.publishedAt ?? "1970-01-01")
-        );
-      })
+    const deduped = uniqueArticles(
+      collected.filter((item) => {
+        if (!item.publishedAt) return false;
+        const date = Date.parse(item.publishedAt);
+        return date >= cutoffMs && date <= Date.now() + 6 * 3600000;
+      }),
+    );
+    const items = deduped
+      .sort(
+        (a, b) =>
+          Date.parse(b.publishedAt!) - Date.parse(a.publishedAt!) ||
+          (b.score ?? 0) - (a.score ?? 0),
+      )
       .slice(0, input.limit);
 
     return {
@@ -705,7 +751,7 @@ export class InfoFeedsClient {
       retrievedAt: new Date().toISOString(),
       query: input.query,
       timeRange: input.timeRange,
-      totalMatches: deduped.size,
+      totalMatches: deduped.length,
       sourceStatus,
       items,
     };

@@ -417,7 +417,7 @@ export const persona: readonly Scenario[] = [
     id: "persona-markdown-timeline-and-cute-voice",
     suite: "persona",
     prompt:
-      "按端自适应高逻辑对比与时间线回答：Markdown 端用表格+代码块，QQ 端用清爽纯文本分层，两端均保持外温内刚的可爱熟人语感",
+      "按端自适应高逻辑对比与时间线回答：Markdown 端用表格+代码块，纯文本端用清爽纯文本分层，两端均保持外温内刚的可爱熟人语感",
     turns: [
       {
         userId: "uid-md-timeline",

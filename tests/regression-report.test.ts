@@ -505,7 +505,7 @@ test("persona scenarios catch dry FAQ bypass with tacked-on suffix and enforce t
           },
         ],
         output:
-          "我翻了下本地仓库嘛，ShiroBot 最早提交是 2026-02-15（geruipu 的 sync），整体架构挺清爽的~",
+          "我翻了下本地仓库嘛，项目最早提交是 2026-11-18（initialize agent platform），整体架构挺清爽的~",
       },
       [root, model, sbTool],
       200,
@@ -525,7 +525,7 @@ test("persona scenarios catch dry FAQ bypass with tacked-on suffix and enforce t
         },
       ],
       output:
-        "我翻了下本地仓库嘛，ShiroBot 最早提交是 2026-02-15（geruipu 的 sync），整体架构挺清爽的~",
+        "我翻了下本地仓库嘛，项目最早提交是 2026-11-18（initialize agent platform），整体架构挺清爽的~",
     },
     [root, model, sbTool],
     200,
