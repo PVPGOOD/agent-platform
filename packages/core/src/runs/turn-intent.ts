@@ -23,6 +23,7 @@ export type TurnRelation = "continue" | "new_topic" | "ambiguous" | "multi_inten
 export type TurnConfidence = "high" | "low";
 
 export interface TurnIntentAnalysis {
+  personaScene?: string;
   relation: TurnRelation;
   confidence: TurnConfidence;
   source?: TurnReference["source"];
@@ -37,6 +38,7 @@ export interface TurnIntentAnalysis {
 }
 
 const turnIntentSchema = z.object({
+  personaScene: z.string().optional().catch(undefined),
   relation: z.enum(["continue", "new_topic", "ambiguous", "multi_intent"]),
   confidence: z.enum(["high", "low"]),
   reference: z.number().int().nonnegative().optional(),
@@ -55,6 +57,7 @@ export interface AnalyzeTurnIntentInput {
   userHabits?: readonly string[];
   memoryIndex?: readonly TurnMemoryHint[];
   availableSkills?: readonly TurnSkillHint[];
+  personaScenes?: readonly string[];
   researchThreads?: readonly { question: string; quoted?: true }[];
 }
 
@@ -69,6 +72,7 @@ const TURN_INTENT_SYSTEM = [
   '5) confidence："high"（结合上下文或 userHabits 把握充分）或 "low"（存在歧义、不确定是否切题或简写把握不足，应先查记忆或反问确认）。',
   "6) memorySlots：仅列出 memoryIndex 中与本轮话题或消歧有明确直接关联的槽位名（0–4 个）；通用概念问答与无关话题一律省略。",
   "7) suggestedSkills：仅在明确命中复杂专项场景时列出 availableSkills 中的技能名（0–1 个，最多 2 个，如复杂平台配置/排障填 platform-ops、多轮联网追问填 research-followup、仅明确要求分析情绪原因才填 emotion-analysis，延续倾诉不重复推荐等）；普通闲聊、通用常识问答、以及简单只读自检（如查版本、查身份、查当前上下文占用）一律不填。",
+  "8) 有 personaScenes 时，每轮都要填 personaScene，只填冒号前的页名。结合上下文判断真实意图，承接同一话题时留意情绪延续，不因发言简短就当作寒暄。区分呼唤、谈论称呼、反串和真实倾诉。严格格式、退出扮演、用户不想要角色语气或无适用页时填 plain。独立判断 suggestedSkills。",
   "只输出一个严格 JSON 对象，不要附加解释。",
 ].join("\n");
 
@@ -83,6 +87,7 @@ export async function analyzeTurnIntent(
   if (!target || target.provider.simulated || target.provider.id === "mock") return null;
   const payload = {
     text: input.text.slice(0, 600),
+    ...(input.personaScenes?.length ? { personaScenes: input.personaScenes } : {}),
     references: input.references.slice(0, 6),
     ...(input.researchThreads?.length ? { researchThreads: input.researchThreads } : {}),
     ...(input.userHabits?.length ? { userHabits: input.userHabits.slice(0, 6) } : {}),
@@ -101,6 +106,7 @@ export async function analyzeTurnIntent(
       deadlineMs:
         input.researchThreads?.length ||
         input.memoryIndex?.length ||
+        (input.personaScenes?.length && input.references.length) ||
         input.references.some((ref) => ref.source === "quote")
           ? 2_500
           : 1_000,
@@ -108,6 +114,13 @@ export async function analyzeTurnIntent(
     },
   );
   if (!parsed) return null;
+  const scene =
+    parsed.personaScene &&
+    input.personaScenes?.length &&
+    (parsed.personaScene === "plain" ||
+      input.personaScenes.some((line) => line.split(":")[0] === parsed.personaScene))
+      ? { personaScene: parsed.personaScene }
+      : {};
 
   if (
     parsed.relation === "continue" &&
@@ -116,6 +129,7 @@ export async function analyzeTurnIntent(
     input.researchThreads?.[parsed.researchThread]
   )
     return {
+      ...scene,
       relation: "continue",
       confidence: "high",
       researchThreadIndex: parsed.researchThread,
@@ -138,6 +152,7 @@ export async function analyzeTurnIntent(
     } else if (parsed.interpretation) {
       // Unverified anchor: downgrade confidence so the main model verifies or asks instead of guessing.
       return {
+        ...scene,
         relation: "ambiguous",
         confidence: "low",
         clarifyReason: "省略指代未在前文核实到唯一锚点",
@@ -148,6 +163,7 @@ export async function analyzeTurnIntent(
   }
 
   return {
+    ...scene,
     relation: parsed.relation,
     confidence: parsed.relation === "ambiguous" ? "low" : parsed.confidence,
     ...(source ? { source } : {}),

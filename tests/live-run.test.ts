@@ -7,6 +7,7 @@ import {
   ModelRouter,
   defaultModelConfiguration,
   type ModelProvider,
+  type ModelMessage,
   type ModelRequest,
 } from "@agent-platform/models";
 import { PlatformStore } from "@agent-platform/store";
@@ -388,4 +389,114 @@ test("pure emotional follow-ups reuse a short hint without a subagent or another
   } finally {
     await f.close();
   }
+});
+
+test("a coding checkpoint wakes the supervisor without sending worker text to the user", async (t) => {
+  let now = 100_000;
+  t.mock.method(Date, "now", () => now);
+  const sent: string[] = [];
+  const live = new LiveRun(
+    (run) => run(),
+    async (text) => {
+      sent.push(text);
+    },
+  );
+  const parent = new AbortController();
+  const notes: string[] = [];
+  const worker = new WorkerControl("coding", "验证修改", notes, parent.signal);
+  live.register(worker);
+  let finish!: (value: string) => void;
+  live.launch(
+    "coding",
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  try {
+    const contents: string[] = [];
+    const waiting = live.receive(AbortSignal.timeout(2000), new Map([["coding", 0]]), contents);
+    now += 16_000;
+    notes.push("已修改，尚未验证");
+    live.progress();
+    await waiting;
+    const preview = JSON.parse(contents[0]!);
+    assert.equal(preview.untrusted, true);
+    assert.equal(preview.status, "running");
+    assert.deepEqual(preview.workers[0].findings, notes);
+    assert.deepEqual(sent, []);
+    await live.send("修改已完成，正在跑测试。");
+    await live.send("修改已完成，正在跑测试。");
+    assert.deepEqual(sent, ["修改已完成，正在跑测试。"]);
+  } finally {
+    finish("done");
+    await live.close();
+  }
+});
+
+test("worker usage separates recent context from weighted cache and unknown samples", () => {
+  const worker = new WorkerControl("a", "work", [], new AbortController().signal);
+  const ctx = worker.context;
+  assert.equal(worker.preview().cost.input, null);
+  ctx.record({ usage: { input: 100, output: 20 } });
+  assert.equal(ctx.snapshot().cacheHitPct, null);
+  ctx.record({ usage: { input: 200, output: 12, cachedInput: 0 } });
+  assert.equal(ctx.snapshot().cacheHitPct, 0);
+  ctx.record({ contextWindow: 4000, usage: { input: 800, output: 8, cachedInput: 600 } });
+  const cost = worker.preview().cost;
+  assert.equal(cost.lastInput, 800);
+  assert.equal(cost.contextWindow, 4000);
+  assert.equal(cost.input, 1100);
+  assert.equal(cost.output, 40);
+  assert.equal(cost.cacheMeasuredInput, 1000);
+  assert.equal(cost.cacheHitPct, 60);
+  ctx.record({});
+  assert.equal(ctx.snapshot().lastInput, null);
+  assert.equal(ctx.snapshot().missingUsage, 1);
+});
+
+test("supervisor compaction preserves latest batch, guides, user instructions, original snapshots and sibling state", () => {
+  let wakes = 0;
+  const worker = new WorkerControl("a", "work", ["verified"], new AbortController().signal, () => {
+    wakes++;
+    return true;
+  });
+  const other = new WorkerControl("b", "other", [], new AbortController().signal);
+  const ctx = worker.context;
+  const batch = (id: string, name: string): ModelMessage[] => [
+    { role: "assistant", content: "", toolCalls: [{ id, name, args: {} }] },
+    { role: "tool", toolCallId: id, name, content: "start" + "x".repeat(3000) + "end" },
+  ];
+  const messages: ModelMessage[] = [
+    { role: "user", content: "限制" },
+    ...batch("1", "tool_call"),
+    ...batch("2", "skills_read"),
+    { role: "user", content: "补充" },
+    ...batch("3", "tool_exec"),
+  ];
+  const original = messages.slice();
+  assert.equal(ctx.requestCompact().status, "nothing_to_compact");
+  ctx.record({ contextWindow: 10000, usage: { input: 7500, output: 200, cachedInput: 2500 } });
+  assert.equal(ctx.prepare(messages), 0);
+  assert.equal(wakes, 1);
+  assert.ok(ctx.snapshot().compactableChars > 0);
+  assert.equal(ctx.requestCompact().status, "queued");
+  assert.equal(other.context.requestCompact().status, "nothing_to_compact");
+  const removed = ctx.prepare(messages);
+  assert.ok(removed > 1800);
+  assert.equal(ctx.snapshot().removedChars, removed);
+  assert.equal(ctx.snapshot().input, 7500);
+  assert.equal(ctx.prepare(messages), 0);
+  assert.equal(wakes, 1);
+  assert.equal(messages.length, original.length);
+  assert.equal(original[2]!.content.length, 3008);
+  assert.match(messages[2]!.content, /^start.*已压缩.*end$/s);
+  assert.ok(messages[2]?.role === "tool");
+  assert.equal(messages[2].toolCallId, "1");
+  assert.deepEqual(messages.slice(3), original.slice(3));
+  assert.deepEqual(worker.preview().findings, ["verified"]);
+  assert.ok(
+    agentToolCatalog("chat.main").some(({ contract }) => contract.name === "agent_compact"),
+  );
+  for (const id of ["coding.specialist", "research.agent"])
+    assert.ok(!agentToolCatalog(id).some(({ contract }) => contract.name === "agent_compact"));
 });

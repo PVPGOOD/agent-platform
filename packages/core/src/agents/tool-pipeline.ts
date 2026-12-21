@@ -100,7 +100,7 @@ export function sanitizeToolError(error: unknown): string {
       return `远端接口返回 HTTP ${httpMatch[1]}，请改用其他来源或跳过该目标`;
     }
     if (
-      /未找到|找不到|不存在|无效的|沙箱|路径|分支|不能包含|不支持|上限|截断|脚本|jsonPath|artifactId|recordId|Division by zero|Non-finite/i.test(
+      /^解压失败|未找到|找不到|不存在|无效的|沙箱|路径|分支|不能包含|不支持|上限|截断|脚本|jsonPath|artifactId|recordId|Division by zero|Non-finite/i.test(
         raw,
       )
     ) {
@@ -148,6 +148,9 @@ function stableJson(value: unknown): string {
   return `{${entries.join(",")}}`;
 }
 
+// Structured file operations can change workspace state independently of shell permissions.
+const fileMutations = new Set(["sandbox_patch_file", "sandbox_write_file", "sandbox_import_file"]);
+
 export function readCacheKey(
   toolName: string,
   args: unknown,
@@ -157,7 +160,8 @@ export function readCacheKey(
   if (
     contract.category === "builtin" ||
     contract.category === "platform" ||
-    toolName === "sandbox_status"
+    toolName === "sandbox_status" ||
+    fileMutations.has(toolName)
   ) {
     return null;
   }
@@ -201,7 +205,10 @@ export function invalidatesWorkspaceCache(
       (args as Record<string, unknown>).branch,
     );
   }
-  return contract.category === "sandbox" && (contract.risk !== "read" || contract.sideEffects);
+  return (
+    contract.category === "sandbox" &&
+    (fileMutations.has(toolName) || contract.risk !== "read" || contract.sideEffects)
+  );
 }
 
 export interface ProcessToolResultParams {

@@ -63,7 +63,26 @@ export interface ToolExecInput {
   code: string;
   timeoutMs?: number | undefined;
 }
+const workPlan = z
+  .enum([
+    "archive",
+    "inventory",
+    "assessment",
+    "repair",
+    "direct",
+    "single-search",
+    "news",
+    "official",
+    "papers",
+    "community",
+  ])
+  .optional()
+  .describe(
+    "coding 选 archive 解压读包、inventory 纯目录清单、assessment 仓库评价、repair 修复。research 选 single-search 本轮只搜一次（查梗等）、direct 指定网页、news 资讯、official 官方、papers 论文、community 社区。其他省略",
+  );
 export interface DelegateBudget {
+  plan?: z.infer<typeof workPlan>;
+  depth?: "quick" | "standard" | "deep" | undefined;
   progress?: string | undefined;
   maxToolCalls?: number | undefined;
   maxToolRounds?: number | undefined;
@@ -83,6 +102,7 @@ export interface BuiltinToolHandlers {
     budget: DelegateBudget,
   ): Promise<unknown>;
   status?(): unknown;
+  compact?(sessionId: string): unknown;
   stop?(id: string, mode: "pause" | "finalize"): unknown;
   send?(text: string, choices?: string[]): Promise<{ sent: boolean }>;
   destroy?(sessionId: string): Promise<unknown>;
@@ -213,7 +233,14 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     .strict();
   const delegateSchema = z
     .object({
-      template: z.enum(templates),
+      template: z
+        .enum(templates)
+        .describe("项目评价、最早提交与工作区操作选 coding。公开网页与近期资讯选 research。"),
+      plan: workPlan,
+      depth: z
+        .enum(["quick", "standard", "deep"])
+        .optional()
+        .describe("调研投入，单页或速览 quick，普通核验 standard，复杂多源深研 deep"),
       progress: z
         .string()
         .trim()
@@ -233,7 +260,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         .min(2)
         .max(40)
         .optional()
-        .describe("通常留空。仅明确需要扩大取证范围时填写单任务工具调用预算"),
+        .describe("通常留空。按任务需要调整单任务预算，单次搜索快查填 2"),
       maxToolRounds: z.number().int().min(1).max(18).optional().describe("单任务工具轮次预算"),
     })
     .strict();
@@ -241,6 +268,8 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     sessionId: z.uuid().describe("subagents 或本轮交接返回的 sessionId"),
   });
   const resumeSchema = sessionSchema.extend({
+    plan: workPlan,
+    depth: delegateSchema.shape.depth,
     task: z.string().trim().min(1).max(4000).describe("只写这次新增的证据缺口或工作"),
     progress: delegateSchema.shape.progress,
     maxToolCalls: delegateSchema.shape.maxToolCalls,
@@ -537,7 +566,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       ? [
           define(
             "agent_delegate",
-            "仅新建独立任务，返回 sessionId。已有证据足够时直接回答。同一任务补查用 agent_resume。缺外部证据才派一个子任务；明确要求深研且取证范围、交付物互不重叠才并发。research 查公开信息，coding 做源码核实、深度 diff 或改代码/测试/PR。传入已知一手入口、仓库或提交，并写清需要的证据。",
+            "仅新建独立任务，返回 sessionId。已有证据足够时直接回答。同一任务补查用 agent_resume。需要取证或执行时派一个子任务；明确要求深研且取证范围、交付物互不重叠才并发。research 查公开信息。项目评价和首提交由 coding 单独查本地历史，plan=assessment。coding 负责工作区和沙箱操作（含目录、文件、下载、命令）、源码核实、深度 diff 或改代码/测试/PR。传入已知一手入口、仓库或提交，并写清需要的证据。",
             delegateSchema,
             ({ template, tasks, progress, ...budget }, context, handlers) =>
               handlers.delegate(
@@ -550,7 +579,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
           ),
           define(
             "agent_resume",
-            "沿用已有 research 或 coding 任务，只补缺口。已有资料足够时直接回答。与新建合计每轮最多两次。",
+            "沿用已有 research 或 coding 任务，只补缺口。按新目标重选计划，解压用 archive，inventory 仅可列目录。已有资料足够时直接回答。与新建合计每轮最多两次。",
             resumeSchema,
             async ({ sessionId, task, progress, ...budget }, context, handlers) =>
               handlers.resume?.(
@@ -563,9 +592,15 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
           ),
           define(
             "agent_status",
-            "查看当前运行中任务的实时进度、阶段发现和 sessionId。事件自动通知，禁止轮询。",
+            "查看运行中任务的阶段发现、耗时、最近输入与窗口、累计用量、缓存命中率和可精简字符数。事件自动通知，禁止轮询。",
             z.strictObject({}),
             async (_, __, h) => h.status?.() ?? [],
+          ),
+          define(
+            "agent_compact",
+            "仅当还有多步工作且旧结果占用明显时，申请在活动任务的下一轮精简较早的工具正文。保留最近一批结果和证据记录，可能损失前缀缓存。queued 不代表已经完成。",
+            sessionSchema,
+            async ({ sessionId }, _, h) => h.compact?.(sessionId) ?? { status: "unavailable" },
           ),
           ...(["pause", "finalize"] as const).map((mode) =>
             define(
@@ -610,7 +645,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
           ),
           define(
             "agent_destroy",
-            "明确要求结束或弃用任务时关闭续接，保留历史与证据。正常交付后无需调用。",
+            "仅用户要求弃用或确认任务重复、已被替代且无独有成果时关闭续接，保留历史与证据。正常交付或低命中无需销毁。",
             sessionSchema,
             async ({ sessionId }, _context, handlers) =>
               handlers.destroy?.(sessionId) ?? { status: "unavailable" },
