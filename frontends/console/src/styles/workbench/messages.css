@@ -11,12 +11,10 @@
 .workbench-message {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: flex-start;
   min-width: 0;
 }
-.workbench-message--assistant {
-  align-items: flex-start;
-}
+
 .workbench-message--continuation {
   margin-top: calc(var(--space-2) * -1);
 }

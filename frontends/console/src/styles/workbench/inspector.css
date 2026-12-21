@@ -452,3 +452,24 @@
 .inspector-drawer::backdrop {
   background: var(--overlay);
 }
+
+.inspector-split--collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+.inspector-split--collapsed .inspector-split-detail {
+  display: none;
+}
+.inspector-split--collapsed .inspector-split-list {
+  border-right: 0;
+}
+@container (width < 32rem) {
+  .inspector-head-actions .inspector-detail-toggle {
+    display: none;
+  }
+}
+
+@container (width >= 32rem) {
+  .inspector-head-actions .inspector-narrow-toggle {
+    display: none;
+  }
+}

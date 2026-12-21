@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  PanelRightClose,
+  PanelRightOpen,
   MessageSquare,
   Activity,
   ArrowLeft,
@@ -868,6 +870,21 @@ export function ExecutionInspector({
   const [view, setView] = useState<"chain" | "raw">("chain");
   const [selectedId, setSelectedId] = useState("");
   const [stepOpen, setStepOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem("wb.detail") === "hidden";
+    } catch {
+      return false;
+    }
+  });
+  function hideDetail(hidden: boolean) {
+    setCollapsed(hidden);
+    try {
+      localStorage.setItem("wb.detail", hidden ? "hidden" : "open");
+    } catch {
+      /* session only */
+    }
+  }
   const stepTrigger = useRef<HTMLElement | null>(null);
   const stepBack = useRef<HTMLButtonElement>(null);
   const [settledRunId, setSettledRunId] = useState<string | null>(null);
@@ -943,6 +960,7 @@ export function ExecutionInspector({
   const selectStep = (id: string) => {
     stepTrigger.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    hideDetail(false);
     setSelectedId(id);
     setStepOpen(true);
     requestAnimationFrame(() => stepBack.current?.focus());
@@ -1031,6 +1049,38 @@ export function ExecutionInspector({
               </button>
             </div>
           )}
+          {nodes.length > 0 && !useModal && (
+            <Button
+              className="inspector-detail-toggle"
+              variant="ghost"
+              iconOnly
+              title={collapsed ? "显示节点详情" : "隐藏节点详情"}
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? "显示节点详情" : "隐藏节点详情"}
+              onClick={() => {
+                setStepOpen(false);
+                hideDetail(!collapsed);
+              }}
+            >
+              {collapsed ? <PanelRightOpen size={16} /> : <PanelRightClose size={16} />}
+            </Button>
+          )}
+          {nodes.length > 0 && !useModal && (
+            <Button
+              className="inspector-narrow-toggle"
+              variant="ghost"
+              iconOnly
+              title={stepOpen ? "隐藏节点详情" : "显示节点详情"}
+              aria-expanded={stepOpen}
+              aria-label={stepOpen ? "隐藏节点详情" : "显示节点详情"}
+              onClick={() => {
+                hideDetail(false);
+                setStepOpen(!stepOpen);
+              }}
+            >
+              {stepOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
+            </Button>
+          )}
           {onToggleWide && !useModal && (
             <Button
               variant="ghost"
@@ -1104,11 +1154,20 @@ export function ExecutionInspector({
           )}
         </div>
       ) : (
-        <div className={`inspector-split${stepOpen ? " inspector-split--step-open" : ""}`}>
+        <div
+          className={`inspector-split${collapsed ? " inspector-split--collapsed" : ""}${stepOpen ? " inspector-split--step-open" : ""}`}
+        >
           <div className="inspector-split-list">
             {view === "chain" && hierarchy ? (
               <div className="inspector-chain">
                 <section className="inspector-section inspector-main-chain" aria-label="主 Agent">
+                  {run?.trace
+                    .filter((entry) => entry.stage === "persona.reference")
+                    .map((entry) => (
+                      <div className="caption word-wrap" key={entry.at}>
+                        自动加载语感 · {entry.detail}
+                      </div>
+                    ))}
                   <CliToolChain
                     entries={mainToolChain}
                     selection={selection}
