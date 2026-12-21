@@ -1,3 +1,4 @@
+import { WorkspaceTerminals } from "./workspace-terminal.js";
 import { resolve } from "node:path";
 import type { BuiltinMcpPatch, BuiltinMcpView } from "@agent-platform/api-contracts";
 import type { PlatformStore } from "@agent-platform/store";
@@ -5,6 +6,7 @@ import {
   callSandboxMcp,
   DockerSandboxClient,
   sandboxExecName,
+  sandboxExtractArchiveName,
   sandboxExportFileName,
   sandboxGitPrepareName,
   sandboxGitPrName,
@@ -54,6 +56,72 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
     private readonly defaultWorkspaceDir = resolve(process.cwd(), ".data", "workspace"),
     private readonly dockerNamespace?: string,
   ) {}
+
+  readonly terminals = new WorkspaceTerminals();
+  async workspace(
+    input: import("@agent-platform/api-contracts").WorkspaceRequest,
+    authenticated: boolean,
+    localBrowser: boolean,
+  ) {
+    if (
+      !authenticated &&
+      (!localBrowser || (input.mode === "host" && !["list", "preview"].includes(input.action)))
+    )
+      throw new HttpError(
+        403,
+        "WORKSPACE_ACCESS",
+        "请使用本地调试台或配置管理令牌，宿主命令和文件变更需要管理令牌",
+      );
+    const state = this.read();
+    if (!state.enabled) throw new HttpError(403, "SANDBOX_DISABLED", "沙箱未启用");
+    if (state.revision !== input.revision || this.resolveMode(state) !== input.mode)
+      throw new HttpError(409, "WORKSPACE_CHANGED", "沙箱配置已更改，请刷新页面");
+    const options = this.options(state);
+    if (
+      input.action === "open" ||
+      input.action === "input" ||
+      input.action === "poll" ||
+      input.action === "close"
+    ) {
+      if (input.mode !== "docker") throw new HttpError(403, "DOCKER_ONLY", "交互终端仅用于容器");
+      if (input.action !== "open") return this.terminals.handle(input);
+      await this.client.ensureRunning(options);
+      if (this.read().revision !== input.revision)
+        throw new HttpError(409, "WORKSPACE_CHANGED", "配置已更改");
+      return this.terminals.open(options.containerName, input);
+    }
+    try {
+      if (input.action === "exec") {
+        const args = { command: input.command, cwd: input.path };
+        const result =
+          input.mode === "docker"
+            ? await this.client.exec(args, options)
+            : await this.client.hostExec(args, options);
+        return { action: input.action, ...result };
+      }
+      const result = await this.client.browse(
+        input.action,
+        input.path,
+        input.action === "list" ? (input.offset ?? 0) : 0,
+        options,
+        undefined,
+        input.action === "upload" ? Buffer.from(input.data, "base64") : undefined,
+      );
+      return {
+        ...result,
+        action: input.action,
+        terminal: authenticated || input.mode === "docker",
+      };
+    } catch {
+      throw new HttpError(
+        400,
+        "WORKSPACE_FAILED",
+        input.action === "upload"
+          ? "上传失败，请检查是否重名或超过 8 MiB"
+          : "工作区操作失败，请检查沙箱状态、路径和访问权限",
+      );
+    }
+  }
 
   private read(): State {
     return (
@@ -243,6 +311,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
       }
     }
     state.revision++;
+    this.terminals.reset();
     this.store.settings.set(setting, state);
     this.store.settings.audit("sandbox.mcp.updated", {
       enabled: state.enabled,
@@ -272,6 +341,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
       statusSummary: null,
       checkedAt: null,
     };
+    this.terminals.reset();
     this.store.settings.set(setting, next);
     this.store.settings.audit("sandbox.mcp.defaults_reset", { enabled: next.enabled });
     return this.builtinView();
@@ -294,6 +364,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
       this.resolveMode(current) === "docker" ? sandboxExecName : sandboxHostExecName;
     const baseTimeoutMs = (Math.min(120, Math.max(5, current.timeoutSeconds)) + 15) * 1000;
     return toolSpecs.map((spec) => {
+      const isArchiveTool = spec.name === sandboxExtractArchiveName;
       const isPrTool = spec.name === sandboxGitPrName;
       const isHostExec = spec.name === sandboxHostExecName;
       const isDockerExec = spec.name === sandboxExecName;
@@ -309,13 +380,17 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
             : isDockerExec
               ? "sandbox.docker_exec"
               : "sandbox.exec",
-        risk: (isPrTool || isExecTool ? "write" : "read") as "read" | "write",
+        risk: (isPrTool || isExecTool || isArchiveTool ? "write" : "read") as "read" | "write",
         requiredRole: (isExecTool ? "owner" : isPrTool ? "admin" : "member") as
           "member" | "admin" | "owner",
-        sideEffects: isPrTool || isExecTool,
+        sideEffects: isPrTool || isExecTool || isArchiveTool,
         idempotent: spec.name === sandboxStatusName,
         scope: "conversation" as const,
-        timeoutMs: isGitNetTool ? Math.max(baseTimeoutMs, 90_000) : baseTimeoutMs,
+        timeoutMs: isArchiveTool
+          ? 45000
+          : isGitNetTool
+            ? Math.max(baseTimeoutMs, 90_000)
+            : baseTimeoutMs,
         category: "sandbox" as const,
       };
       return {

@@ -63,7 +63,7 @@ export const sandboxHostExecSchema = (() => {
 
 export const sandboxStatusName = "sandbox_status";
 export const sandboxStatusDescription =
-  "查看工作区/沙箱运行模式与已缓存的 git 仓库清单（目录名、remoteUrl、分支和最新 commit）。当用户问到 GitHub 仓库的提交历史、近期 diff、代码结构或文件修改时，先调用它确认是否已在本地工作区缓存；未缓存时用 sandbox_git_prepare 拉取或同步到本地工作目录分析。";
+  "查看工作区/沙箱运行模式、已检测到的命令 commands 与已缓存的 git 仓库清单（目录名、remoteUrl、分支和最新 commit）。当用户问到 GitHub 仓库的提交历史、近期 diff、代码结构或文件修改时，先调用它确认是否已在本地工作区缓存；未缓存时用 sandbox_git_prepare 拉取或同步到本地工作目录分析。";
 export const sandboxStatusInput = z.strictObject({});
 export const sandboxStatusSchema = (() => {
   const { $schema: _, ...rest } = z.toJSONSchema(sandboxStatusInput, { io: "input" });
@@ -397,7 +397,27 @@ export const sandboxGitPrSchema = (() => {
   return rest;
 })();
 
+export const sandboxExtractArchiveName = "sandbox_extract_archive";
+export const sandboxExtractArchiveDescription =
+  "将已有压缩包解压到工作区全新目录。支持 ZIP、TAR、tar.gz、tar.bz2、tar.xz、7z、RAR。只传相对 path；返回 directory 和文件清单。不支持密码、分卷、链接。";
+export const sandboxExtractArchiveInput = z.strictObject({
+  path: relativeCwd
+    .min(1)
+    .refine(
+      (value) =>
+        !value.includes(":") &&
+        !value.includes("\0") &&
+        /\.(?:zip|tar|tgz|tbz2?|txz|tar\.(?:gz|bz2|xz)|7z|rar)$/i.test(value),
+      "需要工作区内的 ZIP、TAR、7z 或 RAR 路径",
+    ),
+});
+const { $schema: _archiveSchema, ...sandboxExtractArchiveSchema } = z.toJSONSchema(
+  sandboxExtractArchiveInput,
+  { io: "input" },
+);
+
 export const sandboxToolNames = [
+  sandboxExtractArchiveName,
   sandboxExecName,
   sandboxHostExecName,
   sandboxStatusName,
@@ -439,6 +459,12 @@ function workspaceArgs(input: unknown, readFile = false): unknown {
 }
 
 export const sandboxToolSpecs: readonly SandboxToolSpec[] = [
+  {
+    name: sandboxExtractArchiveName,
+    description: sandboxExtractArchiveDescription,
+    schema: sandboxExtractArchiveSchema,
+    parse: (input) => sandboxExtractArchiveInput.parse(input),
+  },
   {
     name: sandboxExecName,
     description: sandboxExecDescription,

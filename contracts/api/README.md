@@ -63,3 +63,9 @@ Token 用量统计：`GET /api/v1/usage/summary?range=all|24h|7d|30d` 基于独�
 ## 工作台附件
 
 POST /api/v1/simulator/messages 可选 uploads 数组，最多 4 项，每项含 fileName 和 dataBase64。合计最多 100 MiB（104857600 字节），PNG、JPEG、GIF、WebP 单张不超过 8 MiB 时直传。更大的图片和非图片文件需要启用沙箱。模拟连接器只接收媒体元信息，不接收上传正文。
+
+### 沙箱工作区
+
+`POST /api/v1/mcp/sandbox/workspace` 使用保存的 revision、mode、相对 path 和 action（list、preview 或 exec）。list 支持 offset，exec 另传 command。响应按 action 区分。禁用或配置过期时拒绝操作。无令牌时要求本地同源浏览器，宿主命令始终需要管理令牌。
+
+工作区还支持 upload（独占新建，Base64，最多 8 MiB）、delete（移动至隐藏回收目录）及 Docker 终端 open、input、poll、close。终端使用随机会话标识并核对配置版本，poll 增量读取输出。文件变更可携带当前 conversationKey 生成静默系统事件。

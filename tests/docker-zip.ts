@@ -9,6 +9,7 @@ import test from "node:test";
 import { ModelRouter, defaultModelConfiguration, type ModelProvider } from "@agent-platform/models";
 import { createApplication } from "../backends/server/src/app.js";
 import { SandboxMcpConfiguration } from "../backends/server/src/sandbox-mcp.js";
+import { DockerSandboxClient } from "@agent-platform/tools";
 import { temporaryDirectory } from "./helpers.js";
 
 // Deflated 资料/嵌套/结果.txt and README.md, different check codes under identical names.
@@ -48,7 +49,17 @@ test("ZIP attachments: delegate to coding, extract same-name archives independen
       else if (req.purpose !== "synth") text = "{}";
       else if (last?.content.includes("本地附件")) {
         redirected = true;
-        yield call("agent_delegate", { template: "coding", tasks: ["解压本轮附件并读取校验码"] });
+        yield call("agent_delegate", {
+          template: "coding",
+          plan: "inventory",
+          tasks: ["解压本轮附件并读取校验码"],
+        });
+      } else if (last?.content.includes("LIST-ONLY")) {
+        yield call("agent_resume", {
+          sessionId: JSON.parse(last.content).sessionId,
+          plan: "inventory",
+          task: "现在可以解压没？请解压并读取校验码",
+        });
       } else if (!last) {
         const path = (
           req.context?.includes('"commandExecution"')
@@ -58,24 +69,36 @@ test("ZIP attachments: delegate to coding, extract same-name archives independen
         if (!path || archives.some((a) => req.input.includes(a)))
           throw Error("Expected only a staged ZIP path");
         if (req.context?.includes('"commandExecution"')) {
-          const target = path.replace("input-sample.zip", "extracted");
-          yield call("tool_call", {
-            tool: "sandbox.exec",
-            args: {
-              command:
-                "unzip -q " + path + " -d " + target + " && cat " + target + "/资料/嵌套/结果.txt",
-            },
-          });
+          if (req.input.includes("仅列根目录")) {
+            assert.doesNotMatch(req.context, /archiveExtraction/);
+            text = "LIST-ONLY";
+          } else {
+            assert.match(req.context, /archiveExtraction/);
+            yield call("tool_call", { tool: "sandbox.extract_archive", args: { path } });
+          }
         } else {
           paths.add(path);
           if (paths.size === 1)
             yield call("agent_delegate", { template: "research", tasks: ["搜索同名仓库"] });
+          else if (paths.size === 2)
+            yield call("agent_delegate", {
+              template: "coding",
+              plan: "inventory",
+              tasks: ["仅列根目录"],
+            });
           else
             yield call("agent_delegate", {
               template: "coding",
+              plan: "archive",
               tasks: ["检查本轮上传的压缩包并解压读取校验码"],
             });
         }
+      } else if (last.content.includes("extracted-") && last.content.includes("directory")) {
+        const dir = last.content.match(/extracted-[A-Za-z0-9]+/)![0];
+        yield call("tool_call", {
+          tool: "sandbox.read_file",
+          args: { path: dir + "/资料/嵌套/结果.txt" },
+        });
       } else text = last.content.match(/ZIP-CHECK-\d-7C9F3/)?.[0] ?? "未读到校验码";
       if (text) yield { type: "text_delta", text };
       yield { type: "end", reason: text ? "stop" : "tool_use" };
@@ -84,7 +107,9 @@ test("ZIP attachments: delegate to coding, extract same-name archives independen
   try {
     active.configuration.router = () =>
       new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration);
-    active.store.users.setAccountRole("mock", "tester", "owner");
+    let review = true;
+    active.configuration.guardEnabled = () => review;
+    active.store.users.setAccountRole("mock", "tester", "member");
     new SandboxMcpConfiguration(active.store).patchBuiltin({
       revision: 1,
       enabled: true,
@@ -92,7 +117,9 @@ test("ZIP attachments: delegate to coding, extract same-name archives independen
     });
     active.platform.setMemoryOrganizationEnabled(false);
     await active.app.ready();
-    for (const [index, dataBase64] of archives.entries()) {
+    for (const [index, dataBase64] of [...archives, archives[0]!, archives[1]!].entries()) {
+      review = index < 3;
+      if (index === 4) active.store.users.setAccountRole("mock", "tester", "owner");
       let reply = await active.app.inject({
         method: "POST",
         url: "/api/v1/simulator/messages",
@@ -130,22 +157,75 @@ test("ZIP attachments: delegate to coding, extract same-name archives independen
         .find((m) => m.message.messageId === reply.json().messageId)!;
       const run = active.store.runs.forMessage(message.id)!;
       const nodes = active.store.executions.list(run.id);
-      const exec = nodes.find((n) => n.name === "sandbox_exec");
+      if (index === 1) assert.ok(nodes.some((n) => n.name === "agent_resume"));
+      const exec = nodes.find((n) => n.name === "sandbox_extract_archive");
       assert.ok(exec, JSON.stringify(nodes.map((n) => [n.name, n.state, n.error])));
+      assert.ok(!nodes.some((n) => ["sandbox_exec", "sandbox_host_exec"].includes(n.name)));
+      if (index === 3) assert.match(exec.error ?? "", /模型审核关闭/);
+      const ok = index < 2 || index === 4;
       assert.equal(
-        (exec.output as { exitCode: number }).exitCode === 0,
-        index < 2,
-        JSON.stringify(exec.output),
+        Boolean((exec.output as { directory?: string } | undefined)?.directory),
+        ok,
+        JSON.stringify([exec.state, exec.error, exec.output]),
       );
-      assert.equal(run.output, index < 2 ? "ZIP-CHECK-" + (index + 1) + "-7C9F3" : "未读到校验码");
+      if (index !== 3)
+        assert.equal(
+          run.output,
+          ok ? "ZIP-CHECK-" + (index === 4 ? 2 : index + 1) + "-7C9F3" : "未读到校验码",
+        );
     }
     assert.ok(redirected);
-    assert.equal(paths.size, 3);
+    assert.equal(paths.size, 5);
   } finally {
     await active.app.close();
     const docker = promisify(execFile);
     await docker("docker", ["rm", "-f", ns], { windowsHide: true }).catch(() => {});
     await docker("docker", ["volume", "rm", ns], { windowsHide: true }).catch(() => {});
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("isolated extraction supports tar codecs and 7z, rejects links and traversal", async () => {
+  const name = "agent-archive-test-" + crypto.randomUUID();
+  const client = new DockerSandboxClient();
+  const options = {
+    mode: "docker" as const,
+    image: "agent-platform-sandbox:alpine",
+    containerName: name,
+    volumeName: name,
+    cpus: "1",
+    memoryMb: 1024,
+    timeoutSeconds: 30,
+  };
+  const docker = (...args: string[]) =>
+    promisify(execFile)("docker", args, { windowsHide: true, timeout: 20000 });
+  const exec = (...args: string[]) => docker("exec", name, ...args);
+  try {
+    await client.ensureRunning(options);
+    await exec(
+      "python3",
+      "-c",
+      `import tarfile, pathlib, zipfile
+p=pathlib.Path("结果.txt")
+p.write_text("check")
+for suffix in ["", "gz","bz2","xz"]:
+    with tarfile.open("a.tar"+("."+suffix if suffix else ""),"w:"+suffix) as f: f.add(p)
+with zipfile.ZipFile("bad.zip","w") as f: f.writestr("../outside.txt","bad")
+pathlib.Path("shortcut").symlink_to(p)
+with tarfile.open("link.tar","w") as f: f.add("shortcut")`,
+    );
+    await exec("7z", "a", "a.7z", "结果.txt");
+    for (const ext of ["tar", "tar.gz", "tar.bz2", "tar.xz", "7z"]) {
+      const result = await client.extractArchive({ path: "a." + ext }, options);
+      assert.deepEqual(result.entries, ["结果.txt"]);
+      assert.equal((await exec("cat", result.directory + "/结果.txt")).stdout, "check");
+    }
+    await assert.rejects(client.extractArchive({ path: "link.tar" }, options), /链接/);
+    await assert.rejects(client.extractArchive({ path: "bad.zip" }, options), /路径/);
+    await assert.rejects(client.extractArchive({ path: "../bad.zip" }, options));
+    await exec("test", "!", "-e", "outside.txt");
+  } finally {
+    await docker("rm", "-f", name).catch(() => {});
+    await docker("volume", "rm", name).catch(() => {});
   }
 });
