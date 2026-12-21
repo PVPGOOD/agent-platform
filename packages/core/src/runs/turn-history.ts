@@ -76,7 +76,7 @@ export async function prepareTurnHistory({
     run.actorId;
   const currentSpeaker = currentName;
   const personaAnchor = agent.personaName
-    ? `以 ${agent.personaName} 自己的活人熟人口吻自然回应（若对方在 memory 或本轮有明确风格偏好或雷点，优先顺着对方调整）。`
+    ? `以 ${agent.personaName} 的口吻接话，优先听对方本轮及已有的表达偏好。寒暄或简单确认简短接话，倾诉时留出陪伴和倾听的空间。动作和心声同时出现时，按动作、对白、心声排序。`
     : "";
   const quoteHint = quoted[0]
     ? `\n（引用 ${quoted[0].self ? "你" : formatSpeaker(quoted[0])}：「${contextualMessageText(quoted[0].message, botUserId).replace(/\s+/g, " ").trim().slice(0, 120)}」）`

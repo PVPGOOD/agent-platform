@@ -599,6 +599,9 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
   let permissionErrorSeen = "";
   let memberSawHostExec = false;
   let ownerSawHostExec = false;
+  let codingProgress = "";
+  let inventoryRequest: ModelRequest | undefined;
+  let inventoryHandoff = "";
   let hostExecRanAsMember = false;
   let hostExecRan = false;
 
@@ -718,6 +721,24 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
             text: `VERIFIED_FACT ${"详情内容".repeat(2500)} END_MARKER`,
           };
         }
+      } else if (request.input === "只查看根目录") {
+        inventoryRequest = request;
+        yield { type: "usage", input: 2000, output: 100, cachedInput: 1250 };
+        yield { type: "text_delta", text: "目录清单" };
+      } else if (request.input.includes("清单检查")) {
+        if (!toolMsgs.length)
+          yield {
+            type: "tool_call",
+            call: {
+              id: "inventory",
+              name: "agent_delegate",
+              args: { template: "coding", plan: "inventory", tasks: ["只查看根目录"] },
+            },
+          };
+        else {
+          inventoryHandoff = toolMsgs.at(-1)!.content;
+          yield { type: "text_delta", text: "收到目录结果" };
+        }
       } else if (request.context?.includes('"sandbox":')) {
         const parsedCtx = JSON.parse(request.context) as {
           availableTools?: { sandbox?: string[] };
@@ -756,8 +777,20 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
             },
           };
         } else {
-          ownerSawHostExec = Boolean(parsedCtx.availableTools?.sandbox?.includes("host_exec"));
-          yield { type: "text_delta", text: "Docker 不可用，已如实停止。" };
+          if (toolMsgs.length === 3) {
+            assert.ok(request.tools?.some(({ name }) => name === "research_checkpoint"));
+            yield {
+              type: "tool_call",
+              call: {
+                id: "coding-note",
+                name: "research_checkpoint",
+                args: { finding: "容器启动受阻，已核对执行权限" },
+              },
+            };
+          } else {
+            ownerSawHostExec = Boolean(parsedCtx.availableTools?.sandbox?.includes("host_exec"));
+            yield { type: "text_delta", text: "Docker 不可用，已如实停止。" };
+          }
         }
       } else if (request.input.includes("沙箱测试")) {
         if (!toolMsgs.length) {
@@ -766,10 +799,11 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
             call: {
               id: "del-code",
               name: "agent_delegate",
-              args: { template: "coding", tasks: ["检查沙箱"] },
+              args: { template: "coding", tasks: ["检查沙箱"], maxToolRounds: 6 },
             },
           };
         } else {
+          codingProgress = toolMsgs.at(-1)?.content ?? "";
           yield { type: "text_delta", text: "沙箱当前未启动 Docker，已收到提示。" };
         }
       } else {
@@ -801,7 +835,16 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
     (id) => [
       ...agentToolCatalog(id),
       ...(id === "research.agent" || id === "coding.specialist"
-        ? [fakeSearchTool, fakeSandboxTool, fakeSandboxWriteTool, ownerExecTool]
+        ? [
+            fakeSearchTool,
+            fakeSandboxTool,
+            fakeSandboxWriteTool,
+            ownerExecTool,
+            {
+              ...fakeSandboxTool,
+              contract: { ...fakeSandboxTool.contract, name: "sandbox_repo_topology" },
+            },
+          ]
         : []),
     ],
   );
@@ -828,8 +871,19 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
     assert.equal(hostExecRanAsMember, false);
     assert.equal(hostExecRan, true);
     assert.equal(ownerSawHostExec, true);
+    assert.match(codingProgress, /容器启动受阻，已核对执行权限/);
+    assert.match(codingProgress, /"untrusted":true/);
     assert.match(permissionErrorSeen, /permission_denied/);
     assert.match(permissionErrorSeen, /需要平台角色 owner.*平台角色为 member/);
+    platform.receive("mock", event(3, "清单检查"));
+    await platform.idle();
+    assert.ok(inventoryRequest);
+    assert.match(inventoryRequest.cache?.volatileTail ?? "", /已加载 workspace-inventory/);
+    assert.deepEqual(JSON.parse(inventoryRequest.context!).availableTools.sandbox, [
+      "repo_topology",
+    ]);
+    assert.match(inventoryHandoff, /"cacheHitPct":62.5/);
+    assert.match(inventoryHandoff, /"lastInput":2000/);
     assert.equal(store.runs.list()[0]!.state, "done");
   } finally {
     await platform.stop();

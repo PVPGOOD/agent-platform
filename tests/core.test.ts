@@ -723,6 +723,41 @@ test("a group update arriving during planning replans research before spending a
   assert.equal(ledger.toolCalls, 1);
 });
 
+test("persona routing follows the model for identical text and rejects unknown page names", async () => {
+  const scenes = ["daily-and-social", "motherly-care", "plain", "../SKILL", undefined];
+  const provider: ModelProvider = {
+    id: "fixture-router",
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      assert.equal(JSON.parse(request.input).personaScenes.length, 2);
+      yield {
+        type: "text_delta",
+        text: JSON.stringify({
+          relation: "new_topic",
+          confidence: "high",
+          personaScene: scenes.shift(),
+        }),
+      };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  for (const expected of ["daily-and-social", "motherly-care", "plain", undefined, undefined]) {
+    const result = await analyzeTurnIntent(
+      router(provider),
+      {
+        text: "妈妈",
+        references: [],
+        personaScenes: ["daily-and-social:日常", "motherly-care:亲昵称呼"],
+      },
+      new AbortController().signal,
+      () => {},
+      { source: "turn.router" },
+    );
+    assert.equal(result?.relation, "new_topic");
+    assert.equal(result.personaScene, expected);
+  }
+});
+
 test("turn intent analyzer distinguishes continue, new_topic, ambiguous, multi_intent and validates anchors/skills/slots", async () => {
   const provider: ModelProvider = {
     id: "real-fixture",

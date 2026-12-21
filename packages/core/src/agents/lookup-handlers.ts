@@ -68,8 +68,12 @@ export function lookupHandlers(
     },
     checkpointResearch: (finding, handoff) => {
       const notes = options.checkpoints;
-      if (!notes || agent.id !== "research.agent" || notes.length >= 4)
-        throw new Error("无法再记录研究阶段，请汇总已有证据");
+      if (
+        !notes ||
+        (agent.id !== "research.agent" && agent.id !== "coding.specialist") ||
+        notes.length >= 4
+      )
+        throw new Error("无法再记录任务阶段，请汇总已有证据");
       if (!notes.includes(finding)) {
         notes.push(finding);
         options.live?.progress();
@@ -91,7 +95,9 @@ export function lookupHandlers(
       });
       const candidates = focused
         ? records
-            .filter(({ tool }) => tool === "web_search" || tool === "web_fetch")
+            .filter(({ tool }) =>
+              ["web_search", "web_fetch", "info_digest", "info_search"].includes(tool),
+            )
             .flatMap(({ recordId, tool }) =>
               webEvidence(tool, store.research.readPayload(recordId, conversationKey), terms)
                 .filter(({ evidence, matches }) =>

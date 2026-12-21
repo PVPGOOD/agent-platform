@@ -7,6 +7,7 @@ import {
 } from "@agent-platform/tools";
 import {
   delegationTemplates,
+  readSkills,
   formatSkillsIndexForAgent,
   formatSystemSkillsForAgent,
   type AgentDefinition,
@@ -21,6 +22,27 @@ import { clampSubagentOutput } from "./tool-pipeline.js";
 import type { ExecutionScope } from "./execution.js";
 import type { MemoryService } from "./memory-service.js";
 import { WorkerControl } from "./live-run.js";
+
+const planGuides = {
+  direct: [],
+  "single-search": [],
+  news: ["news-briefing"],
+  official: ["official-lookup"],
+  papers: ["paper-evidence"],
+  community: ["community-evidence"],
+  archive: ["archive-inspection"],
+  inventory: ["workspace-inventory"],
+  assessment: ["repository-assessment"],
+  repair: ["patch-verification", "workspace-verification"],
+};
+const inventoryTools = new Set([
+  "sandbox_repo_topology",
+  "tool_call",
+  "tool_discover",
+  "artifact_read",
+  "artifact_grep",
+]);
+
 interface DispatcherContext extends ExecutionScope {
   runner: AgentRunner;
   sessions: Map<string, SubagentSession>;
@@ -53,7 +75,8 @@ export function createDispatcher({
   createExecution,
   subagentToolCatalog,
 }: DispatcherContext) {
-  const researchBudgets = new Map<string, WorkerBudget>();
+  const workerBudgets = new Map<string, WorkerBudget>();
+  const researchSessions = new Set<string>();
   const runResearchUrls = new Set<string>();
   const runResearchQueries = new Set<string>();
   const runResearchRecords: { recordId: string; tool: string; query: string; urls: string[] }[] =
@@ -76,24 +99,61 @@ export function createDispatcher({
       };
     const definition = options.configure(template.agent);
     const policy = template.policy;
-    const priorBudget = previous && researchBudgets.get(previous.sessionId);
+    const priorBudget = previous && workerBudgets.get(previous.sessionId);
     if (priorBudget && !priorBudget.canRestart) {
       trace(
-        "research.budget_exhausted",
+        name === "research" ? "research.budget_exhausted" : "coding.budget_exhausted",
         JSON.stringify({ sessionId: previous.sessionId, spent: priorBudget.spent }),
       );
       return {
         status: "budget_reached",
         sessionId: previous.sessionId,
         recordIds: previous.rounds[0]?.recordIds,
-        gap: "该任务本轮已用完调研预算。直接用已有交接回答，缺口明确标注，不要重新派发。",
+        gap: "该任务本轮已用完执行预算。直接用已有交接回答，缺口明确标注，不要重新派发。",
       };
     }
-    const configuredCatalog = subagentToolCatalog(
-      definition,
-      policy,
-      options.catalogFor(definition.id),
-    );
+    // A resumed inspection can switch from listing a directory to opening an archive.
+    const requestedPlan =
+      name === "coding" &&
+      requestedBudget?.plan === "inventory" &&
+      tasks.some((task) => /解压|解包|包内文件|\b(?:unpack|extract|unzip)\b/i.test(task))
+        ? "archive"
+        : requestedBudget?.plan;
+    const codingPlan =
+      requestedPlan === "archive" ||
+      requestedPlan === "inventory" ||
+      requestedPlan === "repair" ||
+      requestedPlan === "assessment";
+    const plan = (name === "coding") === codingPlan ? requestedPlan : undefined;
+    if (plan === "single-search") ledger.maxWebSearchAttempts = 1;
+    if (
+      name === "research" &&
+      ledger.maxWebSearchAttempts !== undefined &&
+      (ledger.webSearchAttempts ?? 0) >= ledger.maxWebSearchAttempts &&
+      (previous || plan === "single-search")
+    ) {
+      return {
+        status: "budget_reached",
+        gap: "本轮搜索已尝试，失败也计次。直接交付，未核实就说明未知。",
+      };
+    }
+    const depth =
+      name === "research"
+        ? (requestedBudget?.depth ??
+          (plan === "single-search" || plan === "direct" || plan === "news" ? "quick" : "standard"))
+        : undefined;
+    const guides = plan ? readSkills(planGuides[plan], { agentId: definition.id }).skills : [];
+    const allowed = subagentToolCatalog(definition, policy, options.catalogFor(definition.id));
+    const configuredCatalog =
+      plan === "inventory"
+        ? allowed.filter(({ contract }) => inventoryTools.has(contract.name))
+        : plan === "archive"
+          ? allowed.filter(
+              ({ contract }) =>
+                inventoryTools.has(contract.name) ||
+                ["sandbox_extract_archive", "sandbox_read_file"].includes(contract.name),
+            )
+          : allowed;
     if (policy.requiresAssignedMcp && !configuredCatalog.some((entry) => entry.assigned)) {
       return {
         status: "unavailable",
@@ -137,12 +197,14 @@ export function createDispatcher({
     const taskState = effectiveTasks.map((task) => {
       const sessionId = previous?.sessionId ?? crypto.randomUUID();
       const checkpoints: string[] = [];
-      const workerBudget =
-        name === "research"
-          ? (priorBudget ?? new WorkerBudget(definition.budget.softTotalTokens))
-          : undefined;
-      if (workerBudget && !options.live?.question) researchBudgets.set(sessionId, workerBudget);
-      const control = new WorkerControl(sessionId, task, checkpoints, toolContext.signal);
+      const workerBudget = priorBudget ?? new WorkerBudget(definition.budget.softTotalTokens);
+      if (!options.live?.question) {
+        workerBudgets.set(sessionId, workerBudget);
+        if (name === "research") researchSessions.add(sessionId);
+      }
+      const control = new WorkerControl(sessionId, task, checkpoints, toolContext.signal, () =>
+        options.live?.progress(),
+      );
       return {
         sessionId,
         workerBudget,
@@ -155,16 +217,19 @@ export function createDispatcher({
     });
     const deep =
       name === "research" &&
-      ((requestedBudget?.maxToolRounds ?? 0) > 4 || (requestedBudget?.maxToolCalls ?? 0) > 8);
-    const childCatalog = deep
-      ? configuredCatalog
-      : configuredCatalog.filter((entry) => entry.contract.name !== "research_checkpoint");
+      (depth === "deep" ||
+        (requestedBudget?.maxToolRounds ?? 0) > 4 ||
+        (requestedBudget?.maxToolCalls ?? 0) > 8);
+    const childCatalog =
+      name === "coding" || deep
+        ? configuredCatalog
+        : configuredCatalog.filter((entry) => entry.contract.name !== "research_checkpoint");
     const defaultCommand = childCatalog.find((entry) => entry.defaultWorkspaceCommand)?.contract;
     const childAllowedTools = childCatalog.map((entry) => entry.contract.name);
     const childLazyRuntime = new LazyToolRuntime(childCatalog);
     const subagentMemoryCard = memoryService.buildSubagentCard(archived, name, effectiveTasks);
     const priorResearchSnapshot =
-      name === "research" && (!resumed || researchBudgets.size > 1)
+      name === "research" && (!resumed || researchSessions.size > 1)
         ? (() => {
             const recent = store.research
               .search({ conversationKey: archived.conversationKey, limit: 12 })
@@ -234,6 +299,14 @@ export function createDispatcher({
       if (policy.requiredToolCategory === "sandbox") {
         if (options.sandboxPaths?.length)
           base.sandboxAttachments = { untrusted: true, paths: options.sandboxPaths };
+        if (childCatalog.some(({ contract }) => contract.name === "sandbox_extract_archive"))
+          base.archiveExtraction = {
+            tool: "sandbox_extract_archive",
+            requiresCommand: false,
+            ...(currentRole === "member" && !options.guardEnabled
+              ? { blocked: "模型审核关闭，普通成员无法解压写入" }
+              : {}),
+          };
         base.messageSource = messageSource(archived);
         base.actor = { role: currentRole };
         base.commandExecution = defaultCommand
@@ -253,15 +326,31 @@ export function createDispatcher({
     const subagentSkillsIndex = formatSkillsIndexForAgent(definition.id);
     const maxCallsCeiling = definition.maxToolCalls ?? 30;
     const maxRoundsCeiling = definition.maxToolRounds ?? 10;
-    const extraPass = !!priorBudget;
-    const defaultCalls = Math.min(maxCallsCeiling, 8, Math.floor(12 / effectiveTasks.length));
+    const extraPass = name === "research" && !!priorBudget;
+    const plannedCalls =
+      depth === "quick"
+        ? 4
+        : depth === "deep"
+          ? 12
+          : plan === "inventory"
+            ? 3
+            : plan === "assessment"
+              ? 5
+              : 8;
+    const defaultCalls = Math.min(
+      maxCallsCeiling,
+      plannedCalls,
+      Math.floor(12 / effectiveTasks.length),
+    );
     const effectiveToolCalls = Math.min(
       extraPass ? Math.min(maxCallsCeiling, 4) : maxCallsCeiling,
       Math.max(2, requestedBudget?.maxToolCalls ?? defaultCalls),
     );
     const defaultRounds = Math.min(
       maxRoundsCeiling,
-      Math.max(3, Math.ceil(effectiveToolCalls / 2)),
+      plan === "inventory" || depth === "quick"
+        ? 2
+        : Math.max(plan === "repair" ? 5 : 3, Math.ceil(effectiveToolCalls / 2)),
     );
     const effectiveToolRounds = Math.min(
       extraPass ? Math.min(maxRoundsCeiling, 2) : maxRoundsCeiling,
@@ -272,10 +361,23 @@ export function createDispatcher({
       ["web_search", "web_fetch"].every((tool) =>
         childCatalog.some(({ contract }) => contract.name === tool),
       );
-    const searchLimit = (calls: number) => Math.max(1, Math.floor(calls / 2));
+    const searchLimit = (calls: number) =>
+      Math.min(ledger.maxWebSearchAttempts ?? Infinity, Math.max(1, Math.floor(calls / 2)));
     const dispatchTail = (calls: number, rounds: number) =>
       [
-        `本次子任务动态预算：约 ${calls} 次工具调用 / ${rounds} 轮（平台硬上限不可突破）。独立读取同轮并发；只返回命中行、数值和出处，勿打印整页或重复读取。命中核心事实就收尾，不必用满预算，缺口明确标注。`,
+        `本次子任务动态预算：约 ${calls} 次工具调用 / ${rounds} 轮（平台硬上限不可突破）。独立读取同轮并发；只返回命中行、数值和出处，勿打印整页或重复读取。所问要点均有依据就收尾，不必用满预算，缺口明确标注。`,
+        ...(plan === "single-search"
+          ? ["只做一次 web_search，失败也不补搜。只交付可确认的含义、可核对来源和未知项。"]
+          : depth === "quick"
+            ? ["快查：一次直达最合适的来源，有明确缺口才补一次。保留日期、可核对链接及限制。"]
+            : depth === "deep"
+              ? [
+                  "深研：先界定范围，按独立证据并发。仅对关键冲突和缺口追查原文，记录范围与不确定性。",
+                ]
+              : []),
+        ...guides.map(
+          (guide) => `已加载 ${guide.name}，直接按以下指南执行，无需重复读取：\n${guide.content}`,
+        ),
         ...(loadedSkillKeys.has("model-benchmark")
           ? [
               "优先同页同版的用户专项对照表，以具体测试名聚焦。交接完整表头、行、单位和档位，缺项标明。",
@@ -288,7 +390,7 @@ export function createDispatcher({
           : []),
         ...(canVerifyWeb
           ? [
-              `其中 web_search 最多 ${searchLimit(calls)} 次。用户指定 URL 时直接读；其他官方文档、模型或状态问题先 knowledge_search。技术文档命中可用的 officialTools 时用其 scriptCall，否则读取命中的官网原页。预览不足先回读同次结果；证据足够就收尾。`,
+              `其中 web_search 最多 ${searchLimit(calls)} 次。指定 URL 直接读，近期综合速览优先一次 info_digest，官方文档、模型或状态先 knowledge_search。技术文档命中可用的 officialTools 时用其 scriptCall，否则读取命中的官网原页。预览不足先回读同次结果；证据足够就收尾。`,
             ]
           : []),
         ...(name === "research"
@@ -331,6 +433,8 @@ export function createDispatcher({
       previous ? "subagent.resume" : "subagent.dispatch",
       JSON.stringify({
         template: name,
+        ...(plan ? { plan } : {}),
+        ...(depth ? { depth } : {}),
         sessionIds: taskState.map((t) => t.sessionId),
         count: effectiveTasks.length,
         maxToolCalls: effectiveToolCalls,
@@ -348,6 +452,9 @@ export function createDispatcher({
           child,
           {
             input: task,
+            ...(plan === "news" && depth === "quick" && !previous && !retry
+              ? { shouldSummarize: () => taskState[taskIndex]!.evidence.digestReady }
+              : {}),
             workerBudget,
             ...(previous ? { resumedFromRunId: previous.runId } : {}),
             get context() {
@@ -383,7 +490,7 @@ export function createDispatcher({
         if (
           firstError instanceof ToolPolicyError ||
           options.live?.question ||
-          (workerBudget && !workerBudget.canRestart)
+          !workerBudget.canRestart
         )
           throw firstError;
         const remainingLedgerTools = Math.max(0, ledger.maxToolCalls - ledger.toolCalls);
@@ -469,12 +576,15 @@ export function createDispatcher({
       const notes = checkpoints.filter(
         (finding) => outcome.status !== "fulfilled" || finding !== outcome.value.output,
       );
-      const scope = evidence.handoff();
-      const gaps = evidence.scoreGaps(
-        [...(outcome.status === "fulfilled" ? [outcome.value.output] : []), ...notes].join("\n"),
-      );
+      const report = [
+        ...(outcome.status === "fulfilled" ? [outcome.value.output] : []),
+        ...notes,
+      ].join("\n");
+      const scope = evidence.handoff(refTable.expandText(report));
+      const gaps = evidence.scoreGaps(report);
       if (scope.evidenceScope) Object.assign(scope.evidenceScope, gaps);
       const partial = {
+        cost: control.context.snapshot(),
         ...scope,
         ...evidence.citationRefs((url) => {
           benchmarkSources.add(url);
@@ -518,7 +628,9 @@ export function createDispatcher({
         role: toolContext.role,
         template: name,
         runId,
-        skillKeys: [...taskState[idx]!.workerSkills].slice(-12),
+        skillKeys: [
+          ...new Set([...taskState[idx]!.workerSkills, ...guides.map((g) => g.name)]),
+        ].slice(-12),
         rounds: [round, ...(previous?.rounds.slice(0, 2) ?? [])],
       };
       store.subagents.save(session, archived.conversationKey, actorId);

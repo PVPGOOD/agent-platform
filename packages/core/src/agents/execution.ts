@@ -285,6 +285,12 @@ export function createExecution(
     resume: (id, task, ctx, budget) =>
       withSession(id, async (session) => dispatch(session.template, [task], ctx, budget, session)),
     status: () => live?.preview ?? [],
+    compact: (id) => {
+      const worker = live?.worker(id);
+      return worker && !worker.stopped
+        ? worker.context.requestCompact()
+        : { status: "unavailable" };
+    },
     send: async (text, choices) =>
       live && (!choices || context.allowedTools.includes("agent_delegate"))
         ? live.send(

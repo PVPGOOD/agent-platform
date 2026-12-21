@@ -23,6 +23,7 @@ export const chatAgent: AgentDefinition = {
     "agent_resume",
     "agent_destroy",
     "agent_status",
+    "agent_compact",
     "agent_pause",
     "agent_finalize",
     "send_message",

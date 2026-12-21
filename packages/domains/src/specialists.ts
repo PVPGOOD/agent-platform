@@ -33,6 +33,7 @@ export const codingAgent: AgentDefinition = {
   domain: "coding",
   purpose: "synth",
   allowedTools: [
+    "research_checkpoint",
     "research_search",
     "research_read",
     "artifact_grep",
