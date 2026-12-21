@@ -2,6 +2,9 @@ FROM alpine:3.21
 
 RUN apk add --no-cache \
     bash \
+    libarchive-tools \
+    unzip \
+    7zip \
     ca-certificates \
     curl \
     file \
@@ -9,9 +12,12 @@ RUN apk add --no-cache \
     jq \
     nodejs \
     npm \
+    patch \
+    wget \
     python3 \
     ripgrep \
     tree \
+ && bash -c 'curl --version && wget --version && patch --version && bsdtar --version && unzip -v && 7z i' \
  && mkdir -p /opt/sandbox-tools \
  && cd /opt/sandbox-tools \
  && npm init -y >/dev/null 2>&1 \

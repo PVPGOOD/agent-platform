@@ -3,6 +3,8 @@ import { basename } from "node:path";
 import { promisify } from "node:util";
 import type { z } from "zod";
 import {
+  runHostProcess,
+  resolveHostWorkspaceRoot,
   callGraphInHostWorkspace,
   checkHostWorkspaceHealth,
   codeInspectInHostWorkspace,
@@ -18,6 +20,8 @@ import {
   writeBytesInHostWorkspace,
   type HostWorkspaceOptions,
 } from "./host-workspace.js";
+import { archiveScript } from "./archive.js";
+import { browseScript } from "./browse.js";
 import { SANDBOX_CALLGRAPH_SCRIPT } from "./callgraph.js";
 import { SANDBOX_CODE_INSPECT_SCRIPT } from "./code-inspect.js";
 import { SANDBOX_GIT_INSIGHTS_SCRIPT } from "./git-insights.js";
@@ -25,6 +29,7 @@ import { SANDBOX_TOPOLOGY_SCRIPT } from "./topology.js";
 import {
   sandboxCallGraphInput,
   sandboxCodeInspectInput,
+  sandboxExtractArchiveInput,
   sandboxExecInput,
   sandboxExportFileInput,
   sandboxGitInsightsInput,
@@ -354,10 +359,108 @@ export class DockerSandboxClient {
 
     const created = await this.runDocker(runArgs, 20_000, signal);
     if (created.exitCode !== 0) {
+      // Two concurrent first reads can both see a missing container.
+      if (/already in use/i.test(created.stderr)) {
+        const existing = await this.runDocker(
+          ["inspect", "-f", "{{.State.Running}}", options.containerName],
+          10000,
+          signal,
+        );
+        if (existing.exitCode === 0 && existing.stdout.trim() === "true") return;
+      }
       throw new Error(
         `创建沙箱容器失败（请确认镜像 ${options.image} 已构建）：${created.stderr.trim()}`,
       );
     }
+  }
+
+  async extractArchive(
+    rawInput: z.input<typeof sandboxExtractArchiveInput>,
+    options: SandboxOptions,
+    signal?: AbortSignal,
+  ) {
+    const { path } = sandboxExtractArchiveInput.parse(rawInput);
+    signal?.throwIfAborted();
+    const args = ["-e", archiveScript, "--", path];
+    let result: DockerRunResult;
+    if (this.isHostMode(options)) {
+      result = await runHostProcess(process.execPath, args, {
+        cwd: resolveHostWorkspaceRoot(this.hostOptions(options).workspaceDir),
+        env:
+          process.platform === "win32"
+            ? { SystemRoot: process.env.SystemRoot }
+            : { LANG: "C.UTF-8" },
+        timeoutMs: 40000,
+        signal,
+      });
+    } else {
+      await this.ensureRunning(options, signal);
+      // Use the configured image even if an older, interactive sandbox still owns the volume.
+      result = await this.runDocker(
+        [
+          "run",
+          "--rm",
+          "--network=none",
+          "--cap-drop=ALL",
+          "--security-opt=no-new-privileges",
+          "--user=1000:1000",
+          "--pids-limit=32",
+          "--cpus=" + options.cpus,
+          "--memory=" + Math.min(1024, Math.max(256, options.memoryMb)) + "m",
+          "-v",
+          options.volumeName + ":/workspace",
+          "-w",
+          "/workspace",
+          options.image,
+          "node",
+          ...args,
+        ],
+        40000,
+        signal,
+      );
+    }
+    signal?.throwIfAborted();
+    if (result.exitCode !== 0)
+      throw new Error(
+        "解压失败：" + (result.stderr.trim().slice(0, 240) || "请检查文件与解压工具"),
+      );
+    return JSON.parse(result.stdout) as {
+      directory: string;
+      files: number;
+      entries: string[];
+      bytes: number;
+      truncated: boolean;
+      untrusted: true;
+    };
+  }
+
+  async browse(
+    action: "list" | "preview" | "upload" | "delete",
+    path: string,
+    offset: number,
+    options: SandboxOptions,
+    signal?: AbortSignal,
+    input: Buffer = Buffer.alloc(0),
+  ) {
+    const args = ["-e", browseScript, "--", action, path, String(offset)];
+    const host = this.isHostMode(options);
+    if (!host) await this.ensureRunning(options, signal);
+    const result = host
+      ? await runHostProcess(process.execPath, args, {
+          cwd: resolveHostWorkspaceRoot(this.hostOptions(options).workspaceDir),
+          timeoutMs: 10000,
+          signal,
+          env: {},
+          input,
+        })
+      : await this.runDocker(
+          ["exec", "-i", "-w", "/workspace", options.containerName, "node", ...args],
+          10000,
+          signal,
+          input,
+        );
+    if (result.exitCode !== 0) throw new Error("无法读取工作区路径");
+    return JSON.parse(result.stdout) as Record<string, unknown>;
   }
 
   async exec(
@@ -377,8 +480,20 @@ export class DockerSandboxClient {
     const timeoutMs =
       Math.min(120, Math.max(5, input.timeoutSeconds ?? options.timeoutSeconds)) * 1000;
     const res = await this.runDocker(
-      ["exec", "-w", workdir, options.containerName, "/bin/bash", "-lc", input.command],
-      timeoutMs,
+      [
+        "exec",
+        "-w",
+        workdir,
+        options.containerName,
+        "timeout",
+        "-k",
+        "1",
+        String(timeoutMs / 1000),
+        "/bin/bash",
+        "-lc",
+        input.command,
+      ],
+      timeoutMs + 2000,
       signal,
     );
     const out = truncateOutput(res.stdout);
@@ -414,6 +529,7 @@ export class DockerSandboxClient {
       await this.ensureRunning(options, signal);
     }
     const inspectCmd = [
+      'for tool in bash curl wget patch jq rg git node python3 unzip tar gzip bsdtar 7z 7zz unrar; do command -v "$tool" >/dev/null && printf "TOOL\\t%s\\n" "$tool"; done;',
       "for d in /workspace/* /workspace/.[!.]* /workspace/..?*; do",
       '  [ -e "$d" ] || [ -L "$d" ] || continue;',
       '  name=$(basename "$d");',
@@ -447,11 +563,16 @@ export class DockerSandboxClient {
       branch?: string;
       latestCommit?: string;
     }> = [];
+    const commands: string[] = [];
     const workspaceEntries: string[] = [];
     for (const rawLine of ls.stdout.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line) continue;
       const parts = line.split("\t");
+      if (parts[0] === "TOOL" && parts[1]) {
+        commands.push(parts[1]);
+        continue;
+      }
       if (parts[0] === "REPO" && parts[1]) {
         cachedRepos.push({
           dir: parts[1],
@@ -476,6 +597,7 @@ export class DockerSandboxClient {
       containerRunning: true,
       summary: health.summary,
       cachedRepos,
+      commands,
       workspaceEntries: workspaceEntries.slice(0, 60),
     };
   }
@@ -769,22 +891,25 @@ export class DockerSandboxClient {
     const target = `/workspace/${cleanPath}`;
 
     if (input.unifiedDiff) {
-      const res = await this.runDocker(
-        [
-          "exec",
-          "-i",
-          "-w",
-          "/workspace",
-          options.containerName,
-          "patch",
-          "-p0",
-          "--forward",
-          target,
-        ],
-        20_000,
-        signal,
-        Buffer.from(input.unifiedDiff, "utf8"),
-      );
+      const args = [
+        "exec",
+        "-i",
+        "-w",
+        "/workspace",
+        options.containerName,
+        "patch",
+        "-p0",
+        "--forward",
+        "--batch",
+      ];
+      const bytes = Buffer.from(input.unifiedDiff, "utf8");
+      const check = await this.runDocker([...args, "--dry-run", target], 20000, signal, bytes);
+      if (check.exitCode !== 0)
+        throw new Error(
+          "补丁预检失败，请核对文件内容及镜像中的 patch 命令：" +
+            (check.stderr || check.stdout).trim(),
+        );
+      const res = await this.runDocker([...args, target], 20000, signal, bytes);
       if (res.exitCode !== 0) {
         throw new Error(
           `应用 unifiedDiff 补丁失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`,

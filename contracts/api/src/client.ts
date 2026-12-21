@@ -1,3 +1,4 @@
+import { workspaceResponseSchema, type WorkspaceRequest } from "./mcp.js";
 import { z } from "zod";
 import {
   knowledgeItemsSchema,
@@ -471,6 +472,9 @@ export class ApiClient {
   }
   checkSearchMcp(input: SearchMcpCheck = {}) {
     return this.request("/mcp/web-search/check", searchMcpSchema, "POST", input);
+  }
+  workspace(input: WorkspaceRequest) {
+    return this.request("/mcp/sandbox/workspace", workspaceResponseSchema, "POST", input);
   }
   builtinMcps() {
     return this.request("/mcp/builtins", z.array(builtinMcpViewSchema));

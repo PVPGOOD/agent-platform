@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+  workspaceRequestSchema,
+  workspaceResponseSchema,
   agentMcpSelectionSchema,
   agentMcpViewSchema,
   builtinMcpPatchSchema,
@@ -18,6 +20,40 @@ export function registerMcpRoutes(ctx: RouteContext): void {
   const { route, id, deps } = ctx;
   const { mcp, searchMcp, builtinMcps, infoFeedsMcp, agentMcp, broadcasts } = deps;
 
+  route(
+    "POST",
+    "/mcp/sandbox/workspace",
+    workspaceResponseSchema,
+    async (request) => {
+      const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.ip);
+      const origin = request.headers.origin;
+      const browser =
+        origin &&
+        ["127.0.0.1", "localhost", "[::1]"].includes(new URL(origin).hostname) &&
+        request.headers["sec-fetch-site"] === "same-origin";
+      const input = workspaceRequestSchema.parse(request.body);
+      const result = await deps.sandbox.workspace(
+        input,
+        deps.apiAuthenticated,
+        Boolean(local && browser),
+      );
+      if (input.action === "upload" || input.action === "delete") {
+        const operation = input.action === "upload" ? "上传" : "移入回收目录";
+        broadcasts.notifyContext(
+          "workspace.changed",
+          "沙箱文件变更",
+          "调试台已执行文件操作（" + operation + "）。需要时重新读取工作区。",
+          {
+            scope: "groups",
+            conversationKeys: input.conversationKey ? [input.conversationKey] : [],
+          },
+          { action: input.action, mode: input.mode, path: input.path },
+        );
+      }
+      return result;
+    },
+    workspaceRequestSchema,
+  );
   route("GET", "/mcp", mcpCatalogSchema, () => mcp.catalog());
   route(
     "PATCH",

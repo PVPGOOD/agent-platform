@@ -229,6 +229,10 @@ export async function runHostProcess(
           stdoutBuffer: outBuf,
         });
       });
+      // A rejected target may close before an upload finishes writing.
+      child.stdin.on("error", () => {
+        /* lack of a successful child result is handled above */
+      });
       child.stdin.end(opts.input);
     });
   }
@@ -345,6 +349,24 @@ export async function execInHostWorkspace(
   };
 }
 
+async function availableCommands(
+  root: string,
+  options: HostWorkspaceOptions,
+  signal?: AbortSignal,
+) {
+  const shell = detectHostShell();
+  const command =
+    shell.cmd === "powershell.exe"
+      ? "Get-Command bash,curl,wget,patch,jq,rg,git,node,python3,unzip,tar,gzip,bsdtar,7z,7zz,unrar -CommandType Application -ErrorAction SilentlyContinue | ForEach-Object { $_.Name -replace '\\.exe$', '' }"
+      : 'for tool in bash curl wget patch jq rg git node python3 unzip tar gzip bsdtar 7z 7zz unrar; do command -v "$tool" >/dev/null && echo "$tool"; done';
+  const result = await runHostProcess(shell.cmd, shell.args(command), {
+    cwd: root,
+    env: buildHostEnv(options.proxyUrl),
+    timeoutMs: 5000,
+    signal,
+  });
+  return result.stdout.trim().split(/\r?\n/).filter(Boolean);
+}
 export async function statusInHostWorkspace(options: HostWorkspaceOptions, signal?: AbortSignal) {
   const health = await checkHostWorkspaceHealth(options, signal);
   if (!health.ready || !health.workspaceDir) {
@@ -406,6 +428,7 @@ export async function statusInHostWorkspace(options: HostWorkspaceOptions, signa
   return {
     ...health,
     cachedRepos,
+    commands: await availableCommands(root, options, signal),
     workspaceEntries,
   };
 }
@@ -643,13 +666,18 @@ export async function patchFileInHostWorkspace(
   if (input.unifiedDiff) {
     const patchBin = detectPatchBinary();
     if (patchBin) {
-      const res = await runHostProcess(patchBin, ["-p0", "--forward", target], {
+      const args = ["-p0", "--forward", "--batch"];
+      const optionsForPatch = {
         cwd: resolveHostWorkspaceRoot(options.workspaceDir),
         timeoutMs: 20_000,
         env: buildHostEnv(options.proxyUrl),
         signal,
         input: Buffer.from(input.unifiedDiff, "utf8"),
-      });
+      };
+      const check = await runHostProcess(patchBin, [...args, "--dry-run", target], optionsForPatch);
+      if (check.exitCode !== 0)
+        throw new Error("补丁预检失败：" + (check.stderr || check.stdout).trim());
+      const res = await runHostProcess(patchBin, [...args, target], optionsForPatch);
       if (res.exitCode !== 0) {
         throw new Error(
           `应用 unifiedDiff 补丁失败（${cleanPath}）：${res.stderr.trim() || res.stdout.trim()}`,

@@ -245,3 +245,85 @@ export const infoFeedsPreviewSchema = z.object({
   items: z.array(infoFeedItemViewSchema),
 });
 export type InfoFeedsPreview = z.infer<typeof infoFeedsPreviewSchema>;
+
+const workspaceBase = {
+  revision: z.number().int().positive(),
+  mode: z.enum(["host", "docker"]),
+  path: z
+    .string()
+    .max(200)
+    .refine(
+      (p) =>
+        !p ||
+        p
+          .split("/")
+          .every(
+            (s) => s && s === s.trim() && s !== "." && s !== ".." && !/[\\:\x00-\x1f]/.test(s),
+          ),
+    ),
+};
+const mutation = {
+  ...workspaceBase,
+  path: workspaceBase.path.refine((p) => p.length > 0),
+  conversationKey: z.string().min(1).max(256).optional(),
+};
+const dimensions = {
+  cols: z.number().int().min(2).max(500),
+  rows: z.number().int().min(1).max(200),
+};
+const session = { ...workspaceBase, id: z.uuid() };
+export const workspaceRequestSchema = z.discriminatedUnion("action", [
+  z.strictObject({ ...mutation, action: z.literal("upload"), data: z.base64().max(11184812) }),
+  z.strictObject({ ...mutation, action: z.literal("delete") }),
+  z.strictObject({ ...workspaceBase, action: z.literal("open"), ...dimensions }),
+  z.strictObject({
+    ...session,
+    action: z.literal("input"),
+    data: z.string().max(8192),
+    ...dimensions,
+  }),
+  z.strictObject({ ...session, action: z.literal("poll") }),
+  z.strictObject({ ...session, action: z.literal("close") }),
+  z.strictObject({
+    ...workspaceBase,
+    action: z.literal("list"),
+    offset: z.number().int().nonnegative().optional(),
+  }),
+  z.strictObject({ ...workspaceBase, action: z.literal("preview") }),
+  z.strictObject({
+    ...workspaceBase,
+    action: z.literal("exec"),
+    command: z.string().trim().min(1).max(4000),
+  }),
+]);
+export const workspaceResponseSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("upload"), bytes: z.number() }),
+  z.object({ action: z.literal("delete"), trash: z.string() }),
+  z.object({ action: z.literal("open"), id: z.uuid() }),
+  z.object({ action: z.literal("input") }),
+  z.object({ action: z.literal("close") }),
+  z.object({ action: z.literal("poll"), data: z.string(), done: z.boolean() }),
+  z.object({
+    action: z.literal("list"),
+    entries: z.array(z.object({ name: z.string(), directory: z.boolean() })),
+    total: z.number(),
+    terminal: z.boolean(),
+  }),
+  z.object({
+    action: z.literal("preview"),
+    png: z.string().optional(),
+    text: z.string(),
+    bytes: z.number(),
+    binary: z.boolean(),
+    truncated: z.boolean(),
+  }),
+  z.object({
+    action: z.literal("exec"),
+    stdout: z.string(),
+    stderr: z.string(),
+    exitCode: z.number(),
+    truncated: z.boolean(),
+  }),
+]);
+export type WorkspaceRequest = z.infer<typeof workspaceRequestSchema>;
+export type WorkspaceResponse = z.infer<typeof workspaceResponseSchema>;

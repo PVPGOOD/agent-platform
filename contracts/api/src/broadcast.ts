@@ -6,6 +6,7 @@ export const systemEventKindSchema = z.enum([
   "identity.role_changed",
   "identity.merged",
   "identity.merge_undone",
+  "workspace.changed",
   "mcp.changed",
 ]);
 
