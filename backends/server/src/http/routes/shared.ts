@@ -26,6 +26,8 @@ export interface RouteDependencies {
   tools: typeof agentToolCatalog;
   mcp: McpExtensions;
   searchMcp: SearchMcpConfiguration;
+  sandbox: import("../../sandbox-mcp.js").SandboxMcpConfiguration;
+  apiAuthenticated: boolean;
   builtinMcps: BuiltinMcpRegistry;
   infoFeedsMcp: InfoFeedsMcpConfiguration;
   agentMcp: AgentMcp;
@@ -123,7 +125,8 @@ export function createRouteContext(app: FastifyInstance, deps: RouteDependencies
     app.route({
       method,
       url,
-      // Allow for Base64 expansion, per-file padding and JSON metadata only on this route.
+      // Allow Base64 payloads only on upload routes.
+      ...(path === "/mcp/sandbox/workspace" ? { bodyLimit: 12 * 1024 * 1024 } : {}),
       ...(path === "/simulator/messages" ? { bodyLimit: maxUploadBase64Length + 128 * 1024 } : {}),
       handler: async (request, reply) => {
         if (body) body.parse(request.body);

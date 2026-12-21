@@ -252,6 +252,8 @@ export async function createApplication(
     tools,
     mcp,
     searchMcp,
+    sandbox,
+    apiAuthenticated: Boolean(config.apiToken),
     builtinMcps,
     infoFeedsMcp,
     agentMcp,
@@ -285,6 +287,7 @@ export async function createApplication(
     }
   });
   app.addHook("onClose", async () => {
+    sandbox.terminals.stop();
     connector.stop();
     await knowledgeRefresh?.stop();
     await broadcasts.stop();

@@ -1,4 +1,10 @@
 import test from "node:test";
+import {
+  invalidatesWorkspaceCache,
+  readCacheKey,
+} from "../packages/core/src/agents/tool-pipeline.js";
+import { workspaceRequestSchema, type ApiClient } from "@agent-platform/api-contracts";
+import { ExplorerCache } from "../frontends/console/src/pages/workbench/ExplorerCache.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -61,6 +67,11 @@ test("DockerSandboxClient enforces 1c1g isolation flags, rejects path traversal,
   assert.equal(result.workdir, "/workspace/moshiro");
   assert.equal(result.stdout.trim(), "moshiro");
 
+  await client.patchFile({ path: "demo.txt", unifiedDiff: "@@ -1 +1 @@\n-a\n+b\n" }, options);
+  const patches = calls.filter((args) => args.includes("patch"));
+  assert.equal(patches.length, 2);
+  assert.ok(patches[0]?.includes("--dry-run"));
+  assert.ok(!patches[1]?.includes("--dry-run"));
   const runCall = calls.find((c) => c[0] === "run")!;
   assert.ok(runCall.includes("--cpus=1"));
   assert.ok(runCall.includes("--memory=1024m"));
@@ -86,7 +97,16 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
   try {
     const initial = registry.list().find((item) => item.id === "sandbox")!;
     assert.equal(initial.enabled, false);
-    assert.equal(initial.tools.length, 14);
+    const workspace = new SandboxMcpConfiguration(store, new DockerSandboxClient(fakeRunner));
+    const request = {
+      action: "exec",
+      command: "pwd",
+      mode: "docker",
+      revision: initial.revision,
+      path: "",
+    } as const;
+    await assert.rejects(workspace.workspace(request, true, true), /未启用/);
+    assert.equal(initial.tools.length, 15);
     assert.equal(registry.tools().length, 0);
 
     const enabled = registry.patch("sandbox", {
@@ -95,7 +115,16 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
       values: { useDocker: true, memoryMb: 1024, proxyUrl: "http://host.docker.internal:7897" },
     });
     assert.equal(enabled.enabled, true);
-    assert.equal(registry.tools().length, 14);
+    await assert.rejects(workspace.workspace(request, true, true), /配置已更改/);
+    await assert.rejects(
+      workspace.workspace({ ...request, revision: enabled.revision }, false, false),
+      /管理令牌/,
+    );
+    await assert.rejects(
+      workspace.workspace({ ...request, mode: "host" }, false, true),
+      /管理令牌/,
+    );
+    assert.equal(registry.tools().length, 15);
 
     const checked = await registry.check("sandbox");
     assert.equal(checked.status, "ok");
@@ -611,6 +640,36 @@ test("Host workspace mode runs git insights (recent_commits + diff), read/write/
       timeoutSeconds: 30,
     };
 
+    const rootList = await client.browse("list", "", 0, opts);
+    assert.deepEqual(rootList.entries, [{ name: "demo-repo", directory: true }]);
+    fs.writeFileSync(path.join(workspaceRoot, ".env"), "secret");
+    fs.writeFileSync(path.join(workspaceRoot, "large.txt"), "x".repeat(70000));
+    fs.writeFileSync(path.join(workspaceRoot, "blob"), Buffer.from([0, 1]));
+    const preview = await client.browse("preview", "large.txt", 0, opts);
+    assert.equal(preview.truncated, true);
+    assert.equal(String(preview.text).length, 65536);
+    assert.equal((await client.browse("preview", "blob", 0, opts)).binary, true);
+    await assert.rejects(client.browse("preview", ".env", 0, opts));
+    await assert.rejects(client.browse("list", "..", 0, opts));
+    const pathInRepo = "demo-repo/测试 文件.md";
+    const upload = (text: string) =>
+      client.browse("upload", pathInRepo, 0, opts, undefined, Buffer.from(text));
+    assert.equal((await upload("original")).bytes, 8);
+    await assert.rejects(upload("collision"));
+    assert.equal((await client.browse("preview", pathInRepo, 0, opts)).text, "original");
+    const removed = await client.browse("delete", pathInRepo, 0, opts);
+    assert.ok(!fs.existsSync(path.join(workspaceRoot, pathInRepo)));
+    assert.equal(
+      fs.readFileSync(path.join(workspaceRoot, String(removed.trash)), "utf8"),
+      "original",
+    );
+    await assert.rejects(client.browse("preview", String(removed.trash), 0, opts));
+    await assert.rejects(client.browse("delete", "", 0, opts));
+    await assert.rejects(client.browse("delete", ".env", 0, opts));
+    const link = path.join(workspaceRoot, "linked");
+    fs.symlinkSync(repoDir, link, process.platform === "win32" ? "junction" : "dir");
+    await assert.rejects(client.browse("list", "linked", 0, opts));
+    fs.unlinkSync(link);
     const health = await client.checkHealth(opts);
     assert.equal(health.mode, "host");
     assert.equal(health.ready, true);
@@ -735,6 +794,16 @@ test("Host workspace mode runs git insights (recent_commits + diff), read/write/
 });
 
 test("Skills support Markdown variants and conversation files stay out of model input", async () => {
+  const guides = [
+    "workspace-shell-http",
+    "patch-verification",
+    "workspace-inventory",
+    "workspace-verification",
+    "repository-assessment",
+  ];
+  assert.deepEqual(readSkills(guides, { agentId: "research.agent" }).missing, guides);
+  assert.deepEqual(readSkills(guides, { agentId: "coding.specialist" }).missing, []);
+  assert.equal(readSkills(guides, { agentId: "chat.main" }).skills.length, 0);
   // 1. readSkills handles <skill>/SKILL.md, <skill>.md, and backslash reference paths
   const skillRes = readSkills(
     [
@@ -920,4 +989,76 @@ test("sandbox model calls canonicalize virtual read paths without accepting trav
   assert.throws(() =>
     parse("sandbox_git_prepare", { cwd: "/workspace/demo", branch: "feat/test" }),
   );
+});
+
+test("workspace input validates paths and scopes terminal messages", () => {
+  const base = { mode: "docker", revision: 2 };
+  for (const path of ["", "..", "../file", "/etc", "a//b", "a\\b", "X:root"]) {
+    assert.equal(
+      workspaceRequestSchema.safeParse({ ...base, path, action: "delete" }).success,
+      false,
+    );
+  }
+  assert.throws(() =>
+    workspaceRequestSchema.parse({ ...base, path: "file", action: "upload", data: "not valid" }),
+  );
+  assert.throws(() =>
+    workspaceRequestSchema.parse({
+      ...base,
+      path: "",
+      action: "input",
+      id: "other",
+      cols: 80,
+      rows: 30,
+      data: "ls",
+    }),
+  );
+});
+test("explorer shares pending reads and invalidates cached results after writes", async () => {
+  let reads = 0;
+  const api = {
+    workspace: async () => ({
+      action: "preview",
+      text: String(++reads),
+      bytes: 1,
+      truncated: false,
+      binary: false,
+    }),
+  } as unknown as ApiClient;
+  const cache = new ExplorerCache(api, "docker", 2);
+  const [a, b] = await Promise.all([cache.preview("demo"), cache.preview("demo")]);
+  assert.equal(a, b);
+  assert.equal(await cache.preview("demo"), a);
+  assert.equal(reads, 1);
+  cache.clear();
+  assert.equal(cache.peekPreview("demo"), undefined);
+  assert.equal((await cache.preview("demo")).text, "2");
+  const stale = cache.preview("other");
+  cache.clear();
+  await stale;
+  assert.equal(cache.peekPreview("other"), undefined);
+});
+
+test("structured writes invalidate cached sandbox reads even without shell access", () => {
+  for (const name of [
+    "sandbox_patch_file",
+    "sandbox_write_file",
+    "sandbox_import_file",
+    "sandbox_read_file",
+  ]) {
+    const contract = {
+      name,
+      description: name,
+      category: "sandbox",
+      scope: "conversation",
+      requiredRole: "member",
+      risk: "read",
+      sideEffects: false,
+      idempotent: false,
+      timeoutMs: 1000,
+    } as const;
+    const changes = name !== "sandbox_read_file";
+    assert.equal(readCacheKey(name, { path: "a.js" }, contract) === null, changes);
+    assert.equal(invalidatesWorkspaceCache(name, {}, contract), changes);
+  }
 });

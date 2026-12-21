@@ -10,6 +10,9 @@ import {
   sandboxCodeInspectDescription,
   sandboxCodeInspectInput,
   sandboxCodeInspectName,
+  sandboxExtractArchiveName,
+  sandboxExtractArchiveInput,
+  sandboxExtractArchiveDescription,
   sandboxExecDescription,
   sandboxExecInput,
   sandboxExecName,
@@ -79,6 +82,15 @@ export async function callSandboxMcp(
     { description: sandboxStatusDescription, inputSchema: sandboxStatusInput },
     async () => ({
       content: [{ type: "text", text: JSON.stringify(await client.status(options, signal)) }],
+    }),
+  );
+  server.registerTool(
+    sandboxExtractArchiveName,
+    { description: sandboxExtractArchiveDescription, inputSchema: sandboxExtractArchiveInput },
+    async (args) => ({
+      content: [
+        { type: "text", text: JSON.stringify(await client.extractArchive(args, options, signal)) },
+      ],
     }),
   );
   server.registerTool(

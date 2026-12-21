@@ -34,17 +34,6 @@
   height: calc(100dvh - 164px);
   min-height: 620px;
 }
-.workbench--inspecting {
-  --workbench-directory-width: clamp(156px, 13vw, 216px);
-  grid-template-columns:
-    var(--workbench-directory-width) minmax(280px, 1fr)
-    minmax(500px, clamp(580px, 51vw, 940px));
-}
-.workbench--inspecting-wide {
-  grid-template-columns:
-    var(--workbench-directory-width) minmax(240px, 1fr)
-    minmax(540px, clamp(640px, 62vw, 1100px));
-}
 .conversation-panel {
   display: flex;
   flex-direction: column;
@@ -107,4 +96,272 @@
   font-weight: 400;
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+.topbar-context,
+.workbench-switch,
+.workbench-switch button,
+.workspace-panel-head {
+  display: flex;
+  align-items: center;
+}
+.topbar-context {
+  gap: var(--space-5);
+}
+.workbench-switch {
+  padding: var(--space-1);
+  border-radius: var(--radius-control);
+  background: var(--surface-muted);
+  gap: var(--space-1);
+  border: 1px solid var(--border-subtle);
+}
+.workbench-switch button {
+  gap: var(--space-2);
+  white-space: nowrap;
+  padding: var(--space-1) var(--space-3);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-sm);
+  border-radius: var(--radius-compact);
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.workbench-switch button:hover {
+  background: var(--surface-hover);
+}
+.workbench-switch button:disabled {
+  cursor: default;
+  color: var(--text-muted);
+}
+.workbench-switch button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--accent-strong);
+  border-color: var(--border);
+}
+.workspace-panel:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  container-type: inline-size;
+}
+.workspace-panel-head {
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.workspace-panel-head h2 {
+  font-size: var(--text-base);
+  margin: 0;
+}
+.workspace-panel-head span {
+  font: var(--text-xs) var(--font-mono);
+  color: var(--text-muted);
+  margin-right: auto;
+}
+.workspace-panel-head a {
+  display: grid;
+  place-items: center;
+  height: var(--control-height-sm);
+  width: var(--control-height-sm);
+  border-radius: var(--radius-compact);
+  color: var(--text-secondary);
+}
+.workspace-panel-head a:hover {
+  background: var(--surface-hover);
+}
+.workspace-panel .sandbox-browser {
+  height: auto;
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.workspace-panel .sb-main aside input {
+  width: 100%;
+}
+@container (max-width:650px) {
+  .workspace-panel .sb-main header small {
+    max-width: 40%;
+  }
+  .workspace-panel .sb-main pre {
+    padding: var(--space-2);
+    font-size: var(--text-xs);
+  }
+}
+@media (max-width: 700px) {
+  .topbar:has(.workbench-switch) {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .topbar-context:has(.workbench-switch) {
+    display: contents;
+  }
+  .topbar-context:has(.workbench-switch) > div:last-child {
+    order: 1;
+    width: 100%;
+  }
+  .workbench-switch button {
+    flex: 1;
+    justify-content: center;
+    min-height: var(--control-height-sm);
+  }
+}
+
+.wb-contents {
+  display: contents;
+}
+.workbench.wb-hide-directory {
+  grid-template-columns: minmax(0, 1fr);
+}
+.wb-hide-directory .workbench-directory {
+  display: none;
+}
+.wb-panels {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  isolation: isolate;
+}
+.wb-panels > :is(.conversation-panel, .execution-inspector, .workspace-panel),
+.wb-handle,
+.wb-snap {
+  position: absolute;
+  min-height: 0;
+  min-width: 0;
+}
+.wb-panels > .conversation-panel {
+  left: var(--chat-left);
+  top: var(--chat-top);
+  width: var(--chat-width);
+  height: var(--chat-height);
+}
+.wb-panels > .execution-inspector {
+  left: var(--trace-left);
+  top: var(--trace-top);
+  width: var(--trace-width);
+  height: var(--trace-height);
+}
+.wb-panels > .workspace-panel {
+  left: var(--sandbox-left);
+  top: var(--sandbox-top);
+  width: var(--sandbox-width);
+  height: var(--sandbox-height);
+}
+.wb-panels.no-chat > .conversation-panel,
+.wb-panels.no-sandbox > .workspace-panel:not([hidden]),
+.wb-panels.no-trace > .execution-inspector {
+  display: none;
+}
+.wb-handle > .wb-divider {
+  width: 100%;
+  height: 100%;
+}
+.wb-panels.can-dock :is(.workbench-header, .inspector-heading, .workspace-panel-head) {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.wb-panels.can-dock :is(.workbench-header, .inspector-heading, .workspace-panel-head)::before {
+  content: "";
+  width: 3px;
+  height: 3px;
+  flex: none;
+  border-radius: 50%;
+  align-self: center;
+  background: var(--border-strong);
+  box-shadow:
+    0 -5px var(--border-strong),
+    0 5px var(--border-strong),
+    5px -5px var(--border-strong),
+    5px 0 var(--border-strong),
+    5px 5px var(--border-strong);
+  margin-right: var(--space-1);
+}
+.wb-panels.can-dock .inspector-heading > .min-w-0 {
+  flex: 1;
+}
+.wb-panels.is-dragging,
+.wb-panels.is-dragging * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+.wb-panels.is-dragging iframe {
+  pointer-events: none;
+}
+.wb-snap {
+  pointer-events: none;
+  z-index: var(--z-overlay);
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-panel);
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.wb-snap span {
+  background: var(--accent);
+  color: var(--accent-foreground);
+  font-size: var(--text-sm);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-control);
+}
+.workbench--sandbox {
+  --workbench-directory-width: 218px;
+  gap: var(--space-3);
+  grid-template-rows: minmax(0, 1fr);
+}
+.workbench--sandbox .workbench-token-usage,
+.workbench--sandbox .workbench-token-usage dd {
+  margin: 0;
+}
+.workbench--sandbox .workbench-header {
+  padding: var(--space-3) var(--space-4);
+  gap: var(--space-2);
+}
+.workbench--sandbox .workbench-conversation {
+  flex-basis: auto;
+}
+.workbench--sandbox :is(.workbench-composer, .workbench-log) {
+  padding: var(--space-3) var(--space-4);
+}
+.workbench--sandbox .composer-options {
+  gap: var(--space-2);
+}
+.workbench--sandbox :is(.inspector-heading, .workspace-panel-head) {
+  padding: var(--space-1) var(--space-3);
+}
+.wb-divider {
+  position: relative;
+  touch-action: none;
+  user-select: none;
+  cursor: col-resize;
+  display: grid;
+  place-items: center;
+  z-index: 1;
+}
+.wb-divider[aria-orientation="horizontal"] {
+  cursor: row-resize;
+}
+.wb-divider:after {
+  content: "";
+  background: var(--border-strong);
+  width: 3px;
+  height: min(42px, 60%);
+  border-radius: var(--radius-pill);
+}
+.wb-divider[aria-orientation="horizontal"]:after {
+  width: min(42px, 60%);
+  height: 3px;
+}
+.wb-divider:is(:hover, :focus-visible, :active):after {
+  background: var(--accent);
+}
+.wb-divider:is(:hover, :active) {
+  background: var(--accent-subtle);
 }

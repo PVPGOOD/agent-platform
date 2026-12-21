@@ -65,6 +65,7 @@ const validPage = (value: string): Page =>
 export function App() {
   const [route, setRoute] = useState(consoleRoute);
   const page = validPage(route);
+  const [workbenchActions, setWorkbenchActions] = useState<HTMLDivElement | null>(null);
   const [token, setToken] = useState("");
   const { theme, accent, setTheme, setAccent } = useAppearance();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -243,10 +244,13 @@ export function App() {
       </aside>
       <div className="app-body">
         <header className="topbar">
-          <div className="breadcrumbs">
-            <span>工作空间</span>
-            <span aria-hidden="true">/</span>
-            <span>{pages.find((item) => item.id === page)?.label}</span>
+          <div className="topbar-context">
+            <div className="breadcrumbs">
+              <span>工作空间</span>
+              <span aria-hidden="true">/</span>
+              <span>{pages.find((item) => item.id === page)?.label}</span>
+            </div>
+            {page === "simulator" && <div ref={setWorkbenchActions} />}
           </div>
           <div className="row">
             <span
@@ -273,7 +277,9 @@ export function App() {
           className={`page-container ${page === "simulator" ? "page-container--workbench" : page === "providers" || page === "knowledge" ? "page-container--wide" : ""}`}
           tabIndex={-1}
         >
-          {page === "simulator" && <Workbench api={api} connectors={connectors} />}
+          {page === "simulator" && (
+            <Workbench api={api} connectors={connectors} actions={workbenchActions} />
+          )}
           {page === "runs" && <Runs api={api} />}
           {page === "usage" && <Usage api={api} />}
           {page === "memory" && <Memory api={api} />}
