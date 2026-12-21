@@ -99,10 +99,10 @@ export const searchInput = z
       .optional()
       .describe("仅限这些公开来源域名及其子域名，不传 URL"),
     depth: z
-      .enum(["standard", "deep", "basic", "advanced"])
+      .enum(["quick", "standard", "deep", "basic", "advanced"])
       .optional()
       .describe(
-        "检索深度：standard（默认，快速且含加长摘要）或 deep（深检索：返回更长多段正文摘录与更多结果，适合事件深度梳理、技术细节、参数/价格对比等，减少后续 web_fetch 往返）",
+        "检索深度：quick（少量短摘要定位入口）、standard（默认，快速且含加长摘要）或 deep（深检索：返回更长多段正文摘录与更多结果，适合事件深度梳理、技术细节、参数/价格对比等，减少后续 web_fetch 往返）",
       ),
   })
   .refine(
@@ -127,14 +127,6 @@ const LOW_SIGNAL_NEWS_HOST =
 
 function decodeXmlEntities(raw: string): string {
   return stripXmlHtmlText(raw);
-}
-
-function normalizeTitleFingerprint(title: string): string {
-  return title
-    .toLowerCase()
-    .replace(/\s*[-|–—｜]\s*[^-|–—｜]{2,30}$/u, "")
-    .replace(/[^\p{L}\p{N}]+/gu, "")
-    .slice(0, 32);
 }
 
 function newsAuthorityAdjustment(url: string, topic: string): number {
@@ -749,12 +741,14 @@ export class HybridSearch {
     const resolved = resolveSearchFilters(input);
     const isNews = resolved.topic === "news";
     const isDeep = input.depth === "deep" || input.depth === "advanced";
-    const perProviderLimit = isDeep || isNews ? 8 : 6;
+    const quick = input.depth === "quick";
+    const perProviderLimit = quick ? Math.min(5, input.limit ?? 5) : isDeep || isNews ? 8 : 6;
     const hasDomains = Boolean(input.domains?.length);
     const useGoogleNews = isNews && !hasDomains;
     const useBingNews = (isNews || Boolean(resolved.startDate)) && !hasDomains;
-    const useBingWeb = !isNews;
+    const useBingWeb = !isNews || hasDomains;
     const useHnAlgolia =
+      !quick &&
       !hasDomains &&
       (resolved.scope === "general" ||
         resolved.scope === "docs" ||
@@ -816,19 +810,13 @@ export class HybridSearch {
     if (!anyPaidOk && !anyFreeOk) throw new Error("Search providers unavailable");
 
     const hits = new Map<string, Hit & { providers: SearchResultProvider[]; score: number }>();
-    const titleFingerprints = new Map<string, string>();
     const mergeHit = (id: SearchResultProvider, hit: Hit, rank: number, weight: number) => {
-      const fp = normalizeTitleFingerprint(hit.title);
-      const matchedUrl = hits.has(hit.url)
-        ? hit.url
-        : fp.length >= 8
-          ? titleFingerprints.get(fp)
-          : undefined;
-      if (matchedUrl) {
-        const existing = hits.get(matchedUrl)!;
+      // Matching titles alone cannot establish provenance or publication dates.
+      const existing = hits.get(hit.url);
+      if (existing) {
         if (existing.providers.includes(id)) return;
         existing.providers.push(id);
-        // Independent multi-source corroboration boost.
+        // Multiple engines found this URL. This does not imply independent reporting.
         existing.score += weight / (rank + 4) + 0.12;
         if (!existing.snippet || hit.snippet.length > existing.snippet.length + 120) {
           existing.snippet = hit.snippet;
@@ -836,7 +824,6 @@ export class HybridSearch {
         existing.publishedAt ??= hit.publishedAt;
         return;
       }
-      if (fp.length >= 8) titleFingerprints.set(fp, hit.url);
       hits.set(hit.url, { ...hit, providers: [id], score: weight / (rank + 4) });
     };
 
@@ -869,8 +856,8 @@ export class HybridSearch {
       }
       return b.score - a.score;
     });
-    const maxResults = input.limit ?? (isDeep || isNews ? 12 : 10);
-    const totalSnippetBudget = isDeep ? 12_500 : 9_000;
+    const maxResults = input.limit ?? (quick ? 5 : isDeep || isNews ? 12 : 10);
+    const totalSnippetBudget = quick ? 1800 : isDeep ? 12_500 : 9_000;
     let usedSnippetChars = 0;
     const hostCounts = new Map<string, number>();
     const selected: (Hit & { providers: SearchResultProvider[]; score: number })[] = [];
@@ -887,7 +874,10 @@ export class HybridSearch {
           // Ignore malformed URL.
         }
       }
-      const remaining = Math.max(240, totalSnippetBudget - usedSnippetChars);
+      const remaining = Math.min(
+        quick ? 360 : Infinity,
+        Math.max(0, totalSnippetBudget - usedSnippetChars),
+      );
       const trimmedHit =
         hit.snippet.length > remaining ? { ...hit, snippet: hit.snippet.slice(0, remaining) } : hit;
       usedSnippetChars += trimmedHit.snippet.length;

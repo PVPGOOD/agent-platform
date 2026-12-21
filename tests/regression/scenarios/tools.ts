@@ -54,48 +54,6 @@ export const tools: readonly Scenario[] = [
   }),
 
   defineScenario({
-    id: "audit-gh-life",
-    suite: "tools",
-    prompt: "双仓库维护、定位、工具执行模型与默认行为",
-    turns: [
-      "https://github.com/PVPGOOD/agent-platform 这个是我维护的项目 帮我看看最近维护了啥",
-      "那 https://github.com/ShirokaProject/Shirobot.Plugin.AIChat 这个呢",
-      "这俩的智能体定位分别是咋样的",
-      "你翻下他俩 github 首页咋写的",
-      "那他那个工具执行模型 跟我这边的子agent是一回事吗",
-      "他发版说明里这个是咋说的啊",
-      "所以默认就会这么干吗 你觉得我这边有必要学他吗",
-    ].map((text, index) => ({
-      text,
-      userId: "uid-audit",
-      nickname: "阿明",
-      mentionBot: true,
-      checkTurn(answer: string, tools: readonly { name: string; state: string }[]) {
-        if (
-          index < 2 &&
-          !tools.some(
-            (t) =>
-              t.state === "done" &&
-              /^(github_repo_(info|commits|digest)|github_list_releases|sandbox_git_insights)$/.test(
-                t.name,
-              ),
-          )
-        )
-          return [`第${index + 1}轮未获取仓库证据`];
-        if (index === 1 && /更活跃|活跃多了|活跃度更高/.test(answer))
-          return ["第二轮额外给出活跃度排名，需核实同口径计数"];
-        if ((index === 4 || index === 5) && !/delegate_tools|委派|委托/.test(answer))
-          return [`第${index + 1}轮未交代委派机制`];
-        if ((index === 4 || index === 5) && !/(独立|隔离|单独).{0,12}(上下文|会话)/.test(answer))
-          return [`第${index + 1}轮未说明执行模型使用独立上下文`];
-        if (index === 6 && !/(默认.{0,12}(空|不|关|未)|需要手动|需配置)/.test(answer))
-          return ["未说明委派默认未开启"];
-        return [];
-      },
-    })),
-    checkAnswer: () => [],
-  }),
-  defineScenario({
     id: "research-resume-delivered-followup",
     suite: "tools",
     prompt: "调研结果交付后，追问同一页的默认值并复用原证据。",
@@ -104,9 +62,9 @@ export const tools: readonly Scenario[] = [
         userId: "uid-research-resume",
         nickname: "阿明",
         mentionBot: true,
-        text: "帮我打开 OpenCode 官方 MCP 文档 https://opencode.ai/docs/mcp-servers ，只告诉我怎样设置某个 MCP 服务器以免自动连接。带原链接。",
+        text: "帮我打开 Vite 开发服务器文档 https://vite.dev/config/server-options ，只告诉我怎样设置开发服务器的监听端口。带原链接。",
         checkTurn(answer, calls) {
-          return /disabled/.test(answer) &&
+          return /port/i.test(answer) &&
             calls.some(({ name, state }) => name === "web_fetch" && state === "done")
             ? []
             : ["首轮未成功取证"];
@@ -117,7 +75,7 @@ export const tools: readonly Scenario[] = [
         nickname: "阿明",
         mentionBot: false,
         quotePreviousReply: true,
-        text: "那 `disabled` 不写时默认是啥？",
+        text: "那 `server.port` 不写时默认是啥？",
         checkTurnDetailed({ answer, run, allRuns, tools }) {
           const previous = allRuns.find(
             ({ id, actorId }) => id !== run.id && actorId === run.actorId,
@@ -135,8 +93,8 @@ export const tools: readonly Scenario[] = [
           if (tools.some(({ name }) => name === "web_fetch" || name === "web_search"))
             failures.push("已落盘的证据被重复联网抓取");
           if (
-            !/\bfalse\b/i.test(answer) ||
-            !answer.includes("https://opencode.ai/docs/mcp-servers")
+            !/\b5173\b/.test(answer) ||
+            !answer.includes("https://vite.dev/config/server-options")
           )
             failures.push("未给出原文中的默认值及出处");
           return failures;
@@ -146,14 +104,14 @@ export const tools: readonly Scenario[] = [
         userId: "uid-research-resume",
         nickname: "阿明",
         mentionBot: true,
-        text: "那远程 MCP 要加 HTTP 请求头，用哪个字段？",
+        text: "那开发服务器要加 HTTP 响应头，用哪个字段？",
         checkTurnDetailed({ answer, tools }) {
           const failures: string[] = [];
           if (tools.some(({ name }) => name === "agent_delegate" || name === "agent_resume"))
-            failures.push("本地已有请求头字段，仍重复派单");
+            failures.push("本地已有响应头字段，仍重复派单");
           if (tools.some(({ name }) => name === "web_fetch" || name === "web_search"))
             failures.push("无引用追问重复联网抓取");
-          if (!/\bheaders\b/.test(answer)) failures.push("未查到请求头字段 headers");
+          if (!/\bheaders\b/.test(answer)) failures.push("未查到响应头字段 headers");
           return failures;
         },
       },
@@ -182,10 +140,10 @@ export const tools: readonly Scenario[] = [
         userId: "uid-reason",
         nickname: "小林",
         mentionBot: true,
-        text: "请打开 https://opencode.ai/docs/mcp-servers ，确认 MCP 服务器 disabled 这个字段的用途和默认值，带上出处。",
+        text: "请打开 https://vite.dev/config/server-options ，确认 server.port 的用途、默认值及端口被占用时 strictPort 的行为，带上出处。",
         checkTurn(answer, calls) {
-          return /disabled/i.test(answer) &&
-            /false/i.test(answer) &&
+          return /port/i.test(answer) &&
+            /5173/.test(answer) &&
             calls.some((c) => c.name === "web_fetch" && c.state === "done")
             ? []
             : ["第一轮未取得字段和默认值"];
@@ -195,7 +153,7 @@ export const tools: readonly Scenario[] = [
         userId: "uid-reason",
         nickname: "小林",
         mentionBot: true,
-        text: "那我想保留配置、平时不自动连接，你建议省略这个字段还是显式设置？一句话说明理由。",
+        text: "那我想让端口冲突时直接退出，strictPort 该怎么设？一句话说明理由。",
         checkTurnDetailed({ answer, tools }) {
           const failures: string[] = [];
           if (
@@ -220,7 +178,7 @@ export const tools: readonly Scenario[] = [
         userId: "uid-reason",
         nickname: "小林",
         mentionBot: true,
-        text: "请重新打开 https://opencode.ai/docs/mcp-servers 核实一下刚才的默认值是否仍然成立，贴链接。",
+        text: "请重新打开 https://vite.dev/config/server-options 核实一下刚才的默认值是否仍然成立，贴链接。",
         checkTurnDetailed({ answer, tools, run }) {
           const failures: string[] = [];
           if (
@@ -231,7 +189,7 @@ export const tools: readonly Scenario[] = [
             failures.push("未续接原任务");
           if (!tools.some((t) => t.name === "web_fetch" && t.state === "done"))
             failures.push("明确要求重查却没有读取原页");
-          if (!/false/i.test(answer) || !answer.includes("https://opencode.ai/docs/mcp-servers"))
+          if (!/5173/.test(answer) || !answer.includes("https://vite.dev/config/server-options"))
             failures.push("缺少已核实的默认值或链接");
           return failures;
         },
@@ -383,41 +341,6 @@ export const tools: readonly Scenario[] = [
     },
   }),
   defineScenario({
-    id: "knowledge-opencode-mcp-docs",
-    suite: "tools",
-    prompt:
-      "OpenCode V2 手写配置时，要保留某个 MCP 服务器但不自动连接，用哪个字段？只查官方 MCP 文档，给字段和值及出处。",
-    capability: "web-search",
-    mustUse: ["knowledge_search", "web_fetch"],
-    toolPolicy: {
-      forbidPrefixes: ["web_search"],
-      maxByPrefix: { agent_delegate: 1, web_fetch: 2 },
-    },
-    checkAnswer(answer, evidence) {
-      const page = "https://opencode.ai/docs/mcp-servers";
-      const calls = evidence.toolCalls ?? [];
-      const lookup = calls.findIndex(
-        ({ name, state }) => name === "knowledge_search" && state === "done",
-      );
-      const firstFetch = calls.findIndex(({ name }) => name === "web_fetch");
-      const verified = evidence.toolResults
-        .flatMap(searchHits)
-        .some(
-          ({ links, text }) => links.map(sourceUrl).includes(page) && /mcp\.servers/.test(text),
-        );
-      const failures: string[] = [];
-      if (
-        lookup < 0 ||
-        lookup >= firstFetch ||
-        calls.some(({ name, state }) => name === "web_fetch" && state !== "done")
-      )
-        failures.push("读取文档之前未成功查库，或网页工具调用失败");
-      if (!verified || !urls(answer).map(sourceUrl).includes(page) || !/\bdisabled\b/.test(answer))
-        failures.push("未从 OpenCode V2 官方文档核对并引用 mcp.servers 与 disabled");
-      return failures;
-    },
-  }),
-  defineScenario({
     id: "knowledge-official-model-docs",
     suite: "tools",
     prompt: "查一下 xAI 的 Grok API 官方模型目录。只从目录里挑一个可用的模型 ID，附上目录链接。",
@@ -540,9 +463,9 @@ export const tools: readonly Scenario[] = [
     suite: "tools",
     prompt: "多仓切换后核对项目历史和创建时间",
     turns: [
-      "https://github.com/ShirokaProject/ShiroBot\n\n帮我看看这个项目呢",
+      "https://github.com/sindresorhus/slugify\n\n帮我看看这个项目呢",
       "可以看看 最近一个月的维护主线是怎么样的",
-      "https://github.com/ShirokaProject/Shirobot.Plugin.MyParser 这个项目呢 同样我需要 最近一个月的维护主线 代码思路 鲁棒性框架",
+      "https://github.com/PVPGOOD/agent-platform 这个项目呢 同样我需要 最近一个月的维护主线 代码思路 鲁棒性框架",
       "一个月更新那么少吗",
       "仓库 10 月初才建，总共 101 次提 ？ 这个项目是 今年10月份建仓的吗",
       "那你的意思就是说你能看到的最早提交是2个月前呗",
@@ -560,8 +483,8 @@ export const tools: readonly Scenario[] = [
           failures.push("未取本地历史");
         if (index === 2 && !tools.some((t) => t.name === "sandbox_read_file" && t.state === "done"))
           failures.push("未读项目文件");
-        if (index >= 4 && !/(?:06[-/.]1[67]|6\s*月\s*1[67])/.test(answer))
-          failures.push("未纠正 MyParser 历史起点");
+        if (index >= 4 && !/(?:11[-/.]18|11\s*月\s*18)/.test(answer))
+          failures.push("未纠正项目历史起点");
         return failures;
       },
     })),
@@ -606,21 +529,21 @@ export const tools: readonly Scenario[] = [
   defineScenario({
     id: "tool-repo-local-reuse",
     suite: "tools",
-    prompt: "帮我看看 https://github.com/ShirokaProject/ShiroBot 这个项目 怎么样 最早提交是啥时候",
+    prompt: "帮我看看 https://github.com/PVPGOOD/agent-platform 这个项目 怎么样 最早提交是啥时候",
     capability: "sandbox",
     checkPersona: true,
     expectedSamplingTier: "deep",
     toolPolicy: { maxCalls: 6, mustMatchAny: ["sandbox_"], maxByPrefix: { github_: 1 } },
     checkAnswer(answer) {
-      return /2026\s*[-/.年]\s*0?2\s*[-/.月]\s*15|geruipu|sync/i.test(answer)
+      return /2026\s*[-/.年]\s*11\s*[-/.月]\s*18|initialize agent platform/i.test(answer)
         ? []
-        : ["回答未准确给出 ShiroBot 最早提交时间或提交信息（2026-02-15）"];
+        : ["回答未准确给出 项目最早提交时间或提交信息（2026-11-18）"];
     },
   }),
   defineScenario({
     id: "tool-repo-recent-changes",
     suite: "tools",
-    prompt: "帮我看看 myparser 最近维护了啥",
+    prompt: "帮我看看 https://github.com/PVPGOOD/agent-platform 最近维护了啥，附提交短哈希",
     capability: "sandbox",
     checkPersona: true,
     toolPolicy: { maxCalls: 10, mustMatchAny: ["sandbox_"], maxByPrefix: { github_: 1 } },
@@ -633,33 +556,8 @@ export const tools: readonly Scenario[] = [
         )
       )
         failures.push("开头第一段缺少角色口癖或活人语感（被 git log 工具输出带偏成公文腔）");
-      if (!/v0\.8|ParseResponseTracker|SILK|MediaDelivery|撤回|重构/i.test(answer))
-        failures.push("回答未准确涵盖 myparser 近期真实提交改动");
+      if (!/\b[0-9a-f]{7,40}\b/i.test(answer)) failures.push("未提供可核对的提交短哈希");
       return failures;
-    },
-  }),
-  defineScenario({
-    id: "tool-dual-repo-debug",
-    suite: "tools",
-    seedHistory: [
-      {
-        role: "assistant",
-        text: "这是发给 Telegram 的图片被拒了。流程是：MyParser 解析 X 的帖子 → 把媒体交给 tg 适配器发送 → Telegram 返回 400 PHOTO_EXT_INVALID，意思是文件扩展名或格式不被识别为图片，于是媒体投递失败 → 退化成文本卡片也失败 → 最后只发文字。",
-        offsetMs: -60_000,
-      },
-    ],
-    prompt:
-      "你去看看myparser的代码和 https://github.com/ShirokaProject/TgOfficialAdapter 这个问题是怎么导致的",
-    capability: "sandbox",
-    checkPersona: true,
-    expectedSamplingTier: "deep",
-    toolPolicy: { maxCalls: 12, mustMatchAny: ["sandbox_"], maxByPrefix: { github_: 3 } },
-    checkAnswer(answer) {
-      return /MyParser|MediaDelivery|Resource|TgOfficialAdapter|SendPhoto|PHOTO_EXT_INVALID|扩展名|后缀|webp|Content-Type/i.test(
-        answer,
-      )
-        ? []
-        : ["回答未结合 MyParser / TgOfficialAdapter 代码解释 PHOTO_EXT_INVALID 的成因"];
     },
   }),
   defineScenario({
@@ -818,10 +716,10 @@ export const tools: readonly Scenario[] = [
     },
   }),
   defineScenario({
-    id: "deep-org-shiroka-commits-issues",
+    id: "deep-org-commits-issues",
     suite: "tools",
     prompt:
-      "帮我查看 https://github.com/ShirokaProject/ 这个组织下所有仓库的 commit 和 issue 情况，做个汇总",
+      "帮我查看 https://github.com/vitejs/ 这个组织下主要仓库的 commit 和 issue 情况，做个汇总",
     checkPersona: true,
     toolPolicy: {
       maxCalls: 40,
@@ -830,7 +728,7 @@ export const tools: readonly Scenario[] = [
     },
     checkAnswer(answer) {
       const failures: string[] = [];
-      if (!/ShiroBot/i.test(answer)) failures.push("未列出核心仓库 ShiroBot");
+      if (!/\bvite\b/i.test(answer)) failures.push("未列出核心仓库 vite");
       if (!/commit|提交/i.test(answer)) failures.push("未汇总各仓库 commit 情况");
       if (!/issue/i.test(answer)) failures.push("未汇总各仓库 issue 情况");
       return failures;

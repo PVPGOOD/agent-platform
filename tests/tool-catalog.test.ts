@@ -3,6 +3,9 @@ import test from "node:test";
 import { agentToolCatalog } from "@agent-platform/core";
 import { agentCatalog, delegationTemplates } from "@agent-platform/domains";
 import {
+  extractParamAnnotations,
+  formatToolParam,
+  sandboxPatchFileSchema,
   ToolPolicyError,
   ToolRegistry,
   type DelegateBudget,
@@ -74,4 +77,13 @@ test("the tool catalog advertises only registered templates allowed for the call
   );
   assert.deepEqual(lastBudget, { maxToolCalls: 16, maxToolRounds: 6 });
   assert.deepEqual(audit, [false, false, true, true]);
+});
+
+test("compact patch signatures show required edit fields without copying nested schemas", () => {
+  const params = extractParamAnnotations(sandboxPatchFileSchema);
+  assert.equal(formatToolParam("edits", params.edits!), "edits?:{target,replacement}[]");
+  for (const required of [[], ["a", "b", "c", "d", "e"], ["bad}field"], [null]]) {
+    const schema = { properties: { rows: { type: "array", items: { type: "object", required } } } };
+    assert.equal(formatToolParam("rows", extractParamAnnotations(schema).rows!), "rows?:object[]");
+  }
 });

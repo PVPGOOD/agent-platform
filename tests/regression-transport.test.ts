@@ -31,7 +31,7 @@ test("regression finds older echoes by external ID within the original conversat
   }
 });
 
-test("QQ regression exercises silent, mentioned and quoted turns through WebSocket; Mock cannot pass quality", async () => {
+test("Group regression exercises silent, mentioned and quoted turns through WebSocket; Mock cannot pass quality", async () => {
   const directory = await temporaryDirectory("regression-transport");
   const token = crypto.randomUUID();
   const connector = createRegressionConnector(join(directory, "connector.sqlite"), token, "qq");
@@ -50,7 +50,7 @@ test("QQ regression exercises silent, mentioned and quoted turns through WebSock
       builtinMock: false,
     }));
     await active.app.ready();
-    await waitFor(() => active.connector.ready("shirobot-qq-regression"));
+    await waitFor(() => active.connector.ready("group-regression"));
     const scenario = scenarios.find(({ id }) => id === "group-quote-reply-without-mention")!;
     const result = await runScenario(
       { ...scenario, checkAnswer: () => [] },
