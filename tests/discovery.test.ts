@@ -407,3 +407,86 @@ test("maps versionless deepseek-flash/pro, deepseek thinking suffix, and -latest
   assert.equal(subq?.contextWindow, 4_194_304);
   assert.equal(subq?.metadata?.catalogId, "subquadratic/subq-savant-1.4");
 });
+
+test("gateway models keep brand grouping across routes, aliases and variants", () => {
+  for (const [remoteModelId, expected] of [
+    ["openrouter/moonshotai/kimi-k2:free", "Kimi"],
+    ["x-ai/grok-4.1-fast:online", "Grok"],
+    ["qwen/qwq-32b", "Qwen"],
+    ["minimax/minimax-m2:latest", "MiniMax"],
+    ["z-ai/glm-4.6", "GLM"],
+    ["unknown/unrelated", "其他模型"],
+  ] as const)
+    assert.equal(modelGroup({ remoteModelId, metadata: { catalogId: "gateway/alias" } }), expected);
+  assert.equal(
+    modelGroup({ remoteModelId: "alias", metadata: { catalogId: "moonshotai/kimi-k2" } }),
+    "Kimi",
+  );
+});
+
+test("OpenRouter validates the key before public model discovery and imports native metadata", async () => {
+  const calls: string[] = [];
+  let rejected = false;
+  const discovery = new ProviderDiscovery(async (url, init) => {
+    const path = new URL(String(url));
+    if (path.hostname !== "openrouter.ai") return Response.json({});
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture");
+    calls.push(path.pathname);
+    if (path.pathname === "/api/v1/key")
+      return Response.json({ data: {} }, { status: rejected ? 401 : 200 });
+    return Response.json({
+      data: [
+        {
+          id: "moonshotai/kimi-k2",
+          name: "Kimi K2",
+          context_length: 131072,
+          supported_parameters: ["tools", "reasoning"],
+          architecture: { input_modalities: ["text"] },
+        },
+      ],
+    });
+  });
+  const input = providerProbeSchema.parse({
+    adapter: "openrouter",
+    apiKey: "fixture",
+    includeModels: true,
+  });
+  const result = await discovery.probe(input);
+  assert.deepEqual(calls, ["/api/v1/key", "/api/v1/models"]);
+  const model = result.models![0]!;
+  assert.equal(model.contextWindow, 131072);
+  assert.equal(model.name, "Kimi K2");
+  assert.equal(model.metadata?.tools, true);
+  assert.equal(model.metadata?.images, false);
+  rejected = true;
+  await assert.rejects(
+    () =>
+      discovery.probe({
+        ...input,
+        adapter: "openai-compatible",
+        baseUrl: "https://openrouter.ai/api/v1",
+      }),
+    { code: "PROVIDER_KEY_REJECTED" },
+  );
+  assert.equal(calls.length, 3);
+});
+
+test("chat presets use their regional defaults and model groups retain vendor prefixes", async () => {
+  for (const [adapter, url, id, group] of [
+    ["kimi", "https://api.moonshot.ai/v1/models", "moonshotai/kimi-k2.5", "Kimi"],
+    ["minimax", "https://api.minimax.io/v1/models", "minimax/MiniMax-M2.5", "MiniMax"],
+    [
+      "qwen",
+      "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models",
+      "qwen/qwen3-max:free",
+      "Qwen",
+    ],
+  ] as const) {
+    const discovery = new ProviderDiscovery(async (endpoint) => {
+      assert.equal(String(endpoint), url);
+      return Response.json({ data: [{ id }] });
+    });
+    await discovery.probe({ adapter, apiKey: "fixture", includeModels: false });
+    assert.equal(modelGroup({ remoteModelId: id }), group);
+  }
+});

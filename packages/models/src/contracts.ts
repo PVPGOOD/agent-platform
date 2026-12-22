@@ -56,7 +56,15 @@ export type ModelEvent =
   | { type: "first_token"; at: number }
   | { type: "thinking_delta"; text: string }
   | { type: "text_delta"; text: string }
-  | { type: "usage"; input: number; output: number; cachedInput?: number }
+  | {
+      type: "usage";
+      input: number;
+      output: number;
+      cachedInput?: number;
+      costUsd?: number;
+      cacheWrite?: number;
+      upstreamProvider?: string;
+    }
   | { type: "tool_call"; call: ModelToolCall }
   | { type: "end"; reason: "stop" | "tool_use" | "length" | "error" | "aborted" };
 export interface ModelProvider {

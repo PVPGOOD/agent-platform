@@ -82,6 +82,7 @@ export type TraceSink = (stage: string, detail: string) => void;
 export class ExecutionBudgetError extends Error {}
 class OutputStartedError extends Error {}
 
+const upstreamModelMissing = "OpenRouter 上游返回模型未找到（HTTP 404），请检查该模型的上游设置";
 function providerFailure(error: unknown): string {
   if (error instanceof Error) {
     if (error.message.includes("max_tokens length limit"))
@@ -110,6 +111,7 @@ function providerFailure(error: unknown): string {
       case 402:
         return "Provider balance or quota is insufficient (HTTP 402)";
       case 404:
+        if (cause.code === "OPENROUTER_UPSTREAM_404") return upstreamModelMissing;
         return "Provider endpoint or model was not found (HTTP 404)";
       case 429:
         return "Provider rate limit or quota reached (HTTP 429)";
@@ -128,6 +130,7 @@ const PERMANENT_MODEL_ERROR_RE =
 
 function isTransientModelError(errorMessage?: string): boolean {
   if (!errorMessage) return false;
+  if (errorMessage === upstreamModelMissing) return true;
   if (PERMANENT_MODEL_ERROR_RE.test(errorMessage)) return false;
   return TRANSIENT_MODEL_ERROR_RE.test(errorMessage);
 }
@@ -912,6 +915,16 @@ export class AgentRunner {
             input: event.input,
             output: event.output,
             estimated: provider.simulated ?? false,
+            ...(event.costUsd !== undefined && Number.isFinite(event.costUsd) && event.costUsd >= 0
+              ? { costUsd: event.costUsd }
+              : {}),
+            ...(event.upstreamProvider ? { upstreamProvider: event.upstreamProvider } : {}),
+            ...(event.cacheWrite !== undefined &&
+            Number.isSafeInteger(event.cacheWrite) &&
+            event.cacheWrite >= 0 &&
+            event.cacheWrite <= event.input
+              ? { cacheWrite: event.cacheWrite }
+              : {}),
             ...(event.cachedInput !== undefined &&
             Number.isSafeInteger(event.cachedInput) &&
             event.cachedInput >= 0 &&

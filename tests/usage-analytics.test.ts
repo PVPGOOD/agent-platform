@@ -78,7 +78,13 @@ test("usage summary separates production, mock, regression, agent and conversati
       endedAt: nowIso,
       ttftMs: 220,
       durationMs: 1220,
-      usage: { input: 1000, output: 200, cachedInput: 800 },
+      usage: {
+        input: 1000,
+        output: 200,
+        cachedInput: 800,
+        upstreamProvider: "Example",
+        costUsd: 0.001,
+      },
       simulated: false,
     });
     instance.store.usage.record({
@@ -102,6 +108,17 @@ test("usage summary separates production, mock, regression, agent and conversati
       cachedInput: 800,
       estimated: false,
     });
+    assert.deepEqual(instance.store.executions.upstreamStats("mock", "deepseek-flash", nowIso), [
+      {
+        name: "Example",
+        calls: 1,
+        measured: 1000,
+        hits: 800,
+        ttftMs: 220,
+        costUsd: 0.001,
+        priced: 1,
+      },
+    ]);
     // Subagent call WITHOUT API-reported cachedInput (must NOT enter cache denominator!)
     instance.store.executions.save({
       id: "node-prod-sub-1",

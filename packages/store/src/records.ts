@@ -57,7 +57,15 @@ export interface ExecutionNode {
   remoteModelId?: string;
   contextWindow?: number;
   purpose?: string;
-  usage?: { input: number; output: number; estimated?: boolean; cachedInput?: number };
+  usage?: {
+    input: number;
+    output: number;
+    estimated?: boolean;
+    cachedInput?: number;
+    costUsd?: number;
+    cacheWrite?: number;
+    upstreamProvider?: string;
+  };
   simulated?: boolean;
   request?: unknown;
   output?: unknown;

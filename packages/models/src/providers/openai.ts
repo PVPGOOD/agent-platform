@@ -6,24 +6,12 @@ import type {
 import { compilePromptCacheFrame } from "../cache.js";
 import type { ModelEvent, ModelProvider, ModelRequest, ModelToolCall } from "../contracts.js";
 import { parseArguments, start, type ConnectionOptions } from "./shared.js";
-
-type ChatUsage = OpenAI.CompletionUsage & {
-  prompt_cache_hit_tokens?: number;
-  cache_read_input_tokens?: number;
-};
-type ChatChunk = OpenAI.Chat.Completions.ChatCompletionChunk & {
-  usage?: ChatUsage | null;
-  usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number };
-};
+import { ChatUsageMeter } from "./chat-cache.js";
 type ChatMessage = OpenAI.Chat.Completions.ChatCompletionMessageParam & {
   reasoning_content?: string;
 };
 
 export const deepSeekBaseUrl = "https://api.deepseek.com";
-
-function tokenCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
 
 export class OpenAIProvider implements ModelProvider {
   readonly id: string;
@@ -149,8 +137,7 @@ export class OpenAIProvider implements ModelProvider {
       let stopped = false;
       let toolUse = false;
       let reasoningContent = "";
-      let usage: { input: number; output: number } | undefined;
-      let cache: { input: number; read: number } | undefined;
+      const meter = new ChatUsageMeter();
       for await (const event of stream) {
         const choice = event.choices?.[0];
         const delta = choice?.delta as
@@ -187,23 +174,7 @@ export class OpenAIProvider implements ModelProvider {
           item.args += toolDelta.function?.arguments ?? "";
           pending.set(toolDelta.index, item);
         }
-        const { usage: counts, usageMetadata: gemini } = event as ChatChunk;
-        const input = counts?.prompt_tokens;
-        const output = counts?.completion_tokens;
-        if (tokenCount(input) && tokenCount(output)) usage = { input, output };
-
-        // Compatibility gateways may pass through native counters instead of OpenAI details.
-        // Keep meters from separate chunks paired by prompt size; final usage may omit cache.
-        const geminiInput = gemini?.promptTokenCount ?? input;
-        const geminiRead = gemini?.cachedContentTokenCount;
-        if (tokenCount(geminiInput) && tokenCount(geminiRead) && geminiRead <= geminiInput)
-          cache = { input: geminiInput, read: geminiRead };
-        const read = [
-          counts?.prompt_tokens_details?.cached_tokens,
-          counts?.prompt_cache_hit_tokens,
-          counts?.cache_read_input_tokens,
-        ].find((value) => tokenCount(input) && tokenCount(value) && value <= input);
-        if (tokenCount(input) && read !== undefined) cache = { input, read };
+        meter.update(event);
         if (choice?.finish_reason === "stop") stopped = true;
         else if (choice?.finish_reason === "tool_calls") {
           stopped = true;
@@ -212,12 +183,8 @@ export class OpenAIProvider implements ModelProvider {
           throw new Error("Provider output hit max_tokens length limit");
         } else if (choice?.finish_reason) throw new Error("Provider completion was interrupted");
       }
-      if (usage)
-        yield {
-          type: "usage",
-          ...usage,
-          ...(cache?.input === usage.input ? { cachedInput: cache.read } : {}),
-        };
+      const usage = meter.result();
+      if (usage) yield usage;
       // Reasoning belongs to the assistant turn, not to each of its parallel calls.
       let firstCall = true;
       for (const call of pending.values()) {

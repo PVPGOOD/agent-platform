@@ -212,6 +212,47 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
       (await call("PUT", `/agents/${agent.id}/model-binding`, agent.binding)).statusCode,
       409,
     );
+    const routingFixture = (
+      await call("POST", "/providers", {
+        name: "Router fixture",
+        adapter: "openrouter",
+        baseUrl: "http://127.0.0.1:1",
+        apiKey: "fake-router-key",
+        models: [{ name: "Qwen", remoteModelId: "qwen/qwen3-max" }],
+      })
+    ).json();
+    const routerPath = `/providers/${routingFixture.id}`;
+    const modelRoutes = [{ model: "qwen/qwen3-max", only: ["example/fp8"] }];
+    const preferences = await call("PATCH", routerPath, {
+      revision: 1,
+      openRouter: { modelRoutes },
+    });
+    assert.equal(preferences.statusCode, 200);
+    assert.deepEqual(preferences.json().openRouter.modelRoutes, modelRoutes);
+    assert.ok(!preferences.body.includes("fake-router-key"));
+    assert.equal(
+      (await call("PATCH", routerPath, { revision: 1, openRouter: {} })).statusCode,
+      409,
+    );
+    assert.equal(
+      (
+        await call("PATCH", routerPath, {
+          revision: 2,
+          openRouter: { modelRoutes: [{ model: "other", only: ["test"] }] },
+        })
+      ).statusCode,
+      400,
+    );
+    const catalog = await call("POST", routerPath + "/upstreams", {
+      remoteModelId: "qwen/qwen3-max",
+    });
+    assert.deepEqual(catalog.json(), { endpoints: [], unavailable: true, stats: [] });
+    const cleared = await call("PATCH", routerPath, { revision: 2, modelIds: [] });
+    assert.deepEqual(cleared.json().openRouter.modelRoutes, []);
+    assert.equal(
+      (await call("DELETE", routerPath, { revision: 3, modelCount: 0 })).statusCode,
+      200,
+    );
     const disposable = (
       await call("POST", "/providers", {
         name: "Disposable",
