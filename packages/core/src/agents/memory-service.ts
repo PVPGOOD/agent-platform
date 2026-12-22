@@ -11,7 +11,7 @@ import {
   type HeatTier,
   type ScoredMemoryItem,
 } from "./decay.js";
-import { organizeMemory, parseMemoryJson } from "./memory.js";
+import { organizeMemory, parseMemoryItems } from "./memory.js";
 import type { AgentRunner } from "./runner.js";
 
 const consolidationItemSchema = z.object({
@@ -359,12 +359,12 @@ export class MemoryService {
       () => {},
     );
     signal.throwIfAborted();
-    const raw = parseMemoryJson(output.output);
-    if (!raw || typeof raw !== "object" || !Array.isArray((raw as { items?: unknown }).items)) {
+    const rawItems = parseMemoryItems(output.output);
+    if (!rawItems.length) {
       return { consolidated: false, updated: 0, retired: 0, usedModel: true };
     }
     const parsedActions: z.infer<typeof consolidationItemSchema>[] = [];
-    for (const item of (raw as { items: unknown[] }).items.slice(0, 24)) {
+    for (const item of rawItems.slice(0, 24)) {
       const parsed = consolidationItemSchema.safeParse(item);
       if (parsed.success) parsedActions.push(parsed.data);
     }

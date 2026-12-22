@@ -12,6 +12,7 @@ import {
 import { conversationKey, messageText } from "@agent-platform/protocol";
 import type { ArchivedMessage } from "@agent-platform/store";
 import { assembleContext } from "../packages/core/src/agents/context.js";
+import { parseMemoryItems, parseMemoryJson } from "../packages/core/src/agents/memory.js";
 import { createMockConnector } from "../backends/mock-connector/src/app.js";
 import { createApplication } from "../backends/server/src/app.js";
 import { BUILTIN_MOCK_CONNECTOR_ID } from "../backends/server/src/connectors/manager.js";
@@ -751,6 +752,42 @@ test("platform_context_status is public and scoped while platform_compact_contex
     await app.app.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("parseMemoryJson repairs unescaped interior quotes, raw newlines, trailing commas, and prose fences", () => {
+  const unescapedQuotes =
+    '{"items":[{"kind":"summary","slot":"话题：压缩修复","content":"讨论了"压缩上下文"和"18.1k/256k"不变化的问题\n需要修复 JSON 解析","evidence":["m1"],},]}';
+  const parsed = parseMemoryJson(`好的，以下是摘要：\n\`\`\`json\n${unescapedQuotes}\n\`\`\`\n完毕。`) as {
+    items: { kind: string; slot: string; content: string; evidence: string[] }[];
+  };
+  assert.equal(parsed.items.length, 1);
+  assert.equal(parsed.items[0]!.slot, "话题：压缩修复");
+  assert.match(parsed.items[0]!.content, /"压缩上下文"/);
+  assert.match(parsed.items[0]!.content, /需要修复 JSON 解析/);
+  assert.deepEqual(parsed.items[0]!.evidence, ["m1"]);
+});
+
+test("parseMemoryItems parses JSONL with line-level fault isolation, repairs quotes, and keeps legacy items JSON compatibility", () => {
+  const jsonl = [
+    '```jsonl',
+    '{"kind":"summary","slot":"话题：A","content":"讨论了"压缩"逻辑","evidence":["m1"],}',
+    '{"kind":"summary","slot":"broken',
+    '{"kind":"summary","slot":"话题：B","content":"确认了 JSONL 方案","evidence":["m2"]}',
+    '```',
+  ].join("\n");
+  const fromJsonl = parseMemoryItems(jsonl) as { slot: string; content: string }[];
+  assert.equal(fromJsonl.length, 2);
+  assert.equal(fromJsonl[0]!.slot, "话题：A");
+  assert.match(fromJsonl[0]!.content, /"压缩"/);
+  assert.equal(fromJsonl[1]!.slot, "话题：B");
+
+  const legacy = parseMemoryItems(
+    JSON.stringify({ items: [{ kind: "summary", slot: "旧格式", content: "兼容", evidence: ["m3"] }] }),
+  ) as { slot: string }[];
+  assert.equal(legacy.length, 1);
+  assert.equal(legacy[0]!.slot, "旧格式");
+  assert.deepEqual(parseMemoryItems(""), []);
+  assert.deepEqual(parseMemoryItems("[]"), []);
 });
 
 test("update notice groups can be configured via HTTP API and used by UpdateNotices", async () => {
