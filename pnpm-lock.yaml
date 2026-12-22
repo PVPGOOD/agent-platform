@@ -203,6 +203,9 @@ importers:
       '@google/genai':
         specifier: ^1.30.0
         version: 1.52.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))
+      '@openrouter/sdk':
+        specifier: 1.5.273
+        version: 1.5.273
       openai:
         specifier: ^6.0.0
         version: 6.49.0(ws@8.23.0)(zod@4.6.7)
@@ -602,6 +605,9 @@ packages:
     peerDependenciesMeta:
       '@cfworker/json-schema':
         optional: true
+
+  '@openrouter/sdk@1.5.273':
+    resolution: {integrity: sha512-8y8G+ml9fPP5UVvdybG4FUaHinMx9waHRA9QOxIv0XWK0d3ThXgY7T+/TSPNtZA3N84HzDNT26YvX/dlAZJ5ZA==}
 
   '@pinojs/redact@0.4.0':
     resolution: {integrity: sha512-k2ENnmBugE/rzQfEcdWHcCY+/FM3VLzH9cYEsbdsoqrvzAKRhUZeRNhAZvB8OitQJ1TBed3yqWtdjzS6wJKBwg==}
@@ -2843,6 +2849,10 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
     optional: true
+
+  '@openrouter/sdk@1.5.273':
+    dependencies:
+      zod: 4.3.0
 
   '@pinojs/redact@0.4.0': {}
 

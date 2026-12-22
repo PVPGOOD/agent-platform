@@ -14,6 +14,7 @@ import {
   providerRefreshResultSchema,
   providerRefreshSchema,
   providerTestResultSchema,
+  openRouterUpstreamsSchema,
   providerTestSchema,
   providerViewSchema,
   resetDefaultsRequestSchema,
@@ -75,6 +76,14 @@ export function registerProviderAgentRoutes(ctx: RouteContext): void {
         providerRefreshSchema.parse(request.body).revision,
       ),
     providerRefreshSchema,
+  );
+  route(
+    "POST",
+    "/providers/:id/upstreams",
+    openRouterUpstreamsSchema,
+    (request) =>
+      configuration.upstreams(id(request), providerTestSchema.parse(request.body).remoteModelId),
+    providerTestSchema,
   );
   route("GET", "/models", z.array(modelViewSchema), () => configuration.models());
   route(

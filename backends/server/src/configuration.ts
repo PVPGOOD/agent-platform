@@ -1,4 +1,6 @@
 import {
+  chatEndpoint,
+  isOpenRouterConnection,
   providerCreateSchema,
   providerPatchSchema,
   providerDeleteSchema,
@@ -18,6 +20,8 @@ import {
   MockProvider,
   ModelRouter,
   OpenAIProvider,
+  OpenRouterProvider,
+  listOpenRouterEndpoints,
   deepSeekBaseUrl,
   type ModelProvider,
 } from "@agent-platform/models";
@@ -180,10 +184,17 @@ export class ConfigurationService {
   createProvider(raw: unknown): ProviderView {
     const input = providerCreateSchema.parse(raw);
     const config = this.read();
+    if (
+      input.openRouter?.modelRoutes.some(
+        (route) => !input.models?.some((m) => m.remoteModelId === route.model),
+      )
+    )
+      throw new HttpError(400, "MODEL_UNAVAILABLE", "请选择该连接下的模型");
     const view: ProviderView = {
       id: crypto.randomUUID(),
       name: input.name,
       adapter: input.adapter,
+      ...(input.openRouter ? { openRouter: input.openRouter } : {}),
       enabled: input.enabled,
       hasCredential: Boolean(input.apiKey),
       revision: 1,
@@ -225,6 +236,19 @@ export class ConfigurationService {
     else if (input.baseUrl !== undefined) provider.view.baseUrl = input.baseUrl;
     if (provider.view.adapter === "openai-compatible" && !provider.view.baseUrl)
       throw new HttpError(400, "MISSING_BASE_URL", "兼容接口需要 API 地址");
+    if (input.openRouter && !isOpenRouterConnection(provider.view))
+      throw new HttpError(400, "INVALID_PROVIDER", "只有 OpenRouter 支持上游配置");
+    const available = new Set(
+      config.models.filter((m) => m.connectionId === id).map((m) => m.remoteModelId),
+    );
+    if (input.openRouter?.modelRoutes.some((route) => !available.has(route.model)))
+      throw new HttpError(400, "MODEL_UNAVAILABLE", "请选择该连接下的模型");
+    if (!isOpenRouterConnection(provider.view)) delete provider.view.openRouter;
+    else if (input.openRouter) provider.view.openRouter = input.openRouter;
+    else if (input.modelIds && provider.view.openRouter)
+      provider.view.openRouter.modelRoutes = provider.view.openRouter.modelRoutes.filter((route) =>
+        available.has(route.model),
+      );
     if (input.apiKey !== undefined) {
       provider.encryptedKey = this.vault.encrypt(input.apiKey);
       provider.view.hasCredential = true;
@@ -402,7 +426,19 @@ export class ConfigurationService {
     if (input.metadata !== undefined) model.metadata = input.metadata;
     model.revision++;
     const provider = config.providers.find((item) => item.view.id === model.connectionId);
-    if (provider) provider.view.revision++;
+    if (provider) {
+      provider.view.revision++;
+      if (input.remoteModelId && provider.view.openRouter) {
+        const available = new Set(
+          config.models
+            .filter((m) => m.connectionId === model.connectionId)
+            .map((m) => m.remoteModelId),
+        );
+        provider.view.openRouter.modelRoutes = provider.view.openRouter.modelRoutes.filter(
+          (route) => available.has(route.model),
+        );
+      }
+    }
     this.save(config);
     this.store.settings.audit("model.updated", { id, revision: model.revision });
     return model;
@@ -461,10 +497,11 @@ export class ConfigurationService {
     if (view.adapter === "mock") return new MockProvider();
     if (!connection.encryptedKey)
       throw new HttpError(400, "MISSING_CREDENTIAL", "供应商未配置凭据");
+    const baseUrl = view.baseUrl ?? chatEndpoint(view.adapter);
     const options = {
       id: view.id,
       apiKey: this.vault.decrypt(connection.encryptedKey),
-      ...(view.baseUrl ? { baseUrl: view.baseUrl } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
     };
     if (view.adapter === "anthropic") return new AnthropicProvider(options);
     if (view.adapter === "google") return new GoogleProvider(options);
@@ -474,7 +511,8 @@ export class ConfigurationService {
         URL.parse(view.baseUrl ?? "")?.origin === deepSeekBaseUrl)
     )
       return new DeepSeekProvider(options);
-    return new OpenAIProvider(options, view.adapter === "openai-compatible");
+    if (isOpenRouterConnection(view)) return new OpenRouterProvider(options, view.openRouter);
+    return new OpenAIProvider(options, view.adapter !== "openai");
   }
   router(): ModelRouter {
     const config = this.read();
@@ -509,6 +547,36 @@ export class ConfigurationService {
         description: model.name,
       })),
     });
+  }
+  async upstreams(id: string, remoteModelId: string) {
+    const config = this.read();
+    const connection = config.providers.find((p) => p.view.id === id);
+    if (
+      !connection ||
+      !isOpenRouterConnection(connection.view) ||
+      !config.models.some((m) => m.connectionId === id && m.remoteModelId === remoteModelId)
+    )
+      throw new HttpError(404, "MODEL_UNAVAILABLE", "找不到该连接下的 OpenRouter 模型");
+    const since = new Date(Date.now() - 7 * 86400000).toISOString();
+    const stats = this.store.executions.upstreamStats(id, remoteModelId, since);
+    // Never send private proxy model aliases to the public catalog.
+    if (
+      connection.view.baseUrl &&
+      new URL(connection.view.baseUrl).origin !== "https://openrouter.ai"
+    )
+      return { stats, endpoints: [], unavailable: true };
+    try {
+      const apiKey = connection.encryptedKey
+        ? this.vault.decrypt(connection.encryptedKey)
+        : undefined;
+      return {
+        stats,
+        endpoints: await listOpenRouterEndpoints(remoteModelId, apiKey),
+        unavailable: false,
+      };
+    } catch {
+      return { stats, endpoints: [], unavailable: true };
+    }
   }
   checkProviderKey(id: string) {
     const connection = this.read().providers.find((item) => item.view.id === id);
@@ -616,6 +684,7 @@ export class ConfigurationService {
     let usageInput: number | null = null;
     let usageOutput: number | null = null;
     let usageCached: number | null = null;
+    let routingDetails = "";
     let simulated = connection.view.adapter === "mock";
     let completed = false;
     try {
@@ -635,6 +704,11 @@ export class ConfigurationService {
         if (event.type === "first_token") {
           ttftMs ??= Math.max(0, event.at - started);
         } else if (event.type === "usage") {
+          if (provider instanceof OpenRouterProvider) {
+            if (event.upstreamProvider) routingDetails += ` · 上游 ${event.upstreamProvider}`;
+            if (event.costUsd !== undefined)
+              routingDetails += ` · 上报费用 $${event.costUsd.toFixed(10).replace(/0+$/, "").replace(/\.$/, "")}`;
+          }
           usageInput = event.input;
           usageOutput = event.output;
           if (
@@ -650,7 +724,7 @@ export class ConfigurationService {
       return {
         ok: completed,
         latencyMs: Date.now() - started,
-        message: completed ? "调用成功" : "连接成功但模型未完整生成",
+        message: completed ? "调用成功" + routingDetails : "连接成功但模型未完整生成",
       };
     } catch (error) {
       const status =

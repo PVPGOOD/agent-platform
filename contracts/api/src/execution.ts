@@ -24,6 +24,9 @@ export const executionNodeSchema = z.object({
       input: z.number(),
       output: z.number(),
       cachedInput: z.number().optional(),
+      costUsd: z.number().nonnegative().optional(),
+      cacheWrite: z.number().int().nonnegative().optional(),
+      upstreamProvider: z.string().max(100).optional(),
       estimated: z.boolean().optional(),
     })
     .optional(),

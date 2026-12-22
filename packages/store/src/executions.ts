@@ -316,6 +316,34 @@ export class ExecutionRepository {
     }
     return result;
   }
+  upstreamStats(providerId: string, modelId: string, since: string) {
+    const rows = this.db.sql
+      .prepare(
+        `
+    WITH calls AS (
+      SELECT json_extract(n.data,'$.usage.upstreamProvider') AS upstream,
+             json_extract(n.data,'$.usage.costUsd') AS cost,
+             e.input_tokens, e.cached_input_tokens, e.ttft_ms
+      FROM llm_usage_events e JOIN execution_nodes n ON n.id=e.execution_node_id
+      WHERE e.provider_id=? AND e.remote_model_id=? AND e.started_at>=? AND e.simulated=0 AND e.state='done'
+    )
+    SELECT upstream, count(*) AS calls,
+      sum(CASE WHEN cached_input_tokens IS NOT NULL THEN input_tokens ELSE 0 END) AS measured,
+      coalesce(sum(cached_input_tokens),0) AS hits,avg(ttft_ms) AS ttft, sum(cost) AS cost,count(cost) AS priced
+    FROM calls GROUP BY upstream ORDER BY calls DESC`,
+      )
+      .all(providerId, modelId, since);
+    return rows.map((row) => ({
+      name: typeof row.upstream === "string" ? row.upstream : null,
+      calls: Number(row.calls),
+      measured: Number(row.measured),
+      hits: Number(row.hits),
+      ttftMs: typeof row.ttft === "number" ? Math.round(row.ttft) : null,
+      costUsd: typeof row.cost === "number" ? row.cost : null,
+      priced: Number(row.priced),
+    }));
+  }
+
   conversationUsage(conversationKey: string, agentId: string) {
     const sql = this.db.sql;
     if (

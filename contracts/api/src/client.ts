@@ -9,6 +9,7 @@ import {
 import {
   providerViewSchema,
   providerTestResultSchema,
+  openRouterUpstreamsSchema,
   providerProbeResultSchema,
   providerDeleteResultSchema,
   providerRefreshResultSchema,
@@ -182,6 +183,14 @@ export class ApiClient {
       providerDeleteResultSchema,
       "DELETE",
       input,
+    );
+  }
+  openRouterUpstreams(id: string, remoteModelId: string) {
+    return this.request(
+      `/providers/${encodeURIComponent(id)}/upstreams`,
+      openRouterUpstreamsSchema,
+      "POST",
+      { remoteModelId },
     );
   }
   testProvider(id: string, remoteModelId: string) {

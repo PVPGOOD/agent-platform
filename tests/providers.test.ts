@@ -10,6 +10,7 @@ import {
   evaluateCacheAlerts,
   GoogleProvider,
   OpenAIProvider,
+  OpenRouterProvider,
   type ModelProvider,
   type ModelRequest,
   type ModelEvent,
@@ -730,4 +731,306 @@ test("PromptCache framework compiles deterministic prefixes, attaches Anthropic 
       { ...sharedRun, agentExecutionId: "worker-a", cachedInput: 19_000 },
     ]).some(({ code }) => code === "cache_bust"),
   );
+});
+
+const routerChunk = {
+  id: "gen-test",
+  object: "chat.completion.chunk",
+  model: "fixture",
+  created: 1700000000,
+};
+test("OpenRouter pins sessions, marks only stable blocks and distinguishes writes from reads", async () => {
+  await fixture(
+    (i) => [
+      {
+        ...routerChunk,
+        choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+        usage: {
+          total_tokens: 5001,
+          prompt_tokens: 5000,
+          completion_tokens: 1,
+          prompt_tokens_details: { cached_tokens: i ? 4000 : 0, cache_write_tokens: i ? 0 : 4000 },
+        },
+      },
+    ],
+    async (url, bodies) => {
+      const options = { id: "router", apiKey: "fixture", baseUrl: url };
+      const provider = new OpenRouterProvider(options);
+      const input = createCachedModelRequest({
+        ...request,
+        modelId: "anthropic/claude-sonnet-4",
+        cacheScopeKey: "private-conversation",
+        messages: [
+          { role: "user", content: "previous" },
+          { role: "assistant", content: "answer" },
+          { role: "user", content: "now" },
+        ],
+        volatileTail: "changing",
+      });
+      const cold = await collect(provider, input);
+      const warm = await collect(provider, {
+        ...input,
+        cache: { ...input.cache, volatileTail: "changed" },
+      });
+      assert.deepEqual(
+        cold.find((e) => e.type === "usage"),
+        { type: "usage", input: 5000, output: 1, cachedInput: 0, cacheWrite: 4000 },
+      );
+      assert.deepEqual(
+        warm.find((e) => e.type === "usage"),
+        { type: "usage", input: 5000, output: 1, cachedInput: 4000, cacheWrite: 0 },
+      );
+      await collect(provider, {
+        ...input,
+        modelId: "qwen/qwen3-max",
+        cache: { scopeKey: "different", volatileTail: "tail" },
+      });
+      await collect(provider, { ...input, modelId: "moonshotai/kimi-k2" });
+      await collect(new OpenAIProvider(options, true), input);
+      const sent = bodies as { session_id?: string; messages: { content: unknown }[] }[];
+      assert.equal(sent[0]?.session_id, compilePromptCacheFrame(input).promptCacheKey);
+      assert.match(sent[0]!.session_id!, /^ap_v1_[0-9a-f]{32}$/);
+      assert.equal(sent[0]?.session_id, sent[1]?.session_id);
+      assert.notEqual(sent[0]?.session_id, sent[2]?.session_id);
+      for (const body of sent.slice(0, 3)) {
+        assert.deepEqual(
+          body.messages.map((m) => JSON.stringify(m.content).includes("cache_control")),
+          [true, false, true, false, false],
+        );
+      }
+      assert.ok(sent[3]?.session_id);
+      assert.ok(!JSON.stringify(sent[3]).includes("cache_control"));
+      assert.equal(sent[4]?.session_id, undefined);
+      assert.ok(!JSON.stringify(sent[4]).includes("cache_control"));
+      assert.ok(!JSON.stringify(sent).includes("private-conversation"));
+    },
+  );
+});
+
+test("OpenRouter Qwen4 keeps plain history across turns and reports the actual upstream separately", async () => {
+  await fixture(
+    [
+      {
+        ...routerChunk,
+        openrouter_metadata: {
+          attempt: 1,
+          endpoints: {
+            total: 1,
+            available: [{ provider: "Example Cloud", selected: true, model: "fixture" }],
+          },
+          is_byok: false,
+          region: null,
+          requested: "fixture",
+          strategy: "direct",
+          summary: "fixture",
+        },
+        choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
+      },
+      {
+        ...routerChunk,
+        choices: [],
+        usage: {
+          cost: 0.00042,
+          total_tokens: 2301,
+          prompt_tokens: 2300,
+          completion_tokens: 1,
+          prompt_tokens_details: { cached_tokens: 2048, cache_write_tokens: 128 },
+        },
+      },
+    ],
+    async (url, bodies) => {
+      const provider = new OpenRouterProvider({ id: "router", apiKey: "fixture", baseUrl: url });
+      const previous = [
+        { role: "user", content: "one" },
+        { role: "assistant", content: "OK" },
+      ] as const;
+      const input = createCachedModelRequest({
+        ...request,
+        modelId: "qwen/qwen4-35b-a3b",
+        cacheScopeKey: "thread",
+        messages: [...previous, { role: "user", content: "two" }],
+        volatileTail: "turn 2",
+      });
+      const result = await collect(provider, input);
+      assert.deepEqual(
+        result.find((e) => e.type === "usage"),
+        {
+          type: "usage",
+          input: 2300,
+          output: 1,
+          cachedInput: 2048,
+          cacheWrite: 128,
+          costUsd: 0.00042,
+          upstreamProvider: "Example Cloud",
+        },
+      );
+      await collect(provider, {
+        ...input,
+        cache: { ...input.cache, volatileTail: "turn 3" },
+        messages: [
+          ...input.messages!,
+          { role: "assistant", content: "OK" },
+          { role: "user", content: "three" },
+        ],
+      });
+      await collect(provider, { ...input, modelId: "qwen/qwen3.5-plus-02-15" });
+      const sent = bodies as { session_id: string; messages: unknown[] }[];
+      assert.ok(sent[0]!.session_id);
+      assert.equal(sent[0]!.session_id, sent[1]!.session_id);
+      assert.deepEqual(sent[0]!.messages.slice(0, 3), sent[1]!.messages.slice(0, 3));
+      assert.ok(!JSON.stringify(sent).includes("cache_control"));
+    },
+  );
+});
+
+test("OpenRouter sends per-model endpoint limits without overriding other models or leaking tool reasoning", async () => {
+  const modelId = "qwen/qwen3-max";
+  await fixture(
+    (i) =>
+      i
+        ? [
+            {
+              ...routerChunk,
+              choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+            },
+          ]
+        : [
+            {
+              ...routerChunk,
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    reasoning: "thinking",
+                    reasoning_details: [{ type: "reasoning.text", text: "thought", index: 0 }],
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_1",
+                        type: "function",
+                        function: { name: "math_calculate", arguments: '{"a":' },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            },
+            {
+              ...routerChunk,
+              choices: [
+                {
+                  index: 0,
+                  delta: { tool_calls: [{ index: 0, function: { arguments: "3}" } }] },
+                  finish_reason: "tool_calls",
+                },
+              ],
+            },
+          ],
+    async (url, bodies) => {
+      const provider = new OpenRouterProvider(
+        { id: "router", apiKey: "fixture", baseUrl: url },
+        {
+          modelRoutes: [{ model: modelId, only: ["example/fp8", "other"] }],
+          sessionAffinity: false,
+          explicitCache: false,
+          allowFallbacks: false,
+          sort: "latency",
+        },
+      );
+      const input = createCachedModelRequest({
+        ...request,
+        modelId,
+        cacheScopeKey: "example",
+        toolChoice: "required",
+      });
+      const events = await collect(provider, input);
+      const call = events.find((e) => e.type === "tool_call")?.call;
+      assert.deepEqual(call?.args, { a: 3 });
+      assert.equal(events.at(-1)?.type, "end");
+      const next: ModelRequest = {
+        ...input,
+        messages: [
+          { role: "user", content: "test" },
+          { role: "assistant", content: "", toolCalls: [call!] },
+          { role: "tool", toolCallId: call!.id, name: call!.name, content: "3" },
+        ],
+      };
+      await collect(provider, next);
+      await collect(provider, { ...next, modelId: "qwen/qwen4-35b-a3b" });
+      const sent = bodies as { provider: unknown; session_id?: string; messages: unknown[] }[];
+      assert.deepEqual(sent[0]?.provider, {
+        allow_fallbacks: false,
+        only: ["example/fp8", "other"],
+        sort: "latency",
+      });
+      assert.equal(sent[0]?.session_id, undefined);
+      assert.ok(!JSON.stringify(sent[0]).includes("cache_control"));
+      assert.ok(JSON.stringify(sent[1]).includes("reasoning_details"));
+      assert.ok(!JSON.stringify(sent[2]).includes("reasoning_details"));
+      assert.deepEqual(sent[2]?.provider, { allow_fallbacks: false, sort: "latency" });
+    },
+  );
+});
+
+test("A single OpenRouter upstream disables fallback only for its own model", async () => {
+  await fixture(
+    [{ ...routerChunk, choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }] }],
+    async (url, bodies) => {
+      const model = "qwen/qwen4-35b-a3b";
+      const p = new OpenRouterProvider(
+        { id: "router", apiKey: "fixture", baseUrl: url },
+        {
+          modelRoutes: [{ model, only: ["inworld/us"] }],
+          sessionAffinity: true,
+          allowFallbacks: true,
+          explicitCache: true,
+          sort: "auto",
+        },
+      );
+      await collect(p, { ...request, modelId: model });
+      await collect(p, { ...request, modelId: "other" });
+      const sent = bodies as { provider: unknown }[];
+      assert.deepEqual(sent[0]?.provider, { only: ["inworld/us"], allow_fallbacks: false });
+      assert.deepEqual(sent[1]?.provider, { allow_fallbacks: true });
+    },
+  );
+});
+
+test("OpenRouter separates an upstream 404 from a missing route without exposing metadata", async () => {
+  let routed = true;
+  const server = createServer((_req, res) => {
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        error: {
+          code: 404,
+          message: routed ? "Provider returned error" : "No endpoints found",
+          metadata: { provider_name: "Inworld", raw: "private" },
+        },
+      }),
+    );
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const p = new OpenRouterProvider({
+      id: "router",
+      apiKey: "fixture",
+      baseUrl: "http://127.0.0.1:" + address.port,
+    });
+    for (routed of [true, false]) {
+      await assert.rejects(collect(p), (e: Error & { code?: string; status?: number }) => {
+        assert.equal(e.status, 404);
+        assert.equal(e.code, routed ? "OPENROUTER_UPSTREAM_404" : undefined);
+        assert.doesNotMatch(String(e) + JSON.stringify(e), /private/);
+        return true;
+      });
+    }
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });

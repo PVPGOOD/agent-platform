@@ -18,8 +18,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "openai": "^6.0.0",
     "@anthropic-ai/sdk": "^0.71.0",
-    "@google/genai": "^1.30.0"
+    "@google/genai": "^1.30.0",
+    "@openrouter/sdk": "1.5.273",
+    "openai": "^6.0.0"
   }
 }

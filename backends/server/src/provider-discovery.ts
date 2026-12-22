@@ -1,5 +1,8 @@
 import { z } from "zod";
 import {
+  chatEndpoint,
+  chatEndpoints,
+  isOpenRouterConnection,
   providerModelSchema,
   type CatalogSource,
   type ProviderModel,
@@ -168,6 +171,15 @@ function matchCatalog(catalog: CatalogIndex, id: string) {
 }
 
 const upstreamEntry = z.object({ id: z.string() });
+const routerEntry = upstreamEntry.extend({
+  name: z.string().trim().min(1).optional().catch(undefined),
+  context_length: z.number().int().positive().max(10_000_000).optional().catch(undefined),
+  supported_parameters: z.array(z.string()).optional().catch(undefined),
+  architecture: z
+    .object({ input_modalities: z.array(z.string()) })
+    .optional()
+    .catch(undefined),
+});
 const googleEntry = z.object({
   name: z.string(),
   supportedGenerationMethods: z.array(z.string()).optional(),
@@ -339,10 +351,11 @@ export class ProviderDiscovery {
 
   async probe(input: ProviderProbe): Promise<ProviderProbeResult> {
     const started = performance.now();
-    const ids = input.adapter === "mock" ? ["mock-chat"] : await this.list(input);
+    const routerModels = new Map<string, z.infer<typeof routerEntry>>();
+    const ids = input.adapter === "mock" ? ["mock-chat"] : await this.list(input, routerModels);
     const latencyMs = Math.round(performance.now() - started);
     const [gateway, catalogResult] = await Promise.all([
-      input.adapter === "openai-compatible" && input.baseUrl
+      input.adapter === "openai-compatible" && input.baseUrl && !isOpenRouterConnection(input)
         ? this.detectGateway(input.baseUrl)
         : undefined,
       input.includeModels && input.adapter !== "mock" ? this.catalog() : undefined,
@@ -353,23 +366,28 @@ export class ProviderDiscovery {
     for (const id of [...new Set(ids.map((id) => id.trim()).filter(Boolean))].sort()) {
       const match = catalog && matchCatalog(catalog, id);
       const entry = match?.entry;
-      const contextWindow = entry?.limit?.context ?? lookupBuiltinContextWindow(id);
+      const remote = routerModels.get(id);
+      const params = remote?.supported_parameters;
+      const contextWindow =
+        remote?.context_length ?? entry?.limit?.context ?? lookupBuiltinContextWindow(id);
       const model = providerModelSchema.safeParse({
         remoteModelId: id,
-        name: entry?.name ?? id.slice(0, 100),
+        name: (remote?.name ?? entry?.name ?? id).slice(0, 100),
         contextWindow,
-        ...(entry && {
+        ...((entry || remote) && {
           metadata: {
-            catalogId: entry.id,
+            catalogId: entry?.id ?? id,
             ...(match?.baseModel && { match: "base-model" }),
             effort: match?.effort,
             speed: match?.speed,
-            tools: entry.tool_call,
-            reasoning: entry.reasoning,
-            temperature: entry.temperature,
-            images: entry.modalities?.input.includes("image"),
-            releaseDate: entry.release_date,
-            lastUpdated: entry.last_updated,
+            tools: params?.includes("tools") ?? entry?.tool_call,
+            reasoning: params?.includes("reasoning") ?? entry?.reasoning,
+            temperature: params?.includes("temperature") ?? entry?.temperature,
+            images:
+              remote?.architecture?.input_modalities.includes("image") ??
+              entry?.modalities?.input.includes("image"),
+            releaseDate: entry?.release_date,
+            lastUpdated: entry?.last_updated,
           },
         }),
       });
@@ -388,7 +406,10 @@ export class ProviderDiscovery {
     };
   }
 
-  private async list(input: ProviderProbe): Promise<string[]> {
+  private async list(
+    input: ProviderProbe,
+    routerModels: Map<string, z.infer<typeof routerEntry>>,
+  ): Promise<string[]> {
     const defaults = {
       openai: "https://api.openai.com/v1",
       anthropic: "https://api.anthropic.com/v1",
@@ -397,6 +418,7 @@ export class ProviderDiscovery {
     };
     const base =
       input.baseUrl ??
+      chatEndpoint(input.adapter) ??
       (input.adapter in defaults ? defaults[input.adapter as keyof typeof defaults] : undefined);
     if (!base || !input.apiKey)
       throw new HttpError(400, "MISSING_CONNECTION", "请填写 API 地址和密钥");
@@ -414,8 +436,8 @@ export class ProviderDiscovery {
     const ids: string[] = [];
     const cursors = new Set<string>();
     try {
-      for (let pageNumber = 0; pageNumber < 50; pageNumber++) {
-        const response = await this.request(url, { headers, signal, redirect: "error" });
+      const get = async (endpoint: URL) => {
+        const response = await this.request(endpoint, { headers, signal, redirect: "error" });
         if (!response.ok) {
           void response.body?.cancel().catch(() => {});
           if (response.status === 401 || response.status === 403)
@@ -436,7 +458,16 @@ export class ProviderDiscovery {
             `上游模型列表返回 HTTP ${response.status}，请检查 API 地址及协议`,
           );
         }
-        const json = await readJson(response);
+        return readJson(response);
+      };
+      const openRouter = isOpenRouterConnection(input);
+      // OpenRouter's public model list accepts unauthenticated requests.
+      if (openRouter && url.origin === new URL(chatEndpoints.openrouter).origin) {
+        z.object({ data: z.object({}) }).parse(await get(new URL("key", url)));
+        if (!input.includeModels) return [];
+      }
+      for (let pageNumber = 0; pageNumber < 50; pageNumber++) {
+        const json = await get(url);
         let cursor: string | undefined;
         if (google) {
           const page = googlePage.parse(json);
@@ -451,6 +482,11 @@ export class ProviderDiscovery {
           );
           cursor = page.nextPageToken;
         } else {
+          if (openRouter) {
+            const page = z.object({ data: z.array(routerEntry) }).parse(json);
+            for (const item of page.data) routerModels.set(item.id.trim(), item);
+            return [...routerModels.keys()];
+          }
           const page = dataPage.parse(json);
           ids.push(...page.data.map((item) => item.id));
           cursor = anthropic && page.has_more ? page.last_id : undefined;

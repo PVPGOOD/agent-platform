@@ -19,7 +19,17 @@
 
 供应商连接支持 `adapter: "deepseek"`。测试连接、拉取模型和生成均可省略 `baseUrl`，默认使用 DeepSeek 官方地址；仍需要 API key。模型 ID 从供应商模型列表导入。
 
-`POST /providers/{id}/check-key` 用服务端已保存的密钥请求供应商模型列表，返回与连接预检相同的结果，不发起生成请求。供应商拒绝认证和限流分别返回 `PROVIDER_KEY_REJECTED`、`PROVIDER_RATE_LIMITED`。
+`POST /providers/{id}/check-key` 用服务端已保存的密钥检查供应商（OpenRouter 官方地址使用 `/key`，其他地址请求模型列表），返回与连接预检相同的结果，不发起生成请求。
+
+新增接口类型 `openrouter`、`minimax`、`kimi`、`qwen` 使用 Chat Completions，可留空使用默认国际站地址或指定对应区域的基础地址。OpenRouter 拉取模型前先校验密钥，优先采用返回的名称、上下文窗口和能力。模型目录和导入预览按模型 ID 中的品牌分组，未识别时回退到公共目录 ID。模型目录可按名称、ID、品牌和连接跨组搜索。
+
+OpenRouter 连接可在创建、修改和查看时使用 `openRouter`，包含 `sort`（auto / price / latency / throughput）、`modelRoutes`（按实际模型 ID 保存 `model` 和上游标识列表 `only`，无记录的模型不限上游）、`allowFallbacks`、`sessionAffinity` 和 `explicitCache`。后三项默认开启。关闭显式断点不会禁用服务商自己的隐式缓存。上游选择默认单选，指定单一端点时对该模型强制关闭 OpenRouter 的上游故障转移。显式勾选多个后仅在允许列表内路由，清空后恢复该连接的路由策略。修改仍要求 revision。
+
+`POST /providers/{id}/upstreams` 接受已配置的 `remoteModelId`，返回端点的量化精度、服务等级、工具支持、隐式缓存、每百万 token 的输入 / 输出 / 缓存读取美元价格、近 30 分钟可用率、首 token 延迟与吞吐量中位数，以及最近 7 天已记录的本地执行统计。只有官方地址会使用此连接凭据获取性能指标，未上报的值保留为空。面板的 90% 命中价仅按 10% 普通输入和 90% 缓存读取估算，不含缓存写入和输出。列表排序只影响显示。费用为 OpenRouter 在 `usage.cost` 上报的美元数，未报告时留空，实付与估算分开。执行节点的 `usage.costUsd` 保留该次报告值。
+
+执行节点的 `usage.upstreamProvider` 和 `usage.cacheWrite` 分别表示 OpenRouter 上报的实际服务商和缓存写入 token 数。字段可缺省，缓存命中率仍只计算 `cachedInput`。
+
+供应商拒绝认证和限流分别返回 `PROVIDER_KEY_REJECTED`、`PROVIDER_RATE_LIMITED`。
 
 `PATCH /conversations/{id}` 使用 `{ "name": "..." }` 重命名会话，返回更新后的会话视图；不存在返回 404。
 

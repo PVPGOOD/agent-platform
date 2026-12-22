@@ -1084,3 +1084,30 @@ test("platform run deduplicates read-only tools and invalidates sandbox cache on
     store.close();
   }
 });
+
+test("only a routed upstream 404 is retried before output", async () => {
+  for (const routed of [true, false]) {
+    let attempts = 0;
+    const provider: ModelProvider = {
+      id: "mock",
+      health: async () => ({ ok: true }),
+      async *stream() {
+        if (++attempts === 1)
+          throw Object.assign(new Error("failure"), {
+            status: 404,
+            ...(routed ? { code: "OPENROUTER_UPSTREAM_404" } : {}),
+          });
+        yield { type: "text_delta", text: "ok" };
+        yield { type: "end", reason: "stop" };
+      },
+    };
+    const run = new AgentRunner(() => router(provider)).run(
+      chatAgent,
+      { input: "ping", context: "", signal: new AbortController().signal },
+      () => {},
+    );
+    if (routed) assert.equal((await run).output, "ok");
+    else await assert.rejects(run, /HTTP 404/);
+    assert.equal(attempts, routed ? 2 : 1);
+  }
+});

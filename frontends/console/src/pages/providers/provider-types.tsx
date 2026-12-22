@@ -9,6 +9,10 @@ export const providerTypes: Record<ProviderView["adapter"], Presentation> = {
   anthropic: { label: "Anthropic 官方", brand: "Anthropic / Claude", protocol: "Messages" },
   google: { label: "Google 官方", brand: "Google / Gemini", protocol: "GenAI" },
   deepseek: { label: "DeepSeek 官方", brand: "DeepSeek", protocol: "Chat Completions" },
+  openrouter: { label: "OpenRouter", brand: "OpenRouter", protocol: "Chat Completions" },
+  minimax: { label: "MiniMax", brand: "MiniMax", protocol: "Chat Completions" },
+  kimi: { label: "Kimi / Moonshot", brand: "Kimi", protocol: "Chat Completions" },
+  qwen: { label: "Qwen / 百炼", brand: "Qwen", protocol: "Chat Completions" },
   "openai-compatible": { label: "OpenAI 兼容网关", protocol: "Chat Completions" },
   mock: { label: "本地 Mock", protocol: "模拟接口" },
 };

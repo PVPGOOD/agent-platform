@@ -7,8 +7,36 @@ export const adapterSchema = z.enum([
   "anthropic",
   "google",
   "deepseek",
+  "openrouter",
+  "minimax",
+  "kimi",
+  "qwen",
   "openai-compatible",
 ]);
+export const chatEndpoints = {
+  openrouter: "https://openrouter.ai/api/v1",
+  minimax: "https://api.minimax.io/v1",
+  kimi: "https://api.moonshot.ai/v1",
+  qwen: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+} as const;
+
+export function chatEndpoint(adapter: z.infer<typeof adapterSchema>): string | undefined {
+  return adapter in chatEndpoints
+    ? chatEndpoints[adapter as keyof typeof chatEndpoints]
+    : undefined;
+}
+
+export function isOpenRouterConnection({
+  adapter,
+  baseUrl,
+}: Pick<ProviderView, "adapter" | "baseUrl">) {
+  return (
+    adapter === "openrouter" ||
+    (adapter === "openai-compatible" &&
+      URL.parse(baseUrl ?? "")?.origin === new URL(chatEndpoints.openrouter).origin)
+  );
+}
+
 const baseUrl = z.url().refine((value) => {
   const url = URL.parse(value);
   return Boolean(
@@ -47,16 +75,89 @@ export const providerProbeResultSchema = z.object({
   catalogSource: catalogSourceSchema.optional(),
   catalogWarning: z.string().optional(),
 });
+export const openRouterSettingsSchema = z
+  .object({
+    sort: z.enum(["auto", "price", "latency", "throughput"]).default("auto"),
+    modelRoutes: z
+      .array(
+        z
+          .object({
+            model: z.string().trim().min(1).max(200),
+            only: z
+              .array(
+                z
+                  .string()
+                  .trim()
+                  .min(1)
+                  .max(120)
+                  .regex(/^[a-zA-Z0-9._+/-]+$/),
+              )
+              .min(1)
+              .max(64),
+          })
+          .strict(),
+      )
+      .max(1000)
+      .refine(
+        (routes) => new Set(routes.map((r) => r.model)).size === routes.length,
+        "同一模型只能配置一组上游",
+      )
+      .default([]),
+    allowFallbacks: z.boolean().default(true),
+    sessionAffinity: z.boolean().default(true),
+    explicitCache: z.boolean().default(true),
+  })
+  .strict();
+export type OpenRouterSettings = z.infer<typeof openRouterSettingsSchema>;
+export const openRouterUpstreamsSchema = z.object({
+  endpoints: z.array(
+    z.object({
+      name: z.string(),
+      tag: z.string(),
+      implicit: z.boolean(),
+      precision: z.string().nullable(),
+      tier: z.string().nullable(),
+      tools: z.boolean(),
+      uptime: z.number().nullable(),
+      latencyMs: z.number().nullable(),
+      throughput: z.number().nullable(),
+      outputPerMillion: z.number().nullable(),
+      readPerMillion: z.number().nullable(),
+      inputPerMillion: z.number().nullable(),
+    }),
+  ),
+  unavailable: z.boolean(),
+  stats: z.array(
+    z.object({
+      name: z.string().nullable(),
+      calls: z.number(),
+      measured: z.number(),
+      hits: z.number(),
+      ttftMs: z.number().nullable(),
+      costUsd: z.number().nullable(),
+      priced: z.number(),
+    }),
+  ),
+});
+export type OpenRouterUpstreams = z.infer<typeof openRouterUpstreamsSchema>;
+
 export const providerCreateSchema = z
   .object({
     name: z.string().trim().min(1).max(100),
     ...providerConnectionSchema.shape,
+    openRouter: openRouterSettingsSchema.optional(),
     enabled: z.boolean().default(true),
     models: z.array(providerModelSchema).max(1000).optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
     validateConnection(value, ctx);
+    if (value.openRouter && !isOpenRouterConnection(value))
+      ctx.addIssue({
+        code: "custom",
+        path: ["openRouter"],
+        message: "只有 OpenRouter 连接支持上游配置",
+      });
     if (
       value.models &&
       new Set(value.models.map((model) => model.remoteModelId)).size !== value.models.length
@@ -70,6 +171,7 @@ export const providerPatchSchema = z
     baseUrl: baseUrl.nullable().optional(),
     apiKey: z.string().min(1).max(8192).optional(),
     enabled: z.boolean().optional(),
+    openRouter: openRouterSettingsSchema.optional(),
     modelIds: z.array(z.string().min(1)).optional(),
   })
   .strict();
@@ -80,6 +182,7 @@ export const providerViewSchema = z.object({
   baseUrl: baseUrl.optional(),
   enabled: z.boolean(),
   hasCredential: z.boolean(),
+  openRouter: openRouterSettingsSchema.optional(),
   revision: z.number().int().positive(),
 });
 export const providerTestSchema = z
