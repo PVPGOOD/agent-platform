@@ -28,7 +28,28 @@ export function foldOldBotReply(
   // Use a calendar-day boundary so the folded prefix stays stable for KV prompt caching all day.
   if (itemLocalTime.slice(0, 10) >= currentLocalDate) return rawText;
   const preview = rawText.replace(/\s+/g, " ").trim().slice(0, OLD_BOT_REPLY_PREVIEW_CHARS);
-  return `[${itemLocalTime} 较早长回复已折叠，原长 ${rawText.length} 字] ${preview}…（原文保留在归档，需要细节时可按需回查）`;
+  return `[${itemLocalTime} 较早长回复已折叠，原长 ${rawText.length} 字] ${preview}…（原文保留在归档，如需核实请先检索记忆/归档，切勿声称「没聊过」）`;
+}
+
+export interface HistoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+const OLD_CHATTER_ITEM_MAX_CHARS = 120;
+const OLD_CHATTER_GROUP_MAX_ITEMS = 40;
+const OLD_CHATTER_REMINDER = "（如需核实更早细节请先查记忆/归档，切勿在未核实时回答「没聊过」）";
+
+/**
+ * Coalesces consecutive previous-day unmentioned group chatter items into compact plain-text
+ * digest messages to drop repetitive JSON wrappers and timestamps while keeping speaker names
+ * and topic keywords visible.
+ */
+export function formatOldChatterGroup(day: string, entries: readonly string[]): HistoryMessage {
+  return {
+    role: "user",
+    content: `[${day} 较早群聊 · ${entries.length}条] ${entries.join(" | ")}${OLD_CHATTER_REMINDER}`,
+  };
 }
 
 /** Build a single message/history snapshot. Only per-step evidence and permissions are dynamic. */
@@ -116,9 +137,19 @@ export async function prepareTurnHistory({
   const compactedReplies = store.research.compactedReplyMap(archived.conversationKey);
   const currentLocalDate = formatLocalTime(archived.message.sentAt).slice(0, 10);
   const quotedExternalIds = new Set(quoted.map((q) => q.message.messageId));
-  const historyMessages: { role: "user" | "assistant"; content: string }[] = [];
+  const historyMessages: HistoryMessage[] = [];
+  let pendingChatterDay = "";
+  let pendingChatter: string[] = [];
+  const flushOldChatter = () => {
+    if (!pendingChatter.length) return;
+    historyMessages.push(formatOldChatterGroup(pendingChatterDay, pendingChatter));
+    pendingChatter = [];
+    pendingChatterDay = "";
+  };
+
   for (const item of partitioned.direct) {
     if (item.self) {
+      flushOldChatter();
       const compacted = compactedReplies.get(item.message.messageId);
       if (compacted) {
         if (compacted.primaryExternalId !== item.message.messageId) continue;
@@ -137,12 +168,35 @@ export async function prepareTurnHistory({
         content: foldOldBotReply(item, rawText, currentLocalDate, quotedExternalIds),
       });
     } else {
+      const itemLocalTime = formatLocalTime(item.message.sentAt);
+      const itemLocalDate = itemLocalTime.slice(0, 10);
+      const tag = formatHistoryTag(item.message);
+      const text = messageText(item.message);
+      const isOldChatter =
+        isGroup &&
+        tag === " [群内闲聊]" &&
+        itemLocalDate < currentLocalDate &&
+        !quotedExternalIds.has(item.message.messageId);
+      if (isOldChatter) {
+        if (
+          pendingChatterDay !== itemLocalDate ||
+          pendingChatter.length >= OLD_CHATTER_GROUP_MAX_ITEMS
+        ) {
+          flushOldChatter();
+          pendingChatterDay = itemLocalDate;
+        }
+        const cleaned = text.replace(/\s+/g, " ").trim().slice(0, OLD_CHATTER_ITEM_MAX_CHARS);
+        if (cleaned) pendingChatter.push(`${formatSpeaker(item)}: ${cleaned}`);
+        continue;
+      }
+      flushOldChatter();
       historyMessages.push({
         role: "user",
-        content: `[${formatLocalTime(item.message.sentAt)} ${formatSpeaker(item)}${formatHistoryTag(item.message)}] ${messageText(item.message)}`,
+        content: `[${itemLocalTime} ${formatSpeaker(item)}${tag}] ${text}`,
       });
     }
   }
+  flushOldChatter();
   const activeSummaryCount = recalledMemory.filter(
     (item) => item.subject === "group" && item.kind === "summary",
   ).length;

@@ -13,7 +13,10 @@ import { conversationKey, messageText } from "@agent-platform/protocol";
 import type { ArchivedMessage } from "@agent-platform/store";
 import { assembleContext } from "../packages/core/src/agents/context.js";
 import { parseMemoryItems, parseMemoryJson } from "../packages/core/src/agents/memory.js";
-import { foldOldBotReply } from "../packages/core/src/runs/turn-history.js";
+import {
+  foldOldBotReply,
+  formatOldChatterGroup,
+} from "../packages/core/src/runs/turn-history.js";
 import { createMockConnector } from "../backends/mock-connector/src/app.js";
 import { createApplication } from "../backends/server/src/app.js";
 import { BUILTIN_MOCK_CONNECTOR_ID } from "../backends/server/src/connectors/manager.js";
@@ -826,6 +829,19 @@ test("foldOldBotReply folds long bot replies from previous calendar days while k
   assert.equal(foldOldBotReply(todayMsg, longText, "2026-12-22", new Set()), longText);
   // Short replies stay raw.
   assert.equal(foldOldBotReply(yesterdayMsg, "好的", "2026-12-22", new Set()), "好的");
+  // Folded reminder instructs model not to falsely claim a topic was never discussed.
+  assert.match(folded, /切勿声称「没聊过」/);
+});
+
+test("formatOldChatterGroup packs previous-day chatter into a compact line without JSON wrappers", () => {
+  const msg = formatOldChatterGroup("2026-12-21", [
+    "Alice: 聊了下 nexttrace 路由",
+    "Bob: AS9808 绕路了",
+  ]);
+  assert.equal(msg.role, "user");
+  assert.match(msg.content, /\[2026-12-21 较早群聊 · 2条\]/);
+  assert.match(msg.content, /Alice: 聊了下 nexttrace 路由 \| Bob: AS9808 绕路了/);
+  assert.match(msg.content, /切勿在未核实时回答「没聊过」/);
 });
 
 test("update notice groups can be configured via HTTP API and used by UpdateNotices", async () => {
