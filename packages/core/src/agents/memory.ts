@@ -19,18 +19,41 @@ const memoryKindSchema = z.enum([
   "decision",
 ]);
 
-const compactResultSchema = z.strictObject({
-  items: z
-    .array(
-      z.strictObject({
-        kind: memoryKindSchema,
-        slot: z.string().trim().min(1).max(48),
-        content: z.string().trim().min(1).max(1200),
-        evidence: z.array(z.string()).min(1).max(12),
-      }),
-    )
-    .max(8),
+const compactItemSchema = z.object({
+  kind: memoryKindSchema.optional().default("summary"),
+  slot: z
+    .string()
+    .trim()
+    .min(1)
+    .transform((s) => s.slice(0, 48)),
+  content: z
+    .string()
+    .trim()
+    .min(1)
+    .transform((s) => s.slice(0, 1200)),
+  evidence: z
+    .array(z.string().trim().min(1))
+    .optional()
+    .default([])
+    .transform((arr) => arr.slice(0, 12)),
 });
+
+function parseCompactSummaries(raw: unknown): z.infer<typeof compactItemSchema>[] {
+  const entries = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && Array.isArray((raw as { items?: unknown }).items)
+      ? (raw as { items: unknown[] }).items
+      : null;
+  if (!entries) {
+    throw new SyntaxError("Compact summary output missing JSONL items");
+  }
+  const accepted: z.infer<typeof compactItemSchema>[] = [];
+  for (const entry of entries.slice(0, 8)) {
+    const parsed = compactItemSchema.safeParse(entry);
+    if (parsed.success && parsed.data.kind === "summary") accepted.push(parsed.data);
+  }
+  return accepted;
+}
 
 const organizerItemSchema = z.object({
   action: z.enum(["upsert", "retire"]).optional().default("upsert"),
@@ -76,11 +99,16 @@ const organizerItemSchema = z.object({
 });
 
 function parseOrganizerItems(raw: unknown): z.infer<typeof organizerItemSchema>[] {
-  if (!raw || typeof raw !== "object" || !Array.isArray((raw as { items?: unknown }).items)) {
-    throw new SyntaxError("Memory organizer JSON missing items array");
+  const entries = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && Array.isArray((raw as { items?: unknown }).items)
+      ? (raw as { items: unknown[] }).items
+      : null;
+  if (!entries) {
+    throw new SyntaxError("Memory organizer output missing JSONL items");
   }
   const accepted: z.infer<typeof organizerItemSchema>[] = [];
-  for (const entry of (raw as { items: unknown[] }).items.slice(0, 12)) {
+  for (const entry of entries.slice(0, 12)) {
     const parsed = organizerItemSchema.safeParse(entry);
     if (parsed.success) accepted.push(parsed.data);
   }
@@ -229,68 +257,241 @@ async function summarizeCompactBatch(
   ];
   const spanHeader = `[${startLabel}~${endLabel.slice(11)} · ${batch.length}条${speakers.length ? ` · 发言人:${speakers.slice(0, 6).join(",")}` : ""}]`;
 
-  const output = await runner.run(
-    {
-      ...agent,
-      allowedTools: [],
-      instruction: COMPACT_MEMORY_INSTRUCTION,
-      budget: {
-        ...agent.budget,
-        wallMs: Math.max(agent.budget.wallMs, 90_000),
-        maxOutputTokens: Math.max(agent.budget.maxOutputTokens, 4_096),
-        maxOutputCharacters: Math.max(agent.budget.maxOutputCharacters, 12_000),
-      },
+  const payload = JSON.stringify({
+    trigger: current.id,
+    timeSpan: { startAt: startLabel, endAt: endLabel, messageCount: batch.length, speakers },
+    messages: batch.map(({ id, self, message }) => ({
+      id,
+      sentAt: formatLocalTime(message.sentAt),
+      speaker: self ? "assistant" : (message.sender.nickname ?? message.sender.userId),
+      text: messageText(message).slice(0, 800) || "[非文本消息]",
+    })),
+  });
+  const baseAgent: AgentDefinition = {
+    ...agent,
+    allowedTools: [],
+    instruction: COMPACT_MEMORY_INSTRUCTION,
+    budget: {
+      ...agent.budget,
+      wallMs: Math.max(agent.budget.wallMs, 90_000),
+      maxOutputTokens: Math.max(agent.budget.maxOutputTokens, 4_096),
+      maxOutputCharacters: Math.max(agent.budget.maxOutputCharacters, 12_000),
     },
-    {
-      input: JSON.stringify({
-        trigger: current.id,
-        timeSpan: { startAt: startLabel, endAt: endLabel, messageCount: batch.length, speakers },
-        messages: batch.map(({ id, self, message }) => ({
-          id,
-          sentAt: formatLocalTime(message.sentAt),
-          speaker: self ? "assistant" : (message.sender.nickname ?? message.sender.userId),
-          text: messageText(message).slice(0, 800) || "[非文本消息]",
-        })),
-      }),
-      context: "",
-      signal,
-      usageMeta: {
-        conversationKey: current.conversationKey,
-        connectorId: current.connectorId,
-        platform: current.message.conversation.platform,
-        source: "memory.compact",
+  };
+  let parsedItems: z.infer<typeof compactItemSchema>[] | null = null;
+  let lastModelId = "";
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const output = await runner.run(
+      attempt === 0
+        ? baseAgent
+        : {
+            ...baseAgent,
+            instruction: `${COMPACT_MEMORY_INSTRUCTION}\n注意：上一次输出未能通过 JSONL 解析。本轮请只输出严格合法的 JSONL（每行一个独立单行 JSON 对象），字符串内部禁止出现未转义的英文双引号 "（请改用「」），禁止尾随逗号与原始换行。`,
+          },
+      {
+        input: payload,
+        context: "",
+        signal,
+        usageMeta: {
+          conversationKey: current.conversationKey,
+          connectorId: current.connectorId,
+          platform: current.message.conversation.platform,
+          source: "memory.compact",
+        },
       },
-    },
-    () => {},
-  );
-  signal.throwIfAborted();
-  const summaries = compactResultSchema
-    .parse(parseMemoryJson(output.output))
-    .items.filter(({ kind }) => kind === "summary")
-    .slice(0, 4)
-    .map(({ slot, content, evidence }) => {
-      const cleaned = content.trim();
-      const stamped = cleaned.startsWith("[") ? cleaned : `${spanHeader} ${cleaned}`;
-      const matchedEvidence = evidence.filter((id) => validBatchIds.has(id));
-      return {
-        slot,
-        content: stamped.slice(0, 1200),
-        ...(matchedEvidence.length ? { evidence: matchedEvidence } : {}),
-      };
-    });
-  return { summaries, modelId: output.modelId };
+      () => {},
+    );
+    signal.throwIfAborted();
+    lastModelId = output.modelId;
+    try {
+      parsedItems = parseCompactSummaries(parseMemoryItems(output.output));
+      break;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (!parsedItems) throw lastError;
+  const summaries = parsedItems.slice(0, 4).map(({ slot, content, evidence }) => {
+    const cleaned = content.trim();
+    const stamped = cleaned.startsWith("[") ? cleaned : `${spanHeader} ${cleaned}`;
+    const matchedEvidence = evidence.filter((id) => validBatchIds.has(id));
+    return {
+      slot,
+      content: stamped.slice(0, 1200),
+      ...(matchedEvidence.length ? { evidence: matchedEvidence } : {}),
+    };
+  });
+  return { summaries, modelId: lastModelId };
+}
+
+function repairLooseJson(input: string): string {
+  // Escape raw control characters and unescaped interior double quotes inside string values,
+  // and drop trailing commas outside strings before `}` or `]`.
+  let escapedText = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    if (!inString) {
+      if (ch === '"') inString = true;
+      escapedText += ch;
+      continue;
+    }
+    if (escaped) {
+      escapedText += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escapedText += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === "\n") {
+      escapedText += "\\n";
+      continue;
+    }
+    if (ch === "\r") {
+      escapedText += "\\r";
+      continue;
+    }
+    if (ch === "\t") {
+      escapedText += "\\t";
+      continue;
+    }
+    if (ch.charCodeAt(0) < 0x20) continue;
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < input.length && /\s/.test(input[j]!)) j++;
+      const next = input[j];
+      if (next === undefined || next === ":" || next === "," || next === "}" || next === "]") {
+        inString = false;
+        escapedText += ch;
+      } else {
+        escapedText += '\\"';
+      }
+      continue;
+    }
+    escapedText += ch;
+  }
+
+  let out = "";
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < escapedText.length; i++) {
+    const ch = escapedText[i]!;
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < escapedText.length && /\s/.test(escapedText[j]!)) j++;
+      if (escapedText[j] === "}" || escapedText[j] === "]") continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+export function parseMemoryItems(raw: string): unknown[] {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:jsonl?|ndjson)?\s*([\s\S]*?)\s*```/i);
+  const candidate = (fenced ? fenced[1]! : trimmed).trim();
+  if (!candidate || candidate === "[]") return [];
+
+  // Fast path: handle legacy single JSON object (`{"items":[...]}`) or top-level JSON array.
+  try {
+    const parsed = JSON.parse(candidate) as unknown;
+    if (Array.isArray(parsed)) return parsed;
+    if (parsed && typeof parsed === "object" && Array.isArray((parsed as { items?: unknown }).items)) {
+      return (parsed as { items: unknown[] }).items;
+    }
+    if (parsed && typeof parsed === "object") return [parsed];
+  } catch {
+    // Fall through to JSONL line-by-line parsing (and repair).
+  }
+
+  const lines = candidate
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("```"));
+  const items: unknown[] = [];
+  let sawObjectLine = false;
+  let lastError: unknown;
+
+  for (const line of lines) {
+    const start = line.indexOf("{");
+    const end = line.lastIndexOf("}");
+    if (start === -1 || end <= start) continue;
+    sawObjectLine = true;
+    const slice = line.slice(start, end + 1);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(slice);
+    } catch {
+      try {
+        parsed = JSON.parse(repairLooseJson(slice));
+      } catch (error) {
+        lastError = error;
+        continue;
+      }
+    }
+    if (parsed && typeof parsed === "object" && Array.isArray((parsed as { items?: unknown }).items)) {
+      items.push(...(parsed as { items: unknown[] }).items);
+    } else if (parsed && typeof parsed === "object") {
+      items.push(parsed);
+    }
+  }
+
+  if (items.length > 0) return items;
+
+  // Fallback: maybe the model emitted a single multi-line {"items":[...]} object with a minor syntax flaw.
+  const start = candidate.indexOf("{");
+  const end = candidate.lastIndexOf("}");
+  if (start !== -1 && end > start) {
+    const slice = candidate.slice(start, end + 1);
+    try {
+      const parsed = JSON.parse(repairLooseJson(slice)) as unknown;
+      if (parsed && typeof parsed === "object" && Array.isArray((parsed as { items?: unknown }).items)) {
+        return (parsed as { items: unknown[] }).items;
+      }
+      if (parsed && typeof parsed === "object") return [parsed];
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  if (!sawObjectLine) return [];
+  throw lastError instanceof Error ? lastError : new SyntaxError("Invalid memory JSONL output");
 }
 
 export function parseMemoryJson(raw: string): unknown {
   const trimmed = raw.trim();
-  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const fenced = trimmed.match(/```(?:jsonl?|ndjson)?\s*([\s\S]*?)\s*```/i);
   const candidate = fenced ? fenced[1]!.trim() : trimmed;
   try {
     return JSON.parse(candidate);
   } catch {
     const start = candidate.indexOf("{");
     const end = candidate.lastIndexOf("}");
-    if (start !== -1 && end > start) return JSON.parse(candidate.slice(start, end + 1));
+    if (start !== -1 && end > start) {
+      const slice = candidate.slice(start, end + 1);
+      try {
+        return JSON.parse(slice);
+      } catch {
+        return JSON.parse(repairLooseJson(slice));
+      }
+    }
     throw new SyntaxError("Invalid memory organizer JSON");
   }
 }
@@ -451,7 +652,7 @@ export async function organizeMemory(
     () => {},
   );
   signal.throwIfAborted();
-  const items = parseOrganizerItems(parseMemoryJson(output.output));
+  const items = parseOrganizerItems(parseMemoryItems(output.output));
   const accepted = new Map<string, number>();
   const recordAccepted = (id: string) => accepted.set(id, (accepted.get(id) ?? 0) + 1);
   const batchOrder = new Map(batch.map((message, index) => [message.id, index]));
