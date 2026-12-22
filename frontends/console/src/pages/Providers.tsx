@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { LockKeyhole, Pencil, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { LockKeyhole, Pencil, Plug, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import type { ApiClient, ModelView, ProviderView } from "@agent-platform/api-contracts";
-import { modelGroup } from "@agent-platform/api-contracts";
+import { isOpenRouterConnection, modelGroup } from "@agent-platform/api-contracts";
 import { PageHeader, Section, ActionFeedback } from "../components/Layout.js";
 import { Button } from "../components/ui/Button.js";
 import { ModelSelect } from "../components/ModelSelect.js";
@@ -10,9 +10,10 @@ import { Alert, Badge, EmptyState, LoadError, Skeleton } from "../components/ui/
 import { useResource } from "../hooks/useResource.js";
 import { useAction } from "../hooks/useAction.js";
 import { formatDuration, number } from "../lib/format.js";
+import { OpenRouterRouting } from "./providers/OpenRouterRouting.js";
 import { ProviderEditor } from "./providers/ProviderEditor.js";
 import { ModelEditor } from "./providers/ModelEditor.js";
-import { modelFamilies } from "../lib/model-families.js";
+import { matchesCatalogQuery, modelFamilies } from "../lib/model-families.js";
 import { ModelBrandIcon } from "../components/ModelBrandIcon.js";
 import { CatalogFamily } from "./providers/CatalogFamily.js";
 import { ProviderIcon, providerTypes } from "./providers/provider-types.js";
@@ -29,6 +30,7 @@ export function Providers({ api }: { api: ApiClient }) {
   const [providerEditor, setProviderEditor] = useState<ProviderView | "new" | null>(null);
   const [modelEditor, setModelEditor] = useState<ModelView | "new" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [catalogQuery, setCatalogQuery] = useState("");
   const [catalogGroup, setCatalogGroup] = useState<string | null>(null);
   const [activeProvider, setActiveProvider] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
@@ -38,15 +40,27 @@ export function Providers({ api }: { api: ApiClient }) {
     return () => window.clearTimeout(timer);
   }, [toast]);
   const data = resource.data;
+  const terms = catalogQuery.toLowerCase().match(/\S+/g) ?? [];
+  const providerLabels = new Map(
+    data?.providers.map((p) => [
+      p.id,
+      [p.name, providerTypes[p.adapter].label, isOpenRouterConnection(p) ? "OpenRouter" : ""].join(
+        " ",
+      ),
+    ]),
+  );
   const groups = new Map<string, ModelView[]>();
   for (const model of data?.models ?? []) {
     const group = modelGroup(model);
+    if (!matchesCatalogQuery(model, group, providerLabels.get(model.connectionId) ?? "", terms))
+      continue;
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group)!.push(model);
   }
   const catalogGroups = [...groups]
     .sort(([a], [b]) => a.localeCompare(b, "en"))
     .map(([group, models]) => [group, modelFamilies(models)] as const);
+  const matchCount = [...groups.values()].reduce((n, items) => n + items.length, 0);
   const baseCount = catalogGroups.reduce((sum, [, families]) => sum + families.length, 0);
   const currentGroup = catalogGroups.find(([group]) => group === catalogGroup) ?? catalogGroups[0];
   const providerNames = new Map(data?.providers.map((provider) => [provider.id, provider.name]));
@@ -142,16 +156,34 @@ export function Providers({ api }: { api: ApiClient }) {
         </Section>
         <Section
           title="模型目录"
+          className="catalog-section"
           description={
             data?.models.length
-              ? `${number(baseCount)} 个基础模型 · ${number(data.models.length)} 项配置`
+              ? terms.length
+                ? `匹配 ${number(matchCount)} / ${number(data.models.length)} 项配置`
+                : `${number(baseCount)} 个基础模型 · ${number(data.models.length)} 项配置`
               : "按厂商查看已配置的模型和访问连接。"
           }
           action={
-            <Button onClick={() => setModelEditor("new")} disabled={!data?.providers.length}>
-              <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
-              添加模型
-            </Button>
+            <div className="catalog-actions">
+              {Boolean(data?.models.length) && (
+                <div className="catalog-search">
+                  <Search size={16} aria-hidden="true" />
+                  <input
+                    className="ui-input"
+                    type="search"
+                    aria-label="搜索模型目录"
+                    placeholder="搜索模型、ID 或供应商"
+                    value={catalogQuery}
+                    onChange={(e) => setCatalogQuery(e.target.value)}
+                  />
+                </div>
+              )}
+              <Button onClick={() => setModelEditor("new")} disabled={!data?.providers.length}>
+                <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
+                添加模型
+              </Button>
+            </div>
           }
         >
           {!data && resource.loading ? (
@@ -198,6 +230,12 @@ export function Providers({ api }: { api: ApiClient }) {
                 ))}
               </div>
             </div>
+          ) : terms.length && data?.models.length ? (
+            <EmptyState
+              title="没有匹配的模型"
+              description="试试其他模型名称、ID 或供应商。"
+              action={<Button onClick={() => setCatalogQuery("")}>清空搜索</Button>}
+            />
           ) : (
             !resource.error && (
               <EmptyState
@@ -280,6 +318,7 @@ function ProviderRow({
     revision: number;
     modelCount: number;
   } | null>(null);
+  const [routing, setRouting] = useState(false);
   const [testModelId, setTestModelId] = useState("");
   const [keyCheckRevision, setKeyCheckRevision] = useState<number>();
   const [catalogWarning, setCatalogWarning] = useState<string | null>(null);
@@ -341,6 +380,18 @@ function ProviderRow({
           </div>
         </div>
         <div className="provider-actions">
+          {isOpenRouterConnection(provider) && (
+            <Button
+              disabled={busy || !models.length}
+              title={models.length ? "按模型选择允许的上游" : "请先添加模型"}
+              onClick={() => setRouting(true)}
+            >
+              上游与缓存
+              {provider.openRouter?.modelRoutes.length
+                ? ` · ${provider.openRouter.modelRoutes.length}`
+                : ""}
+            </Button>
+          )}
           <Button onClick={onEdit} disabled={busy}>
             <Pencil size={16} strokeWidth={1.75} aria-hidden="true" />
             编辑
@@ -353,7 +404,7 @@ function ProviderRow({
                 setKeyCheckRevision(provider.revision);
                 void checkKey.execute(
                   () => api.checkProviderKey(provider.id),
-                  "密钥校验通过（仅检查模型列表）。",
+                  "密钥校验通过（未调用模型）。",
                 );
               }}
             >
@@ -484,6 +535,20 @@ function ProviderRow({
             </Alert>
           )}
         </details>
+      )}
+      {routing && testModel && (
+        <OpenRouterRouting
+          api={api}
+          provider={provider}
+          models={models}
+          initialModel={testModel}
+          close={() => setRouting(false)}
+          saved={() => {
+            setRouting(false);
+            refresh();
+            notify({ message: "已保存上游与缓存设置。" });
+          }}
+        />
       )}
       {deleteSnapshot && (
         <Dialog

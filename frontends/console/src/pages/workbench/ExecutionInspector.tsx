@@ -764,6 +764,20 @@ function NodeDetailPane({
                       {node.usage?.cachedInput != null ? number(node.usage.cachedInput) : "未记录"}
                     </dd>
                   </div>
+                  {node.usage?.costUsd != null && (
+                    <div>
+                      <dt>上报费用 (USD)</dt>
+                      <dd className="numeric">
+                        {node.usage.costUsd.toLocaleString("en-US", { maximumFractionDigits: 10 })}
+                      </dd>
+                    </div>
+                  )}
+                  {node.usage?.cacheWrite != null && (
+                    <div>
+                      <dt>缓存写入</dt>
+                      <dd className="numeric">{number(node.usage.cacheWrite)}</dd>
+                    </div>
+                  )}
                 </>
               )}
             </dl>
@@ -779,6 +793,12 @@ function NodeDetailPane({
                 <dt>供应商</dt>
                 <dd>{run?.providerName ?? node.providerId ?? "未记录"}</dd>
               </div>
+              {node.usage?.upstreamProvider && (
+                <div>
+                  <dt>上游服务商</dt>
+                  <dd>{node.usage.upstreamProvider}</dd>
+                </div>
+              )}
               <div>
                 <dt>用途</dt>
                 <dd>{node.purpose ?? kinds[node.kind].label}</dd>

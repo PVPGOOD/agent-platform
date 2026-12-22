@@ -1,5 +1,18 @@
 import { compareModelRelease, type ProviderModel } from "@agent-platform/api-contracts";
 
+export function matchesCatalogQuery(
+  model: ProviderModel,
+  group: string,
+  provider: string,
+  terms: readonly string[],
+) {
+  if (!terms.length) return true;
+  const text = [model.name, model.remoteModelId, model.metadata?.catalogId, group, provider]
+    .join(" ")
+    .toLowerCase();
+  return terms.every((term) => text.includes(term));
+}
+
 const efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "thinking"];
 const tierSuffix =
   /(?:-(none|minimal|low|medium|high|xhigh|max|thinking|fast|tiered)|\((none|minimal|low|medium|high|xhigh|max|thinking|fast|tiered)\))$/i;
