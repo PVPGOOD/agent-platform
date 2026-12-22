@@ -13,6 +13,24 @@ import { loadConversationMedia } from "../agents/media.js";
 import { AUTO_COMPACT_RATIO } from "../agents/memory.js";
 import type { CompactionScheduler } from "./compaction-scheduler.js";
 
+export const OLD_BOT_REPLY_FOLD_CHARS = 400;
+const OLD_BOT_REPLY_PREVIEW_CHARS = 120;
+
+export function foldOldBotReply(
+  item: ArchivedMessage,
+  rawText: string,
+  currentLocalDate: string,
+  quotedIds: ReadonlySet<string>,
+): string {
+  if (rawText.length <= OLD_BOT_REPLY_FOLD_CHARS) return rawText;
+  if (quotedIds.has(item.message.messageId)) return rawText;
+  const itemLocalTime = formatLocalTime(item.message.sentAt);
+  // Use a calendar-day boundary so the folded prefix stays stable for KV prompt caching all day.
+  if (itemLocalTime.slice(0, 10) >= currentLocalDate) return rawText;
+  const preview = rawText.replace(/\s+/g, " ").trim().slice(0, OLD_BOT_REPLY_PREVIEW_CHARS);
+  return `[${itemLocalTime} 较早长回复已折叠，原长 ${rawText.length} 字] ${preview}…（原文保留在归档，需要细节时可按需回查）`;
+}
+
 /** Build a single message/history snapshot. Only per-step evidence and permissions are dynamic. */
 export async function prepareTurnHistory({
   window,
@@ -96,6 +114,8 @@ export async function prepareTurnHistory({
       : store.users.resolveMessageUserId(previousBeforeCurrent) !== run.actorId),
   );
   const compactedReplies = store.research.compactedReplyMap(archived.conversationKey);
+  const currentLocalDate = formatLocalTime(archived.message.sentAt).slice(0, 10);
+  const quotedExternalIds = new Set(quoted.map((q) => q.message.messageId));
   const historyMessages: { role: "user" | "assistant"; content: string }[] = [];
   for (const item of partitioned.direct) {
     if (item.self) {
@@ -111,9 +131,10 @@ export async function prepareTurnHistory({
         });
         continue;
       }
+      const rawText = contextualMessageText(item.message, botUserId);
       historyMessages.push({
         role: "assistant",
-        content: contextualMessageText(item.message, botUserId),
+        content: foldOldBotReply(item, rawText, currentLocalDate, quotedExternalIds),
       });
     } else {
       historyMessages.push({

@@ -13,6 +13,7 @@ import { conversationKey, messageText } from "@agent-platform/protocol";
 import type { ArchivedMessage } from "@agent-platform/store";
 import { assembleContext } from "../packages/core/src/agents/context.js";
 import { parseMemoryItems, parseMemoryJson } from "../packages/core/src/agents/memory.js";
+import { foldOldBotReply } from "../packages/core/src/runs/turn-history.js";
 import { createMockConnector } from "../backends/mock-connector/src/app.js";
 import { createApplication } from "../backends/server/src/app.js";
 import { BUILTIN_MOCK_CONNECTOR_ID } from "../backends/server/src/connectors/manager.js";
@@ -788,6 +789,43 @@ test("parseMemoryItems parses JSONL with line-level fault isolation, repairs quo
   assert.equal(legacy[0]!.slot, "旧格式");
   assert.deepEqual(parseMemoryItems(""), []);
   assert.deepEqual(parseMemoryItems("[]"), []);
+});
+
+test("foldOldBotReply folds long bot replies from previous calendar days while keeping today and quoted replies intact", () => {
+  const longText = `nexttrace 路由追踪报告：${"AS9808 CMNET 跳点 ".repeat(40)}`;
+  const yesterdayMsg = {
+    id: "m-old",
+    connectorId: "mock",
+    conversationKey: '["mock","mock","g"]',
+    self: true,
+    message: {
+      messageId: "ext-old",
+      sentAt: "2026-12-21T08:00:00.000Z",
+      conversation: { platform: "mock", kind: "group", conversationId: "g" },
+      sender: { userId: "bot" },
+      segments: [{ type: "text", text: longText }],
+    },
+  } as unknown as ArchivedMessage;
+  const todayMsg = {
+    ...yesterdayMsg,
+    id: "m-today",
+    message: {
+      ...yesterdayMsg.message,
+      messageId: "ext-today",
+      sentAt: "2026-12-22T02:00:00.000Z",
+    },
+  } as unknown as ArchivedMessage;
+
+  const folded = foldOldBotReply(yesterdayMsg, longText, "2026-12-22", new Set());
+  assert.match(folded, /较早长回复已折叠/);
+  assert.ok(folded.length < longText.length / 2);
+
+  // Quoted old replies stay raw.
+  assert.equal(foldOldBotReply(yesterdayMsg, longText, "2026-12-22", new Set(["ext-old"])), longText);
+  // Same-day replies stay raw to keep KV cache prefix stable.
+  assert.equal(foldOldBotReply(todayMsg, longText, "2026-12-22", new Set()), longText);
+  // Short replies stay raw.
+  assert.equal(foldOldBotReply(yesterdayMsg, "好的", "2026-12-22", new Set()), "好的");
 });
 
 test("update notice groups can be configured via HTTP API and used by UpdateNotices", async () => {

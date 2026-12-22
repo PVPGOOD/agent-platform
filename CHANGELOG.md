@@ -2,6 +2,13 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.15.1] - 2026-12-22
+
+### 修复与优化
+
+- **按天边界折叠较早的 Bot 长回复**：在 `prepareTurnHistory` 组装活跃历史时，自动将前一天及更早、超过 400 字且未被当前回合引用的 Bot 回复折叠为单行预览占位（注明原文仍保留在归档），不删除任何数据库记录。按本地日历日分界，保证当天内前缀缓存稳定命中。
+- **主动压缩去噪**：更新 `COMPACT_MEMORY_INSTRUCTION`，引导压缩模型主动舍弃无长期保留价值的一次性冗长输出（如原始 `nexttrace` / `traceroute` / `ping` 路由追踪报告、测速数值、大段临时日志/报错堆栈、完整对比表及纯水聊），仅保留必要的一句话结论与关键待办/决策，同时仍至少产出 1 条极简摘要以正常推进游标。
+
 ## [v0.15.0] - 2026-12-22
 
 ### 新增
