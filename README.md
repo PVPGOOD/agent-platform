@@ -31,6 +31,7 @@ corepack pnpm dev
 
 - **调试台**：<http://127.0.0.1:5173>
 - **服务端**：<http://127.0.0.1:3100>
+- 前端通过 Vite 热更新。后端通过 `tsx watch` 监听源码、共享包、契约和技能，保存后自动重启，进行中的请求可能中断。仅启动后端可运行 `corepack pnpm dev:server`。如果系统文件事件不可靠，可在启动前设置 `CHOKIDAR_USEPOLLING=1` 和 `CHOKIDAR_INTERVAL=750` 启用轮询。
 - **相关文档**：[架构总览](docs/00-总览.md) · [开发规范](AGENTS.md) · [生产部署](deploy/README.md) · [更新日志](CHANGELOG.md)
 
 ## 技术栈

@@ -2,6 +2,19 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.15.0] - 2026-12-22
+
+### 新增
+
+- **OpenRouter 独立适配器与上游路由**：接入 `@openrouter/sdk`，支持为 OpenRouter（及直连官方地址的兼容连接）按模型或连接配置上游范围、单选上游锁定（`provider.only` + `allow_fallbacks: false`）、会话亲和性（`session_id`）及显式缓存断点。通过官方公开目录拉取模型端点信息，凭据仅用于已配置的服务地址。
+- **供应商控制台与执行详情**：控制台新增 OpenRouter 上游路由面板、端点表格与路由模型视图，补充 MiniMax、Kimi、Qwen、OpenRouter 品牌图标与家族识别。执行详情展示 OpenRouter 返回的实际费用、上游名称与缓存写入量。
+- **开发热重启**：后端 `dev` 脚本改用 `tsx watch` 监听源码、共享包、契约与技能变化并自动重启（文档同步说明轮询环境变量）。
+
+### 修复与优化
+
+- **统一记忆与会话压缩为 JSONL**：`organizeMemory`、`summarizeCompactBatch` 与跨账号记忆归并统一输出每行一条 JSON 对象的 JSONL（向下兼容旧 `{"items":[...]}` 格式）。新增单行故障隔离、未转义双引号 / 原始控制字符 / 尾随逗号自动修复，压缩解析失败时自动重试一次；放宽 `compactItemSchema` 并将超出 12 条的 `evidence` 截断而非整批报错，修复 `qwen4` / `deepseek-flash` 等模型触发 `SyntaxError` 与 `ZodError` 导致无法压缩上下文的问题。
+- **缓存读取与上游 404 归因**：Chat Completions 优先读取 `prompt_tokens_details.cached_tokens` 并严格校验非负整数（写入不计入读取）。区分 OpenRouter 上游模型未找到的 HTTP 404 并标记为可重试错误。
+
 ## [v0.14.0] - 2026-12-21
 
 ### 新增
