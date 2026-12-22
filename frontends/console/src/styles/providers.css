@@ -96,6 +96,49 @@
 .model-family-variant:focus-within {
   background: var(--surface-hover);
 }
+.catalog-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.catalog-search {
+  position: relative;
+  width: min(18rem, 100%);
+  min-width: 0;
+}
+.catalog-search > svg {
+  position: absolute;
+  inset-inline-start: var(--space-3);
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+.catalog-search > .ui-input {
+  padding-inline-start: calc(var(--space-3) * 2 + 1rem);
+}
+.catalog-actions > .ui-button {
+  flex: none;
+}
+@media (max-width: 560px) {
+  .catalog-section > .section-heading {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .catalog-actions {
+    display: contents;
+  }
+  .catalog-search {
+    grid-column: 1/-1;
+    grid-row: 2;
+    width: 100%;
+  }
+  .catalog-actions > .ui-button {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}
 .catalog-families {
   min-width: 0;
   overflow: auto;
@@ -344,4 +387,338 @@
   .provider-identity {
     flex-basis: 100%;
   }
+}
+
+.route-panel,
+.route-detail,
+.route-rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 0;
+}
+.route-workspace {
+  display: grid;
+  grid-template-columns: minmax(14rem, 24%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: clamp(29rem, calc(100dvh - 18rem), 46rem);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+}
+.route-rail {
+  padding: var(--space-3);
+  background: var(--surface-muted);
+  border-inline-end: 1px solid var(--border-subtle);
+}
+.route-tabs,
+.route-chosen,
+.route-traits,
+.router-heading,
+.router-switches,
+.route-vendor,
+.route-settings summary,
+.route-empty {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.route-tabs {
+  gap: var(--space-1);
+}
+.route-tabs .ui-button {
+  flex: 1;
+}
+.route-rail nav,
+.route-results,
+.route-detail {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.route-rail nav {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.route-rail .catalog-search,
+.route-filters .catalog-search {
+  width: 100%;
+}
+.route-model {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-compact);
+  text-align: start;
+  color: var(--foreground);
+  background: transparent;
+  cursor: pointer;
+  min-width: 0;
+  font-size: var(--text-sm);
+  flex: none;
+}
+.route-model > span:first-of-type {
+  flex: 1;
+  min-width: 0;
+}
+.route-model > span:first-of-type > * {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  display: block;
+}
+.route-model small,
+.route-grid small {
+  display: block;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  margin-top: var(--space-1);
+}
+.route-model:hover,
+.route-choice:hover {
+  background: var(--surface-hover);
+}
+.route-model[aria-pressed="true"],
+.route-tabs [aria-pressed="true"],
+.route-choice:has(:checked) {
+  background: var(--nav-selection);
+}
+.route-count {
+  font-size: var(--text-xs);
+  color: var(--accent-strong);
+  white-space: nowrap;
+}
+.route-detail {
+  padding: var(--space-4);
+}
+.route-detail > * {
+  flex-shrink: 0;
+}
+.router-heading,
+.router-switches,
+.route-chosen,
+.route-traits {
+  flex-wrap: wrap;
+}
+.router-heading {
+  justify-content: space-between;
+}
+.router-heading h3 {
+  font-size: var(--text-base);
+  font-weight: 500;
+}
+.route-chosen {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  min-height: var(--space-8);
+}
+.route-chosen button,
+.route-traits span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface-raised);
+  color: var(--foreground);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+.route-chosen button {
+  cursor: pointer;
+}
+.route-chosen button:hover {
+  background: var(--surface-hover);
+}
+.route-traits {
+  gap: var(--space-1);
+}
+.route-traits span {
+  padding-block: 0;
+  background: transparent;
+  color: var(--text-secondary);
+}
+.route-traits .route-pick {
+  color: var(--foreground);
+  background: var(--surface-muted);
+}
+.route-filters {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: var(--space-2);
+}
+.route-filters select {
+  cursor: pointer;
+  min-width: 0;
+}
+.route-results {
+  flex: 1 1 auto;
+  min-height: 13rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+}
+.route-grid {
+  display: grid;
+  align-items: center;
+  grid-template-columns:
+    minmax(0, 1.55fr) minmax(0, 1.5fr) minmax(0, 0.95fr) minmax(0, 1fr) minmax(0, 1fr)
+    minmax(0, 0.7fr);
+  gap: var(--space-2);
+  padding: var(--space-3);
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+.route-grid > span:nth-child(-n + 2) {
+  text-align: start;
+}
+.route-columns {
+  position: sticky;
+  top: 0;
+  background: var(--surface-muted);
+  z-index: 1;
+}
+.route-choice {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  border-top: 1px solid var(--border-subtle);
+}
+.route-choice input {
+  accent-color: var(--accent);
+  flex: none;
+}
+.route-choice:focus-within,
+.route-model:focus-visible {
+  outline: 2px solid var(--focus-outline);
+  outline-offset: -2px;
+}
+.route-vendor > span {
+  min-width: 0;
+}
+.route-empty {
+  padding: var(--space-4);
+  justify-content: center;
+}
+.router-stats summary,
+.route-settings summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+}
+.router-stats p,
+.route-settings fieldset {
+  margin-block-start: var(--space-3);
+}
+.route-settings summary::after {
+  content: "展开";
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+.route-settings[open] summary::after {
+  content: "收起";
+}
+@media (max-width: 1080px) {
+  .route-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .route-columns {
+    display: none;
+  }
+  .route-choice {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    text-align: start;
+  }
+  .route-vendor,
+  .route-traits {
+    grid-column: span 2;
+  }
+  .route-choice .numeric::before {
+    content: attr(data-title);
+    display: block;
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    margin-bottom: var(--space-1);
+  }
+  .route-choice .numeric {
+    font-size: var(--text-xs);
+  }
+}
+@media (max-width: 760px) {
+  .route-workspace {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+    overflow: visible;
+  }
+  .route-rail {
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--border-subtle);
+    gap: var(--space-2);
+  }
+  .route-rail nav {
+    max-height: 9rem;
+  }
+  .route-rail nav,
+  .route-results {
+    overscroll-behavior: auto;
+  }
+  .route-detail {
+    padding: var(--space-3);
+    overflow: visible;
+  }
+  .route-results {
+    max-height: 48dvh;
+    flex: auto;
+  }
+  .route-choice {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .route-vendor,
+  .route-traits {
+    grid-column: 1/-1;
+  }
+  .route-filters select,
+  .route-filters input {
+    font-size: var(--text-xs);
+  }
+}
+
+.route-chosen .ui-checkbox {
+  margin-inline-start: auto;
+}
+.route-model[aria-pressed="true"] {
+  border-inline-start: 3px solid var(--accent);
+}
+
+.route-brand > span:first-of-type {
+  overflow-wrap: anywhere;
+}
+.route-brand[aria-current="true"] {
+  background: var(--nav-selection);
+  color: var(--accent-strong);
+}
+.route-back {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  padding: var(--space-2);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.route-back span:last-child {
+  margin-inline-start: auto;
+  color: var(--text-secondary);
+}
+.route-back:hover {
+  background: var(--surface-hover);
 }

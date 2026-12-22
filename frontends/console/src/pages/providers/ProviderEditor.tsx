@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from "react";
 import {
+  chatEndpoint,
   providerCreateSchema,
   providerPatchSchema,
   providerProbeSchema,
@@ -102,7 +103,7 @@ export function ProviderEditor({
     setProbeNotice(
       (includeModels
         ? `已找到 ${result.value.models?.length ?? 0} 个模型，勾选后随连接一起保存。`
-        : `${adapter === "mock" ? "本地 Mock 可用" : "密钥校验通过"} · ${formatDuration(result.value.latencyMs)}（仅检查模型列表）`) +
+        : `${adapter === "mock" ? "本地 Mock 可用" : "密钥校验通过"} · ${formatDuration(result.value.latencyMs)}（未调用模型）`) +
         (gateway ? ` 网关：${gatewayLabels[gateway]}。` : ""),
     );
   }
@@ -216,14 +217,18 @@ export function ProviderEditor({
                     ? "https://gateway.example/v1"
                     : adapter === "deepseek"
                       ? "https://api.deepseek.com"
-                      : "留空使用官方地址"
+                      : (chatEndpoint(adapter) ?? "留空使用官方地址")
                 }
                 required={adapter === "openai-compatible"}
                 onChange={connectionChanged}
                 description={
                   adapter === "openai-compatible"
                     ? "兼容接口使用 Chat Completions，请填写服务提供的基础地址。"
-                    : `可留空使用官方地址 · ${providerTypes[adapter].protocol}`
+                    : adapter === "openrouter"
+                      ? "留空使用 OpenRouter 官方地址。自动启用会话路由，仅为 Claude 和支持显式缓存的 Qwen 型号标记断点。"
+                      : chatEndpoint(adapter)
+                        ? "默认使用国际站。其他区域请填写与密钥对应的 API 地址。"
+                        : `可留空使用官方地址 · ${providerTypes[adapter].protocol}`
                 }
                 error={errors.baseUrl}
               />
@@ -282,7 +287,7 @@ export function ProviderEditor({
                   </Button>
                   {probe.pending && (
                     <span className="caption" role="status">
-                      正在检查模型列表…
+                      正在验证连接…
                     </span>
                   )}
                 </div>
