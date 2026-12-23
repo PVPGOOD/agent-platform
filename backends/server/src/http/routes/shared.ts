@@ -37,6 +37,7 @@ export interface RouteDependencies {
   pricing?: ModelPricingCatalog | undefined;
   regressionDir?: string | undefined;
   vault?: CredentialVault | undefined;
+  requestRestart?: (() => "managed" | "process") | undefined;
 }
 
 export type RouteFn = (

@@ -116,6 +116,10 @@ import {
   updateStatusSchema,
   updateCheckSchema,
   updateNoticeGroupsSchema,
+  platformRestartResultSchema,
+  ingestStateSchema,
+  ingestStatePatchSchema,
+  type IngestStatePatch,
   messageViewSchema,
   pageSchema,
   runViewSchema,
@@ -668,6 +672,23 @@ export class ApiClient {
       revealedSecretSchema,
       "POST",
       builtinSecretRevealSchema.parse({ key }),
+    );
+  }
+  restartPlatform() {
+    return this.request("/system/restart", platformRestartResultSchema, "POST", {});
+  }
+  conversationIngestState(conversationId: string) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversationId)}/ingest-state`,
+      ingestStateSchema,
+    );
+  }
+  updateConversationIngestState(conversationId: string, input: IngestStatePatch) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversationId)}/ingest-state`,
+      ingestStateSchema,
+      "PUT",
+      ingestStatePatchSchema.parse(input),
     );
   }
 }

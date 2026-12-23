@@ -402,6 +402,23 @@ export type UpdateAction = z.infer<typeof updateActionSchema>;
 export const updateCheckSchema = z.object({ queued: z.literal(true) });
 export const updateNoticeGroupsSchema = z.array(z.string().trim().min(1).max(512)).max(64);
 export type UpdateNoticeGroupId = string;
+export const platformRestartResultSchema = z.strictObject({
+  accepted: z.literal(true),
+  mode: z.enum(["managed", "process"]),
+});
+export type PlatformRestartResult = z.infer<typeof platformRestartResultSchema>;
+export const ingestStateSchema = z.strictObject({
+  conversationKey: z.string(),
+  connectorId: z.string(),
+  conversationPaused: z.boolean(),
+  connectorPaused: z.boolean(),
+});
+export type IngestState = z.infer<typeof ingestStateSchema>;
+export const ingestStatePatchSchema = z.strictObject({
+  conversationPaused: z.boolean().optional(),
+  connectorPaused: z.boolean().optional(),
+});
+export type IngestStatePatch = z.infer<typeof ingestStatePatchSchema>;
 export const errorSchema = z.object({
   error: z.object({
     code: z.string(),

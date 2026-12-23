@@ -7,6 +7,8 @@ import {
   conversationViewSchema,
   deliveryViewSchema,
   executionViewSchema,
+  ingestStatePatchSchema,
+  ingestStateSchema,
   messageViewSchema,
   pageSchema,
   runViewSchema,
@@ -65,6 +67,58 @@ export function registerWorkbenchRoutes(ctx: RouteContext): void {
         return { deleted: true };
     }
   });
+  route("GET", "/conversations/:id/ingest-state", ingestStateSchema, (request) => {
+    const conversationKey = id(request);
+    const conv = store.archive.conversations().find((item) => item.id === conversationKey);
+    if (!conv) throw new HttpError(404, "NOT_FOUND", "会话不存在");
+    const paused = store.settings.get<{ conversations?: string[]; connectors?: string[] }>(
+      "ingest.paused",
+    ) ?? { conversations: [], connectors: [] };
+    return {
+      conversationKey,
+      connectorId: conv.connectorId,
+      conversationPaused: Boolean(paused.conversations?.includes(conversationKey)),
+      connectorPaused: Boolean(paused.connectors?.includes(conv.connectorId)),
+    };
+  });
+  route(
+    "PUT",
+    "/conversations/:id/ingest-state",
+    ingestStateSchema,
+    (request) => {
+      const conversationKey = id(request);
+      const conv = store.archive.conversations().find((item) => item.id === conversationKey);
+      if (!conv) throw new HttpError(404, "NOT_FOUND", "会话不存在");
+      const patch = ingestStatePatchSchema.parse(request.body);
+      const current = store.settings.get<{ conversations?: string[]; connectors?: string[] }>(
+        "ingest.paused",
+      ) ?? { conversations: [], connectors: [] };
+      const conversations = new Set(current.conversations ?? []);
+      const connectors = new Set(current.connectors ?? []);
+      if (patch.conversationPaused !== undefined) {
+        if (patch.conversationPaused) conversations.add(conversationKey);
+        else conversations.delete(conversationKey);
+      }
+      if (patch.connectorPaused !== undefined) {
+        if (patch.connectorPaused) connectors.add(conv.connectorId);
+        else connectors.delete(conv.connectorId);
+      }
+      const next = {
+        conversations: [...conversations],
+        connectors: [...connectors],
+      };
+      store.settings.set("ingest.paused", next);
+      const result = {
+        conversationKey,
+        connectorId: conv.connectorId,
+        conversationPaused: conversations.has(conversationKey),
+        connectorPaused: connectors.has(conv.connectorId),
+      };
+      store.settings.audit("ingest.state.updated", result);
+      return result;
+    },
+    ingestStatePatchSchema,
+  );
   route("GET", "/conversations/:id/messages", pageSchema(messageViewSchema), (request) => {
     const page = store.archive.page(id(request), cursor(request));
     const humanMessageIds = page.items.filter((item) => !item.self).map((item) => item.id);

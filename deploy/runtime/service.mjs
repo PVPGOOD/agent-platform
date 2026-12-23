@@ -264,6 +264,16 @@ class Service {
             child.send({ type: "update-info", id: message.id, latest }, () => {});
         });
       }
+      if (message?.type === "restart-platform" && child === this.child && !this.stopping) {
+        void (async () => {
+          await stopChild(child);
+          if (!this.stopping) {
+            await this.startChild(version, digest, false);
+            await this.status(this.state.paused ? "paused" : "ready");
+          }
+        })().catch((error) => console.error("Platform restart:", error.message));
+        return;
+      }
       if (child === this.child && (!trial || this.childActivated)) {
         const accepted = this.control(message?.type);
         if (message?.id && message.type?.endsWith("-update") && child.connected)
