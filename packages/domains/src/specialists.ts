@@ -23,6 +23,7 @@ export const researchAgent: AgentDefinition = {
     wallMs: 120_000,
     maxOutputTokens: 6_144,
     maxOutputCharacters: 24_000,
+    softTotalTokens: 75_000,
   },
   instruction: loadSystemSkillContent("system_agent_research"),
 };
