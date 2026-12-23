@@ -418,7 +418,7 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     assert.ok(dynamicContext.availableTools?.platform?.includes("context_status"));
     assert.deepEqual(
       (await call("GET", "/agents")).json().map((item: { id: string }) => item.id),
-      ["chat.main", "research.agent", "coding.specialist", "system.guard", "system.memory"],
+      ["chat.main", "research.agent", "coding.specialist", "system.guard", "system.router", "system.memory"],
     );
     const guard = (await call("GET", "/agents"))
       .json()

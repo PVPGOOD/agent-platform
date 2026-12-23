@@ -162,9 +162,11 @@ export function Agents({
                 onDirtyChange={setBindingDirty}
                 confirmDiscard={confirmDiscard}
               />
-              {current.id !== "system.guard" && current.id !== "system.memory" && (
-                <AgentMcpEditor id={current.id} api={api} onDirtyChange={setMcpDirty} />
-              )}
+              {current.id !== "system.guard" &&
+                current.id !== "system.memory" &&
+                current.id !== "system.router" && (
+                  <AgentMcpEditor id={current.id} api={api} onDirtyChange={setMcpDirty} />
+                )}
             </div>
           </div>
         )}
@@ -252,6 +254,7 @@ function AgentMcpEditor({
 }) {
   const resource = useResource(useCallback(() => api.agentMcp(id), [api, id]));
   const [draft, setDraft] = useState<string[] | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
   const [expandedServers, setExpandedServers] = useState<Record<string, boolean>>({});
   const action = useAction();
   const data = resource.data;
@@ -295,32 +298,43 @@ function AgentMcpEditor({
   return (
     <Section
       title="MCP 工具"
-      description="未自定义时自动跟随当前版本内置默认工具分配；勾选修改并保存后转为独立配置。"
+      description="仅在此处维护 Agent 的工具分配；默认收起以聚焦模型配置。"
       action={
         data && (
           <div className="row wrap">
             <Badge tone={data.usesDefault ? "success" : "neutral"}>
               {data.usesDefault ? "跟随默认" : "已自定义"}
             </Badge>
-            <Button
-              disabled={!dirty || action.pending}
-              onClick={async () => {
-                const result = await action.execute(
-                  () => api.saveAgentMcp(id, { revision: data.revision, toolIds: selected }),
-                  "MCP 工具选择已保存",
-                );
-                if (result.ok) {
-                  setDraft(null);
-                  resource.refresh();
-                }
-              }}
-            >
-              保存 MCP 工具选择
+            <Button variant="ghost" onClick={() => setPanelOpen((value) => !value)}>
+              {panelOpen ? (
+                <ChevronDown size={15} strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={15} strokeWidth={1.75} aria-hidden="true" />
+              )}
+              {panelOpen ? "收起工具" : `展开工具 (${selected.length}/${choices.length})`}
             </Button>
+            {(panelOpen || dirty) && (
+              <Button
+                disabled={!dirty || action.pending}
+                onClick={async () => {
+                  const result = await action.execute(
+                    () => api.saveAgentMcp(id, { revision: data.revision, toolIds: selected }),
+                    "MCP 工具选择已保存",
+                  );
+                  if (result.ok) {
+                    setDraft(null);
+                    resource.refresh();
+                  }
+                }}
+              >
+                保存 MCP 工具选择
+              </Button>
+            )}
           </div>
         )
       }
     >
+      {panelOpen && (
       <div className="surface-body compact-stack">
         {resource.error && <LoadError message={resource.error} retry={resource.refresh} />}
         {!data && resource.loading && <Skeleton rows={3} />}
@@ -429,6 +443,7 @@ function AgentMcpEditor({
         )}
         <ActionFeedback error={action.error} success={action.success} />
       </div>
+      )}
     </Section>
   );
 }

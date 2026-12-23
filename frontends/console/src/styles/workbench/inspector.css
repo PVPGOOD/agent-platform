@@ -390,7 +390,14 @@
   font-variant-numeric: tabular-nums;
 }
 .inspector-step-usage {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+}
+.inspector-step-usage dt,
+.inspector-step-usage dd {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
 }
 .inspector-metrics:not(.inspector-step-usage) > div:last-child:nth-child(odd) {
   grid-column: 1 / -1;

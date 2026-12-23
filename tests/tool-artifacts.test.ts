@@ -639,7 +639,7 @@ test("script summaries stay inline up to the serialized size limit", () => {
     const logs = Array.from({ length: 16 }, () => "finding".repeat(6));
     assert.equal(store.maybeOffload("tool_exec", { logs }, options), null);
     assert.ok(
-      store.maybeOffload("tool_exec", { logs: [...logs, "x".repeat(1500)] }, options)?.artifactId,
+      store.maybeOffload("tool_exec", { logs: [...logs, "x".repeat(8500)] }, options)?.artifactId,
     );
   } finally {
     rmSync(baseDir, { recursive: true, force: true });

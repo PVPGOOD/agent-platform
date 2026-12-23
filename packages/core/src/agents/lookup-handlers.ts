@@ -5,7 +5,7 @@ import {
   type LazyToolRuntime,
   type BuiltinToolHandlers,
 } from "@agent-platform/tools";
-import { readSkills } from "@agent-platform/domains";
+import { formatGuideKey, readSkills } from "@agent-platform/domains";
 import { formatLocalTime } from "./context.js";
 import type { MemoryService } from "./memory-service.js";
 import type { ExecutionScope } from "./execution.js";
@@ -157,7 +157,7 @@ export function lookupHandlers(
         const readKeys = [
           ...freshSkills.filter((skill) => skill.resumeHint).map((skill) => skill.name),
           ...freshRefs.map((ref) => `${ref.skill}/${ref.reference}`),
-        ];
+        ].map((key) => formatGuideKey(key, agent.id));
         if (readKeys.length) options.onGuideRead?.(readKeys);
       }
       return {

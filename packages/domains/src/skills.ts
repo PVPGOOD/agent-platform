@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -281,6 +282,29 @@ function resolveReference(
     reference: refFile,
     content: cached.content,
   };
+}
+
+export function skillContentVersion(key: string, agentId?: string): string | undefined {
+  const normalized = key.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  const result = readSkills([normalized], { agentId });
+  const content = result.skills[0]?.content ?? result.references[0]?.content;
+  if (!content) return undefined;
+  return createHash("sha256").update(content).digest("hex").slice(0, 8);
+}
+
+export function resolveCurrentGuideKey(rawKey: string, agentId?: string): string | null {
+  const sep = rawKey.lastIndexOf("@");
+  if (sep <= 0) return rawKey;
+  const key = rawKey.slice(0, sep);
+  const hash = rawKey.slice(sep + 1);
+  const current = skillContentVersion(key, agentId);
+  if (!current || current !== hash) return null;
+  return key;
+}
+
+export function formatGuideKey(key: string, agentId?: string): string {
+  const hash = skillContentVersion(key, agentId);
+  return hash ? `${key}@${hash}` : key;
 }
 
 export function readSkills(

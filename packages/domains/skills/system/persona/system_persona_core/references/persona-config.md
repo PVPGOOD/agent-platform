@@ -21,7 +21,7 @@
     "study-and-productivity": 4,
     "life-and-utility": 4,
     "emotion-and-comfort": 3,
-    "tech-and-coding": 2
+    "tech-and-coding": 3
   },
   "addressing": {
     "self_reference_default": "我",

@@ -286,13 +286,16 @@ if (entryInput) {
       .slice(0, 3);
   }
 } else {
-  roots = files
-    .filter((f) => ENTRY_BASENAMES.has(path.posix.basename(f.rel).toLowerCase()))
+  const isTestOrExample = (rel) => /(?:^|\/)(?:tests?|specs?|__tests__|examples?|samples?|fixtures?|benchmarks?)\//i.test(rel);
+  const srcFiles = files.filter((f) => !isTestOrExample(f.rel));
+  const pool = srcFiles.length > 0 ? srcFiles : files;
+  roots = pool
+    .filter((f) => ENTRY_BASENAMES.has(path.posix.basename(f.rel).toLowerCase()) || /plugin\.cs$/i.test(f.rel))
     .sort((a, b) => (forward.get(b.rel)?.length || 0) - (forward.get(a.rel)?.length || 0))
     .slice(0, 4)
     .map((f) => f.rel);
   if (!roots.length) {
-    roots = files
+    roots = pool
       .sort((a, b) => (forward.get(b.rel)?.length || 0) - (forward.get(a.rel)?.length || 0))
       .slice(0, 3)
       .map((f) => f.rel);

@@ -220,11 +220,20 @@ export function createDispatcher({
       (depth === "deep" ||
         (requestedBudget?.maxToolRounds ?? 0) > 4 ||
         (requestedBudget?.maxToolCalls ?? 0) > 8);
-    const childCatalog =
+    const defaultCommand = configuredCatalog.find(
+      (entry) => entry.defaultWorkspaceCommand,
+    )?.contract;
+    const wrongExecTool =
+      defaultCommand?.name === "sandbox_host_exec"
+        ? "sandbox_exec"
+        : defaultCommand?.name === "sandbox_exec"
+          ? "sandbox_host_exec"
+          : undefined;
+    const childCatalog = (
       name === "coding" || deep
         ? configuredCatalog
-        : configuredCatalog.filter((entry) => entry.contract.name !== "research_checkpoint");
-    const defaultCommand = childCatalog.find((entry) => entry.defaultWorkspaceCommand)?.contract;
+        : configuredCatalog.filter((entry) => entry.contract.name !== "research_checkpoint")
+    ).filter((entry) => entry.contract.name !== wrongExecTool);
     const childAllowedTools = childCatalog.map((entry) => entry.contract.name);
     const childLazyRuntime = new LazyToolRuntime(childCatalog);
     const subagentMemoryCard = memoryService.buildSubagentCard(archived, name, effectiveTasks);
@@ -335,12 +344,12 @@ export function createDispatcher({
           : plan === "inventory"
             ? 3
             : plan === "assessment"
-              ? 5
+              ? 8
               : 8;
     const defaultCalls = Math.min(
       maxCallsCeiling,
       plannedCalls,
-      Math.floor(12 / effectiveTasks.length),
+      Math.floor(16 / effectiveTasks.length),
     );
     const effectiveToolCalls = Math.min(
       extraPass ? Math.min(maxCallsCeiling, 4) : maxCallsCeiling,
@@ -429,12 +438,23 @@ export function createDispatcher({
       },
     });
     const child = buildChildDefinition(effectiveToolCalls, effectiveToolRounds);
+    if (guides.length) {
+      trace(
+        "skill.inline",
+        JSON.stringify({
+          agent: definition.id,
+          ...(plan ? { plan } : {}),
+          guides: guides.map((g) => g.name),
+        }),
+      );
+    }
     trace(
       previous ? "subagent.resume" : "subagent.dispatch",
       JSON.stringify({
         template: name,
         ...(plan ? { plan } : {}),
         ...(depth ? { depth } : {}),
+        ...(guides.length ? { guides: guides.map((g) => g.name) } : {}),
         sessionIds: taskState.map((t) => t.sessionId),
         count: effectiveTasks.length,
         maxToolCalls: effectiveToolCalls,
@@ -635,6 +655,21 @@ export function createDispatcher({
       };
       store.subagents.save(session, archived.conversationKey, actorId);
       sessions.set(sessionId, session);
+      const presentationHint =
+        plan === "assessment"
+          ? "原样保留 output 中的 Markdown 表格与实测数字，不压成散点，不贴主观风险标签，不自行补算未定义的综合总分。"
+          : undefined;
+      trace(
+        "subagent.handoff",
+        JSON.stringify({
+          agent: child.id,
+          template: name,
+          ...(plan ? { plan } : {}),
+          sessionId,
+          status: control.stopped ? (control.stopped === "pause" ? "paused" : "partial") : "done",
+          outputChars: clamped.length,
+        }),
+      );
       if (control.stopped)
         return {
           sessionId,
@@ -648,6 +683,7 @@ export function createDispatcher({
         status: "done",
         sessionId,
         output: clamped,
+        ...(presentationHint ? { presentation: presentationHint } : {}),
         ...partial,
         ...(usedRefs ? { refs: usedRefs } : {}),
       };

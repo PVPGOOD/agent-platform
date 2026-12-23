@@ -49,7 +49,6 @@ export const codingAgent: AgentDefinition = {
     wallMs: 240_000,
     maxOutputTokens: 6_144,
     maxOutputCharacters: 18_000,
-    softTotalTokens: 90_000,
   },
   instruction: loadSystemSkillContent("system_agent_coding"),
 };

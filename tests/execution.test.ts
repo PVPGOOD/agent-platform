@@ -819,7 +819,7 @@ test("persona reference pages are recorded in guideReads and deduplicated across
     const firstRun = store.runs.list()[0]!;
     assert.equal(firstRun.state, "done", firstRun.error ?? JSON.stringify(firstRun));
     assert.ok(firstRun.guideReads?.names.length === 1);
-    assert.equal(firstRun.guideReads!.names[0], "system_persona_core/motherly-care.md");
+    assert.match(firstRun.guideReads!.names[0]!, /^system_persona_core\/motherly-care\.md@[a-f0-9]{8}$/);
 
     platform.receive("mock", event(2, "妈妈"));
     await platform.idle();

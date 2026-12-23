@@ -99,22 +99,54 @@ if (action === "profile") {
   const child = require("node:child_process").spawn("git",
     ["log","--no-show-signature","--format=%h%x09%ct%x09%aN%x09%aE%x09%P%x09%s", ...rangeArgs,head,"--",...(targetPath?[targetPath]:[])],
     {windowsHide:true,stdio:["ignore","pipe","inherit"]});
-  const authors = new Map(), months = new Map();
-  let firstCommit=null, latestCommit=null, totalCommits=0, mergeCommits=0;
+  const authors = new Map(), months = new Map(), days30 = new Map(), activeAuthors90d = new Set(), commitTimes = [], prefixCounts = new Map(), recentMerges = [], recentSubjects = [];
+  const asOfMs = Date.now();
+  const ms30d = 30 * 86400000, ms90d = 90 * 86400000, ms180d = 180 * 86400000;
+  let firstCommit=null, latestCommit=null, totalCommits=0, mergeCommits=0, commits30d=0, commits90d=0, commits180d=0;
   const lines = require("node:readline").createInterface({input:child.stdout, crlfDelay:Infinity});
   lines.on("line",line=>{
     const [sha,time,author,email,parents,...subject]=line.split("\t");
-    const date=new Date(Number(time)*1000).toISOString();
+    const tsMs=Number(time)*1000;
+    const date=new Date(tsMs).toISOString();
     const month=date.slice(0,7);
     const merge=parents.includes(" ");
+    const subjText=subject.join(" ").slice(0,120);
+    const suspectedBot=/\[bot\]$/i.test(author);
     const key=(email||author||"unknown").toLowerCase();
-    const identity=authors.get(key)||{author:author.slice(0,80),suspectedBot:/\[bot\]$/i.test(author),commits:0,merges:0};
+    const identity=authors.get(key)||{author:author.slice(0,80),suspectedBot,commits:0,merges:0};
     identity.commits++;
     if(merge) {mergeCommits++;identity.merges++;}
     authors.set(key,identity);
-    const sample={sha,date,subject:subject.join(" ").slice(0,120)};
+    if (Number.isFinite(tsMs)) {
+      commitTimes.push(tsMs);
+      const age = asOfMs - tsMs;
+      if (age <= ms180d && age >= -86400000) commits180d++;
+      if (age <= ms90d && age >= -86400000) {
+        commits90d++;
+        if (!suspectedBot) activeAuthors90d.add(key);
+      }
+      if (age <= ms30d && age >= -86400000) {
+        commits30d++;
+        const dayKey = date.slice(0, 10);
+        const dayBucket = days30.get(dayKey) || { date: dayKey, ordinary: 0, merges: 0, subjects: [] };
+        if (merge) dayBucket.merges++;
+        else dayBucket.ordinary++;
+        if (dayBucket.subjects.length < 3) dayBucket.subjects.push(subjText.slice(0, 64));
+        days30.set(dayKey, dayBucket);
+      }
+    }
+    const sample={sha,date,subject:subjText};
     if(!firstCommit||date<firstCommit.date)firstCommit=sample;
     if(!latestCommit||date>latestCommit.date)latestCommit=sample;
+    if(totalCommits<30){
+      const pm=/^([a-z][a-z0-9_-]{1,15})(?:\([^)]+\))?!?:/.exec(subjText);
+      const pKey=pm?pm[1].toLowerCase():(merge?"merge":"other");
+      prefixCounts.set(pKey,(prefixCounts.get(pKey)||0)+1);
+      if(recentSubjects.length<12) recentSubjects.push({sha,date,author:author.slice(0,40),subject:subjText});
+    }
+    if((merge||/#\d+/.test(subjText))&&recentMerges.length<8){
+      recentMerges.push({sha,date,subject:subjText});
+    }
     const bucket=months.get(month)||{month,ordinary:0,merges:0};
     if(merge) bucket.merges++;
     else {bucket.ordinary++; if(!bucket.sample||date>bucket.sample.date)bucket.sample=sample;}
@@ -140,6 +172,48 @@ if (action === "profile") {
       }
     }
     const identities=[...authors.values()].sort((a,b)=>b.commits-a.commits);
+    const humanIdentities=identities.filter(a=>!a.suspectedBot);
+    const busBase=humanIdentities.length>0?humanIdentities:identities;
+    const busTotal=busBase.reduce((acc,a)=>acc+a.commits,0);
+    let busAcc=0, minAuthorsFor50Percent=0;
+    for(const a of busBase){
+      busAcc+=a.commits;
+      minAuthorsFor50Percent++;
+      if(busAcc>=busTotal*0.5) break;
+    }
+    const top1SharePercent=busTotal?Math.round((busBase[0].commits/busTotal)*1000)/10:0;
+
+    commitTimes.sort((a,b)=>a-b);
+    let longestGapDays=0;
+    for(let i=1;i<commitTimes.length;i++){
+      const gap=(commitTimes[i]-commitTimes[i-1])/86400000;
+      if(gap>longestGapDays) longestGapDays=gap;
+    }
+    longestGapDays=Math.round(longestGapDays*10)/10;
+    const daysSinceLastCommit=latestCommit?Math.max(0,Math.round(((asOfMs-Date.parse(latestCommit.date))/86400000)*10)/10):null;
+    const recentTags=(git(["tag","--merged","HEAD","--sort=-creatordate"],true)||"")
+      .split(/\r?\n/).filter(Boolean).slice(0,6)
+      .map(tag=>{
+        const row=git(["log","-1","--format=%h%x09%cI","refs/tags/"+tag,"--"],true);
+        if(!row) return {tag};
+        const [taggedCommit,commitDate]=row.split("\t");
+        return {tag,taggedCommit,commitDate};
+      });
+    const mergeRatio=totalCommits?Math.round((mergeCommits/totalCommits)*1000)/1000:0;
+    const last30dByDay=[...days30.values()].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,31);
+
+    const areaRaw=git(["log","-n","30","--name-only","--pretty=format:",...rangeArgs,head,"--",...(targetPath?[targetPath]:[])],true)||"";
+    const areaCounts=new Map();
+    for(const line of areaRaw.split(/\r?\n/)){
+      const fp=line.trim();
+      if(!fp) continue;
+      const parts=fp.split("/");
+      const area=parts.length>=2?parts.slice(0,2).join("/"):parts[0];
+      areaCounts.set(area,(areaCounts.get(area)||0)+1);
+    }
+    const topAreas=[...areaCounts.entries()].sort((a,b)=>b[1]-a[1]).slice(0,8).map(([area,touches])=>({area,touches}));
+    const topPrefixes=[...prefixCounts.entries()].sort((a,b)=>b[1]-a[1]).slice(0,8).map(([prefix,count])=>({prefix,count}));
+
     // Evenly spaced active months are leads, not inferred milestones.
     const count=Math.min(6,samples.length,limit);
     const examples=Array.from({length:count},(_,i)=>samples[Math.round(i*(samples.length-1)/Math.max(1,count-1))]);
@@ -147,6 +221,9 @@ if (action === "profile") {
       action,head,branch,selection,isShallow,note:unshallowNote,
       basis:"HEAD 可达历史，提交时间 UTC，首末按时间。按 mailmap 作者邮箱（缺失用名称）计身份，含疑似 [bot]，不等于人数。样本是等距活跃月的末次普通提交。",
       totalCommits,mergeCommits,uniqueAuthors:authors.size,suspectedBots:identities.filter(a=>a.suspectedBot).length,
+      busFactor:{minAuthorsFor50Percent,top1SharePercent},
+      maintenance:{asOf:new Date(asOfMs).toISOString(),daysSinceLastCommit,commits30d,commits90d,commits180d,activeAuthors90d:activeAuthors90d.size,longestGapDays,mergeRatio,recentTags,last30dByDay},
+      recentFocus:{windowCommits:Math.min(30,totalCommits),topPrefixes,topAreas,recentMerges,recentSubjects},
       topAuthors:identities.slice(0,Math.min(limit,8)),firstCommit,latestCommit,examples,peak,monthly
     }));
   });
