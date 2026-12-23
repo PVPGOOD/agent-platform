@@ -2,6 +2,19 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.15.4] - 2026-12-22
+
+### 新增
+
+- **数据包导入、一键跨机器迁移与密钥按需查看（PR #80）**：支持在「设置 → 数据与备份」中导入 `agent-platform-bundle/v1` JSON 数据包（SHA-256 校验、`merge`/`replace` 模式、受保护域二次确认、自动 `pre-import` 安全快照）；新增可选未脱敏导出（`includeSecrets: true` / `secretEncoding: "plain"`），导入时自动使用目标机 `master.key` 重新加密保存，实现一键跨机器迁移；新增统一复用的 `RevealSecretControl` 组件，支持按需查看/复制已保存的供应商 API Key 与 MCP 密钥。
+- **切换主模型防抖自动压缩（PR #79）**：切换 `chat.main` 主用模型时自动在后台用旧模型与旧 Router 快照触发一次上下文压缩（`keepRecent: 2`），带 10s 防抖（A→B→C 保留初始热缓存模型 A，A→B→A 直接取消），避免新模型直接承接大段无缓存历史。
+
+### 修复与优化
+
+- **参考页去重与联网调研步骤增强（PR #79）**：将 `freshRefs`（如 `system_persona_core/motherly-care.md`）与预注入语感页持久化写入 `guideReads` 并跨轮去重，避免重复调用 `skills_read`；增强陌生词/歧义词结合记忆做领域假设消歧、动态盘点时效锚定及一手官方博客/论文/技术解读并发深挖规范。
+- **导出脱敏类型修复（PR #80）**：`redactSecrets` 不再把布尔值和数字（如 `hasCredential`）脱敏为 `"[REDACTED]"`，并在导入老脱敏包时自动兼容还原。
+- **工作台特定宽度布局抖动修复（PR #79）**：`.app-body` 改为 Flex 列布局自适应 `.topbar` 真实高度，统一 `767px` 响应式断点，单面板模式关闭 `.wb-panels` 滚动条。
+
 ## [v0.15.3] - 2026-12-22
 
 ### 新增
