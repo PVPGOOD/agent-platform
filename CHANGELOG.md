@@ -2,6 +2,20 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.15.5] - 2026-12-22
+
+### 新增
+
+- **平台在线重启与消息接收暂停（PR #82）**：支持在「设置 → 平台更新」通过 IPC 触发平台重启，并支持按会话或按连接器暂停与恢复消息接收。
+- **架构与调用链出图工具（PR #84）**：新增 `sandbox_render_diagram`（ELK.js + `@napi-rs/canvas`），免 Chromium 渲染默认亮色主题的 PNG 架构图与调用链图，支持分组、组内方向、跨语言签名、`file:line` 锚点及扇入/扇出标记；配套新增 `architecture-diagram` 按需技能。
+- **可配置轻量路由与客观仓库评估（PR #83）**：开放 `system.router` 模型绑定配置；`git_insights(profile)` 补充贡献集中度、活跃度与近期重心统计，`repo_topology` 补充工程卫生、CI 与测试摘要，配套客观三表评估指南与通用评分参考页。
+
+### 修复与优化
+
+- **Skill 哈希版本化与预算修复（PR #83）**：技能加载记录改为内容哈希版本化，避免更新后误用旧缓存；修复输出字符预算误计入网关元数据导致提前中断的问题；移除子 Agent 硬编码的软 token 上限，并按运行模式隐藏不匹配的命令执行工具。
+- **内置调试连接器媒体回传（PR #84）**：为 `mock-builtin` 补齐本地媒体桥接，修复 `sandbox_export_file` 在调试台内无法发送图片附件的问题。
+- **执行详情与人设口吻统一（PR #83）**：优化执行链路轮询、子任务交接展示与 MCP 编辑器默认折叠，修复工具名和用量指标截断；统一技术与日常场景的对话口吻。
+
 ## [v0.15.4] - 2026-12-22
 
 ### 新增
