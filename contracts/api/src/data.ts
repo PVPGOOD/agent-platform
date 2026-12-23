@@ -91,17 +91,44 @@ export type DataResetResult = z.infer<typeof dataResetResultSchema>;
 
 export const dataExportRequestSchema = z.strictObject({
   domains: z.array(dataDomainSchema).min(1).max(6).default(["config", "identities", "memory", "knowledge"]),
+  includeSecrets: z.boolean().default(false),
 });
 export type DataExportRequest = z.infer<typeof dataExportRequestSchema>;
+
+export const dataSecretEncodingSchema = z.enum(["redacted", "vault", "plain"]);
+export type DataSecretEncoding = z.infer<typeof dataSecretEncodingSchema>;
 
 export const dataExportBundleSchema = z.strictObject({
   format: z.literal("agent-platform-bundle/v1"),
   exportedAt: z.string().min(1),
   schemaVersion: z.number().int().min(0),
-  sanitized: z.literal(true),
+  sanitized: z.boolean(),
+  secretEncoding: dataSecretEncodingSchema.optional(),
   domainVersions: z.record(z.string(), z.number().int().min(1)),
   checksums: z.record(z.string(), z.string()),
   domains: z.record(z.string(), z.record(z.string(), z.array(z.record(z.string(), z.unknown())))),
   notes: z.array(z.string()),
 });
 export type DataExportBundle = z.infer<typeof dataExportBundleSchema>;
+
+export const dataImportModeSchema = z.enum(["merge", "replace"]);
+export type DataImportMode = z.infer<typeof dataImportModeSchema>;
+
+export const dataImportRequestSchema = z.strictObject({
+  bundle: dataExportBundleSchema,
+  domains: z.array(dataDomainSchema).min(1).max(6).optional(),
+  mode: dataImportModeSchema.default("merge"),
+  createBackup: z.boolean().default(true),
+  confirmProtected: z.boolean().default(false),
+});
+export type DataImportRequest = z.infer<typeof dataImportRequestSchema>;
+
+export const dataImportResultSchema = z.strictObject({
+  domains: z.array(dataDomainSchema),
+  mode: dataImportModeSchema,
+  importedRecords: z.number().int().min(0),
+  byDomain: z.record(z.string(), z.number().int().min(0)),
+  backup: dataBackupInfoSchema.nullable(),
+  warnings: z.array(z.string()),
+});
+export type DataImportResult = z.infer<typeof dataImportResultSchema>;

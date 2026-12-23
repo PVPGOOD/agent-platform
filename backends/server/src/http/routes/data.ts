@@ -4,19 +4,70 @@ import {
   dataBackupRestoreResultSchema,
   dataExportBundleSchema,
   dataExportRequestSchema,
+  dataImportRequestSchema,
+  dataImportResultSchema,
   dataResetApplySchema,
   dataResetPreviewSchema,
   dataResetRequestSchema,
   dataResetResultSchema,
   dataStatusSchema,
+  type DataDomain,
 } from "@agent-platform/api-contracts";
-import { sha256Json } from "@agent-platform/store";
+import { DATA_DOMAIN_SPECS, sha256Json } from "@agent-platform/store";
 import { HttpError } from "../../errors.js";
 import type { RouteContext } from "./shared.js";
 
+const VALID_DOMAINS = new Set<string>(DATA_DOMAIN_SPECS.map((spec) => spec.domain));
+
 const SECRET_KEY_PATTERN =
   /(secret|token|api[-_]?key|password|encrypted|authorization|credential|bearer|private[-_]?key)/i;
+const VAULT_FIELD_KEYS = new Set(["encryptedKey", "encryptedToken", "encrypted"]);
 const REDACTED_MARKER = "[REDACTED]";
+
+function transformVaultFields(
+  value: unknown,
+  transform: (raw: string) => string,
+  parentKey?: string,
+): unknown {
+  if (parentKey && VAULT_FIELD_KEYS.has(parentKey) && typeof value === "string" && value) {
+    try {
+      return transform(value);
+    } catch {
+      return value;
+    }
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => transformVaultFields(item, transform));
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = transformVaultFields(entry, transform, key);
+    }
+    return out;
+  }
+  return value;
+}
+
+function transformSettingsRows(
+  domain: string,
+  table: string,
+  rows: Array<Record<string, unknown>>,
+  transform: (raw: string) => string,
+): Array<Record<string, unknown>> {
+  if (domain !== "config" || table !== "settings") return rows;
+  return rows.map((row) => {
+    if (typeof row.data !== "string") return row;
+    try {
+      return {
+        ...row,
+        data: JSON.stringify(transformVaultFields(JSON.parse(row.data), transform)),
+      };
+    } catch {
+      return row;
+    }
+  });
+}
 
 function redactSecrets(value: unknown, parentKey?: string): unknown {
   if (parentKey && SECRET_KEY_PATTERN.test(parentKey) && typeof value === "string" && value) {
@@ -28,7 +79,14 @@ function redactSecrets(value: unknown, parentKey?: string): unknown {
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (SECRET_KEY_PATTERN.test(key) && entry !== null && entry !== undefined && entry !== "") {
+      const isPrimitiveMeta = typeof entry === "boolean" || typeof entry === "number";
+      if (
+        SECRET_KEY_PATTERN.test(key) &&
+        !isPrimitiveMeta &&
+        entry !== null &&
+        entry !== undefined &&
+        entry !== ""
+      ) {
         out[key] = REDACTED_MARKER;
       } else {
         out[key] = redactSecrets(entry, key);
@@ -37,6 +95,46 @@ function redactSecrets(value: unknown, parentKey?: string): unknown {
     return out;
   }
   return value;
+}
+
+function restoreRedactedSecrets(incoming: unknown, existing: unknown, parentKey?: string): unknown {
+  if (
+    parentKey &&
+    SECRET_KEY_PATTERN.test(parentKey) &&
+    incoming === REDACTED_MARKER &&
+    typeof existing === "string" &&
+    existing
+  ) {
+    return existing;
+  }
+  if (Array.isArray(incoming)) {
+    const existingArr = Array.isArray(existing) ? existing : [];
+    return incoming.map((item, idx) => restoreRedactedSecrets(item, existingArr[idx]));
+  }
+  if (incoming !== null && typeof incoming === "object") {
+    const existingObj =
+      existing !== null && typeof existing === "object"
+        ? (existing as Record<string, unknown>)
+        : {};
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(incoming as Record<string, unknown>)) {
+      if (
+        SECRET_KEY_PATTERN.test(key) &&
+        entry === REDACTED_MARKER &&
+        existingObj[key] !== undefined &&
+        existingObj[key] !== null &&
+        existingObj[key] !== ""
+      ) {
+        out[key] = existingObj[key];
+      } else if (key === "hasCredential" && entry === REDACTED_MARKER) {
+        out[key] = typeof existingObj.hasCredential === "boolean" ? existingObj.hasCredential : false;
+      } else {
+        out[key] = restoreRedactedSecrets(entry, existingObj[key], key);
+      }
+    }
+    return out;
+  }
+  return incoming;
 }
 
 function sanitizeExportedRows(
@@ -76,7 +174,7 @@ function sanitizeExportedRows(
 export function registerDataRoutes({
   route,
   id,
-  deps: { store },
+  deps: { store, vault },
 }: RouteContext): void {
   route("GET", "/data/status", dataStatusSchema, () => store.data.status());
 
@@ -164,20 +262,35 @@ export function registerDataRoutes({
     dataExportBundleSchema,
     (request) => {
       const input = dataExportRequestSchema.parse(request.body ?? {});
+      const includeSecrets = input.includeSecrets === true;
+      const portablePlaintext = includeSecrets && Boolean(vault);
       const raw = store.data.exportDomainData(input.domains);
       const domains: Record<string, Record<string, Array<Record<string, unknown>>>> = {};
       const checksums: Record<string, string> = {};
       for (const [domain, tables] of Object.entries(raw.domains)) {
-        const sanitizedTables: Record<string, Array<Record<string, unknown>>> = {};
+        const exportedTables: Record<string, Array<Record<string, unknown>>> = {};
         for (const [table, rows] of Object.entries(tables)) {
-          const sanitized = sanitizeExportedRows(domain, table, rows);
-          sanitizedTables[table] = sanitized;
-          checksums[`${domain}/${table}`] = sha256Json(sanitized);
+          const outRows = includeSecrets
+            ? portablePlaintext
+              ? transformSettingsRows(domain, table, rows, (val) => vault!.decrypt(val))
+              : rows
+            : sanitizeExportedRows(domain, table, rows);
+          exportedTables[table] = outRows;
+          checksums[`${domain}/${table}`] = sha256Json(outRows);
         }
-        domains[domain] = sanitizedTables;
+        domains[domain] = exportedTables;
       }
+      const secretEncoding = !includeSecrets
+        ? ("redacted" as const)
+        : portablePlaintext
+          ? ("plain" as const)
+          : ("vault" as const);
       const notes = [
-        "导出模式为 sanitized：所有 API Key、Token、凭据与加密密文字段已替换为 [REDACTED]。",
+        !includeSecrets
+          ? "导出模式为 sanitized：所有 API Key、Token、凭据与加密密文字段已替换为 [REDACTED]。"
+          : portablePlaintext
+            ? "导出模式为 portable plaintext（含明文密钥，不加密）：可直接一键导入任意机器并自动用目标机 master.key 重新加密，请务必妥善保管该文件。"
+            : "导出模式为 vault（保留原始密文字段）：迁移到另一台机器时需匹配 .data/master.key。",
       ];
       if (input.domains.includes("memory") && !input.domains.includes("chat")) {
         notes.push("已导出记忆域但未包含聊天域：memory_evidence 中的 message_id 仅作历史引用保留。");
@@ -189,7 +302,8 @@ export function registerDataRoutes({
         format: "agent-platform-bundle/v1" as const,
         exportedAt: new Date().toISOString(),
         schemaVersion: raw.schemaVersion,
-        sanitized: true as const,
+        sanitized: !includeSecrets,
+        secretEncoding,
         domainVersions: raw.domainVersions,
         checksums,
         domains,
@@ -197,5 +311,127 @@ export function registerDataRoutes({
       };
     },
     dataExportRequestSchema,
+  );
+
+  route(
+    "POST",
+    "/data/import",
+    dataImportResultSchema,
+    (request) => {
+      const input = dataImportRequestSchema.parse(request.body);
+      const { bundle, mode, createBackup, confirmProtected } = input;
+      const requestedDomains = input.domains ?? (Object.keys(bundle.domains) as DataDomain[]);
+      const domains = requestedDomains.filter((d) => VALID_DOMAINS.has(d) && bundle.domains[d]);
+      if (!domains.length) {
+        throw new HttpError(400, "INVALID_BUNDLE", "数据包中没有可导入的有效数据域");
+      }
+      for (const domain of domains) {
+        const tables = bundle.domains[domain] ?? {};
+        for (const [table, rows] of Object.entries(tables)) {
+          const checksumKey = `${domain}/${table}`;
+          const expected = bundle.checksums[checksumKey];
+          if (expected && sha256Json(rows) !== expected) {
+            throw new HttpError(
+              400,
+              "CHECKSUM_MISMATCH",
+              `数据包校验失败：${checksumKey} 内容与 checksums 不一致`,
+            );
+          }
+        }
+      }
+
+      const existingSettings = new Map<string, string>();
+      if (domains.includes("config")) {
+        const current = store.data.exportDomainData(["config"]).domains.config?.settings ?? [];
+        for (const row of current) {
+          if (typeof row.key === "string" && typeof row.data === "string") {
+            existingSettings.set(row.key, row.data);
+          }
+        }
+      }
+
+      const warnings: string[] = [];
+      let preservedSecretCount = 0;
+      let missingSecretCount = 0;
+      let reencryptedCount = 0;
+      if (domains.includes("config") && bundle.sanitized) {
+        warnings.push(
+          "导入的配置包为脱敏包（含 [REDACTED]）：已自动保留本机已存在的真实密钥，缺失的凭据请在「供应商与模型」中补充填写。",
+        );
+      } else if (domains.includes("config") && bundle.secretEncoding === "plain" && vault) {
+        warnings.push("已使用本机 master.key 自动重新加密导入的明文密钥，无需手动拷贝源机 master.key。");
+      }
+      if (domains.includes("memory") && !domains.includes("chat")) {
+        warnings.push("已导入记忆域但未包含聊天域：memory_evidence 中的 message_id 仅作历史引用保留。");
+      }
+      if (domains.includes("knowledge")) {
+        warnings.push("JSON 数据包不包含研究库磁盘文件（.data/research/）。");
+      }
+
+      try {
+        const result = store.data.importDomainData(domains, bundle.domains, {
+          mode,
+          createBackup,
+          confirmProtected,
+          extraWarnings: warnings,
+          transformRow: (domain, table, row) => {
+            if (domain !== "config" || table !== "settings" || typeof row.key !== "string") {
+              return row;
+            }
+            if (typeof row.data !== "string") return row;
+            if (bundle.secretEncoding === "plain" && vault) {
+              try {
+                const incomingJson = JSON.parse(row.data);
+                const reencrypted = transformVaultFields(incomingJson, (val) => {
+                  reencryptedCount += 1;
+                  return vault.encrypt(val);
+                });
+                return { ...row, data: JSON.stringify(reencrypted) };
+              } catch {
+                return row;
+              }
+            }
+            if (!row.data.includes(REDACTED_MARKER)) return row;
+            const prevRaw = existingSettings.get(row.key);
+            if (!prevRaw) {
+              missingSecretCount += 1;
+              return row;
+            }
+            try {
+              const incomingJson = JSON.parse(row.data);
+              const existingJson = JSON.parse(prevRaw);
+              const merged = restoreRedactedSecrets(incomingJson, existingJson);
+              preservedSecretCount += 1;
+              return { ...row, data: JSON.stringify(merged) };
+            } catch {
+              return row;
+            }
+          },
+        });
+        if (reencryptedCount > 0) {
+          result.warnings.push(`已重新加密 ${reencryptedCount} 个密钥/凭据字段。`);
+        }
+        if (preservedSecretCount > 0) {
+          result.warnings.push(`已为 ${preservedSecretCount} 项配置保留本机现有密钥/凭据。`);
+        }
+        if (missingSecretCount > 0) {
+          result.warnings.push(`有 ${missingSecretCount} 项配置包含 [REDACTED] 且本机无对应旧值，请手动补齐密钥。`);
+        }
+        store.data.recordAudit("data.import.applied", {
+          domains: result.domains,
+          mode: result.mode,
+          importedRecords: result.importedRecords,
+          backupId: result.backup?.id ?? null,
+        });
+        return result;
+      } catch (error) {
+        throw new HttpError(
+          400,
+          "IMPORT_REJECTED",
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    },
+    dataImportRequestSchema,
   );
 }

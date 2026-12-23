@@ -266,6 +266,7 @@ export async function createApplication(
     broadcasts,
     pricing,
     regressionDir,
+    vault,
   });
   const consoleDist = resolve(projectRoot, "frontends/console/dist");
   if (existsSync(consoleDist))
