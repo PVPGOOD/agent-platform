@@ -14,18 +14,18 @@
   --paper-700: #5b574f;
   --paper-900: #302e29;
 
-  /* ---------- tier 1: dark neutrals (ink) ---------- */
-  --ink-950: #121311;
-  --ink-900: #191a18;
-  --ink-850: #20211f;
-  --ink-800: #262724;
-  --ink-750: #30312c;
-  --ink-700: #343530;
-  --ink-650: #383a35;
-  --ink-450: #6f7168;
-  --ink-400: #96988f;
-  --ink-300: #b6b7b0;
-  --ink-50: #eeefeb;
+  /* ---------- tier 1: dark neutrals (soft matte charcoal / M3 & Arc UI) ---------- */
+  --ink-950: #0d0d0f;
+  --ink-900: #131316;
+  --ink-850: #19191d;
+  --ink-800: #212126;
+  --ink-750: #2a2a30;
+  --ink-700: #33333a;
+  --ink-650: #3c3c44;
+  --ink-450: #5c5c66;
+  --ink-400: #8e8e98;
+  --ink-300: #b8b8c2;
+  --ink-50: #e8e8ed;
 
   /* ---------- tier 1: accents ---------- */
   --violet-l-50: #f0eafa;
@@ -47,16 +47,16 @@
   /* ---------- tier 1: status ---------- */
   --green-l-50: #edf7f0;
   --green-l-700: #21714a;
-  --green-d-50: #203329;
-  --green-d-300: #86cba1;
+  --green-d-50: #14261c;
+  --green-d-300: #7fd4a1;
   --amber-l-50: #fdf5e5;
   --amber-l-700: #8d5c14;
-  --amber-d-50: #383023;
-  --amber-d-300: #ddbb78;
+  --amber-d-50: #292114;
+  --amber-d-300: #e6be72;
   --red-l-50: #fdf0f1;
   --red-l-700: #b43842;
-  --red-d-50: #3d252c;
-  --red-d-300: #f0a0a8;
+  --red-d-50: #2d191d;
+  --red-d-300: #f29ca6;
 
   /* ---------- tier 2: theme-independent ---------- */
   color-scheme: light;
@@ -156,13 +156,13 @@
   --surface: var(--ink-850);
   --surface-raised: var(--ink-800);
   --surface-muted: var(--ink-900);
-  --surface-hover: var(--ink-650);
+  --surface-hover: rgba(255, 255, 255, 0.06);
   --foreground: var(--ink-50);
   --text-secondary: var(--ink-300);
   --text-muted: var(--ink-400);
-  --border: var(--ink-700);
-  --border-subtle: var(--ink-750);
-  --border-strong: var(--ink-450);
+  --border: rgba(255, 255, 255, 0.09);
+  --border-subtle: rgba(255, 255, 255, 0.055);
+  --border-strong: rgba(255, 255, 255, 0.2);
 
   --accent: var(--violet-d-300);
   --accent-strong: var(--violet-d-250);
@@ -182,32 +182,30 @@
   --control-thumb: var(--ink-50);
   --control-thumb-on: var(--violet-d-950);
 
-  --shadow-floating: 0 16px 48px color-mix(in oklab, #000000 55%, transparent);
-  --overlay: color-mix(in oklab, #000000 62%, transparent);
+  --shadow-floating: 0 18px 48px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --overlay: rgba(0, 0, 0, 0.62);
 }
 
+/* ---------- accent themes (light & dark consolidated) ---------- */
 :root[data-accent="neutral"] {
   --accent: var(--paper-900);
   --accent-strong: var(--paper-900);
   --accent-subtle: var(--paper-150);
   --accent-foreground: var(--paper-0);
 }
-
 :root[data-theme="dark"][data-accent="neutral"] {
-  --accent: var(--ink-50);
-  --accent-strong: var(--ink-50);
-  --accent-subtle: var(--ink-750);
+  --accent: #d4d4dc;
+  --accent-strong: #ececf1;
+  --accent-subtle: rgba(255, 255, 255, 0.08);
   --accent-foreground: var(--ink-950);
   --control-thumb-on: var(--ink-950);
 }
-
 :root[data-accent="blue"] {
   --accent: var(--blue-l-600);
   --accent-strong: var(--blue-l-700);
   --accent-subtle: var(--blue-l-50);
   --accent-foreground: var(--paper-0);
 }
-
 :root[data-theme="dark"][data-accent="blue"] {
   --accent: var(--blue-d-300);
   --accent-strong: var(--blue-d-250);

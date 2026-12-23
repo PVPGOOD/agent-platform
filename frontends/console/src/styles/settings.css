@@ -641,7 +641,7 @@
 }
 .sb-menu {
   width: 150px;
-  box-shadow: 0 6px 22px #0002;
+  box-shadow: var(--shadow-floating);
 }
 .sb-menu button {
   width: 100%;
@@ -705,7 +705,7 @@
 .sb-xterm {
   min-height: 0;
   flex: 1;
-  background: #151817;
+  background: var(--ink-950);
   padding: var(--space-2);
   overflow: hidden;
 }

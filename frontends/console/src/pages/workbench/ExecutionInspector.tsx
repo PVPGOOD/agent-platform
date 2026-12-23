@@ -1034,13 +1034,9 @@ export function ExecutionInspector({
   const content = (
     <>
       <div className="inspector-heading">
-        <div className="min-w-0">
-          <div className="row wrap">
-            <h2>{mode === "panel" ? "执行详情" : "执行链路"}</h2>
-            {runStateBadge && <Badge tone={runStateBadge.tone}>{runStateBadge.label}</Badge>}
-            {autoFollowing && <Badge tone="neutral">最新消息</Badge>}
-            {run?.modelName && <code className="inspector-model-pill">{run.modelName}</code>}
-          </div>
+        <div className="inspector-heading-title">
+          <h2>{mode === "panel" ? "执行详情" : "执行链路"}</h2>
+          {runStateBadge && <Badge tone={runStateBadge.tone}>{runStateBadge.label}</Badge>}
         </div>
         <div className="inspector-head-actions">
           {nodes.length > 0 && (
