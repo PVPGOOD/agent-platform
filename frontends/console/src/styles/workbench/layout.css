@@ -1,10 +1,18 @@
+@media (min-width: 768px) {
+  .app-body:has(.page-container--workbench) {
+    height: 100dvh;
+    overflow: hidden;
+  }
+}
 .page-container--workbench {
   max-width: none;
   padding-top: var(--space-5);
   padding-bottom: var(--space-4);
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - var(--topbar-height));
+  flex: 1;
+  height: auto;
+  min-height: 0;
   overflow: hidden;
 }
 .page-container--workbench > .workbench-top {
@@ -228,6 +236,9 @@
   overflow: auto;
   overscroll-behavior: contain;
   isolation: isolate;
+}
+.wb-panels.no-trace.no-sandbox {
+  overflow: hidden;
 }
 .wb-panels > :is(.conversation-panel, .execution-inspector, .workspace-panel),
 .wb-handle,
