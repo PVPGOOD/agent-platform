@@ -72,7 +72,7 @@ export const sandboxStatusSchema = (() => {
 
 export const sandboxRepoTopologyName = "sandbox_repo_topology";
 export const sandboxRepoTopologyDescription =
-  "对 Alpine 沙箱 /workspace 中已拉取的项目目录一键生成结构化拓扑报告：包含去噪目录节点树、.NET/Node/Go/Rust/Python 模块清单与内部依赖边、Mermaid 依赖拓扑图、语言统计、核心文档与入口文件清单。适合在 git clone 后第一时间建立项目全局认知。";
+  "对 Alpine 沙箱 /workspace 内的现有项目目录一键生成结构化拓扑报告：包含去噪目录节点树、.NET/Node/Go/Rust/Python 模块清单与内部依赖边、工程卫生与 CI/CD/测试摘要（hygiene: License/Security/Contributing/CI workflows 触发器与测试/发版/安全扫描标记/测试目录与数量/依赖自动化/锁文件/二进制产物）、Mermaid 依赖拓扑图、语言统计、核心文档与入口文件清单。适合在 git clone 后第一时间建立项目全局与质量认知。";
 export const sandboxRepoTopologyInput = z.strictObject({
   cwd: relativeCwd.describe("必填：/workspace 下的相对项目目录，例如 'moshiro'"),
   maxDepth: z.number().int().min(1).max(8).default(4).describe("目录树最大展开深度（1–8），默认 4"),
@@ -117,6 +117,85 @@ export const sandboxCallGraphInput = z.strictObject({
 });
 export const sandboxCallGraphSchema = (() => {
   const { $schema: _, ...rest } = z.toJSONSchema(sandboxCallGraphInput, { io: "input" });
+  return rest;
+})();
+
+export const sandboxRenderDiagramName = "sandbox_render_diagram";
+export const sandboxRenderDiagramDescription =
+  "使用 ELK.js（自动分层正交布线）+ Skia（@napi-rs/canvas）在工作区/沙箱中渲染高清 PNG 架构图与调用链图（免 Chromium，默认亮色主题对齐前端 tokens.css，原生支持中文、file:line 锚点、跨语言 signature、↓in ↑out 扇入/扇出收束标记与等宽代码块）。无 groups 时为左目录树+右调用链+源码卡片；传入 groups 时切换为分组全景架构视图，支持每组独立设置 direction（TB 递进调用 / LR 平行并列）。生成后可调 sandbox_export_file(kind='image', sendToChat=true) 发回当前会话/连接器。";
+export const sandboxRenderDiagramInput = z.strictObject({
+  outputPath: relativeCwd
+    .min(1)
+    .default("outputs/architecture.png")
+    .describe("相对工作区的输出路径（建议 outputs/*.png），如 'outputs/myparser-providers.png'"),
+  title: z.string().trim().min(1).max(120).describe("图表主标题"),
+  subtitle: z.string().trim().max(200).optional().describe("可选副标题或数据口径说明"),
+  direction: z.enum(["LR", "TB"]).default("LR").describe("布局方向：LR（从左到右，默认）或 TB（从上到下）"),
+  theme: z.enum(["dark", "light"]).default("light").describe("主题：light（亮色，默认，对齐 tokens.css paper 表面）或 dark（深灰）"),
+  layout: z
+    .enum(["auto", "tree", "architecture"])
+    .default("auto")
+    .describe("布局模式：auto（有 groups 时走分层子系统架构，否则走左树+右调用链+源码）、tree（强制左目录树+右调用链+源码）、architecture（强制分层子系统架构图）"),
+  groups: z
+    .array(
+      z.strictObject({
+        id: z.string().trim().min(1).max(80),
+        label: z.string().trim().min(1).max(80).describe("子系统名称，如 FRONTEND / CONSOLE、AGENT RUNTIME"),
+        sublabel: z.string().trim().max(120).optional().describe("可选目录范围，如 frontends/console/"),
+        direction: z
+          .enum(["LR", "TB"])
+          .optional()
+          .describe("可选：组内布局方向。TB 表示递进调用（默认跟随全局），LR 表示平行/横向展开（如多个平级 Provider 或工具）"),
+        nodeIds: z.array(z.string().trim().min(1).max(80)).min(1).max(16),
+      }),
+    )
+    .max(8)
+    .optional()
+    .describe("可选：传入后切换为子系统分组全景架构视图（前后端、运行时、模型工具、持久化分区展示）"),
+  nodes: z
+    .array(
+      z.strictObject({
+        id: z.string().trim().min(1).max(80),
+        label: z.string().trim().min(1).max(80),
+        kind: z
+          .enum(["fn", "class", "method", "interface", "type", "const", "module", "file"])
+          .optional()
+          .describe("可选（推荐填写）：符号/节点类型，如 fn、class、method、interface、type、const、module、file"),
+        signature: z
+          .string()
+          .trim()
+          .max(160)
+          .optional()
+          .describe("可选（推荐填写）：跨语言参数与返回类型签名，如 TS '(req: ModelRequest) => CompiledFrame'、C# 'Task<Result> ParseAsync(string url)'、Python '(x: str) -> None'"),
+        sublabel: z
+          .string()
+          .trim()
+          .max(240)
+          .optional()
+          .describe("可选：节点职责说明/摘要短句（不要传 summary 字段，请用 sublabel）"),
+        location: z.string().trim().max(120).optional().describe("可选：源码位置，如 packages/models/src/cache.ts:38"),
+        code: z.string().trim().max(600).optional().describe("可选：1–5 行关键代码片段（等宽代码块展示）"),
+        tag: z.string().trim().max(32).optional(),
+        role: z.enum(["entry", "hub", "module", "shared", "default"]).optional(),
+      }),
+    )
+    .min(1)
+    .max(60)
+    .describe("节点列表（建议 4–30 个以保持清晰可读）"),
+  edges: z
+    .array(
+      z.strictObject({
+        from: z.string().trim().min(1).max(80),
+        to: z.string().trim().min(1).max(80),
+        label: z.string().trim().max(40).optional(),
+      }),
+    )
+    .max(120)
+    .default([])
+    .describe("有向边列表"),
+});
+export const sandboxRenderDiagramSchema = (() => {
+  const { $schema: _, ...rest } = z.toJSONSchema(sandboxRenderDiagramInput, { io: "input" });
   return rest;
 })();
 
@@ -169,7 +248,7 @@ const safeGitRef = z
 
 export const sandboxGitInsightsName = "sandbox_git_insights";
 export const sandboxGitInsightsDescription =
-  "直接基于工作区本地 .git 分析完整历史与代码 Diff（检测到浅克隆时自动 unshallow，无需 Docker 也不消耗 GitHub API）：项目评估首选 profile（阶段提交、逐月普通/合并提交、贡献身份），支持 overview（最早维护时间与总览）、recent_commits（近期 commit 精确时间戳含时区、改动文件统计与时段分布）、diff（指定提交或范围的真实代码改动与提交时间）、authors（贡献者排行）、activity（按月提交频率）、hotspots（高频改动文件）、file_history（单文件演进历史）。";
+  "直接基于工作区本地 .git 分析完整历史与代码 Diff（检测到浅克隆时自动 unshallow，无需 Docker 也不消耗 GitHub API）：项目评估首选 profile（阶段提交、逐月普通/合并提交、贡献身份、busFactor 贡献集中度、maintenance 近30/90/180天提交/活跃作者/最长间隔/合并比/recentTags、recentFocus 近期提交前缀/高频目录/Merge PR 主线），支持 overview（最早维护时间与总览）、recent_commits（近期 commit 精确时间戳含时区、改动文件统计与时段分布）、diff（指定提交或范围的真实代码改动与提交时间）、authors（贡献者排行）、activity（按月提交频率）、hotspots（高频改动文件）、file_history（单文件演进历史）。";
 export const sandboxGitInsightsInput = z.strictObject({
   cwd: relativeCwd.describe("必填：工作区下的相对 git 仓库目录，例如 'agent-platform'"),
   action: z
@@ -428,6 +507,7 @@ export const sandboxToolNames = [
   sandboxExportFileName,
   sandboxRepoTopologyName,
   sandboxCallGraphName,
+  sandboxRenderDiagramName,
   sandboxCodeInspectName,
   sandboxGitInsightsName,
   sandboxGitPrepareName,
@@ -524,6 +604,12 @@ export const sandboxToolSpecs: readonly SandboxToolSpec[] = [
     description: sandboxCallGraphDescription,
     schema: sandboxCallGraphSchema,
     parse: (input) => sandboxCallGraphInput.parse(workspaceArgs(input)),
+  },
+  {
+    name: sandboxRenderDiagramName,
+    description: sandboxRenderDiagramDescription,
+    schema: sandboxRenderDiagramSchema,
+    parse: (input) => sandboxRenderDiagramInput.parse(input),
   },
   {
     name: sandboxCodeInspectName,

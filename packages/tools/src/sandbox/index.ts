@@ -4,5 +4,6 @@ export * from "./docker-client.js";
 export * from "./mcp-bridge.js";
 export * from "./topology.js";
 export * from "./callgraph.js";
+export * from "./render-diagram.js";
 export * from "./code-inspect.js";
 export * from "./git-insights.js";

@@ -9,7 +9,11 @@ import { AgentPlatform, agentToolCatalog } from "@agent-platform/core";
 import { PlatformStore } from "@agent-platform/store";
 import { CredentialVault } from "./credentials.js";
 import { ConfigurationService } from "./configuration.js";
-import { ConnectorManager, connectorHttpUrl } from "./connectors/manager.js";
+import {
+  BUILTIN_MOCK_CONNECTOR_ID,
+  ConnectorManager,
+  connectorHttpUrl,
+} from "./connectors/manager.js";
 import { registerRoutes } from "./http/routes.js";
 import { HttpError } from "./errors.js";
 import { McpExtensions } from "./mcp.js";
@@ -53,6 +57,7 @@ export async function createApplication(
     },
   });
   const githubMcp = new GitHubMcpConfiguration(store, vault);
+  let inboundMediaRef: InboundMedia | undefined;
   const sandbox = new SandboxMcpConfiguration(
     store,
     undefined,
@@ -60,35 +65,70 @@ export async function createApplication(
       const sample = store.archive.messages(conversationKey).at(-1);
       if (!sample) return undefined;
       const endpoint = connector.endpoint(sample.connectorId);
-      if (!endpoint) return undefined;
-      return {
-        baseUrl: connectorHttpUrl(endpoint).href,
-        token: endpoint.token,
-        publicBasePath: `/api/v1/media/${encodeURIComponent(sample.connectorId)}/`,
-        sendMedia: async (_, media) => {
-          const res = await connector.send(sample.connectorId, {
-            v: 1,
-            kind: "action",
-            id: crypto.randomUUID(),
-            ts: new Date().toISOString(),
-            payload: {
-              type: "message.send",
-              conversation: sample.message.conversation,
-              segments: [
-                {
-                  type: "media",
-                  kind: media.kind,
-                  mediaId: media.mediaId,
-                  ...(media.url ? { url: media.url } : {}),
-                  fileName: media.fileName,
-                  mimeType: media.mimeType,
-                  size: media.size,
-                },
-              ],
-            },
-          });
-          return { sent: true, messageId: res.messageId };
+      const isBuiltinMock =
+        !endpoint &&
+        sample.connectorId === BUILTIN_MOCK_CONNECTOR_ID &&
+        connector.hasBuiltinMock() &&
+        Boolean(inboundMediaRef);
+      if (!endpoint && !isBuiltinMock) return undefined;
+      const publicBasePath = `/api/v1/media/${encodeURIComponent(sample.connectorId)}/`;
+      const sendMedia = async (
+        _: string,
+        media: {
+          mediaId: string;
+          url?: string;
+          fileName: string;
+          mimeType: string;
+          size: number;
+          kind: "file" | "image" | "audio" | "video";
         },
+      ) => {
+        const res = await connector.send(sample.connectorId, {
+          v: 1,
+          kind: "action",
+          id: crypto.randomUUID(),
+          ts: new Date().toISOString(),
+          payload: {
+            type: "message.send",
+            conversation: sample.message.conversation,
+            segments: [
+              {
+                type: "media",
+                kind: media.kind,
+                mediaId: media.mediaId,
+                ...(media.url ? { url: media.url } : {}),
+                fileName: media.fileName,
+                mimeType: media.mimeType,
+                size: media.size,
+              },
+            ],
+          },
+        });
+        return { sent: true, messageId: res.messageId };
+      };
+      if (isBuiltinMock) {
+        return {
+          baseUrl: "",
+          token: "",
+          publicBasePath,
+          uploadMedia: async ({ bytes, fileName, mimeType, kind }) => {
+            const saved = await inboundMediaRef!.saveLocal(sample.connectorId, bytes, mimeType);
+            return {
+              mediaId: saved.mediaId,
+              fileName,
+              mimeType: saved.mimeType,
+              size: saved.size,
+              kind,
+            };
+          },
+          sendMedia,
+        };
+      }
+      return {
+        baseUrl: connectorHttpUrl(endpoint!).href,
+        token: endpoint!.token,
+        publicBasePath,
+        sendMedia,
       };
     },
     () => ({
@@ -108,6 +148,7 @@ export async function createApplication(
     sandbox,
     connector,
   );
+  inboundMediaRef = inboundMedia;
   const builtinMcps = new BuiltinMcpRegistry()
     .register(githubMcp)
     .register(new WebFetchMcpConfiguration(store))
@@ -170,6 +211,16 @@ export async function createApplication(
     (archived, run) => controls.command(archived, run),
     (conversationKey) => broadcasts.contextEventsFor(conversationKey),
   );
+  platform.setIngestPausedCheck((connectorId, conversationKey) => {
+    const paused = store.settings.get<{ conversations?: string[]; connectors?: string[] }>(
+      "ingest.paused",
+    );
+    if (!paused) return false;
+    return Boolean(
+      paused.connectors?.includes(connectorId) ||
+        paused.conversations?.includes(conversationKey),
+    );
+  });
   configuration.onMainModelSwitch = (event) =>
     platform.compactForModelSwitch(event.previousRouter, {
       fromModelId: event.fromModelId,
@@ -267,6 +318,18 @@ export async function createApplication(
     pricing,
     regressionDir,
     vault,
+    requestRestart: () => {
+      if (deployment?.updates && process.connected && process.send) {
+        setTimeout(() => {
+          process.send?.({ type: "restart-platform" }, () => {});
+        }, 150).unref?.();
+        return "managed";
+      }
+      setTimeout(() => {
+        process.emit("SIGTERM");
+      }, 150).unref?.();
+      return "process";
+    },
   });
   const consoleDist = resolve(projectRoot, "frontends/console/dist");
   if (existsSync(consoleDist))

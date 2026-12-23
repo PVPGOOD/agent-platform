@@ -58,6 +58,18 @@ export class InboundMedia {
     const bytes = await readFile(join(this.directory(id), mediaId)).catch(() => undefined);
     if (bytes) return { bytes, mimeType: imageType(bytes) ?? "application/octet-stream" };
   }
+  async saveLocal(id: string, bytes: Buffer, mimeType?: string) {
+    if (!id.startsWith("mock-")) throw new Error("Local media is only supported for mock connectors");
+    const dir = this.directory(id);
+    await mkdir(dir, { recursive: true });
+    const mediaId = randomUUID().replaceAll("-", "");
+    await writeFile(join(dir, mediaId), bytes, { flag: "wx", mode: 0o600 });
+    return {
+      mediaId,
+      size: bytes.length,
+      mimeType: imageType(bytes) ?? mimeType ?? "application/octet-stream",
+    };
+  }
   async upload(id: string, uploads: SimulatorMessage["uploads"]) {
     if (!uploads?.length) return {};
     let total = 0;

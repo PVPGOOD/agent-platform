@@ -7,6 +7,9 @@ import {
   sandboxCallGraphDescription,
   sandboxCallGraphInput,
   sandboxCallGraphName,
+  sandboxRenderDiagramDescription,
+  sandboxRenderDiagramInput,
+  sandboxRenderDiagramName,
   sandboxCodeInspectDescription,
   sandboxCodeInspectInput,
   sandboxCodeInspectName,
@@ -158,6 +161,15 @@ export async function callSandboxMcp(
     async (args) => ({
       content: [
         { type: "text", text: JSON.stringify(await client.callGraph(args, options, signal)) },
+      ],
+    }),
+  );
+  server.registerTool(
+    sandboxRenderDiagramName,
+    { description: sandboxRenderDiagramDescription, inputSchema: sandboxRenderDiagramInput },
+    async (args) => ({
+      content: [
+        { type: "text", text: JSON.stringify(await client.renderDiagram(args, options, signal)) },
       ],
     }),
   );
