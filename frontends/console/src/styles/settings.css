@@ -718,3 +718,132 @@
 .sb-interactive header {
   flex-shrink: 0;
 }
+
+.data-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.data-domain-list,
+.data-backup-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-panel);
+  overflow: hidden;
+}
+
+.data-domain-row + .data-domain-row,
+.data-backup-row + .data-backup-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.data-domain-row {
+  background: var(--surface);
+}
+
+.data-domain-row--selected {
+  background: var(--surface-muted);
+}
+
+.data-domain-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  cursor: pointer;
+}
+
+.data-domain-meta,
+.data-backup-meta {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.data-domain-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-weight: 500;
+}
+
+.data-tag {
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.data-tag--protected {
+  color: var(--warning);
+  border-color: var(--warning);
+}
+
+.data-actions {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.data-backup-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-3);
+}
+
+.data-backup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.data-backup-name {
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.data-warning-box {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-panel);
+  color: var(--foreground);
+  font-size: var(--text-sm);
+}
+
+.data-warning-box ul {
+  margin: 0;
+  padding-inline-start: var(--space-4);
+  display: grid;
+  gap: var(--space-1);
+}
+
+.data-inline-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.data-inline-check--danger {
+  color: var(--danger);
+}
+
+@media (max-width: 640px) {
+  .data-backup-form,
+  .data-backup-row {
+    grid-template-columns: minmax(0, 1fr);
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
