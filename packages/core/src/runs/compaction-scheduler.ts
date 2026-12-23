@@ -1,7 +1,7 @@
 import { chatAgent, memoryAgent, type AgentDefinition } from "@agent-platform/domains";
 import type { ModelRouter } from "@agent-platform/models";
 import type { PlatformStore, ArchivedMessage } from "@agent-platform/store";
-import type { AgentRunner } from "../agents/runner.js";
+import { AgentRunner } from "../agents/runner.js";
 import { formatLocalTime } from "../agents/context.js";
 import {
   compactConversationIfNeeded,
@@ -22,10 +22,32 @@ interface CompactionDeps {
   track: (job: Promise<void>) => void;
 }
 
+const SWITCH_COMPACT_ACTIVE_WINDOW_MS = 24 * 60 * 60 * 1000;
+const SWITCH_COMPACT_MAX_CONVERSATIONS = 5;
+const SWITCH_COMPACT_MIN_MESSAGES = 4;
+const SWITCH_COMPACT_MIN_TOKENS = 2_000;
+const SWITCH_COMPACT_KEEP_RECENT = 2;
+export const SWITCH_COMPACT_DEBOUNCE_MS = 10_000;
+
 /** Serialize explicit and automatic compaction per conversation. */
 export class CompactionScheduler {
   private readonly compactJobs = new Map<string, Promise<void>>();
-  constructor(private readonly deps: CompactionDeps) {}
+  private pendingSwitchCompact: {
+    fromModelId: string;
+    toModelId: string;
+    previousRouter: ModelRouter;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+  constructor(private readonly deps: CompactionDeps) {
+    this.deps.signal.addEventListener("abort", () => this.clearPendingSwitchCompact(), {
+      once: true,
+    });
+  }
+  private clearPendingSwitchCompact(): void {
+    if (!this.pendingSwitchCompact) return;
+    clearTimeout(this.pendingSwitchCompact.timer);
+    this.pendingSwitchCompact = null;
+  }
   private contextBudgetTokens(): number {
     const configured = this.deps.agent();
     const primary = this.deps.router().options(configured.purpose, configured.id)[0]?.model;
@@ -119,11 +141,114 @@ export class CompactionScheduler {
   isCompacting(conversationKey: string): boolean {
     return this.compactJobs.has(conversationKey);
   }
+  compactForModelSwitch(
+    previousRouter: ModelRouter,
+    meta: { fromModelId: string; toModelId: string; debounceMs?: number | undefined },
+  ): void {
+    const signal = this.deps.signal;
+    if (signal.aborted) return;
+    const debounceMs = meta.debounceMs ?? SWITCH_COMPACT_DEBOUNCE_MS;
+    const pending = this.pendingSwitchCompact;
+    // Keep the original warm-cache model when switching A -> B -> C rapidly;
+    // cancel entirely if the user switches back A -> B -> A within the window.
+    const effectiveFromModelId = pending ? pending.fromModelId : meta.fromModelId;
+    const effectiveRouter = pending ? pending.previousRouter : previousRouter;
+    this.clearPendingSwitchCompact();
+    if (effectiveFromModelId === meta.toModelId) return;
+    const oldTarget = effectiveRouter.options("synth", chatAgent.id)[0];
+    if (!oldTarget || oldTarget.provider.simulated) return;
+
+    const run = () => {
+      this.pendingSwitchCompact = null;
+      if (signal.aborted) return;
+      const cutoffMs = Date.now() - SWITCH_COMPACT_ACTIVE_WINDOW_MS;
+      const candidates: { conversationKey: string; messageId: string }[] = [];
+      for (const conv of this.deps.store.archive
+        .conversations()
+        .slice(0, SWITCH_COMPACT_MAX_CONVERSATIONS)) {
+        const messages = this.deps.store.archive.messages(conv.id);
+        const latest = messages.at(-1);
+        if (!latest) continue;
+        const sentMs = Date.parse(latest.message.sentAt);
+        if (Number.isFinite(sentMs) && sentMs < cutoffMs) continue;
+        const cursor = this.deps.store.memory.compactedThrough(conv.id);
+        const stats = this.deps.store.archive.uncompactedStats(conv.id, cursor, latest.id);
+        const hasTaintedTurns = this.deps.store.research.listTaintedTurns(conv.id, true).length > 0;
+        if (
+          !hasTaintedTurns &&
+          stats.count < SWITCH_COMPACT_MIN_MESSAGES &&
+          stats.estimatedTokens < SWITCH_COMPACT_MIN_TOKENS
+        ) {
+          continue;
+        }
+        candidates.push({ conversationKey: conv.id, messageId: latest.id });
+      }
+      if (!candidates.length) return;
+      this.deps.store.settings.audit("model.switch.compact_scheduled", {
+        fromModelId: effectiveFromModelId,
+        toModelId: meta.toModelId,
+        conversations: candidates.length,
+      });
+      const job = (async () => {
+        for (const candidate of candidates) {
+          if (signal.aborted) break;
+          try {
+            const outcome = await this.compactConversation(
+              candidate.conversationKey,
+              candidate.messageId,
+              signal,
+              {
+                keepRecent: SWITCH_COMPACT_KEEP_RECENT,
+                router: effectiveRouter,
+                useMainModel: true,
+              },
+            );
+            this.deps.store.settings.audit("model.switch.compact_done", {
+              conversationKey: candidate.conversationKey,
+              fromModelId: effectiveFromModelId,
+              toModelId: meta.toModelId,
+              compacted: outcome.compacted,
+              compactedMessages: outcome.compactedMessages,
+              compactedResearchTurns: outcome.compactedResearchTurns ?? 0,
+              remainingMessages: outcome.remainingMessages,
+            });
+          } catch {
+            if (!signal.aborted) {
+              this.deps.store.settings.audit("model.switch.compact_failed", {
+                conversationKey: candidate.conversationKey,
+                fromModelId: effectiveFromModelId,
+                toModelId: meta.toModelId,
+              });
+            }
+          }
+        }
+      })();
+      this.deps.track(job);
+    };
+
+    if (debounceMs <= 0) {
+      run();
+      return;
+    }
+    const timer = setTimeout(run, debounceMs);
+    timer.unref?.();
+    this.pendingSwitchCompact = {
+      fromModelId: effectiveFromModelId,
+      toModelId: meta.toModelId,
+      previousRouter: effectiveRouter,
+      timer,
+    };
+  }
   async compactConversation(
     conversationKey: string,
     currentMessageId: string,
     signal: AbortSignal,
-    options?: { keepRecent?: number | undefined; mode?: "all" | "research_only" | undefined },
+    options?: {
+      keepRecent?: number | undefined;
+      mode?: "all" | "research_only" | undefined;
+      router?: ModelRouter | undefined;
+      useMainModel?: boolean | undefined;
+    },
   ): Promise<ManualCompactResult> {
     const archived = this.deps.store.archive.messageById(conversationKey, currentMessageId);
     if (!archived) {
@@ -138,7 +263,13 @@ export class CompactionScheduler {
       };
     }
     const mode = options?.mode ?? "all";
-    const router = this.deps.router();
+    const router = options?.router ?? this.deps.router();
+    const runner = options?.router
+      ? new AgentRunner(
+          () => options.router!,
+          (event) => this.deps.store.usage.record(event),
+        )
+      : this.deps.runner;
     const hasMemoryModel = router.options("memory", memoryAgent.id).length > 0;
     const hasMainModel = router.options("synth", chatAgent.id).length > 0;
     if (mode === "all" && !hasMemoryModel && !hasMainModel) {
@@ -162,11 +293,14 @@ export class CompactionScheduler {
       };
     }
     const configuredMemory = this.deps.configure(memoryAgent);
-    const compactAgent: AgentDefinition | null = hasMemoryModel
-      ? configuredMemory
-      : hasMainModel
+    const compactAgent: AgentDefinition | null =
+      options?.useMainModel && hasMainModel
         ? { ...configuredMemory, id: chatAgent.id, purpose: "synth" }
-        : null;
+        : hasMemoryModel
+          ? configuredMemory
+          : hasMainModel
+            ? { ...configuredMemory, id: chatAgent.id, purpose: "synth" }
+            : null;
     const previousJob = this.compactJobs.get(conversationKey) ?? Promise.resolve();
     let result!: ManualCompactResult;
     const combinedSignal = AbortSignal.any([this.deps.signal, signal]);
@@ -176,7 +310,7 @@ export class CompactionScheduler {
         combinedSignal.throwIfAborted();
         const tainted = await compactTaintedResearchTurns(
           this.deps.store,
-          this.deps.runner,
+          runner,
           compactAgent,
           archived,
           combinedSignal,
@@ -215,7 +349,7 @@ export class CompactionScheduler {
         await this.deps.memoryScheduler.flushPending(conversationKey);
         const historyResult = await compactConversationNow(
           this.deps.store,
-          this.deps.runner,
+          runner,
           compactAgent!,
           archived,
           combinedSignal,
