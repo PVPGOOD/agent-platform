@@ -178,6 +178,15 @@ export interface RawDomainExport {
   domains: Record<string, Record<string, Array<Record<string, unknown>>>>;
 }
 
+export interface DataImportResult {
+  domains: DataDomain[];
+  mode: "merge" | "replace";
+  importedRecords: number;
+  byDomain: Record<string, number>;
+  backup: DataBackupInfo | null;
+  warnings: string[];
+}
+
 function uniqueDomains(domains: readonly DataDomain[]): DataDomain[] {
   const seen = new Set<DataDomain>();
   const out: DataDomain[] = [];
@@ -608,6 +617,108 @@ export class DataLifecycleRepository {
       schemaVersion: this.schemaVersion(),
       domainVersions: this.domainVersions(),
       domains: payload,
+    };
+  }
+
+  importDomainData(
+    inputDomains: readonly DataDomain[],
+    domainData: Record<string, Record<string, Array<Record<string, unknown>>>>,
+    options?: {
+      mode?: "merge" | "replace";
+      createBackup?: boolean;
+      confirmProtected?: boolean;
+      transformRow?: (
+        domain: DataDomain,
+        table: string,
+        row: Record<string, unknown>,
+      ) => Record<string, unknown>;
+      extraWarnings?: string[];
+    },
+  ): DataImportResult {
+    const domains = uniqueDomains(inputDomains);
+    if (!domains.length) {
+      throw new Error("No valid data domains selected for import");
+    }
+    const mode = options?.mode ?? "merge";
+    const requiresProtected = domains.some((d) => SPEC_BY_DOMAIN.get(d)?.protected);
+    if (requiresProtected && !options?.confirmProtected) {
+      throw new Error("Protected domains (config/identities) require confirmProtected=true");
+    }
+    const shouldBackup = options?.createBackup !== false && this.backupDir !== null;
+    const backup = shouldBackup ? this.createBackup("pre-import") : null;
+    const byDomain: Record<string, number> = {};
+    let importedRecords = 0;
+
+    this.db.transaction(() => {
+      this.db.sql.exec("PRAGMA foreign_keys=OFF");
+      try {
+        if (mode === "replace") {
+          const deletedTables = new Set<string>();
+          for (const domain of domains) {
+            const spec = SPEC_BY_DOMAIN.get(domain)!;
+            for (const table of spec.deleteOrder) {
+              if (deletedTables.has(table)) continue;
+              deletedTables.add(table);
+              if (table === "settings") {
+                this.db.sql
+                  .prepare("DELETE FROM settings WHERE key <> ?")
+                  .run(DOMAIN_VERSIONS_KEY);
+              } else {
+                this.db.sql.prepare(`DELETE FROM ${table}`).run();
+              }
+            }
+          }
+        }
+        for (const domain of domains) {
+          const spec = SPEC_BY_DOMAIN.get(domain)!;
+          const tables = domainData[domain] ?? {};
+          let domainCount = 0;
+          for (const table of spec.tables) {
+            const rows = tables[table];
+            if (!Array.isArray(rows) || rows.length === 0) continue;
+            const liveCols = new Set(
+              (
+                this.db.sql.prepare(`PRAGMA main.table_info(${table})`).all() as Array<{
+                  name: string;
+                }>
+              ).map((c) => c.name),
+            );
+            for (const rawRow of rows) {
+              if (table === "settings" && rawRow.key === DOMAIN_VERSIONS_KEY) continue;
+              const row = options?.transformRow ? options.transformRow(domain, table, rawRow) : rawRow;
+              const cols = Object.keys(row).filter((col) => liveCols.has(col));
+              if (!cols.length) continue;
+              const colSql = cols.map((c) => `"${c}"`).join(", ");
+              const placeholders = cols.map(() => "?").join(", ");
+              const values = cols.map((col) => {
+                const v = row[col];
+                if (v === undefined) return null;
+                if (v === null || typeof v === "string" || typeof v === "number") return v;
+                if (typeof v === "boolean") return v ? 1 : 0;
+                return JSON.stringify(v);
+              });
+              this.db.sql
+                .prepare(`INSERT OR REPLACE INTO "${table}" (${colSql}) VALUES (${placeholders})`)
+                .run(...values);
+              domainCount += 1;
+            }
+          }
+          byDomain[domain] = domainCount;
+          importedRecords += domainCount;
+        }
+      } finally {
+        this.db.sql.exec("PRAGMA foreign_keys=ON");
+      }
+    });
+
+    this.ensureDomainVersions();
+    return {
+      domains,
+      mode,
+      importedRecords,
+      byDomain,
+      backup,
+      warnings: options?.extraWarnings ?? [],
     };
   }
 

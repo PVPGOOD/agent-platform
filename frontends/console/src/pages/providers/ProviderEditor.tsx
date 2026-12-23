@@ -14,6 +14,7 @@ import { Button } from "../../components/ui/Button.js";
 import { Alert } from "../../components/ui/Feedback.js";
 import { Input, PasswordField, RadioGroup } from "../../components/ui/Fields.js";
 import { ActionFeedback } from "../../components/Layout.js";
+import { RevealSecretControl } from "../../components/RevealSecretControl.js";
 import { useAction } from "../../hooks/useAction.js";
 import { formatDuration } from "../../lib/format.js";
 import { fieldErrors } from "../../lib/validation.js";
@@ -255,13 +256,16 @@ export function ProviderEditor({
                   required={!provider && adapter !== "mock"}
                   description={
                     provider
-                      ? "留空保留原密钥。已保存的密钥不会返回浏览器。"
+                      ? "留空保留原密钥。"
                       : adapter === "mock"
                         ? "本地 Mock 不需要密钥，也不会调用外部模型。"
                         : "离开此输入框后会自动测试连接并拉取模型；保存前不写入配置。"
                   }
                   error={errors.apiKey}
                 />
+                {provider?.hasCredential && (
+                  <RevealSecretControl load={() => api.revealProviderKey(provider.id)} />
+                )}
               </div>
             </fieldset>
             {!provider && (

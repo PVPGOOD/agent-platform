@@ -15,6 +15,7 @@ export interface BuiltinMcpPlugin {
   patchBuiltin(input: BuiltinMcpPatch): BuiltinMcpView;
   resetDefaults?(): BuiltinMcpView;
   checkBuiltin?(): Promise<BuiltinMcpView>;
+  revealSecret?(key: string): string | null;
   tools(): ToolCatalogEntry[];
 }
 
@@ -55,6 +56,12 @@ export class BuiltinMcpRegistry {
       throw new HttpError(400, "CHECK_UNSUPPORTED", `内置 MCP ${id} 不支持连通检查`);
     }
     return plugin.checkBuiltin();
+  }
+
+  revealSecret(id: string, key: string): { value: string | null } {
+    const plugin = this.get(id);
+    if (!plugin.revealSecret) return { value: null };
+    return { value: plugin.revealSecret(key) };
   }
 
   tools(): ToolCatalogEntry[] {

@@ -1,11 +1,14 @@
-import { useCallback, useState } from "react";
-import type {
-  ApiClient,
-  DataBackupInfo,
-  DataDomain,
-  DataResetPreview,
+import { useCallback, useRef, useState, type ChangeEvent } from "react";
+import {
+  dataExportBundleSchema,
+  type ApiClient,
+  type DataBackupInfo,
+  type DataDomain,
+  type DataExportBundle,
+  type DataImportMode,
+  type DataResetPreview,
 } from "@agent-platform/api-contracts";
-import { Download, HardDriveDownload, RotateCcw, ShieldAlert, Trash2 } from "lucide-react";
+import { Download, HardDriveDownload, RotateCcw, ShieldAlert, Trash2, Upload } from "lucide-react";
 import { Button } from "../../components/ui/Button.js";
 import { Dialog } from "../../components/ui/Dialog.js";
 import { Input } from "../../components/ui/Fields.js";
@@ -43,7 +46,18 @@ export function DataManagement({ api }: { api: ApiClient }) {
   const [preview, setPreview] = useState<DataResetPreview | null>(null);
   const [autoBackup, setAutoBackup] = useState(true);
   const [confirmProtected, setConfirmProtected] = useState(false);
+  const [includeSecrets, setIncludeSecrets] = useState(false);
   const [restoreTarget, setRestoreTarget] = useState<DataBackupInfo | null>(null);
+  const [importDraft, setImportDraft] = useState<{
+    fileName: string;
+    bundle: DataExportBundle;
+    domains: DataDomain[];
+    selected: DataDomain[];
+  } | null>(null);
+  const [importMode, setImportMode] = useState<DataImportMode>("merge");
+  const [importBackup, setImportBackup] = useState(true);
+  const [importConfirmProtected, setImportConfirmProtected] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const mainAction = useAction();
   const backupAction = useAction();
 
@@ -62,11 +76,87 @@ export function DataManagement({ api }: { api: ApiClient }) {
   const handleExport = async () => {
     if (selected.length === 0) return;
     await mainAction.execute(async () => {
-      const bundle = await api.exportDataBundle({ domains: selected });
+      const bundle = await api.exportDataBundle({ domains: selected, includeSecrets });
       const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
       downloadJson(`agent-platform-bundle-${stamp}.json`, bundle);
-    }, `已导出 ${selected.length} 个数据域（密钥已脱敏）。`);
+    }, includeSecrets ? `已导出 ${selected.length} 个数据域（包含密钥与凭据，请妥善保管）。` : `已导出 ${selected.length} 个数据域（密钥已脱敏）。`);
   };
+
+  const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    mainAction.reset();
+    try {
+      const parsedJson: unknown = JSON.parse(await file.text());
+      const parsed = dataExportBundleSchema.safeParse(parsedJson);
+      if (!parsed.success) {
+        await mainAction.execute(async () => {
+          throw new Error("无效的数据包格式，请选择 agent-platform-bundle/v1 JSON 文件。");
+        }, "");
+        return;
+      }
+      const validDomains = (["config", "identities", "memory", "knowledge", "chat", "usage"] as const)
+        .filter((d) => Boolean(parsed.data.domains[d]));
+      if (!validDomains.length) {
+        await mainAction.execute(async () => {
+          throw new Error("数据包内不包含任何可导入的数据域。");
+        }, "");
+        return;
+      }
+      setImportMode("merge");
+      setImportBackup(true);
+      setImportConfirmProtected(false);
+      setImportDraft({
+        fileName: file.name,
+        bundle: parsed.data,
+        domains: validDomains,
+        selected: [...validDomains],
+      });
+    } catch {
+      await mainAction.execute(async () => {
+        throw new Error("无法解析 JSON 文件，请确认文件未损坏。");
+      }, "");
+    }
+  };
+
+  const toggleImportDomain = (domain: DataDomain) => {
+    setImportDraft((prev) => {
+      if (!prev) return null;
+      const next = prev.selected.includes(domain)
+        ? prev.selected.filter((item) => item !== domain)
+        : [...prev.selected, domain];
+      return { ...prev, selected: next };
+    });
+  };
+
+  const handleApplyImport = async () => {
+    if (!importDraft || !importDraft.selected.length) return;
+    const target = importDraft;
+    const result = await mainAction.execute(
+      () =>
+        api.importDataBundle({
+          bundle: target.bundle,
+          domains: target.selected,
+          mode: importMode,
+          createBackup: importBackup,
+          confirmProtected: importConfirmProtected,
+        }),
+      "数据导入完成。",
+    );
+    if (result.ok) {
+      setImportDraft(null);
+      status.refresh();
+    }
+  };
+
+  const importRequiresProtected = Boolean(
+    importDraft?.selected.some((d) => d === "config" || d === "identities"),
+  );
+  const countBundleDomain = (bundle: DataExportBundle, domain: DataDomain) =>
+    Object.values(bundle.domains[domain] ?? {}).reduce((sum, rows) => sum + rows.length, 0);
+  const labelForDomain = (domain: DataDomain) =>
+    domains.find((item) => item.domain === domain)?.label ?? domain;
 
   const handleOpenResetPreview = async () => {
     if (selected.length === 0) return;
@@ -187,7 +277,23 @@ export function DataManagement({ api }: { api: ApiClient }) {
 
           <ActionFeedback error={mainAction.error} success={mainAction.success} />
 
+          <label className="data-inline-check">
+            <input
+              type="checkbox"
+              checked={includeSecrets}
+              onChange={(event) => setIncludeSecrets(event.target.checked)}
+            />
+            <span>导出时包含密钥与凭据（不脱敏/不加密，请妥善保管导出文件）</span>
+          </label>
+
           <div className="form-actions data-actions">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              hidden
+              onChange={(event) => void handleImportFile(event)}
+            />
             <Button
               variant="primary"
               disabled={selected.length === 0 || mainAction.pending}
@@ -195,7 +301,14 @@ export function DataManagement({ api }: { api: ApiClient }) {
               onClick={() => void handleExport()}
             >
               <Download size={15} strokeWidth={1.75} aria-hidden="true" />
-              导出脱敏数据（{selected.length}）
+              {includeSecrets ? `导出数据含密钥（${selected.length}）` : `导出脱敏数据（${selected.length}）`}
+            </Button>
+            <Button
+              disabled={mainAction.pending}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload size={15} strokeWidth={1.75} aria-hidden="true" />
+              导入数据包
             </Button>
             <Button
               variant="danger"
@@ -323,6 +436,121 @@ export function DataManagement({ api }: { api: ApiClient }) {
                 onClick={() => void handleApplyReset()}
               >
                 确认清理
+              </Button>
+            </div>
+          </div>
+        )}
+      </Dialog>
+
+      <Dialog
+        open={importDraft !== null}
+        title="确认导入数据包"
+        description={
+          importDraft
+            ? `${importDraft.fileName} · Schema v${importDraft.bundle.schemaVersion} · 导出于 ${new Date(importDraft.bundle.exportedAt).toLocaleString("zh-CN")}`
+            : ""
+        }
+        onClose={() => setImportDraft(null)}
+      >
+        {importDraft && (
+          <div className="compact-stack">
+            <ul className="data-domain-list" aria-label="可导入数据域">
+              {importDraft.domains.map((domain) => {
+                const checked = importDraft.selected.includes(domain);
+                const isProtected = domain === "config" || domain === "identities";
+                return (
+                  <li
+                    key={domain}
+                    className={`data-domain-row ${checked ? "data-domain-row--selected" : ""}`}
+                  >
+                    <label className="data-domain-check">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleImportDomain(domain)}
+                      />
+                      <span className="data-domain-meta">
+                        <span className="data-domain-title">
+                          <span>{labelForDomain(domain)}</span>
+                          {isProtected && (
+                            <span className="data-tag data-tag--protected">受保护</span>
+                          )}
+                        </span>
+                        <span className="caption numeric">
+                          {countBundleDomain(importDraft.bundle, domain).toLocaleString("zh-CN")} 条记录
+                        </span>
+                      </span>
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="data-toolbar">
+              <label className="data-inline-check">
+                <input
+                  type="radio"
+                  name="import-mode"
+                  checked={importMode === "merge"}
+                  onChange={() => setImportMode("merge")}
+                />
+                <span>合并（保留现有数据，按主键覆盖）</span>
+              </label>
+              <label className="data-inline-check">
+                <input
+                  type="radio"
+                  name="import-mode"
+                  checked={importMode === "replace"}
+                  onChange={() => setImportMode("replace")}
+                />
+                <span>替换（清空所选域后写入）</span>
+              </label>
+            </div>
+            {importDraft.selected.includes("config") && (
+              <div className="data-warning-box" role="note">
+                <ShieldAlert size={16} strokeWidth={1.75} aria-hidden="true" />
+                <ul>
+                  <li>
+                    {importDraft.bundle.sanitized
+                      ? "脱敏配置包中的 [REDACTED] 字段会自动保留本机已有密钥；若本机无旧值，请在导入后于「供应商与模型」中补齐 API Key。"
+                      : importDraft.bundle.secretEncoding === "plain"
+                        ? "该数据包为可迁移明文密钥包：导入时会自动使用本机 master.key 重新加密保存，无需拷贝源机 master.key。"
+                        : "该数据包包含原始密文；若来自其他机器，请确保 .data/master.key 一致，否则需要重新填写 API Key。"}
+                  </li>
+                </ul>
+              </div>
+            )}
+            <label className="data-inline-check">
+              <input
+                type="checkbox"
+                checked={importBackup}
+                onChange={(event) => setImportBackup(event.target.checked)}
+              />
+              <span>导入前自动创建快照备份（推荐）</span>
+            </label>
+            {importRequiresProtected && (
+              <label className="data-inline-check data-inline-check--danger">
+                <input
+                  type="checkbox"
+                  checked={importConfirmProtected}
+                  onChange={(event) => setImportConfirmProtected(event.target.checked)}
+                />
+                <span>我已确认导入受保护域（配置或用户/群组身份）</span>
+              </label>
+            )}
+            <div className="form-actions">
+              <Button data-dialog-initial-focus onClick={() => setImportDraft(null)}>
+                取消
+              </Button>
+              <Button
+                variant="primary"
+                loading={mainAction.pending}
+                disabled={
+                  importDraft.selected.length === 0 ||
+                  (importRequiresProtected && !importConfirmProtected)
+                }
+                onClick={() => void handleApplyImport()}
+              >
+                确认导入（{importDraft.selected.length}）
               </Button>
             </div>
           </div>

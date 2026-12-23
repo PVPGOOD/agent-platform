@@ -1,4 +1,10 @@
-import { workspaceResponseSchema, type WorkspaceRequest } from "./mcp.js";
+import {
+  builtinSecretRevealSchema,
+  revealedSecretSchema,
+  searchKeyRevealSchema,
+  workspaceResponseSchema,
+  type WorkspaceRequest,
+} from "./mcp.js";
 import { z } from "zod";
 import {
   knowledgeItemsSchema,
@@ -12,6 +18,8 @@ import {
   dataBackupRestoreResultSchema,
   dataExportBundleSchema,
   dataExportRequestSchema,
+  dataImportRequestSchema,
+  dataImportResultSchema,
   dataResetApplySchema,
   dataResetPreviewSchema,
   dataResetRequestSchema,
@@ -19,6 +27,7 @@ import {
   dataStatusSchema,
   type DataBackupCreate,
   type DataExportRequest,
+  type DataImportRequest,
   type DataResetApply,
   type DataResetRequest,
 } from "./data.js";
@@ -627,6 +636,38 @@ export class ApiClient {
       dataExportBundleSchema,
       "POST",
       dataExportRequestSchema.parse(input ?? {}),
+    );
+  }
+  importDataBundle(input: DataImportRequest) {
+    return this.request(
+      "/data/import",
+      dataImportResultSchema,
+      "POST",
+      dataImportRequestSchema.parse(input),
+    );
+  }
+  revealProviderKey(id: string) {
+    return this.request(
+      `/providers/${encodeURIComponent(id)}/reveal-key`,
+      revealedSecretSchema,
+      "POST",
+      {},
+    );
+  }
+  revealSearchKey(provider: "exa" | "tavily", credentialId: string) {
+    return this.request(
+      "/mcp/web-search/reveal-key",
+      revealedSecretSchema,
+      "POST",
+      searchKeyRevealSchema.parse({ provider, credentialId }),
+    );
+  }
+  revealBuiltinSecret(mcpId: string, key: string) {
+    return this.request(
+      `/mcp/builtins/${encodeURIComponent(mcpId)}/reveal-secret`,
+      revealedSecretSchema,
+      "POST",
+      builtinSecretRevealSchema.parse({ key }),
     );
   }
 }

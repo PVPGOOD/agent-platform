@@ -11,6 +11,7 @@ import {
   dataStatusSchema,
 } from "@agent-platform/api-contracts";
 import { registerDataRoutes } from "../backends/server/src/http/routes/data.js";
+import { CredentialVault } from "../backends/server/src/credentials.js";
 import type { RouteContext } from "../backends/server/src/http/routes/shared.js";
 
 function withTempStore(
@@ -191,11 +192,21 @@ test("data routes: sanitized export redacts secrets and computes valid checksums
     assert.equal(bundle.format, "agent-platform-bundle/v1");
     assert.equal(bundle.sanitized, true);
 
-    // Ensure raw secrets never appear in exported payload
+    // Ensure raw secrets never appear in exported payload, while booleans/numbers stay typed
     const text = JSON.stringify(bundle.domains);
     assert.equal(text.includes("enc-secret-value-123"), false);
     assert.equal(text.includes("sk-mcp-secret"), false);
     assert.equal(text.includes("[REDACTED]"), true);
+    assert.equal(text.includes('"hasCredential":"[REDACTED]"'), false);
+
+    // Unredacted export with includeSecrets=true preserves stored secret fields verbatim
+    const rawBundle = dataExportBundleSchema.parse(
+      await handlers.get("POST /data/export")!({
+        body: { domains: ["config"], includeSecrets: true },
+      }),
+    );
+    assert.equal(rawBundle.sanitized, false);
+    assert.equal(JSON.stringify(rawBundle.domains).includes("enc-secret-value-123"), true);
 
     // Verify checksum integrity
     assert.equal(
@@ -219,5 +230,132 @@ test("data routes: sanitized export redacts secrets and computes valid checksums
         }),
       (err: { status?: number }) => err.status === 400,
     );
+
+    // Import protected domain without confirmProtected must fail
+    await assert.rejects(
+      () =>
+        handlers.get("POST /data/import")!({
+          body: { bundle, domains: ["config"], mode: "merge", createBackup: false },
+        }),
+      (err: { status?: number }) => err.status === 400,
+    );
+
+    // Tampered checksum must be rejected
+    const tampered = structuredClone(bundle);
+    tampered.checksums["config/settings"] = "deadbeef";
+    await assert.rejects(
+      () =>
+        handlers.get("POST /data/import")!({
+          body: {
+            bundle: tampered,
+            domains: ["config"],
+            mode: "merge",
+            createBackup: false,
+            confirmProtected: true,
+          },
+        }),
+      (err: { code?: string }) => err.code === "CHECKSUM_MISMATCH",
+    );
+
+    // Valid merge import preserves existing local secrets when bundle has [REDACTED]
+    const imported = (await handlers.get("POST /data/import")!({
+      body: {
+        bundle,
+        domains: ["config", "memory"],
+        mode: "merge",
+        createBackup: true,
+        confirmProtected: true,
+      },
+    })) as { importedRecords: number; backup: { id: string } | null; warnings: string[] };
+    assert.ok(imported.importedRecords > 0);
+    assert.ok(imported.backup?.id.includes("pre-import"));
+    assert.ok(imported.warnings.some((w) => w.includes("[REDACTED]")));
+    const afterConfig = store.settings.get<Record<string, unknown>>("configuration");
+    assert.equal(JSON.stringify(afterConfig).includes("enc-secret-value-123"), true);
+    assert.equal(JSON.stringify(afterConfig).includes("[REDACTED]"), false);
+
+    // Replace import on memory clears old rows and restores exported rows without touching config
+    store.data.applyReset(["memory"], { createBackup: false });
+    assert.equal(
+      store.data.status().domains.find((d) => d.domain === "memory")?.records,
+      0,
+    );
+    const restoredMem = (await handlers.get("POST /data/import")!({
+      body: {
+        bundle,
+        domains: ["memory"],
+        mode: "replace",
+        createBackup: false,
+      },
+    })) as { importedRecords: number };
+    assert.ok(restoredMem.importedRecords > 0);
+    assert.equal(
+      store.data.status().domains.find((d) => d.domain === "memory")?.tables.memory_items,
+      1,
+    );
+
+    // Cross-machine 1-click migration: export with source vault -> plaintext -> import re-encrypted with target vault
+    const srcVault = new CredentialVault(join(dir, "src-master.key"));
+    const dstVault = new CredentialVault(join(dir, "dst-master.key"));
+    store.settings.set("builtin-github:configuration", {
+      revision: 1,
+      enabled: true,
+      encryptedToken: srcVault.encrypt("ghp_portable_test_token"),
+    });
+    const srcHandlers = new Map<
+      string,
+      (req: { body?: unknown; params?: Record<string, string> }) => Promise<unknown>
+    >();
+    registerDataRoutes({
+      app: {} as RouteContext["app"],
+      route: (method, path, response, handler) => {
+        srcHandlers.set(`${method} ${path}`, async (req) =>
+          response.parse(await handler(req as Parameters<typeof handler>[0])),
+        );
+      },
+      id: (req) => String((req.params as Record<string, unknown>).id),
+      cursor: () => undefined,
+      paths: {},
+      deps: { store, vault: srcVault } as RouteContext["deps"],
+      enrichRuns: ((runs: unknown) => runs) as RouteContext["enrichRuns"],
+    });
+    const portable = dataExportBundleSchema.parse(
+      await srcHandlers.get("POST /data/export")!({
+        body: { domains: ["config"], includeSecrets: true },
+      }),
+    );
+    assert.equal(portable.secretEncoding, "plain");
+    assert.equal(JSON.stringify(portable.domains).includes("ghp_portable_test_token"), true);
+
+    const dstHandlers = new Map<
+      string,
+      (req: { body?: unknown; params?: Record<string, string> }) => Promise<unknown>
+    >();
+    registerDataRoutes({
+      app: {} as RouteContext["app"],
+      route: (method, path, response, handler) => {
+        dstHandlers.set(`${method} ${path}`, async (req) =>
+          response.parse(await handler(req as Parameters<typeof handler>[0])),
+        );
+      },
+      id: (req) => String((req.params as Record<string, unknown>).id),
+      cursor: () => undefined,
+      paths: {},
+      deps: { store, vault: dstVault } as RouteContext["deps"],
+      enrichRuns: ((runs: unknown) => runs) as RouteContext["enrichRuns"],
+    });
+    await dstHandlers.get("POST /data/import")!({
+      body: {
+        bundle: portable,
+        domains: ["config"],
+        mode: "merge",
+        createBackup: false,
+        confirmProtected: true,
+      },
+    });
+    const reencrypted = store.settings.get<{ encryptedToken: string }>(
+      "builtin-github:configuration",
+    )!;
+    assert.equal(dstVault.decrypt(reencrypted.encryptedToken), "ghp_portable_test_token");
   });
 });

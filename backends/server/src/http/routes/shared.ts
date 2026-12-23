@@ -15,6 +15,7 @@ import type { AgentMcp } from "../../agent-mcp.js";
 import type { UpdateControl } from "../../updates.js";
 import type { SystemBroadcastService } from "../../system-broadcast.js";
 import type { ModelPricingCatalog } from "../../pricing-catalog.js";
+import type { CredentialVault } from "../../credentials.js";
 
 export interface RouteDependencies {
   inboundMedia: import("../../inbound-media.js").InboundMedia;
@@ -35,6 +36,7 @@ export interface RouteDependencies {
   broadcasts: SystemBroadcastService;
   pricing?: ModelPricingCatalog | undefined;
   regressionDir?: string | undefined;
+  vault?: CredentialVault | undefined;
 }
 
 export type RouteFn = (
@@ -127,6 +129,7 @@ export function createRouteContext(app: FastifyInstance, deps: RouteDependencies
       url,
       // Allow Base64 payloads only on upload routes.
       ...(path === "/mcp/sandbox/workspace" ? { bodyLimit: 12 * 1024 * 1024 } : {}),
+      ...(path === "/data/import" ? { bodyLimit: 64 * 1024 * 1024 } : {}),
       ...(path === "/simulator/messages" ? { bodyLimit: maxUploadBase64Length + 128 * 1024 } : {}),
       handler: async (request, reply) => {
         if (body) body.parse(request.body);

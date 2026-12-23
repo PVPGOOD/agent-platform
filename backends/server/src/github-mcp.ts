@@ -74,6 +74,11 @@ export class GitHubMcpConfiguration implements BuiltinMcpPlugin {
     return this.token(this.read());
   }
 
+  revealSecret(key: string): string | null {
+    if (key === "token") return this.getToken() ?? null;
+    return null;
+  }
+
   createPullRequest(
     input: {
       owner: string;
