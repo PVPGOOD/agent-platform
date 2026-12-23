@@ -9,3 +9,4 @@ export * from "./memory.js";
 export * from "./users-groups.js";
 export * from "./broadcast.js";
 export * from "./knowledge.js";
+export * from "./data.js";

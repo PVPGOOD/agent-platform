@@ -7,6 +7,22 @@ import {
   type KnowledgeQuery,
 } from "./knowledge.js";
 import {
+  dataBackupCreateSchema,
+  dataBackupInfoSchema,
+  dataBackupRestoreResultSchema,
+  dataExportBundleSchema,
+  dataExportRequestSchema,
+  dataResetApplySchema,
+  dataResetPreviewSchema,
+  dataResetRequestSchema,
+  dataResetResultSchema,
+  dataStatusSchema,
+  type DataBackupCreate,
+  type DataExportRequest,
+  type DataResetApply,
+  type DataResetRequest,
+} from "./data.js";
+import {
   providerViewSchema,
   providerTestResultSchema,
   openRouterUpstreamsSchema,
@@ -569,6 +585,48 @@ export class ApiClient {
       updateEvaluateResultSchema,
       "POST",
       input ?? {},
+    );
+  }
+  dataStatus() {
+    return this.request("/data/status", dataStatusSchema);
+  }
+  createDataBackup(input?: DataBackupCreate) {
+    return this.request(
+      "/data/backups",
+      dataBackupInfoSchema,
+      "POST",
+      dataBackupCreateSchema.parse(input ?? {}),
+    );
+  }
+  restoreDataBackup(id: string) {
+    return this.request(
+      `/data/backups/${encodeURIComponent(id)}/restore`,
+      dataBackupRestoreResultSchema,
+      "POST",
+    );
+  }
+  previewDataReset(input: DataResetRequest) {
+    return this.request(
+      "/data/reset/preview",
+      dataResetPreviewSchema,
+      "POST",
+      dataResetRequestSchema.parse(input),
+    );
+  }
+  applyDataReset(input: DataResetApply) {
+    return this.request(
+      "/data/reset/apply",
+      dataResetResultSchema,
+      "POST",
+      dataResetApplySchema.parse(input),
+    );
+  }
+  exportDataBundle(input?: DataExportRequest) {
+    return this.request(
+      "/data/export",
+      dataExportBundleSchema,
+      "POST",
+      dataExportRequestSchema.parse(input ?? {}),
     );
   }
 }

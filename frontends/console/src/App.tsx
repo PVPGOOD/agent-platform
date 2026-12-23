@@ -34,6 +34,7 @@ import { useAction } from "./hooks/useAction.js";
 import { useAppearance } from "./hooks/useAppearance.js";
 import { Identities } from "./pages/Identities.js";
 import { PlatformUpdates } from "./pages/settings/PlatformUpdates.js";
+import { DataManagement } from "./pages/settings/DataManagement.js";
 
 const pages = [
   { id: "simulator", label: "调试工作台", icon: MessageSquare },
@@ -358,6 +359,7 @@ export function App() {
 const settingsSections = [
   { id: "appearance", label: "外观" },
   { id: "authentication", label: "API 认证" },
+  { id: "data", label: "数据与备份" },
   { id: "updates", label: "平台更新" },
 ] as const;
 
@@ -458,6 +460,7 @@ function ConsoleSettings({
             </form>
           </Section>
         )}
+        {active.id === "data" && <DataManagement api={api} />}
         {active.id === "updates" && <PlatformUpdates api={api} serverBuild={serverBuild} />}
       </div>
     </>

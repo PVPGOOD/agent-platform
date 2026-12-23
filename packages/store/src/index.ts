@@ -27,3 +27,15 @@ export type {
 } from "./users.js";
 export type { PlatformGroupMember, PlatformGroupRecord } from "./groups.js";
 export type { LlmUsageEvent, NewLlmUsageEvent } from "./usage.js";
+export {
+  DATA_DOMAIN_SPECS,
+  DataLifecycleRepository,
+  sha256Json,
+  type DataBackupInfo,
+  type DataDomain,
+  type DataDomainStatus,
+  type DataResetPreview,
+  type DataResetResult,
+  type DataStatus,
+  type RawDomainExport,
+} from "./data-lifecycle.js";
