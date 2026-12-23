@@ -11,7 +11,7 @@ import {
   type ModelProvider,
   type ModelRequest,
 } from "@agent-platform/models";
-import { chatAgent } from "@agent-platform/domains";
+import { DEFAULT_CHAT_PERSONA, chatAgent } from "@agent-platform/domains";
 import {
   buildRunHierarchy,
   groupToolChain,
@@ -757,6 +757,243 @@ test("skills_read deduplicates already-loaded skills within the same agent run",
     );
     assert.deepEqual(second.alreadyLoaded, ["asking-questions"]);
     assert.ok(second.note?.includes("alreadyLoaded"));
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+test("persona reference pages are recorded in guideReads and deduplicated across consecutive turns", async () => {
+  let callIndex = 0;
+  const seenPrompts: string[] = [];
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true, latencyMs: 1 }),
+    async *stream(request) {
+      if (request.purpose === "guard") {
+        yield { type: "text_delta", text: '{"allow":true}' } as const;
+        yield { type: "end", reason: "stop" } as const;
+        return;
+      }
+      seenPrompts.push(request.cache?.volatileTail ?? "");
+      const step = callIndex++;
+      if (step === 0) {
+        yield {
+          type: "tool_call",
+          call: {
+            id: "ref-1",
+            name: "skills_read",
+            args: { names: ["system_persona_core/motherly-care"] },
+          },
+        } as const;
+        yield { type: "end", reason: "tool_use" } as const;
+        return;
+      }
+      if (step === 2) {
+        yield {
+          type: "tool_call",
+          call: {
+            id: "ref-2",
+            name: "skills_read",
+            args: { names: ["system_persona_core/motherly-care.md"] },
+          },
+        } as const;
+        yield { type: "end", reason: "tool_use" } as const;
+        return;
+      }
+      yield { type: "text_delta", text: "嗯，我在呢。" } as const;
+      yield { type: "end", reason: "stop" } as const;
+    },
+  };
+  const store = new PlatformStore(":memory:");
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    { ready: () => true, send: async () => ({ messageId: "unused" }) },
+    "bot",
+    () => ({ ...chatAgent, persona: DEFAULT_CHAT_PERSONA }),
+  );
+  try {
+    platform.receive("mock", event(1, "妈妈"));
+    await platform.idle();
+    const firstRun = store.runs.list()[0]!;
+    assert.equal(firstRun.state, "done", firstRun.error ?? JSON.stringify(firstRun));
+    assert.deepEqual(firstRun.guideReads?.names, ["system_persona_core/motherly-care.md"]);
+
+    platform.receive("mock", event(2, "妈妈"));
+    await platform.idle();
+    const secondRun = store.runs.list().find((r) => r.id !== firstRun.id)!;
+    assert.equal(secondRun.state, "done");
+    const secondCallNode = store.executions
+      .list(secondRun.id)
+      .find((node) => node.kind === "tool" && node.name === "skills_read");
+    const secondOutput = secondCallNode?.output as {
+      references: unknown[];
+      alreadyLoaded?: string[];
+    };
+    assert.equal(secondOutput.references.length, 0);
+    assert.deepEqual(secondOutput.alreadyLoaded, ["system_persona_core/motherly-care.md"]);
+    assert.ok(seenPrompts[2]?.includes("近期已读语感页：system_persona_core/motherly-care.md"));
+    assert.ok(!seenPrompts[2]?.includes("请根据上下文自行选择语感页"));
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+test("compactForModelSwitch uses the previous router model and skips tiny conversations", async () => {
+  const store = new PlatformStore(":memory:");
+  let oldCalls = 0;
+  let newCalls = 0;
+  const oldProvider: ModelProvider = {
+    id: "old-prov",
+    simulated: false,
+    health: async () => ({ ok: true, latencyMs: 1 }),
+    async *stream() {
+      oldCalls++;
+      yield {
+        type: "text_delta",
+        text: JSON.stringify({
+          items: [{ kind: "summary", slot: "历史摘要", content: "已完成旧会话摘要压缩" }],
+        }),
+      } as const;
+      yield { type: "end", reason: "stop" } as const;
+    },
+  };
+  const newProvider: ModelProvider = {
+    id: "new-prov",
+    simulated: false,
+    health: async () => ({ ok: true, latencyMs: 1 }),
+    async *stream() {
+      newCalls++;
+      yield { type: "text_delta", text: "should not be called" } as const;
+      yield { type: "end", reason: "stop" } as const;
+    },
+  };
+  const oldConfig = {
+    mockDelayMs: 0,
+    models: [
+      {
+        modelId: "old-model",
+        providerId: "old-prov",
+        remoteModelId: "old-model",
+        description: "old model",
+        contextWindow: 128_000,
+      },
+    ],
+    routes: { synth: ["old-model"], memory: ["old-model"] },
+  };
+  const newConfig = {
+    mockDelayMs: 0,
+    models: [
+      {
+        modelId: "new-model",
+        providerId: "new-prov",
+        remoteModelId: "new-model",
+        description: "new model",
+        contextWindow: 128_000,
+      },
+    ],
+    routes: { synth: ["new-model"], memory: ["new-model"] },
+  };
+  const oldRouter = new ModelRouter(new Map([["old-prov", oldProvider]]), oldConfig);
+  const newRouter = new ModelRouter(new Map([["new-prov", newProvider]]), newConfig);
+  const platform = new AgentPlatform(
+    store,
+    () => newRouter,
+    { ready: () => true, send: async () => ({ messageId: "unused" }) },
+    "bot",
+    () => chatAgent,
+  );
+  try {
+    // Active conversation with 6 messages (eligible for compacting older 4, keeping 2).
+    for (let seq = 1; seq <= 6; seq++) {
+      store.archive.ingest("mock", {
+        v: 1,
+        kind: "event",
+        seq,
+        ts: new Date().toISOString(),
+        payload: {
+          type: "message.created",
+          self: false,
+          message: {
+            messageId: `sw-msg-${seq}`,
+            conversation: {
+              platform: "mock",
+              conversationId: "active-chat",
+              kind: "group",
+              name: "active-chat",
+            },
+            sender: { platform: "mock", userId: "Alice", nickname: "Alice" },
+            segments: [{ type: "text", text: `第 ${seq} 条测试消息，包含足够的上下文内容。` }],
+            sentAt: new Date().toISOString(),
+          },
+        },
+      });
+    }
+    // Tiny conversation with 1 message (should be skipped).
+    store.archive.ingest("mock", {
+      v: 1,
+      kind: "event",
+      seq: 7,
+      ts: new Date().toISOString(),
+      payload: {
+        type: "message.created",
+        self: false,
+        message: {
+          messageId: "sw-tiny-msg-1",
+          conversation: {
+            platform: "mock",
+            conversationId: "tiny-chat",
+            kind: "group",
+            name: "tiny-chat",
+          },
+          sender: { platform: "mock", userId: "Alice", nickname: "Alice" },
+          segments: [{ type: "text", text: "你好" }],
+          sentAt: new Date().toISOString(),
+        },
+      },
+    });
+    // Rapid A -> B -> A within debounce window cancels compaction completely.
+    platform.compactForModelSwitch(oldRouter, {
+      fromModelId: "old-model",
+      toModelId: "new-model",
+      debounceMs: 40,
+    });
+    platform.compactForModelSwitch(newRouter, {
+      fromModelId: "new-model",
+      toModelId: "old-model",
+      debounceMs: 40,
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    await platform.idle();
+    assert.equal(oldCalls, 0);
+    assert.equal(newCalls, 0);
+
+    // Rapid A -> B -> C keeps original warm model A and triggers only once with toModelId=C.
+    platform.compactForModelSwitch(oldRouter, {
+      fromModelId: "old-model",
+      toModelId: "new-model",
+      debounceMs: 40,
+    });
+    platform.compactForModelSwitch(newRouter, {
+      fromModelId: "new-model",
+      toModelId: "third-model",
+      debounceMs: 40,
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    await platform.idle();
+    assert.equal(oldCalls, 1);
+    assert.equal(newCalls, 0);
+    const audits = store.settings.auditEvents() as {
+      kind: string;
+      data: { fromModelId?: string; toModelId?: string };
+    }[];
+    const scheduled = audits.find((e) => e.kind === "model.switch.compact_scheduled");
+    assert.equal(scheduled?.data.fromModelId, "old-model");
+    assert.equal(scheduled?.data.toModelId, "third-model");
+    assert.ok(audits.some((e) => e.kind === "model.switch.compact_done"));
+    const activeKey = store.archive.conversations().find((c) => c.externalId === "active-chat")!.id;
+    assert.ok(store.memory.compactedThrough(activeKey));
   } finally {
     await platform.stop();
     store.close();
