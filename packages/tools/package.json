@@ -20,7 +20,9 @@
   "dependencies": {
     "@agent-platform/protocol": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@napi-rs/canvas": "^1.2.1",
     "defuddle": "^0.19.13",
+    "elkjs": "^0.12.2",
     "linkedom": "^0.18.15",
     "mdast-util-from-markdown": "2.1.0",
     "mdast-util-to-string": "4.0.0",

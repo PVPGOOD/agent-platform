@@ -106,7 +106,7 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
       path: "",
     } as const;
     await assert.rejects(workspace.workspace(request, true, true), /未启用/);
-    assert.equal(initial.tools.length, 15);
+    assert.equal(initial.tools.length, 16);
     assert.equal(registry.tools().length, 0);
 
     const enabled = registry.patch("sandbox", {
@@ -124,7 +124,7 @@ test("SandboxMcpConfiguration auto-registers in BuiltinMcpRegistry and exposes s
       workspace.workspace({ ...request, mode: "host" }, false, true),
       /管理令牌/,
     );
-    assert.equal(registry.tools().length, 15);
+    assert.equal(registry.tools().length, 16);
 
     const checked = await registry.check("sandbox");
     assert.equal(checked.status, "ok");

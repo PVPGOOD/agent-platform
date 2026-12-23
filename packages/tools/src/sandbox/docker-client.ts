@@ -23,11 +23,13 @@ import {
 import { archiveScript } from "./archive.js";
 import { browseScript } from "./browse.js";
 import { SANDBOX_CALLGRAPH_SCRIPT } from "./callgraph.js";
+import { renderDiagramPngBuffer } from "./render-diagram.js";
 import { SANDBOX_CODE_INSPECT_SCRIPT } from "./code-inspect.js";
 import { SANDBOX_GIT_INSIGHTS_SCRIPT } from "./git-insights.js";
 import { SANDBOX_TOPOLOGY_SCRIPT } from "./topology.js";
 import {
   sandboxCallGraphInput,
+  sandboxRenderDiagramInput,
   sandboxCodeInspectInput,
   sandboxExtractArchiveInput,
   sandboxExecInput,
@@ -49,6 +51,19 @@ export interface SandboxMediaBridge {
   baseUrl: string;
   token: string;
   publicBasePath?: string;
+  uploadMedia?: (input: {
+    bytes: Buffer;
+    fileName: string;
+    mimeType: string;
+    kind: "file" | "image" | "audio" | "video";
+  }) => Promise<{
+    mediaId: string;
+    url?: string;
+    fileName?: string;
+    mimeType?: string;
+    size?: number;
+    kind?: string;
+  }>;
   sendMedia?: (
     conversationKey: string,
     media: {
@@ -676,6 +691,35 @@ export class DockerSandboxClient {
     return JSON.parse(res.stdout) as unknown;
   }
 
+  async renderDiagram(
+    rawInput: z.infer<typeof sandboxRenderDiagramInput>,
+    options: SandboxOptions,
+    signal?: AbortSignal,
+  ) {
+    const input = sandboxRenderDiagramInput.parse(rawInput);
+    const outPath = input.outputPath.replace(/^\/+|\/+$/g, "");
+    const { buffer, meta } = await renderDiagramPngBuffer({
+      title: input.title,
+      ...(input.subtitle ? { subtitle: input.subtitle } : {}),
+      direction: input.direction,
+      theme: input.theme,
+      layout: input.layout,
+      ...(input.groups ? { groups: input.groups } : {}),
+      nodes: input.nodes,
+      edges: input.edges,
+    });
+    if (this.isHostMode(options)) {
+      await writeBytesInHostWorkspace(outPath, buffer, this.hostOptions(options));
+    } else {
+      await this.ensureRunning(options, signal);
+      await this.writeBytes(outPath, buffer, options, signal);
+    }
+    return {
+      path: outPath,
+      ...meta,
+    };
+  }
+
   async codeInspect(
     rawInput: z.infer<typeof sandboxCodeInspectInput>,
     options: SandboxOptions,
@@ -1040,22 +1084,7 @@ export class DockerSandboxClient {
     }
     const fileName = input.fileName ?? (basename(cleanPath) || "output.bin");
     const mimeType = input.mimeType ?? guessMimeFromFileName(fileName);
-    const uploadUrl = `${options.media.baseUrl.replace(/\/+$/, "")}/media`;
-    const response = await request(uploadUrl, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${options.media.token}`,
-        "Content-Type": mimeType,
-        "X-File-Name": encodeURIComponent(fileName),
-        "X-Media-Kind": input.kind,
-      },
-      body: new Uint8Array(bytes),
-      ...(signal ? { signal } : {}),
-    });
-    if (!response.ok) {
-      throw new Error(`上传文件到连接器失败（HTTP ${response.status}）`);
-    }
-    const uploaded = (await response.json()) as {
+    let uploaded: {
       mediaId: string;
       url?: string;
       fileName?: string;
@@ -1063,6 +1092,31 @@ export class DockerSandboxClient {
       size?: number;
       kind?: string;
     };
+    if (options.media.uploadMedia) {
+      uploaded = await options.media.uploadMedia({
+        bytes,
+        fileName,
+        mimeType,
+        kind: input.kind,
+      });
+    } else {
+      const uploadUrl = `${options.media.baseUrl.replace(/\/+$/, "")}/media`;
+      const response = await request(uploadUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${options.media.token}`,
+          "Content-Type": mimeType,
+          "X-File-Name": encodeURIComponent(fileName),
+          "X-Media-Kind": input.kind,
+        },
+        body: new Uint8Array(bytes),
+        ...(signal ? { signal } : {}),
+      });
+      if (!response.ok) {
+        throw new Error(`上传文件到连接器失败（HTTP ${response.status}）`);
+      }
+      uploaded = (await response.json()) as typeof uploaded;
+    }
     const publicBase = (options.media.publicBasePath ?? "/api/v1/media/").replace(/\/+$/, "");
     const resolvedFileName = uploaded.fileName ?? fileName;
     const resolvedMimeType = uploaded.mimeType ?? mimeType;
