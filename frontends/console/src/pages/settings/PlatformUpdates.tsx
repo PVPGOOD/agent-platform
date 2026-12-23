@@ -35,6 +35,13 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (unit === "KiB" ? 1024 : 1024 ** 2)).toLocaleString("zh-CN", { maximumFractionDigits: 1 })} ${unit}`;
 }
 
+function formatEta(seconds: number): string {
+  if (seconds < 60) return `约 ${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest > 0 ? `约 ${minutes} 分 ${rest} 秒` : `约 ${minutes} 分钟`;
+}
+
 export function PlatformUpdates({
   api,
   serverBuild,
@@ -44,7 +51,7 @@ export function PlatformUpdates({
 }) {
   const status = useResource(
     useCallback(() => api.updateStatus(), [api]),
-    1000,
+    500,
   );
   const groupsRes = useResource(useCallback(() => api.groups("group"), [api]));
   const [draftIds, setDraftIds] = useState<string[] | null>(null);
@@ -149,6 +156,12 @@ export function PlatformUpdates({
                 {progress.totalBytes
                   ? ` / ${formatBytes(progress.totalBytes)} · ${percentage}%`
                   : " · 总量未知"}
+                {typeof progress.bytesPerSec === "number" && progress.bytesPerSec > 0
+                  ? ` · ${formatBytes(progress.bytesPerSec)}/s`
+                  : ""}
+                {typeof progress.etaSeconds === "number" && progress.etaSeconds > 0
+                  ? ` · 剩余 ${formatEta(progress.etaSeconds)}`
+                  : ""}
               </p>
             </div>
           )}
@@ -183,7 +196,11 @@ export function PlatformUpdates({
                 disabled={action.pending}
                 onClick={() => void execute("cancel")}
               >
-                {info.operation === "rollback" ? "取消回滚" : "取消本次更新"}
+                {info.operation === "rollback"
+                  ? "取消回滚"
+                  : info.state === "downloading"
+                    ? "取消下载"
+                    : "取消本次更新"}
               </Button>
             )}
             {info && (

@@ -132,7 +132,9 @@ class Service {
   }
 
   async latest(fresh = false) {
-    if (fresh) return this.releases.artifact(await this.releases.latest({ fresh: true }));
+    if (fresh) {
+      return this.releases.artifact(await this.releases.latest({ fresh: true }), { fresh: true });
+    }
     this.lookup ??= this.releases
       .latest()
       .then(async (release) => {
@@ -211,6 +213,9 @@ class Service {
       if (this.manualChecking || this.phase === "downloading" || this.staged) return true;
       this.manual = true;
       this.nextCheck = 0;
+      this.retryUntil = 0;
+      this.inspection = undefined;
+      this.lookup = undefined;
     } else if (type === "cancel-update") {
       if (this.cancelRequested || (!this.download && !this.staged)) return false;
       this.cancelRequested = true;
@@ -495,16 +500,44 @@ class Service {
           this.download = new AbortController();
           const signal = AbortSignal.any([this.abort.signal, this.download.signal]);
           await this.status("downloading", release, {
-            progress: { receivedBytes: 0, totalBytes: release.size ?? null },
+            progress: {
+              receivedBytes: 0,
+              totalBytes: release.size ?? null,
+              bytesPerSec: null,
+              etaSeconds: null,
+            },
           });
           let lastProgress = 0;
+          let sampleAt = 0;
+          let sampleBytes = 0;
+          let smoothedSpeed = null;
           await this.releases.stage(release, this.versions, {
             signal,
             onProgress: (receivedBytes, totalBytes, force) => {
-              if (!force && Date.now() - lastProgress < 500) return;
-              lastProgress = receivedBytes === 0 ? 0 : Date.now();
+              const now = Date.now();
+              if (!force && now - lastProgress < 250) return;
+              lastProgress = receivedBytes === 0 ? 0 : now;
+              if (sampleAt === 0 || receivedBytes < sampleBytes) {
+                sampleAt = now;
+                sampleBytes = receivedBytes;
+                smoothedSpeed = null;
+              } else {
+                const elapsedSec = (now - sampleAt) / 1000;
+                if (elapsedSec >= 0.2) {
+                  const instant = Math.max(0, (receivedBytes - sampleBytes) / elapsedSec);
+                  smoothedSpeed =
+                    smoothedSpeed === null ? instant : smoothedSpeed * 0.65 + instant * 0.35;
+                  sampleAt = now;
+                  sampleBytes = receivedBytes;
+                }
+              }
+              const bytesPerSec = smoothedSpeed === null ? null : Math.round(smoothedSpeed);
+              const etaSeconds =
+                totalBytes && bytesPerSec && bytesPerSec > 0 && receivedBytes < totalBytes
+                  ? Math.max(0, Math.ceil((totalBytes - receivedBytes) / bytesPerSec))
+                  : null;
               return this.status("downloading", release, {
-                progress: { receivedBytes, totalBytes },
+                progress: { receivedBytes, totalBytes, bytesPerSec, etaSeconds },
               });
             },
           });

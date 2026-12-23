@@ -375,6 +375,8 @@ export const updateStatusSchema = z.object({
     .object({
       receivedBytes: z.number().int().nonnegative(),
       totalBytes: z.number().int().positive().nullable(),
+      bytesPerSec: z.number().nonnegative().nullable().optional(),
+      etaSeconds: z.number().int().nonnegative().nullable().optional(),
     })
     .optional(),
   state: z.enum([

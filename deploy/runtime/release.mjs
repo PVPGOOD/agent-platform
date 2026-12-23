@@ -79,6 +79,7 @@ export class ReleaseClient {
       archive = false,
       conditional = false,
       optional = false,
+      fresh = false,
       signal: operation,
     } = {},
   ) {
@@ -102,12 +103,17 @@ export class ReleaseClient {
         if (this.token) headers.Authorization = `Bearer ${this.token}`;
       }
       if (offset) headers.Range = `bytes=${offset}-`;
-      if (conditional && this.#etag) headers["If-None-Match"] = this.#etag;
+      if (fresh) {
+        headers["Cache-Control"] = "no-cache";
+        headers.Pragma = "no-cache";
+      } else if (conditional && this.#etag) {
+        headers["If-None-Match"] = this.#etag;
+      }
       const response = await fetch(url, {
         headers,
         redirect: "manual",
         signal,
-        ...(archive ? {} : { cache: "no-cache" }),
+        ...(archive ? {} : { cache: fresh ? "no-store" : "no-cache" }),
       });
       if (response.ok || (conditional && response.status === 304)) return response;
       await response.body?.cancel();
@@ -142,7 +148,10 @@ export class ReleaseClient {
         this.publicKey,
       );
     }
-    const response = await this.request(`${this.api}/releases/latest`, { conditional: !fresh });
+    const response = await this.request(`${this.api}/releases/latest`, {
+      conditional: !fresh,
+      fresh,
+    });
     if (response.status === 304 && this.#latest) return this.#latest;
     const release = JSON.parse(await metadata(response, 1024 * 1024));
     if (
@@ -160,7 +169,7 @@ export class ReleaseClient {
     return latest;
   }
 
-  async artifact(release) {
+  async artifact(release, { fresh = false } = {}) {
     const preferred = release.file ?? archiveName(release.version, currentPlatformKey());
     if (release.sha256) {
       const file = release.file ?? archiveName(release.version, "macos-x64");
@@ -185,7 +194,7 @@ export class ReleaseClient {
     // Public downloads can use the stable tag URL; key it by asset ID when assets are replaced.
     const publicAsset = (entry) => `${downloads}/${entry.name}?asset_id=${entry.id}`;
     const infoUrl = this.token ? `${base}/${info.id}` : publicAsset(info);
-    const text = await metadata(await this.request(infoUrl));
+    const text = await metadata(await this.request(infoUrl, { fresh }));
     const data = manifest
       ? parseManifest(text, this.repository, this.publicKey)
       : legacyManifest(text, this.publicKey);
