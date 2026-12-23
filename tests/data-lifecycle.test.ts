@@ -38,7 +38,8 @@ function seedAllDomains(dir: string, dbPath: string, store: PlatformStore): void
 
   // Identities
   const user = store.users.create({ displayName: "Alice", role: "owner" });
-  store.users.bindAccount(user.id, "mock:alice", "Alice");
+  if (user === "duplicate_name") throw new Error("unexpected duplicate user");
+  store.users.bindAccount(user.id, "mock:alice");
 
   // Seed chat, usage, memory, and knowledge rows with real FK constraints
   const sql = new DatabaseSync(dbPath);
@@ -176,7 +177,7 @@ test("data routes: sanitized export redacts secrets and computes valid checksums
       cursor: () => undefined,
       paths: {},
       deps: { store } as RouteContext["deps"],
-      enrichRuns: (runs) => runs as ReturnType<RouteContext["enrichRuns"]>,
+      enrichRuns: ((runs: unknown) => runs) as RouteContext["enrichRuns"],
     });
 
     const status = dataStatusSchema.parse(await handlers.get("GET /data/status")!({}));
