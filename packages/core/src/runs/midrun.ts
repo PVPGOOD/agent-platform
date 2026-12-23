@@ -1,4 +1,4 @@
-import { chatAgent } from "@agent-platform/domains";
+import { chatAgent, routerAgent } from "@agent-platform/domains";
 import { createCachedModelRequest, type ModelRouter } from "@agent-platform/models";
 import { now, type Role } from "@agent-platform/protocol";
 import type { ArchivedMessage } from "@agent-platform/store";
@@ -77,7 +77,11 @@ function extractJsonObject(raw: string): unknown {
 }
 
 function lightweightTarget(router: ModelRouter) {
-  return router.options("scene")[0] ?? router.options("synth", chatAgent.id)[0];
+  return (
+    router.options("scene", routerAgent.id)[0] ??
+    router.options("scene")[0] ??
+    router.options("synth", chatAgent.id)[0]
+  );
 }
 
 export async function runLightweightJson<T>(

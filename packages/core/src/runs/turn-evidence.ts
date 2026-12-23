@@ -3,8 +3,10 @@ import type { Role } from "@agent-platform/protocol";
 import {
   chatAgent,
   SYSTEM_SKILLS,
+  formatGuideKey,
   isBuiltInDefaultPersona,
   readSkills,
+  resolveCurrentGuideKey,
   skillsForAgent,
   type AgentDefinition,
 } from "@agent-platform/domains";
@@ -173,6 +175,10 @@ export async function prepareTurnEvidence({
     agent.allowedTools.includes("skills_read") && !recoveryReply
       ? store.runs
           .recentGuides(run, role)
+          .flatMap((raw) => {
+            const resolved = resolveCurrentGuideKey(raw, agent.id);
+            return resolved ? [resolved] : [];
+          })
           .filter(
             (key) =>
               turnIntent?.relation !== "new_topic" ||
@@ -195,7 +201,7 @@ export async function prepareTurnEvidence({
     keys.add(page.key);
     run.guideReads = {
       role,
-      names: [...new Set([...(run.guideReads?.names ?? []), page.key])],
+      names: [...new Set([...(run.guideReads?.names ?? []), formatGuideKey(page.key, agent.id)])],
     };
     trace("persona.reference", page.key);
   }

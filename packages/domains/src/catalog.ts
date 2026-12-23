@@ -31,6 +31,15 @@ export const guardAgent: AgentDefinition = {
   budget: { wallMs: 15_000, maxOutputTokens: 128, maxOutputCharacters: 1000 },
 };
 
+export const routerAgent: AgentDefinition = {
+  id: "system.router",
+  domain: "chat",
+  purpose: "scene",
+  instruction: "",
+  allowedTools: [],
+  budget: { wallMs: 5_000, maxOutputTokens: 160, maxOutputCharacters: 1000 },
+};
+
 export { memoryAgent };
 
 export const agentCatalog = [
@@ -81,6 +90,15 @@ export const agentCatalog = [
     kind: "internal",
     agent: guardAgent,
     configuration: { name: "工具守卫", description: "全局模型审核开关、独立模型和超时预算。" },
+  },
+  {
+    kind: "internal",
+    agent: routerAgent,
+    configuration: {
+      name: "路由分类（Router）",
+      description:
+        "用于群聊路由、追问合并判定与意图分类；默认继承主模型，也可单独绑定更轻量的独立模型。",
+    },
   },
   {
     kind: "background",

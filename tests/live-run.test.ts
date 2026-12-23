@@ -372,7 +372,9 @@ test("pure emotional follow-ups reuse a short hint without a subagent or another
     assert.equal(result.references[0].reference, "cbt-thought-record.md");
     assert.ok(result.references[0].content.length > 0);
     const current = f.store.runs.list()[0]!;
-    assert.deepEqual(f.store.runs.recentGuides(current, "member"), ["emotional-support"]);
+    const memberGuides = f.store.runs.recentGuides(current, "member");
+    assert.equal(memberGuides.length, 1);
+    assert.match(memberGuides[0]!, /^emotional-support@[a-f0-9]+$/);
     assert.deepEqual(f.store.runs.recentGuides(current, "owner"), []);
     assert.deepEqual(f.store.runs.recentGuides({ ...current, actorId: "other" }, "member"), []);
     assert.deepEqual(

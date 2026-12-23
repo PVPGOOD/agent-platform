@@ -16,6 +16,7 @@ import { z } from "zod";
 import { ExecutionBudgetError, type TraceSink } from "./runner.js";
 
 const MAX_SUBAGENT_RETURN_CHARS = 12_000;
+const TOOL_EXEC_INLINE_THRESHOLD_CHARS = 8_000;
 
 export function isMcpOffloadTool(toolName: string, entry?: ToolCatalogEntry): boolean {
   if (toolName === "tool_exec") return true;
@@ -29,8 +30,8 @@ export function mcpOffloadOptions(
   args?: unknown,
 ): MaybeOffloadOptions | undefined {
   const category = entry?.contract.category;
-  // Script output has already been filtered by the worker. Keep compact summaries inline.
-  if (toolName === "tool_exec") return { thresholdChars: MCP_OFFLOAD_THRESHOLD_CHARS };
+  // Script output has already been filtered by the worker. Keep useful summaries inline to avoid artifact_read churn.
+  if (toolName === "tool_exec") return { thresholdChars: TOOL_EXEC_INLINE_THRESHOLD_CHARS };
   if (category === "external" || category === "research" || category === "sandbox") {
     return {
       thresholdChars: MCP_ALWAYS_OFFLOAD_MIN_CHARS,

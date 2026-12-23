@@ -1,4 +1,8 @@
-import { ONDEMAND_SKILLS, skillAllowedForAgent } from "@agent-platform/domains";
+import {
+  ONDEMAND_SKILLS,
+  resolveCurrentGuideKey,
+  skillAllowedForAgent,
+} from "@agent-platform/domains";
 import type { SubagentSession } from "@agent-platform/store";
 
 // Sessions are already scoped to the current actor, conversation and role.
@@ -16,7 +20,12 @@ export function restoreGuides(
     return sameWorker ? (s.skillKeys ?? []) : [];
   });
 
-  const keys = new Set([...loaded, ...resume, ...candidates]);
+  const keys = new Set(
+    [...loaded, ...resume, ...candidates].flatMap((raw) => {
+      const resolved = resolveCurrentGuideKey(raw, agentId);
+      return resolved ? [resolved] : [];
+    }),
+  );
   loaded.clear();
   if (!keys.size) return;
   let tail = "已读指南要点，仅复用主文档。需求变化时用 skills_read 补读对应的 技能名/文件名。";

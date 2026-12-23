@@ -941,8 +941,12 @@ export class AgentRunner {
             throw new Error("Tool-use completion is missing calls");
           completed = true;
         } else trace("model.start", JSON.stringify(event));
+        const callChars = calls.reduce(
+          (sum, call) => sum + call.name.length + JSON.stringify(call.args ?? {}).length,
+          0,
+        );
         if (
-          text.length + JSON.stringify(calls).length > agent.budget.maxOutputCharacters ||
+          text.length + callChars > agent.budget.maxOutputCharacters ||
           outputTokens > agent.budget.maxOutputTokens ||
           calls.length > 40
         )

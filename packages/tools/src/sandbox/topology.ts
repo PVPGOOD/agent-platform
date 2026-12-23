@@ -36,6 +36,27 @@ const docs = [];
 const entryPoints = [];
 const manifestFiles = [];
 const treeLines = [rootName + "/"];
+const ciWorkflows = [];
+const lockfiles = [];
+const binarySamples = [];
+const testDirs = new Set();
+let hasLicense = false;
+let hasSecurityMd = false;
+let hasContributing = false;
+let hasChangelog = false;
+let hasCodeOfConduct = false;
+let hasDependabot = false;
+let hasRenovate = false;
+let hasGitlabCi = false;
+let hasDockerfile = false;
+let testFileCount = 0;
+let binaryFilesCount = 0;
+const LOCKFILE_NAMES = new Set([
+  "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lockb", "bun.lock",
+  "cargo.lock", "go.sum", "poetry.lock", "uv.lock", "packages.lock.json",
+]);
+const BINARY_EXTS = new Set([".exe", ".dll", ".so", ".dylib", ".bin", ".jar", ".war"]);
+const TEST_DIR_NAMES = new Set(["test", "tests", "__tests__", "spec", "specs", "e2e", "integration"]);
 
 function safeReadDir(dir) {
   try {
@@ -61,6 +82,10 @@ function walk(dir, relDir, depth, prefix) {
 
     if (entry.isDirectory()) {
       totalDirs++;
+      const lowerDir = entry.name.toLowerCase();
+      if (TEST_DIR_NAMES.has(lowerDir) || lowerDir.endsWith(".tests") || lowerDir.endsWith("tests")) {
+        if (testDirs.size < 12) testDirs.add(rel);
+      }
       if (depth <= maxDepth) {
         if (treeLinesCount < maxEntries) {
           treeLines.push(prefix + branch + entry.name + "/");
@@ -77,6 +102,64 @@ function walk(dir, relDir, depth, prefix) {
       const lower = entry.name.toLowerCase();
       const ext = path.extname(lower) || "(no-ext)";
       languages[ext] = (languages[ext] || 0) + 1;
+
+      if (depth === 1) {
+        if (lower === "license" || lower.startsWith("license.") || lower.startsWith("license-")) hasLicense = true;
+        if (lower === "security.md") hasSecurityMd = true;
+        if (lower === "contributing.md") hasContributing = true;
+        if (lower === "changelog.md" || lower === "history.md") hasChangelog = true;
+        if (lower === "code_of_conduct.md") hasCodeOfConduct = true;
+        if (lower === ".gitlab-ci.yml") hasGitlabCi = true;
+        if (lower === "dockerfile" || lower.startsWith("dockerfile.") || lower === "compose.yml" || lower === "docker-compose.yml") hasDockerfile = true;
+        if (lower.includes("renovate")) hasRenovate = true;
+      }
+      if (rel.toLowerCase() === ".github/security.md") hasSecurityMd = true;
+      if (rel.toLowerCase() === ".github/contributing.md") hasContributing = true;
+      if (rel.toLowerCase() === ".github/code_of_conduct.md") hasCodeOfConduct = true;
+      if (rel.toLowerCase() === ".github/dependabot.yml" || rel.toLowerCase() === ".github/dependabot.yaml") hasDependabot = true;
+      if (rel.toLowerCase().startsWith(".github/workflows/") && (lower.endsWith(".yml") || lower.endsWith(".yaml"))) {
+        if (ciWorkflows.length < 20) {
+          let triggers = [];
+          let hasTestStep = false;
+          let hasReleaseStep = false;
+          let hasSecurityScan = false;
+          try {
+            const wfRaw = fs.readFileSync(full, "utf8");
+            const onInline = /^on:\s*\[([^\]]+)\]/m.exec(wfRaw);
+            const inlineTokens = onInline ? onInline[1].split(",").map((t) => t.trim().toLowerCase()) : [];
+            if (/\bpush\s*:/m.test(wfRaw) || inlineTokens.includes("push") || /^on:\s*push\s*$/m.test(wfRaw)) triggers.push("push");
+            if (/\bpull_request\s*:/m.test(wfRaw) || inlineTokens.includes("pull_request") || /^on:\s*pull_request\s*$/m.test(wfRaw)) triggers.push("pull_request");
+            if (/\bschedule\s*:/m.test(wfRaw)) triggers.push("schedule");
+            if (/\bworkflow_dispatch\s*:/m.test(wfRaw) || inlineTokens.includes("workflow_dispatch")) triggers.push("manual");
+            if (/\b(npm|pnpm|yarn|bun)\s+(run\s+)?(test|check|verify|ci|lint|typecheck)\b|\bpytest\b|\bcargo\s+(test|check|clippy)\b|\bgo\s+(test|vet)\b|\bdotnet\s+test\b|\bvitest\b|\bjest\b/i.test(wfRaw)) hasTestStep = true;
+            if (/\brelease\b|\btag\b|\bpublish\b|\bsoftprops\/action-gh-release\b/i.test(wfRaw)) hasReleaseStep = true;
+            if (/\bcodeql\b|\bscorecard\b|\btrivy\b|\bsemgrep\b|\baudit\b|\bdependabot\b/i.test(wfRaw)) hasSecurityScan = true;
+          } catch {}
+          ciWorkflows.push({
+            file: rel,
+            ...(triggers.length ? { triggers } : {}),
+            hasTestStep,
+            hasReleaseStep,
+            hasSecurityScan,
+          });
+        }
+      }
+      if (LOCKFILE_NAMES.has(lower) && lockfiles.length < 12) {
+        lockfiles.push(rel);
+      }
+      if (BINARY_EXTS.has(ext)) {
+        binaryFilesCount++;
+        if (binarySamples.length < 8) binarySamples.push(rel);
+      }
+      if (
+        /\.(test|spec)\.[a-z0-9]+$/i.test(lower) ||
+        /^test_.*\.py$/i.test(lower) ||
+        /_test\.go$/i.test(lower) ||
+        /tests?\.cs$/i.test(lower) ||
+        rel.split("/").some((seg) => TEST_DIR_NAMES.has(seg.toLowerCase()))
+      ) {
+        testFileCount++;
+      }
 
       if (
         (lower.startsWith("readme") || lower === "agents.md" || lower === "claude.md" ||
@@ -272,6 +355,25 @@ process.stdout.write(
       totalDirs,
       treeTruncated,
       languages: topLanguages,
+    },
+    hygiene: {
+      hasLicense,
+      hasSecurityMd,
+      hasContributing,
+      hasChangelog,
+      hasCodeOfConduct,
+      hasCi: ciWorkflows.length > 0 || hasGitlabCi,
+      hasGitlabCi,
+      ciWorkflows,
+      hasTests: testFileCount > 0 || testDirs.size > 0,
+      testDirs: [...testDirs],
+      testFileCount,
+      hasDependabot,
+      hasRenovate,
+      hasDockerfile,
+      lockfiles,
+      binaryFilesCount,
+      ...(binarySamples.length ? { binarySamples } : {}),
     },
     docs,
     entryPoints,
