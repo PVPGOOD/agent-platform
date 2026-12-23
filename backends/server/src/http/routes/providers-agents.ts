@@ -19,6 +19,7 @@ import {
   providerViewSchema,
   resetDefaultsRequestSchema,
   resetDefaultsResultSchema,
+  revealedSecretSchema,
 } from "@agent-platform/api-contracts";
 import type { RouteContext } from "./shared.js";
 
@@ -57,6 +58,9 @@ export function registerProviderAgentRoutes(ctx: RouteContext): void {
   );
   route("POST", "/providers/:id/check-key", providerProbeResultSchema, (request) =>
     configuration.checkProviderKey(id(request)),
+  );
+  route("POST", "/providers/:id/reveal-key", revealedSecretSchema, (request) =>
+    configuration.revealProviderKey(id(request)),
   );
   route(
     "POST",

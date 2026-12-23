@@ -327,3 +327,17 @@ export const workspaceResponseSchema = z.discriminatedUnion("action", [
 ]);
 export type WorkspaceRequest = z.infer<typeof workspaceRequestSchema>;
 export type WorkspaceResponse = z.infer<typeof workspaceResponseSchema>;
+
+export const revealedSecretSchema = z.strictObject({ value: z.string().nullable() });
+export type RevealedSecret = z.infer<typeof revealedSecretSchema>;
+
+export const searchKeyRevealSchema = z.strictObject({
+  provider: z.enum(["exa", "tavily"]),
+  credentialId: z.string().min(1),
+});
+export type SearchKeyReveal = z.infer<typeof searchKeyRevealSchema>;
+
+export const builtinSecretRevealSchema = z.strictObject({
+  key: z.string().min(1).max(64),
+});
+export type BuiltinSecretReveal = z.infer<typeof builtinSecretRevealSchema>;

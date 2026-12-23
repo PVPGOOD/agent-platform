@@ -13,6 +13,9 @@ import {
   searchMcpCheckSchema,
   searchMcpPatchSchema,
   searchMcpSchema,
+  builtinSecretRevealSchema,
+  revealedSecretSchema,
+  searchKeyRevealSchema,
 } from "@agent-platform/api-contracts";
 import type { RouteContext } from "./shared.js";
 
@@ -110,6 +113,26 @@ export function registerMcpRoutes(ctx: RouteContext): void {
     searchMcpSchema,
     (request) => searchMcp.check(searchMcpCheckSchema.parse(request.body)),
     searchMcpCheckSchema,
+  );
+  route(
+    "POST",
+    "/mcp/web-search/reveal-key",
+    revealedSecretSchema,
+    (request) => {
+      const input = searchKeyRevealSchema.parse(request.body);
+      return searchMcp.revealKey(input.provider, input.credentialId);
+    },
+    searchKeyRevealSchema,
+  );
+  route(
+    "POST",
+    "/mcp/builtins/:id/reveal-secret",
+    revealedSecretSchema,
+    (request) => {
+      const input = builtinSecretRevealSchema.parse(request.body);
+      return builtinMcps.revealSecret(id(request), input.key);
+    },
+    builtinSecretRevealSchema,
   );
   route("GET", "/mcp/builtins", z.array(builtinMcpViewSchema), () => builtinMcps.list());
   route(

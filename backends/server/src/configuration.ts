@@ -611,6 +611,12 @@ export class ConfigurationService {
       throw new HttpError(400, "MISSING_CREDENTIAL", "此供应商未保存 API key");
     return this.probeStoredProvider(connection, false);
   }
+  revealProviderKey(id: string): { value: string | null } {
+    const connection = this.read().providers.find((item) => item.view.id === id);
+    if (!connection) throw new HttpError(404, "NOT_FOUND", "供应商不存在");
+    if (!connection.encryptedKey) return { value: null };
+    return { value: this.vault.decrypt(connection.encryptedKey) };
+  }
   private probeStoredProvider(connection: StoredProvider, includeModels: boolean) {
     const { adapter, baseUrl } = connection.view;
     const apiKey =

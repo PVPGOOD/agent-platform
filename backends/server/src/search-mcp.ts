@@ -144,6 +144,13 @@ export class SearchMcpConfiguration {
     }
   }
 
+  revealKey(provider: SearchProvider, credentialId: string): { value: string | null } {
+    const state = this.read();
+    const entry = state.credentials[provider]?.find((item) => item.id === credentialId);
+    if (!entry) return { value: null };
+    return { value: this.vault.decrypt(entry.encrypted) };
+  }
+
   tools(): ToolCatalogEntry[] {
     if (!this.read().enabled) return [];
     return [

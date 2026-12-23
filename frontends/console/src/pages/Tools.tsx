@@ -27,6 +27,7 @@ import { Button } from "../components/ui/Button.js";
 import { Dialog } from "../components/ui/Dialog.js";
 import { Badge, LoadError, Skeleton } from "../components/ui/Feedback.js";
 import { Checkbox, Input, PasswordField } from "../components/ui/Fields.js";
+import { RevealSecretControl } from "../components/RevealSecretControl.js";
 import { useAction } from "../hooks/useAction.js";
 import { useResource } from "../hooks/useResource.js";
 
@@ -409,6 +410,11 @@ function SearchSettings({
                             )
                           }
                         />
+                        {credential && (
+                          <RevealSecretControl
+                            load={() => api.revealSearchKey(id, credential.id)}
+                          />
+                        )}
                         <div className="row wrap spread">
                           {credential ? (
                             <Badge
@@ -801,16 +807,21 @@ export function BuiltinMcpPanel({
                       }
                     />
                     {field.hasValue && (
-                      <Checkbox
-                        label={field.clearLabel ?? `清除已保存的 ${field.label}`}
-                        checked={cleared}
-                        disabled={action.pending}
-                        onChange={(event) => {
-                          const next = event.target.checked;
-                          setClearedSecrets((current) => ({ ...current, [field.key]: next }));
-                          if (next) setSecrets((current) => ({ ...current, [field.key]: "" }));
-                        }}
-                      />
+                      <>
+                        <RevealSecretControl
+                          load={() => api.revealBuiltinSecret(view.id, field.key)}
+                        />
+                        <Checkbox
+                          label={field.clearLabel ?? `清除已保存的 ${field.label}`}
+                          checked={cleared}
+                          disabled={action.pending}
+                          onChange={(event) => {
+                            const next = event.target.checked;
+                            setClearedSecrets((current) => ({ ...current, [field.key]: next }));
+                            if (next) setSecrets((current) => ({ ...current, [field.key]: "" }));
+                          }}
+                        />
+                      </>
                     )}
                   </div>
                 );
