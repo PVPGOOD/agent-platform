@@ -20,6 +20,7 @@ test("the tool catalog advertises only registered templates allowed for the call
       ["research.agent", "subagent"],
       ["coding.specialist", "subagent"],
       ["system.guard", "internal"],
+      ["system.router", "internal"],
       ["system.memory", "background"],
     ],
   );
