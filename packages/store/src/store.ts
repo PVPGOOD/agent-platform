@@ -11,6 +11,7 @@ import { UsersRepository } from "./users.js";
 import { GroupsRepository } from "./groups.js";
 import { UsageRepository } from "./usage.js";
 import { KnowledgeRepository } from "./knowledge.js";
+import { DataLifecycleRepository } from "./data-lifecycle.js";
 import type { DeliveryRecord, RunRecord } from "./records.js";
 
 export class PlatformStore {
@@ -27,6 +28,7 @@ export class PlatformStore {
   readonly usage: UsageRepository;
   readonly subagents: SubagentRepository;
   readonly knowledge: KnowledgeRepository;
+  readonly data: DataLifecycleRepository;
   constructor(path: string) {
     this.database = new StoreDatabase(path);
     this.settings = new SettingsRepository(this.database);
@@ -41,6 +43,7 @@ export class PlatformStore {
     this.usage = new UsageRepository(this.database);
     this.subagents = new SubagentRepository(this.database);
     this.knowledge = new KnowledgeRepository(this.database);
+    this.data = new DataLifecycleRepository(this.database, path);
   }
   commitOutput(
     run: RunRecord,
