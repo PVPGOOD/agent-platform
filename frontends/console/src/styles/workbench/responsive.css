@@ -1,4 +1,4 @@
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .workbench {
     grid-template-columns: minmax(0, 1fr);
     height: auto;
@@ -10,8 +10,6 @@
     height: min(720px, 100dvh);
     min-height: 520px;
   }
-}
-@media (max-width: 767px) {
   .page-container--workbench {
     height: auto;
     overflow: visible;

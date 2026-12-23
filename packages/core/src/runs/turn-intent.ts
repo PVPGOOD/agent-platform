@@ -70,7 +70,7 @@ const TURN_INTENT_SYSTEM = [
   '3) relation="ambiguous"：B 既可能是独立新话题，也可能与 A 相关，或是缺少足够习惯/上下文依据的私有简写/指代；设 confidence="low" 并写明 clarifyReason（不超过 60 字），不要硬猜归属。',
   '4) relation="multi_intent"：单条发言混合了多个独立意图（例如既追问 A 又新问 B），在 intents 中拆成 2–4 条简短子意图。',
   '5) confidence："high"（结合上下文或 userHabits 把握充分）或 "low"（存在歧义、不确定是否切题或简写把握不足，应先查记忆或反问确认）。',
-  "6) memorySlots：仅列出 memoryIndex 中与本轮话题或消歧有明确直接关联的槽位名（0–4 个）；通用概念问答与无关话题一律省略。",
+  "6) memorySlots：列出 memoryIndex 中与本轮话题或消歧有明确关联的槽位名（0–4 个）；若用户在询问/搜索陌生词、产品代号、缩写或跨领域歧义词，也应包含能辅助判断其关注领域/兴趣/项目背景的槽位；常见通用概念（如 HD/HTTP/TCP）与明显无关话题一律省略。",
   "7) suggestedSkills：仅在明确命中复杂专项场景时列出 availableSkills 中的技能名（0–1 个，最多 2 个，如复杂平台配置/排障填 platform-ops、多轮联网追问填 research-followup、仅明确要求分析情绪原因才填 emotion-analysis，延续倾诉不重复推荐等）；普通闲聊、通用常识问答、以及简单只读自检（如查版本、查身份、查当前上下文占用）一律不填。",
   "8) 有 personaScenes 时，每轮都要填 personaScene，只填冒号前的页名。结合上下文判断真实意图，承接同一话题时留意情绪延续，不因发言简短就当作寒暄。区分呼唤、谈论称呼、反串和真实倾诉。严格格式、退出扮演、用户不想要角色语气或无适用页时填 plain。独立判断 suggestedSkills。",
   "只输出一个严格 JSON 对象，不要附加解释。",

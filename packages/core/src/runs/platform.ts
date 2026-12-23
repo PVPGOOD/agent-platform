@@ -224,6 +224,9 @@ export class AgentPlatform {
   compactConversation(...args: Parameters<CompactionScheduler["compactConversation"]>) {
     return this.compaction.compactConversation(...args);
   }
+  compactForModelSwitch(...args: Parameters<CompactionScheduler["compactForModelSwitch"]>) {
+    return this.compaction.compactForModelSwitch(...args);
+  }
   async stop(): Promise<void> {
     this.abort.abort(new Error("Platform shutting down"));
     this.memoryScheduler.clearTimers();

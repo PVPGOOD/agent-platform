@@ -170,6 +170,11 @@ export async function createApplication(
     (archived, run) => controls.command(archived, run),
     (conversationKey) => broadcasts.contextEventsFor(conversationKey),
   );
+  configuration.onMainModelSwitch = (event) =>
+    platform.compactForModelSwitch(event.previousRouter, {
+      fromModelId: event.fromModelId,
+      toModelId: event.toModelId,
+    });
   const localHosts = new Set(["127.0.0.1", "localhost", "[::1]", config.host]);
   let serving = !deployment?.trial;
   app.addHook("onRequest", async (request) => {

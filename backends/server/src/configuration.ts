@@ -72,6 +72,11 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
 
 export class ConfigurationService {
   private readonly discovery = new ProviderDiscovery();
+  onMainModelSwitch?: (event: {
+    fromModelId: string;
+    toModelId: string;
+    previousRouter: ModelRouter;
+  }) => void;
 
   probeProvider(input: ProviderProbe) {
     return this.discovery.probe(input);
@@ -353,7 +358,25 @@ export class ConfigurationService {
       ...(guardEnabled !== undefined ? { guardEnabled } : {}),
     };
     let inheritsModels = false;
+    let switchedPrimaryModel: {
+      fromModelId: string;
+      toModelId: string;
+      previousRouter: ModelRouter;
+    } | null = null;
     if (isMainAgent) {
+      const previousPrimaryModelId = config.binding.models[0] ?? null;
+      const nextPrimaryModelId = binding.models[0] ?? null;
+      if (
+        previousPrimaryModelId &&
+        nextPrimaryModelId &&
+        previousPrimaryModelId !== nextPrimaryModelId
+      ) {
+        switchedPrimaryModel = {
+          fromModelId: previousPrimaryModelId,
+          toModelId: nextPrimaryModelId,
+          previousRouter: this.router(),
+        };
+      }
       config.binding = binding;
     } else {
       const defaultReasoning = entry.agent.reasoningEffort ?? null;
@@ -375,6 +398,9 @@ export class ConfigurationService {
     }
     this.save(config);
     this.store.settings.audit("agent.binding.updated", { id, revision: binding.revision });
+    if (switchedPrimaryModel) {
+      this.onMainModelSwitch?.(switchedPrimaryModel);
+    }
     const viewBinding: AgentBinding = {
       ...binding,
       revision: inheritsModels ? 1 : binding.revision,

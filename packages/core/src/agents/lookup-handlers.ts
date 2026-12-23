@@ -144,10 +144,6 @@ export function lookupHandlers(
         loadedSkillKeys.add(skill.name);
         return true;
       });
-      if (agent.id === "chat.main" && freshSkills.length) {
-        const guides = freshSkills.filter((skill) => skill.resumeHint).map((skill) => skill.name);
-        if (guides.length) options.onGuideRead?.(guides);
-      }
       const freshRefs = result.references.filter((ref) => {
         const key = `${ref.skill}/${ref.reference}`;
         if (loadedSkillKeys.has(key)) {
@@ -157,6 +153,13 @@ export function lookupHandlers(
         loadedSkillKeys.add(key);
         return true;
       });
+      if (agent.id === "chat.main") {
+        const readKeys = [
+          ...freshSkills.filter((skill) => skill.resumeHint).map((skill) => skill.name),
+          ...freshRefs.map((ref) => `${ref.skill}/${ref.reference}`),
+        ];
+        if (readKeys.length) options.onGuideRead?.(readKeys);
+      }
       return {
         skills: freshSkills,
         references: freshRefs,

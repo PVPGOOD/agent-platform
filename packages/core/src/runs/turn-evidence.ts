@@ -175,20 +175,39 @@ export async function prepareTurnEvidence({
           .recentGuides(run, role)
           .filter(
             (key) =>
-              turnIntent?.relation !== "new_topic" || turnIntent.suggestedSkills?.includes(key),
+              turnIntent?.relation !== "new_topic" ||
+              key.startsWith("system_persona_core/") ||
+              turnIntent.suggestedSkills?.includes(key),
           )
       : [];
   const resume = restoreGuides(agent.id, keys, [], recent);
+  const recentPersonaRefs = usesPersonaPages(agent)
+    ? recent.filter((key) => key.startsWith("system_persona_core/"))
+    : [];
+  for (const key of recent) {
+    if (key.includes("/")) keys.add(key);
+  }
   const page =
     !recoveryReply && !execOptions?.followUpHint
       ? turnPersonaPage(agent, turnIntent?.personaScene)
       : undefined;
   if (page) {
     keys.add(page.key);
+    run.guideReads = {
+      role,
+      names: [...new Set([...(run.guideReads?.names ?? []), page.key])],
+    };
     trace("persona.reference", page.key);
   }
+  const recentPersonaNote =
+    !page && recentPersonaRefs.length > 0
+      ? "近期已读语感页：" +
+        recentPersonaRefs.join("、") +
+        "（沿用当前语感，勿重复调用 skills_read；仅在场景或语气明显切换时补读其他页）。"
+      : undefined;
   const fallback =
     !page &&
+    !recentPersonaRefs.length &&
     !recoveryReply &&
     !execOptions?.followUpHint &&
     usesPersonaPages(agent) &&
@@ -199,7 +218,12 @@ export async function prepareTurnEvidence({
   const mainGuides = {
     keys,
     tail:
-      [resume, fallback, page && "语感参考，服从本轮要求，不照搬示例。\n" + page.content]
+      [
+        resume,
+        recentPersonaNote,
+        fallback,
+        page && "语感参考，服从本轮要求，不照搬示例。\n" + page.content,
+      ]
         .filter(Boolean)
         .join("\n") || undefined,
   };
