@@ -54,14 +54,30 @@ const modelNamespaces = new Map([
   ["xai", "Grok"],
   ["z-ai", "GLM"],
   ["deepseek", "DeepSeek"],
+  ["meta-llama", "Meta / Llama"],
+  ["tencent", "Tencent"],
+  ["xiaomi", "Xiaomi"],
+  ["mistralai", "Mistral"],
+  ["mistral", "Mistral"],
+  ["openrouter", "OpenRouter"],
+  ["nvidia", "NVIDIA"],
+  ["perplexity", "Perplexity"],
+  ["cohere", "Cohere"],
+  ["amazon", "Amazon"],
+  ["bytedance", "ByteDance"],
+  ["microsoft", "Microsoft"],
 ]);
 
 function identifyModel(value: string) {
   const parts = value.trim().toLowerCase().split("/");
-  const namespace = modelNamespaces.get(parts.at(-2) ?? "");
-  if (namespace) return namespace;
+  const rawNamespace = (parts.at(-2) ?? "").replace(/^~/, "");
   const id = parts.at(-1)!.split(":")[0]!;
-  if (/^gemini(?:[.-]|$)/.test(id)) return "Google / Gemini";
+  if (rawNamespace === "meta") {
+    return /^muse(?:[.:_-]|$)/.test(id) ? "Meta / Muse" : "Meta / Llama";
+  }
+  const namespace = modelNamespaces.get(rawNamespace);
+  if (namespace) return namespace;
+  if (/^(?:gemini|gemma)(?:[.-]|$)/.test(id)) return "Google / Gemini";
   if (/^claude(?:[.-]|$)/.test(id)) return "Anthropic / Claude";
   if (/^deepseek(?:[.-]|$)/.test(id)) return "DeepSeek";
   if (/^(?:gpt|chatgpt|o[1-9])(?:[.-]|$)/.test(id)) return "OpenAI / GPT";
@@ -70,6 +86,15 @@ function identifyModel(value: string) {
   if (/^(?:qwen|qwq|qvq)(?:[0-9.:_-]|$)/.test(id)) return "Qwen";
   if (/^glm(?:[0-9.:_-]|$)/.test(id)) return "GLM";
   if (/^grok(?:[0-9.:_-]|$)/.test(id)) return "Grok";
+  if (/^muse(?:[.:_-]|$)/.test(id)) return "Meta / Muse";
+  if (/^llama(?:[0-9.:_-]|$)/.test(id)) return "Meta / Llama";
+  if (/^(?:hunyuan|hy\d)(?:[.:_-]|$)/.test(id)) return "Tencent";
+  if (/^mimo(?:[.:_-]|$)/.test(id)) return "Xiaomi";
+  if (/^(?:mistral|ministral|codestral|pixtral|voxtral)(?:[0-9.:_-]|$)/.test(id)) return "Mistral";
+  if (/^nemotron(?:[0-9.:_-]|$)/.test(id)) return "NVIDIA";
+  if (/^sonar(?:[0-9.:_-]|$)/.test(id)) return "Perplexity";
+  if (/^command(?:[0-9.:_-]|$)/.test(id)) return "Cohere";
+  if (/^nova(?:[0-9.:_-]|$)/.test(id)) return "Amazon";
   if (id === "mock-chat") return "本地 Mock";
 }
 

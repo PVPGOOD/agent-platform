@@ -23,7 +23,7 @@
   margin-block-end: var(--space-2);
 }
 .discovery-browser {
-  grid-template-columns: minmax(0, 30fr) minmax(0, 70fr);
+  grid-template-columns: minmax(11.5rem, 34fr) minmax(0, 66fr);
   gap: 0;
   align-items: stretch;
   border: 1px solid var(--border-subtle);
@@ -35,12 +35,16 @@
   padding: var(--space-3);
   background: var(--surface-muted);
   border-inline-end: 1px solid var(--border-subtle);
+  max-height: min(65dvh, 40rem);
+  overflow: auto;
+  scrollbar-width: thin;
 }
 .model-browser-sidebar-label {
   padding: var(--space-1) var(--space-2);
 }
 .discovery-results {
   padding: var(--space-3);
+  align-content: start;
 }
 .discovery-list {
   max-height: min(46dvh, 28rem);

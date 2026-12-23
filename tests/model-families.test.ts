@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ProviderModel } from "@agent-platform/api-contracts";
+import { modelGroup, type ProviderModel } from "@agent-platform/api-contracts";
 import {
   matchesCatalogQuery,
   modelFamilies,
@@ -54,4 +54,35 @@ test("catalog search combines model, connection, brand and ID terms", () => {
   assert.ok(match("openrouter", "k2:free", "工作"));
   assert.ok(match("moonshot k2", "kimi"));
   assert.ok(!match("kimi", "grok"));
+});
+
+test("modelGroup classifies Meta Muse/Llama, Tencent, Xiaomi, ~ aliases, and gateway brands", () => {
+  const cases: Array<[string, string]> = [
+    ["meta/muse-spark-1.3", "Meta / Muse"],
+    ["meta/muse-ember", "Meta / Muse"],
+    ["meta-llama/llama-4-maverick", "Meta / Llama"],
+    ["tencent/hy4", "Tencent"],
+    ["tencent/hy4-flash", "Tencent"],
+    ["xiaomi/mimo-v2.6-flash", "Xiaomi"],
+    ["~openai/gpt-mini-latest", "OpenAI / GPT"],
+    ["~google/gemini-flash-latest", "Google / Gemini"],
+    ["google/gemma-3-27b-it", "Google / Gemini"],
+    ["google/gemma-4-31b-it:tee", "Google / Gemini"],
+    ["~anthropic/claude-sonnet-latest", "Anthropic / Claude"],
+    ["~deepseek/deepseek-flash-latest:tee", "DeepSeek"],
+    ["~moonshotai/kimi-latest", "Kimi"],
+    ["~z-ai/glm-latest:free", "GLM"],
+    ["~x-ai/grok-latest", "Grok"],
+    ["mistralai/mistral-large-4-0", "Mistral"],
+    ["openrouter/auto", "OpenRouter"],
+    ["nvidia/nemotron-3-super-120b-a12b", "NVIDIA"],
+    ["perplexity/sonar-pro", "Perplexity"],
+    ["cohere/command-a", "Cohere"],
+    ["amazon/nova-pro-v1", "Amazon"],
+    ["bytedance/ui-tars-1.5-7b", "ByteDance"],
+    ["microsoft/phi-4", "Microsoft"],
+  ];
+  for (const [remoteModelId, expected] of cases) {
+    assert.equal(modelGroup({ remoteModelId }), expected, remoteModelId);
+  }
 });
