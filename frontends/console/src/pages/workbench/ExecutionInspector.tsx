@@ -204,11 +204,24 @@ function CliToolRow({
   const isSkill = node.name === "skills_read";
   const skillNames = isSkill ? extractSkillNamesFromRequest(node.request) : [];
   const label = isSkill ? "Read skills" : node.name;
+  const dispatchArgs =
+    node.kind === "dispatch" &&
+    node.request &&
+    typeof node.request === "object"
+      ? (extractToolArgs(node.request) as Record<string, unknown>)
+      : null;
+  const dispatchSummary = dispatchArgs
+    ? [dispatchArgs.template, dispatchArgs.plan, dispatchArgs.depth]
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        .join(" · ")
+    : "";
   const argPreview = isSkill
     ? skillNames.join(", ")
-    : childCount > 0
-      ? `${childCount} 次调用`
-      : summarizeToolRequest(node.request);
+    : dispatchSummary
+      ? dispatchSummary
+      : childCount > 0
+        ? `${childCount} 次调用`
+        : summarizeToolRequest(node.request);
   const state = STATE_BADGE[node.state].label;
 
   return (
@@ -437,6 +450,18 @@ function SubagentSection({ sub, selection }: { sub: SubagentGroup; selection: Ch
           <p className="caption cli-empty-note">
             {sub.state === "running" ? "等待子 Agent 执行…" : "没有记录到调用步骤"}
           </p>
+        )}
+        {sub.node.parentId && sub.state === "done" && (
+          <div className="cli-agent-actions">
+            <button
+              type="button"
+              className="cli-request-details"
+              aria-pressed={selection.selectedId === sub.node.parentId}
+              onClick={() => selection.onSelect(sub.node.parentId!)}
+            >
+              交接回主 Agent · 查看返回
+            </button>
+          </div>
         )}
       </div>
     </details>
@@ -926,7 +951,7 @@ export function ExecutionInspector({
     };
   }, [useModal]);
 
-  const pollInterval = settledRunId === runId ? undefined : 1500;
+  const pollInterval = settledRunId === runId ? undefined : 750;
   const resource = useResource(
     useCallback(async () => {
       const [execution, run] = await Promise.all([api.execution(runId), api.run(runId)]);
@@ -1211,8 +1236,13 @@ export function ExecutionInspector({
                     <summary className="caption">平台阶段轨迹（{run.trace.length} 步）</summary>
                     <ol className="inspector-stages">
                       {run.trace.map((entry, index) => (
-                        <li key={index}>
-                          <span className="word-wrap">{entry.stage}</span>
+                        <li key={index} title={entry.detail}>
+                          <span className="word-wrap">
+                            <strong>{entry.stage}</strong>
+                            {entry.detail ? (
+                              <span className="caption"> · {entry.detail.slice(0, 120)}</span>
+                            ) : null}
+                          </span>
                           <span className="numeric">
                             +
                             {formatDuration(

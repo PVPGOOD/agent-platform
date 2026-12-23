@@ -132,9 +132,9 @@
 }
 .cli-tool-row--inline .cli-step {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content;
-  align-items: baseline;
-  gap: var(--space-1);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 1px;
 }
 .cli-tool-row--inline .cli-tool-call {
   flex-wrap: nowrap;
@@ -151,9 +151,10 @@
   flex: 1 1 auto;
 }
 .cli-tool-row--inline .trace-usage-pair {
-  display: grid;
-  grid-template-columns: 7.8ch 8.6ch;
-  gap: var(--space-1);
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  font-size: var(--text-xs);
   white-space: nowrap;
 }
 .trace-icon {
