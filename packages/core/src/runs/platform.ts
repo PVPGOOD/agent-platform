@@ -42,7 +42,12 @@ export class AgentPlatform {
   private readonly delivery: DeliveryQueue;
   private readonly memoryScheduler: MemoryBatchScheduler;
   private readonly coordinator: RunCoordinator;
+  private ingestPausedCheck?: (connectorId: string, conversationKey: string) => boolean;
   readonly memory: MemoryService;
+
+  setIngestPausedCheck(fn: (connectorId: string, conversationKey: string) => boolean): void {
+    this.ingestPausedCheck = fn;
+  }
 
   constructor(
     readonly store: PlatformStore,
@@ -109,6 +114,14 @@ export class AgentPlatform {
   receive(connectorId: string, event: MessageEvent, replay = false): number {
     const message = this.store.archive.ingest(connectorId, event, replay);
     if (message && !message.self && !replay) {
+      if (this.ingestPausedCheck?.(connectorId, message.conversationKey)) {
+        this.store.settings.audit("message.paused_skipped", {
+          connectorId,
+          conversationKey: message.conversationKey,
+          messageId: message.id,
+        });
+        return this.store.archive.ack(connectorId);
+      }
       this.coordinator.recordHumanMessage(message.conversationKey, message.id);
       if (this.coordinator.consumeSelection(message)) return this.store.archive.ack(connectorId);
       const activeInConv = this.coordinator.activeInConversation(message.conversationKey);

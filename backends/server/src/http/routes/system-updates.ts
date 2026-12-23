@@ -11,6 +11,7 @@ import {
   updateEvaluateResultSchema,
   updateNoticeGroupsSchema,
   updateStatusSchema,
+  platformRestartResultSchema,
 } from "@agent-platform/api-contracts";
 import { HttpError } from "../../errors.js";
 import type { RouteContext } from "./shared.js";
@@ -103,4 +104,12 @@ export function registerSystemUpdateRoutes(ctx: RouteContext): void {
     connector: connector.status(),
     connectors: connector.statuses(),
   }));
+  route("POST", "/system/restart", platformRestartResultSchema, () => {
+    if (!deps.requestRestart) {
+      throw new HttpError(409, "RESTART_UNAVAILABLE", "当前运行环境不支持重启");
+    }
+    const mode = deps.requestRestart();
+    store.settings.audit("system.restart.requested", { mode });
+    return { accepted: true as const, mode };
+  });
 }

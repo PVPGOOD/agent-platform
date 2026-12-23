@@ -818,7 +818,8 @@ test("persona reference pages are recorded in guideReads and deduplicated across
     await platform.idle();
     const firstRun = store.runs.list()[0]!;
     assert.equal(firstRun.state, "done", firstRun.error ?? JSON.stringify(firstRun));
-    assert.deepEqual(firstRun.guideReads?.names, ["system_persona_core/motherly-care.md"]);
+    assert.ok(firstRun.guideReads?.names.length === 1);
+    assert.equal(firstRun.guideReads!.names[0], "system_persona_core/motherly-care.md");
 
     platform.receive("mock", event(2, "妈妈"));
     await platform.idle();
@@ -994,6 +995,47 @@ test("compactForModelSwitch uses the previous router model and skips tiny conver
     assert.ok(audits.some((e) => e.kind === "model.switch.compact_done"));
     const activeKey = store.archive.conversations().find((c) => c.externalId === "active-chat")!.id;
     assert.ok(store.memory.compactedThrough(activeKey));
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+test("setIngestPausedCheck archives and acks incoming messages without invoking the model", async () => {
+  const store = new PlatformStore(":memory:");
+  let calls = 0;
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true, latencyMs: 1 }),
+    async *stream() {
+      calls++;
+      yield { type: "text_delta", text: "ok" } as const;
+      yield { type: "end", reason: "stop" } as const;
+    },
+  };
+  let paused = true;
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    { ready: () => true, send: async () => ({ messageId: "unused" }) },
+    "bot",
+    () => chatAgent,
+  );
+  platform.setIngestPausedCheck(() => paused);
+  try {
+    const ack1 = platform.receive("mock", event(1, "第一条"));
+    await platform.idle();
+    assert.equal(ack1, 1);
+    assert.equal(calls, 0);
+    assert.equal(store.runs.list().length, 0);
+    assert.equal(store.archive.conversations().length, 1);
+
+    paused = false;
+    const ack2 = platform.receive("mock", event(2, "第二条"));
+    await platform.idle();
+    assert.equal(ack2, 2);
+    assert.ok(calls >= 1);
+    assert.equal(store.runs.list().length, 1);
   } finally {
     await platform.stop();
     store.close();

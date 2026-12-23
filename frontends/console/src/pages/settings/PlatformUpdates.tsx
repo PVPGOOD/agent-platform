@@ -56,6 +56,7 @@ export function PlatformUpdates({
   const groupsRes = useResource(useCallback(() => api.groups("group"), [api]));
   const [draftIds, setDraftIds] = useState<string[] | null>(null);
   const [confirmRollback, setConfirmRollback] = useState(false);
+  const [confirmRestart, setConfirmRestart] = useState(false);
   const action = useAction();
   const groupAction = useAction();
   const info = status.data;
@@ -215,7 +216,60 @@ export function PlatformUpdates({
                 回滚上一构建
               </Button>
             )}
+            <Button
+              variant="secondary"
+              disabled={action.pending || busy}
+              onClick={() => {
+                action.reset();
+                setConfirmRestart(true);
+              }}
+            >
+              重新运行
+            </Button>
           </div>
+          {confirmRestart && (
+            <Dialog
+              open
+              title="重新运行平台？"
+              description="将短暂中断当前连接器与控制台连接，完成后自动恢复（托管模式由更新器重启；非托管模式需配合外部守护进程/热更新自动拉起）。"
+              busy={action.pending}
+              onClose={() => {
+                action.reset();
+                setConfirmRestart(false);
+              }}
+            >
+              <ActionFeedback error={action.error} success={null} />
+              <div className="form-actions">
+                <Button
+                  data-dialog-initial-focus
+                  variant="secondary"
+                  disabled={action.pending}
+                  onClick={() => {
+                    action.reset();
+                    setConfirmRestart(false);
+                  }}
+                >
+                  取消
+                </Button>
+                <Button
+                  variant="danger"
+                  loading={action.pending}
+                  onClick={() => {
+                    void action
+                      .execute(
+                        () => api.restartPlatform(),
+                        "已发送重新运行指令，服务将在数秒内恢复。",
+                      )
+                      .then((res) => {
+                        if (res.ok) setConfirmRestart(false);
+                      });
+                  }}
+                >
+                  确认重新运行
+                </Button>
+              </div>
+            </Dialog>
+          )}
           {confirmRollback && (
             <Dialog
               open

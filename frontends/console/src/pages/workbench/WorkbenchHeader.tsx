@@ -1,5 +1,5 @@
-import { useCallback } from "react";
-import { Pencil } from "lucide-react";
+import { useCallback, useState } from "react";
+import { Pause, Pencil, Play } from "lucide-react";
 import type { ApiClient } from "@agent-platform/api-contracts";
 
 import { Button } from "../../components/ui/Button.js";
@@ -35,6 +35,27 @@ export function WorkbenchHeader({
     ),
     currentId ? 2000 : undefined,
   );
+  const ingest = useResource(
+    useCallback(
+      () => (currentId ? api.conversationIngestState(currentId) : Promise.resolve(null)),
+      [api, currentId],
+    ),
+    currentId ? 3000 : undefined,
+  );
+  const [togglingIngest, setTogglingIngest] = useState(false);
+  const isPaused = Boolean(ingest.data?.conversationPaused || ingest.data?.connectorPaused);
+  const toggleIngest = async () => {
+    if (!currentId || togglingIngest) return;
+    setTogglingIngest(true);
+    try {
+      await api.updateConversationIngestState(currentId, {
+        conversationPaused: !ingest.data?.conversationPaused,
+      });
+      ingest.refresh();
+    } finally {
+      setTogglingIngest(false);
+    }
+  };
   const counts = usage.data;
   const metricStatus = usage.error
     ? "读取失败"
@@ -89,6 +110,26 @@ export function WorkbenchHeader({
         >
           身份与角色
         </Button>
+        {currentId && (
+          <Button
+            variant={isPaused ? "danger" : "ghost"}
+            shape="rounded"
+            loading={togglingIngest}
+            title={
+              isPaused
+                ? "当前已暂停接收此连接器消息（仍会归档但不触发回复），点击恢复"
+                : "暂停接收此连接器进来的消息（仍会归档但不触发回复）"
+            }
+            onClick={() => void toggleIngest()}
+          >
+            {isPaused ? (
+              <Play size={14} strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <Pause size={14} strokeWidth={1.75} aria-hidden="true" />
+            )}
+            {isPaused ? "恢复接收" : "暂停接收"}
+          </Button>
+        )}
       </div>
       {targetGroup && (
         <dl className="workbench-token-usage">
