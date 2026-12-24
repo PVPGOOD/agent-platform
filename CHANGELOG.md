@@ -2,6 +2,19 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.16.0] - 2026-12-23
+
+### 新增
+
+- **统一鉴权收束与登录管理**：接入 Better Auth 邮箱/密码鉴权（单 Owner 首次初始化后关闭注册），所有受保护 `/api/*` 接口强制校验 HttpOnly Session Cookie 或 `Authorization: Bearer <API_TOKEN>`；支持「记住登录状态」（遵循 Better Auth `rememberMe` / `dont_remember` 机制）、在线修改密码（默认注销其他会话）以及服务器 CLI 忘记密码重置脚本；支持通过环境变量 `PUBLIC_ORIGINS` 与「控制台设置 → 登录认证」动态管理公网/Tunnel 域名。
+- **安全审计页面**：新增顶级「安全审计」页面（左侧二级侧边栏），提供接口与状态分布、来源 IP 与 UA 统计、请求明细及安全事件记录（自动保留 30 天，剥离查询参数）。
+- **安全 Webhook 告警**：在「控制台设置 → Webhook 通知」支持登录成功、登录失败、暴力破解告警、密码修改、未授权访问等事件推送，兼容通用 HMAC-SHA256、飞书、钉钉、企业微信及 `ShiroBot.Plugin.Webhook`，并提供草稿测试发送与投递历史。
+
+### 安全与修复
+
+- **收束公开接口信息暴露**：移除 `GET /api/v1/auth/session` 中的 `ownerEmail` / `ownerName` 与登录页邮箱预览占位；`GET /api/v1/health` 未登录仅返回 `{ ok: true }`；统一拦截大小写变体 `/API/*` 与非法 `Host` / `Origin` 请求头，并补齐安全响应头（`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`）。
+- **测试适配**：补充 `tests/auth.test.ts` 鉴权与安全回归用例，并通过测试辅助函数适配既有 API 测试以适应强制鉴权。
+
 ## [v0.15.5] - 2026-12-22
 
 ### 新增
