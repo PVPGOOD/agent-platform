@@ -12,6 +12,9 @@ import { GroupsRepository } from "./groups.js";
 import { UsageRepository } from "./usage.js";
 import { KnowledgeRepository } from "./knowledge.js";
 import { DataLifecycleRepository } from "./data-lifecycle.js";
+import { AuthRepository } from "./auth.js";
+import { AuditRepository } from "./audit.js";
+import { WebhookRepository } from "./webhooks.js";
 import type { DeliveryRecord, RunRecord } from "./records.js";
 
 export class PlatformStore {
@@ -29,6 +32,9 @@ export class PlatformStore {
   readonly subagents: SubagentRepository;
   readonly knowledge: KnowledgeRepository;
   readonly data: DataLifecycleRepository;
+  readonly auth: AuthRepository;
+  readonly audit: AuditRepository;
+  readonly webhooks: WebhookRepository;
   constructor(path: string) {
     this.database = new StoreDatabase(path);
     this.settings = new SettingsRepository(this.database);
@@ -44,6 +50,9 @@ export class PlatformStore {
     this.subagents = new SubagentRepository(this.database);
     this.knowledge = new KnowledgeRepository(this.database);
     this.data = new DataLifecycleRepository(this.database, path);
+    this.auth = new AuthRepository(this.database);
+    this.audit = new AuditRepository(this.database);
+    this.webhooks = new WebhookRepository(this.database);
   }
   commitOutput(
     run: RunRecord,

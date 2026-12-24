@@ -9,6 +9,7 @@ import { usersAndGroupsSchema } from "./migrations/006-users-and-groups.js";
 import { llmUsageSchema } from "./migrations/007-llm-usage.js";
 import { subagentSchema } from "./migrations/009-subagents.js";
 import { knowledgeSchema } from "./migrations/008-knowledge.js";
+import { authSchema } from "./migrations/010-auth.js";
 
 export class StoreDatabase {
   readonly sql: DatabaseSync;
@@ -37,6 +38,7 @@ export class StoreDatabase {
           llmUsageSchema,
           knowledgeSchema,
           subagentSchema,
+          authSchema,
         ])
           this.sql.exec(schema);
       });

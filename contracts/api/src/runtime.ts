@@ -346,8 +346,8 @@ export type BuildInfo = z.infer<typeof buildInfoSchema>;
 export const healthSchema = z.object({
   ok: z.boolean(),
   build: buildInfoSchema.optional(),
-  connector: connectorStatusSchema,
-  connectors: z.array(connectorViewSchema),
+  connector: connectorStatusSchema.optional(),
+  connectors: z.array(connectorViewSchema).optional(),
 });
 export type HealthView = z.infer<typeof healthSchema>;
 export const updateStatusSchema = z.object({

@@ -1,4 +1,36 @@
 import {
+  authLoginSchema,
+  authChangePasswordSchema,
+  authChangePasswordResultSchema,
+  authLogoutResultSchema,
+  authSessionSchema,
+  authSettingsSchema,
+  authSettingsUpdateSchema,
+  authSetupSchema,
+  type AuthChangePasswordInput,
+  type AuthChangePasswordResult,
+  type AuthLoginInput,
+  type AuthSessionView,
+  type AuthSettingsView,
+  type AuthSetupInput,
+} from "./auth.js";
+import {
+  auditRequestLogSchema,
+  auditStatsSchema,
+  securityEventSchema,
+  type AuditRange,
+  type SecurityEventType,
+} from "./audit.js";
+import {
+  webhookDeleteResultSchema,
+  webhookDeliverySchema,
+  webhookEndpointSchema,
+  webhookTestDraftSchema,
+  type WebhookCreateInput,
+  type WebhookPatchInput,
+  type WebhookTestDraftInput,
+} from "./webhooks.js";
+import {
   builtinSecretRevealSchema,
   revealedSecretSchema,
   searchKeyRevealSchema,
@@ -143,6 +175,7 @@ export class ApiClient {
   constructor(
     private readonly base = "/api/v1",
     private readonly token = "",
+    private readonly onUnauthorized?: () => void,
   ) {}
   private async request<T>(
     path: string,
@@ -156,10 +189,14 @@ export class ApiClient {
     const response = await fetch(`${this.base}${path}`, {
       method,
       headers,
+      credentials: "same-origin",
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const json: unknown = await response.json();
     if (!response.ok) {
+      if (response.status === 401 && !path.startsWith("/auth/")) {
+        this.onUnauthorized?.();
+      }
       const parsed = errorSchema.safeParse(json);
       throw new ApiError(
         response.status,
@@ -168,6 +205,91 @@ export class ApiClient {
       );
     }
     return schema.parse(json);
+  }
+  authSession(): Promise<AuthSessionView> {
+    return this.request("/auth/session", authSessionSchema);
+  }
+  setupOwner(input: AuthSetupInput): Promise<AuthSessionView> {
+    return this.request("/auth/setup", authSessionSchema, "POST", authSetupSchema.parse(input));
+  }
+  login(input: AuthLoginInput): Promise<AuthSessionView> {
+    return this.request("/auth/login", authSessionSchema, "POST", authLoginSchema.parse(input));
+  }
+  changePassword(input: AuthChangePasswordInput): Promise<AuthChangePasswordResult> {
+    return this.request(
+      "/auth/password",
+      authChangePasswordResultSchema,
+      "POST",
+      authChangePasswordSchema.parse(input),
+    );
+  }
+  logout() {
+    return this.request("/auth/logout", authLogoutResultSchema, "POST");
+  }
+  authSettings(): Promise<AuthSettingsView> {
+    return this.request("/auth/settings", authSettingsSchema);
+  }
+  updateAuthSettings(publicOrigins: string[]): Promise<AuthSettingsView> {
+    return this.request(
+      "/auth/settings",
+      authSettingsSchema,
+      "PUT",
+      authSettingsUpdateSchema.parse({ publicOrigins }),
+    );
+  }
+  auditStats(range: AuditRange = "24h") {
+    return this.request(`/audit/stats?range=${encodeURIComponent(range)}`, auditStatsSchema);
+  }
+  auditRequests(params?: {
+    limit?: number;
+    statusGroup?: "all" | "2xx" | "4xx" | "5xx" | "401";
+    search?: string;
+  }) {
+    const query = new URLSearchParams();
+    if (params?.limit) query.set("limit", String(params.limit));
+    if (params?.statusGroup && params.statusGroup !== "all")
+      query.set("statusGroup", params.statusGroup);
+    if (params?.search?.trim()) query.set("search", params.search.trim());
+    const suffix = query.size ? `?${query}` : "";
+    return this.request(`/audit/requests${suffix}`, z.array(auditRequestLogSchema));
+  }
+  securityEvents(params?: { limit?: number; eventType?: SecurityEventType }) {
+    const query = new URLSearchParams();
+    if (params?.limit) query.set("limit", String(params.limit));
+    if (params?.eventType) query.set("eventType", params.eventType);
+    const suffix = query.size ? `?${query}` : "";
+    return this.request(`/audit/security-events${suffix}`, z.array(securityEventSchema));
+  }
+  webhooks() {
+    return this.request("/webhooks", z.array(webhookEndpointSchema));
+  }
+  createWebhook(input: WebhookCreateInput) {
+    return this.request("/webhooks", webhookEndpointSchema, "POST", input);
+  }
+  updateWebhook(id: string, input: WebhookPatchInput) {
+    return this.request(
+      `/webhooks/${encodeURIComponent(id)}`,
+      webhookEndpointSchema,
+      "PATCH",
+      input,
+    );
+  }
+  deleteWebhook(id: string) {
+    return this.request(`/webhooks/${encodeURIComponent(id)}`, webhookDeleteResultSchema, "DELETE");
+  }
+  testWebhook(id: string) {
+    return this.request(`/webhooks/${encodeURIComponent(id)}/test`, webhookDeliverySchema, "POST", {});
+  }
+  testWebhookDraft(input: WebhookTestDraftInput) {
+    return this.request(
+      "/webhooks/test",
+      webhookDeliverySchema,
+      "POST",
+      webhookTestDraftSchema.parse(input),
+    );
+  }
+  webhookDeliveries(limit = 50) {
+    return this.request(`/webhooks/deliveries?limit=${limit}`, z.array(webhookDeliverySchema));
   }
   health(): Promise<HealthView> {
     return this.request("/health", healthSchema);
