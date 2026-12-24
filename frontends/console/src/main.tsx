@@ -14,6 +14,7 @@ import "./styles/tools.css";
 import "./styles/runs.css";
 import "./styles/usage.css";
 import "./styles/workbench.css";
+import "./styles/login.css";
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
