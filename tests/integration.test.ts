@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createApplication } from "../backends/server/src/app.js";
+import { TEST_API_TOKEN, attachTestAuth } from "./helpers/auth.js";
 import { createMockConnector } from "../backends/mock-connector/src/app.js";
 import { CredentialVault } from "../backends/server/src/credentials.js";
 import { buildInfo } from "../deploy/build-info.js";
@@ -20,9 +21,9 @@ test("reconnect archives offline messages and sends one contextual reply per add
     connectorToken: token,
     databasePath: join(directory, "platform.sqlite"),
     keyPath: join(directory, "master.key"),
-    apiToken: "",
+    apiToken: TEST_API_TOKEN,
   };
-  let instance = await createApplication(config);
+  let instance = attachTestAuth(await createApplication(config));
   const post = async (conversationId: string, text: string, mentionBot = false) => {
     const response = await mock.inject({
       method: "POST",
@@ -70,7 +71,7 @@ test("reconnect archives offline messages and sends one contextual reply per add
     assert.deepEqual(delivery?.action.payload.segments[0], { type: "quote", messageId: latest });
 
     await instance.app.close();
-    instance = await createApplication(config);
+    instance = attachTestAuth(await createApplication(config));
     await instance.app.ready();
     await waitFor(() => instance.connector.status().connected);
     await instance.platform.idle();
@@ -121,9 +122,9 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     build: buildInfo(process.cwd(), true),
     databasePath: join(directory, "platform.sqlite"),
     keyPath: join(directory, "master.key"),
-    apiToken: "",
+    apiToken: TEST_API_TOKEN,
   };
-  const instance = await createApplication(config);
+  const instance = attachTestAuth(await createApplication(config));
   try {
     await instance.app.ready();
     await waitFor(() => instance.connector.status().connected);

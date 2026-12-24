@@ -16,8 +16,12 @@ import type { UpdateControl } from "../../updates.js";
 import type { SystemBroadcastService } from "../../system-broadcast.js";
 import type { ModelPricingCatalog } from "../../pricing-catalog.js";
 import type { CredentialVault } from "../../credentials.js";
+import type { AuthService } from "../../auth.js";
+import type { SecurityWebhookService } from "../../webhooks.js";
 
 export interface RouteDependencies {
+  auth: AuthService;
+  webhooks: SecurityWebhookService;
   inboundMedia: import("../../inbound-media.js").InboundMedia;
   store: PlatformStore;
   platform: AgentPlatform;

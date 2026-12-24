@@ -19,6 +19,7 @@ import {
 } from "../packages/core/src/runs/turn-history.js";
 import { createMockConnector } from "../backends/mock-connector/src/app.js";
 import { createApplication } from "../backends/server/src/app.js";
+import { TEST_API_TOKEN, attachTestAuth } from "./helpers/auth.js";
 import { BUILTIN_MOCK_CONNECTOR_ID } from "../backends/server/src/connectors/manager.js";
 import type { UpdateControl } from "../backends/server/src/updates.js";
 import { event, temporaryDirectory, waitFor } from "./helpers.js";
@@ -31,7 +32,7 @@ const target = {
 const fixture = (directory: string) => ({
   host: "127.0.0.1",
   port: 0,
-  apiToken: "",
+  apiToken: TEST_API_TOKEN,
   connectorUrl: "ws://127.0.0.1:1/ws",
   connectorToken: "fixture",
   databasePath: join(directory, "platform.sqlite"),
@@ -104,7 +105,7 @@ test("group member context uses the latest observed connector rank without cross
 
 test("actor context distinguishes group rank from platform permission and whoami refreshes only the sender", async () => {
   const directory = await temporaryDirectory("whoami");
-  const app = await createApplication(fixture(directory));
+  const app = attachTestAuth(await createApplication(fixture(directory)));
   let args: Record<string, string> = {};
   app.configuration.router = () =>
     router(async function* (request) {
@@ -168,7 +169,7 @@ test("actor context distinguishes group rank from platform permission and whoami
 
 test("only the current owner can confirm granting or revoking admin for a known conversation user", async () => {
   const directory = await temporaryDirectory("manage-admin");
-  const app = await createApplication(fixture(directory));
+  const app = attachTestAuth(await createApplication(fixture(directory)));
   let action: "grant" | "revoke" = "grant";
   let userId = "bob";
   let hasTool = false;
@@ -281,7 +282,7 @@ test("platform tools are role-filtered and changes require a fresh, actor-bound 
       return true;
     },
   };
-  const app = await createApplication(fixture(directory), { updates, trial: false });
+  const app = attachTestAuth(await createApplication(fixture(directory), { updates, trial: false }));
   let name = "platform_check_update";
   let args: Record<string, unknown> = {};
   let visible: string[] = [];
@@ -444,7 +445,9 @@ test("an activated release reports its return only after WebSocket resume to gro
     requestCheck: () => false,
   };
   const open = (trial: boolean) =>
-    createApplication({ ...config, updateNoticeGroups: groups }, { updates, trial });
+    createApplication({ ...config, updateNoticeGroups: groups }, { updates, trial }).then(
+      attachTestAuth,
+    );
   let app = await open(false);
   try {
     await app.app.ready();
@@ -500,7 +503,7 @@ test("only subscribed groups get one persona notice before installation, even ac
     status: async () => ({ version: "v1.0.0", targetVersion, state, checkedAt: null }),
     requestCheck: () => false,
   };
-  const open = () => createApplication(fixture(directory), { updates, trial: false });
+  const open = () => createApplication(fixture(directory), { updates, trial: false }).then(attachTestAuth);
   let app = await open();
   let calls = 0;
   const notices = () => app.store.archive.messages().filter((m) => m.self);
@@ -549,7 +552,7 @@ test("only subscribed groups get one persona notice before installation, even ac
 
 test("platform_context_status is public and scoped while platform_compact_context is admin-only direct compaction", async () => {
   const directory = await temporaryDirectory("context-tools");
-  const app = await createApplication(fixture(directory));
+  const app = attachTestAuth(await createApplication(fixture(directory)));
   let toolName = "platform_context_status";
   let toolArgs: Record<string, unknown> = {};
   let visible: string[] = [];
@@ -856,9 +859,8 @@ test("update notice groups can be configured via HTTP API and used by UpdateNoti
     requestCheck: () => false,
   };
   const base = fixture(directory);
-  const app = await createApplication(
-    { ...base, updateNoticeGroups: [] },
-    { updates, trial: false },
+  const app = attachTestAuth(
+    await createApplication({ ...base, updateNoticeGroups: [] }, { updates, trial: false }),
   );
   try {
     await app.app.ready();
@@ -911,7 +913,7 @@ test("update notice groups can be configured via HTTP API and used by UpdateNoti
 
 test("platform_adjust_context proposes and applies maxContextTokens via confirmation", async () => {
   const directory = await temporaryDirectory("adjust-context");
-  const app = await createApplication(fixture(directory));
+  const app = attachTestAuth(await createApplication(fixture(directory)));
   const send = async (text: string) => {
     const { messageId } = await app.connector.simulateBuiltinMock({
       text,
@@ -963,7 +965,7 @@ test("platform_adjust_context proposes and applies maxContextTokens via confirma
 
 test("users API supports creating platform users, locking displayName, and deleting", async () => {
   const directory = await temporaryDirectory("users-crud");
-  const app = await createApplication(fixture(directory));
+  const app = attachTestAuth(await createApplication(fixture(directory)));
   try {
     await app.app.ready();
     const ts = new Date().toISOString();
@@ -1039,7 +1041,7 @@ test("users API supports creating platform users, locking displayName, and delet
 
 test("users API keeps same-name groups separate and shares roles only for explicitly bound accounts", async () => {
   const directory = await temporaryDirectory("user-groups");
-  const app = await createApplication(fixture(directory));
+  const app = attachTestAuth(await createApplication(fixture(directory)));
   try {
     const ts = new Date().toISOString();
     for (const [index, [userId, groupId]] of [
@@ -1115,7 +1117,7 @@ test("users API keeps same-name groups separate and shares roles only for explic
 test("platform_update_notices lets admin subscribe and unsubscribe the current group", async () => {
   const directory = await temporaryDirectory("notice-tool");
   const base = fixture(directory);
-  const app = await createApplication({ ...base, updateNoticeGroups: [] });
+  const app = attachTestAuth(await createApplication({ ...base, updateNoticeGroups: [] }));
   let action: "status" | "subscribe" | "unsubscribe" = "subscribe";
   const send = async (text: string) => {
     const { messageId } = await app.connector.simulateBuiltinMock({

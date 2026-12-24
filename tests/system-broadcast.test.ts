@@ -11,6 +11,7 @@ import {
 } from "@agent-platform/models";
 import { conversationKey, messageText } from "@agent-platform/protocol";
 import { createApplication } from "../backends/server/src/app.js";
+import { TEST_API_TOKEN, attachTestAuth } from "./helpers/auth.js";
 import type { ServerConfig } from "../backends/server/src/config.js";
 import { BUILTIN_MOCK_CONNECTOR_ID } from "../backends/server/src/connectors/manager.js";
 import { classifySemverDiff } from "../backends/server/src/system-broadcast.js";
@@ -21,7 +22,7 @@ function makeConfig(directory: string): ServerConfig {
   return {
     host: "127.0.0.1",
     port: 0,
-    apiToken: "",
+    apiToken: TEST_API_TOKEN,
     connectorUrl: "ws://127.0.0.1:1/ws",
     connectorToken: "fixture",
     connectorEndpoints: {},
@@ -56,7 +57,7 @@ test("classifySemverDiff distinguishes major, minor, patch, same, and unknown ve
 
 test("Agent platform tools expose token usage and MCP switch with confirmation and silent systemEvents", async () => {
   const directory = await temporaryDirectory("agent-mcp-usage");
-  const app = await createApplication(makeConfig(directory));
+  const app = attachTestAuth(await createApplication(makeConfig(directory)));
   let nextToolCall: { name: string; args: Record<string, unknown> } | null = null;
   let lastSeenContext = "";
 
@@ -283,7 +284,7 @@ test("Agent platform tools expose token usage and MCP switch with confirmation a
 
 test("SystemBroadcastService unifies announcements, identity role change notices, and dedup", async () => {
   const directory = await temporaryDirectory("sys-broadcast-events");
-  const app = await createApplication(makeConfig(directory));
+  const app = attachTestAuth(await createApplication(makeConfig(directory)));
   app.configuration.router = () =>
     makeRouter(async function* (request) {
       if (request.purpose === "memory") {
@@ -442,7 +443,7 @@ test("Autonomous update evaluation skips small patch when Agent declines and enf
     },
   };
 
-  const app = await createApplication(makeConfig(directory), { updates, trial: false });
+  const app = attachTestAuth(await createApplication(makeConfig(directory), { updates, trial: false }));
   try {
     await app.app.ready();
     await app.connector.simulateBuiltinMock({

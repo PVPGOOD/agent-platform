@@ -98,12 +98,15 @@ export function registerSystemUpdateRoutes(ctx: RouteContext): void {
     },
     updateEvaluateRequestSchema,
   );
-  route("GET", "/health", healthSchema, () => ({
-    ok: true,
-    build,
-    connector: connector.status(),
-    connectors: connector.statuses(),
-  }));
+  route("GET", "/health", healthSchema, (request) => {
+    if (!request.authPrincipal) return { ok: true };
+    return {
+      ok: true,
+      build,
+      connector: connector.status(),
+      connectors: connector.statuses(),
+    };
+  });
   route("POST", "/system/restart", platformRestartResultSchema, () => {
     if (!deps.requestRestart) {
       throw new HttpError(409, "RESTART_UNAVAILABLE", "当前运行环境不支持重启");

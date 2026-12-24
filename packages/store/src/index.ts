@@ -1,5 +1,23 @@
 export type { SubagentSession } from "./subagents.js";
 export { PlatformStore } from "./store.js";
+export { AuthRepository, type AuthOwnerSummary } from "./auth.js";
+export {
+  AuditRepository,
+  type ApiRequestLogInput,
+  type ApiRequestLogRecord,
+  type AuditRange,
+  type SecurityEventInput,
+  type SecurityEventRecord,
+  type SecurityEventType,
+  type SecuritySeverity,
+} from "./audit.js";
+export {
+  WebhookRepository,
+  type WebhookDeliveryRecord,
+  type WebhookEndpointRecord,
+  type WebhookFormat,
+  type WebhookUpsertInput,
+} from "./webhooks.js";
 export { estimateTextTokens } from "./archive.js";
 export type {
   ResearchRecordMeta,

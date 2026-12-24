@@ -10,3 +10,6 @@ export * from "./users-groups.js";
 export * from "./broadcast.js";
 export * from "./knowledge.js";
 export * from "./data.js";
+export * from "./auth.js";
+export * from "./audit.js";
+export * from "./webhooks.js";

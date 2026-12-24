@@ -3,7 +3,6 @@ import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { AgentPlatform, agentToolCatalog } from "@agent-platform/core";
 import { PlatformStore } from "@agent-platform/store";
@@ -15,6 +14,8 @@ import {
   connectorHttpUrl,
 } from "./connectors/manager.js";
 import { registerRoutes } from "./http/routes.js";
+import { AuthService, isPublicApiRoute, resolveClientIp } from "./auth.js";
+import { SecurityWebhookService } from "./webhooks.js";
 import { HttpError } from "./errors.js";
 import { McpExtensions } from "./mcp.js";
 import { SearchMcpConfiguration } from "./search-mcp.js";
@@ -35,13 +36,17 @@ import { officialMcpServers } from "./official-mcp.js";
 export async function createApplication(
   config: ServerConfig,
   deployment?: { updates: UpdateControl; trial: boolean },
-  options?: { refreshKnowledge?: boolean; officialDocsMcp?: boolean },
+  options?: { refreshKnowledge?: boolean; officialDocsMcp?: boolean; webhookFetch?: typeof fetch },
 ) {
   assertApiAccessConfig(config.host, config.apiToken);
   if (Object.keys(config.mcpEndpoints ?? {}).length && !config.apiToken.trim())
     throw new Error("MCP_ENDPOINTS requires an API_TOKEN for tool approval");
   const app = Fastify({ bodyLimit: 65_536, logger: false, requestTimeout: 30_000 });
   const store = new PlatformStore(config.databasePath);
+  const webhooks = new SecurityWebhookService(store, {
+    ...(options?.webhookFetch ? { fetchImpl: options.webhookFetch } : {}),
+  });
+  const auth = new AuthService(store, config, webhooks);
   const knowledgeRefresh = options?.refreshKnowledge ? new KnowledgeRefresh(store) : undefined;
   const vault = new CredentialVault(config.keyPath);
   const configuration = new ConfigurationService(store, vault);
@@ -226,31 +231,70 @@ export async function createApplication(
       fromModelId: event.fromModelId,
       toModelId: event.toModelId,
     });
-  const localHosts = new Set(["127.0.0.1", "localhost", "[::1]", config.host]);
   let serving = !deployment?.trial;
   app.addHook("onRequest", async (request) => {
     if (!serving) throw new HttpError(503, "STARTING", "平台正在启动");
   });
+  // Pyramid top: single unified authentication, origin, security header & audit guard for all /api/* routes.
   app.addHook("onRequest", async (request, reply) => {
-    if (!request.url.startsWith("/api/")) return;
-    const hostname = new URL(`http://${request.headers.host ?? "invalid"}`).hostname;
-    if (!localHosts.has(hostname)) throw new HttpError(403, "INVALID_HOST", "Host not allowed");
+    const rawPathname = request.url.split("?")[0] ?? request.url;
+    const pathname = rawPathname.toLowerCase();
+    if (!pathname.startsWith("/api/")) return;
+    request.requestStartMs = performance.now();
+    reply.header("Cache-Control", "no-store");
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("X-Frame-Options", "DENY");
+    let hostname: string;
+    try {
+      hostname = new URL(`http://${request.headers.host ?? "invalid"}`).hostname;
+    } catch {
+      throw new HttpError(403, "INVALID_HOST", "Host not allowed");
+    }
+    if (!auth.isHostAllowed(hostname)) throw new HttpError(403, "INVALID_HOST", "Host not allowed");
     if (request.headers.origin) {
-      const origin = new URL(request.headers.origin);
-      if (
-        !localHosts.has(origin.hostname) ||
-        ![String(config.port), "5173"].includes(origin.port) ||
-        !["http:", "https:"].includes(origin.protocol)
-      )
+      let origin: URL;
+      try {
+        origin = new URL(request.headers.origin);
+      } catch {
+        throw new HttpError(403, "INVALID_ORIGIN", "Origin not allowed");
+      }
+      if (!auth.isOriginAllowed(origin))
         throw new HttpError(403, "INVALID_ORIGIN", "Origin not allowed");
     }
-    if (config.apiToken) {
-      const expected = Buffer.from(`Bearer ${config.apiToken}`);
-      const actual = Buffer.from(request.headers.authorization ?? "");
-      if (actual.length !== expected.length || !timingSafeEqual(actual, expected))
-        throw new HttpError(401, "UNAUTHORIZED", "需要有效的 API token");
+    const principal = await auth.authenticate(request);
+    request.authPrincipal = principal;
+    if (!isPublicApiRoute(request.method, pathname) && !principal) {
+      webhooks.recordUnauthorizedAccess({
+        ip: resolveClientIp(request, auth.shouldTrustProxyHeaders()),
+        userAgent: String(request.headers["user-agent"] ?? ""),
+        method: request.method,
+        path: rawPathname,
+      });
+      throw new HttpError(401, "UNAUTHORIZED", "请先登录后再访问");
     }
-    reply.header("Cache-Control", "no-store");
+  });
+  app.addHook("onResponse", async (request, reply) => {
+    const rawPathname = request.url.split("?")[0] ?? request.url;
+    if (!rawPathname.toLowerCase().startsWith("/api/")) return;
+    const durationMs =
+      request.requestStartMs !== undefined ? performance.now() - request.requestStartMs : 0;
+    const route = request.routeOptions?.url || rawPathname;
+    const principal = request.authPrincipal;
+    try {
+      store.audit.recordRequest({
+        method: request.method,
+        path: rawPathname,
+        route,
+        statusCode: reply.statusCode,
+        durationMs,
+        ip: resolveClientIp(request, auth.shouldTrustProxyHeaders()),
+        userAgent: String(request.headers["user-agent"] ?? ""),
+        authMethod: principal?.method ?? "anonymous",
+        actor: principal?.user?.email ?? "",
+      });
+    } catch {
+      // Never break HTTP responses if audit recording fails.
+    }
   });
   app.setErrorHandler((error, request, reply) => {
     if (
@@ -299,6 +343,8 @@ export async function createApplication(
     });
   });
   registerRoutes(app, {
+    auth,
+    webhooks,
     inboundMedia,
     store,
     platform,
@@ -309,7 +355,7 @@ export async function createApplication(
     mcp,
     searchMcp,
     sandbox,
-    apiAuthenticated: Boolean(config.apiToken),
+    apiAuthenticated: true,
     builtinMcps,
     infoFeedsMcp,
     agentMcp,
@@ -340,7 +386,11 @@ export async function createApplication(
       },
     });
   app.setNotFoundHandler((request, reply) => {
-    if (!request.url.startsWith("/api/") && existsSync(consoleDist) && !request.url.includes("."))
+    if (
+      !request.url.toLowerCase().startsWith("/api/") &&
+      existsSync(consoleDist) &&
+      !request.url.includes(".")
+    )
       return reply.sendFile("index.html");
     return reply
       .code(404)
@@ -360,6 +410,7 @@ export async function createApplication(
     connector.stop();
     await knowledgeRefresh?.stop();
     await broadcasts.stop();
+    await webhooks.flush();
     await platform.stop();
     store.close();
   });

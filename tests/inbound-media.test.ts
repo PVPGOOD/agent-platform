@@ -6,6 +6,7 @@ import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { maxUploadBytes, maxUploadBase64Length } from "@agent-platform/api-contracts";
 import { createApplication } from "../backends/server/src/app.js";
+import { TEST_API_TOKEN, attachTestAuth } from "./helpers/auth.js";
 import { SandboxMcpConfiguration } from "../backends/server/src/sandbox-mcp.js";
 import { createMockConnector } from "../backends/mock-connector/src/app.js";
 import { temporaryDirectory, waitFor, event } from "./helpers.js";
@@ -71,16 +72,18 @@ test("workbench and authenticated connector files reach the workspace without in
     return secret;
   });
   const address = await mock.listen({ host: "127.0.0.1", port: 0 });
-  const active = await createApplication({
-    host: "127.0.0.1",
-    port: 3100,
-    apiToken: "",
+  const active = attachTestAuth(
+    await createApplication({
+      host: "127.0.0.1",
+      port: 3100,
+      apiToken: TEST_API_TOKEN,
     connectorUrl: address.replace("http:", "ws:") + "/ws",
     connectorToken: "fixture",
     builtinMock: true,
     databasePath: join(dir, "db.sqlite"),
     keyPath: join(dir, "master.key"),
-  });
+  }),
+  );
   try {
     await active.app.ready();
     await waitFor(() => active.connector.statuses().every((c) => c.connected));

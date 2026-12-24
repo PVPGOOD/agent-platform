@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { healthSchema } from "@agent-platform/api-contracts";
 import { createApplication } from "../backends/server/src/app.js";
+import { TEST_API_TOKEN, attachTestAuth } from "./helpers/auth.js";
 import { createMockConnector } from "../backends/mock-connector/src/app.js";
 import { temporaryDirectory, waitFor } from "./helpers.js";
 
@@ -31,19 +32,22 @@ test("connectors stay online independently and keep same-named conversations sep
       extra.listen({ host: "127.0.0.1", port: 0 }),
     ]);
     const extraUrl = `${second.replace("http:", "ws:")}/ws`;
-    const active = (instance = await createApplication({
-      host: "127.0.0.1",
-      port: 3100,
-      apiToken: "",
-      connectorUrl: `${first.replace("http:", "ws:")}/ws`,
-      connectorToken: "one",
-      connectorEndpoints: { "Mock 2": { url: extraUrl, token: "two" } },
-      databasePath: join(directory, "platform.sqlite"),
-      keyPath: join(directory, "master.key"),
-    }));
+    const active = (instance = attachTestAuth(
+      await createApplication({
+        host: "127.0.0.1",
+        port: 3100,
+        apiToken: TEST_API_TOKEN,
+        connectorUrl: `${first.replace("http:", "ws:")}/ws`,
+        connectorToken: "one",
+        connectorEndpoints: { "Mock 2": { url: extraUrl, token: "two" } },
+        databasePath: join(directory, "platform.sqlite"),
+        keyPath: join(directory, "master.key"),
+      }),
+    ));
     await active.app.ready();
     await waitFor(() => active.connector.statuses().every(({ connected }) => connected));
     const health = healthSchema.parse((await active.app.inject("/api/v1/health")).json());
+    assert.ok(health.connectors && health.connector);
     const [primaryStatus, extraStatus] = health.connectors;
     assert.equal(health.connectors.length, 2);
     assert.ok(primaryStatus?.connectorId && extraStatus?.connectorId);
@@ -118,17 +122,18 @@ test("builtin mock connector coexists with external connectors and persists conv
     const config = {
       host: "127.0.0.1",
       port: 3100,
-      apiToken: "",
+      apiToken: TEST_API_TOKEN,
       connectorUrl: `${extUrl.replace("http:", "ws:")}/ws`,
       connectorToken: "ext-token",
       builtinMock: true,
       databasePath: join(directory, "platform.sqlite"),
       keyPath: join(directory, "master.key"),
     };
-    const active = (instance = await createApplication(config));
+    const active = (instance = attachTestAuth(await createApplication(config)));
     await active.app.ready();
     await waitFor(() => active.connector.statuses().every(({ connected }) => connected));
     const health = healthSchema.parse((await active.app.inject("/api/v1/health")).json());
+    assert.ok(health.connectors && health.connector);
     assert.equal(health.connectors.length, 2);
     const builtin = health.connectors.find((c) => c.connectorId === "mock-builtin");
     assert.ok(builtin && builtin.connected && builtin.name === "本地 Mock");
@@ -178,7 +183,7 @@ test("builtin mock connector coexists with external connectors and persists conv
     assert.equal(deleted.statusCode, 200);
     await active.app.close();
 
-    const restarted = (instance = await createApplication(config));
+    const restarted = (instance = attachTestAuth(await createApplication(config)));
     await restarted.app.ready();
     const next = await simulate(restarted.app);
     assert.equal(next.statusCode, 201);
