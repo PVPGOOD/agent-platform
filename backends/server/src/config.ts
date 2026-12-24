@@ -12,6 +12,9 @@ const envSchema = z.object({
   CONNECTOR_ENDPOINTS: z.string().default("{}"),
   DATABASE_PATH: z.string().default(".data/platform.sqlite"),
   API_TOKEN: z.string().default(""),
+  BETTER_AUTH_SECRET: z.string().default(""),
+  PUBLIC_ORIGINS: z.string().default(""),
+  SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(14),
   MCP_ENDPOINTS: z.string().default("{}"),
   BUILTIN_MOCK_CONNECTOR: z.string().default("1"),
   AGENT_UPDATE_NOTICE_GROUPS: z.string().default("[]"),
@@ -63,6 +66,9 @@ export interface ServerConfig {
   connectorEndpoints?: Record<string, ConnectorEndpoint>;
   databasePath: string;
   apiToken: string;
+  betterAuthSecret?: string;
+  publicOrigins?: string[];
+  sessionTtlDays?: number;
   keyPath: string;
   mcpEndpoints?: Record<string, string>;
   builtinMock?: boolean;
@@ -86,6 +92,18 @@ export function readConfig(): ServerConfig {
     connectorEndpoints: connectorEndpointsSchema.parse(JSON.parse(env.CONNECTOR_ENDPOINTS)),
     databasePath,
     apiToken: env.API_TOKEN,
+    ...(env.BETTER_AUTH_SECRET.trim() ? { betterAuthSecret: env.BETTER_AUTH_SECRET.trim() } : {}),
+    publicOrigins: env.PUBLIC_ORIGINS.split(",")
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .map((raw) => {
+        const parsed = new URL(raw);
+        if (!["http:", "https:"].includes(parsed.protocol)) {
+          throw new Error(`PUBLIC_ORIGINS only allows http/https origins: ${raw}`);
+        }
+        return parsed.origin;
+      }),
+    sessionTtlDays: env.SESSION_TTL_DAYS,
     keyPath: resolve(
       process.env.AGENT_PLATFORM_DATA_DIR ?? resolve(projectRoot, ".data"),
       "master.key",

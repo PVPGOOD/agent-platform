@@ -1,5 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { createRouteContext, type RouteDependencies } from "./routes/shared.js";
+import { registerAuthRoutes } from "./routes/auth.js";
+import { registerAuditRoutes } from "./routes/audit.js";
+import { registerWebhookRoutes } from "./routes/webhooks.js";
 import { registerSystemUpdateRoutes } from "./routes/system-updates.js";
 import { registerProviderAgentRoutes } from "./routes/providers-agents.js";
 import { registerIdentityRoutes } from "./routes/identities.js";
@@ -15,6 +18,9 @@ export type { RouteDependencies };
 export function registerRoutes(app: FastifyInstance, dependencies: RouteDependencies): void {
   const ctx = createRouteContext(app, dependencies);
 
+  registerAuthRoutes(ctx);
+  registerAuditRoutes(ctx);
+  registerWebhookRoutes(ctx);
   registerSystemUpdateRoutes(ctx);
   registerProviderAgentRoutes(ctx);
   registerIdentityRoutes(ctx);
