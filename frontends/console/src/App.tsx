@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiClient, type BuildInfo as Build } from "@agent-platform/api-contracts";
+import {
+  ApiClient,
+  ApiError,
+  type AuthSessionView,
+  type BuildInfo as Build,
+} from "@agent-platform/api-contracts";
 import {
   Activity,
   ArrowUpRight,
@@ -7,12 +12,15 @@ import {
   Bot,
   BookOpen,
   Library,
+  LogOut,
   MessageSquare,
   Moon,
   PanelLeft,
   Plug,
   Settings2,
+  ShieldCheck,
   Sun,
+  Trash2,
   Users,
   Wrench,
 } from "lucide-react";
@@ -24,10 +32,12 @@ import { Usage } from "./pages/Usage.js";
 import { Memory } from "./pages/Memory.js";
 import { Knowledge } from "./pages/Knowledge.js";
 import { Tools } from "./pages/Tools.js";
+import { Audit } from "./pages/Audit.js";
+import { Login } from "./pages/Login.js";
 import { BuildInfo, consoleBuild } from "./components/BuildInfo.js";
 import { Button } from "./components/ui/Button.js";
 import { Dialog } from "./components/ui/Dialog.js";
-import { PasswordField, RadioGroup } from "./components/ui/Fields.js";
+import { Checkbox, RadioGroup, Input, PasswordField } from "./components/ui/Fields.js";
 import { ActionFeedback, PageHeader, Section } from "./components/Layout.js";
 import { useResource } from "./hooks/useResource.js";
 import { useAction } from "./hooks/useAction.js";
@@ -35,6 +45,7 @@ import { useAppearance } from "./hooks/useAppearance.js";
 import { Identities } from "./pages/Identities.js";
 import { PlatformUpdates } from "./pages/settings/PlatformUpdates.js";
 import { DataManagement } from "./pages/settings/DataManagement.js";
+import { WebhooksSettings } from "./pages/settings/Webhooks.js";
 
 const pages = [
   { id: "simulator", label: "调试工作台", icon: MessageSquare },
@@ -45,6 +56,7 @@ const pages = [
   { id: "providers", label: "供应商与模型", icon: Plug },
   { id: "agents", label: "Agent 配置", icon: Bot },
   { id: "tools", label: "工具与 MCP", icon: Wrench },
+  { id: "audit", label: "安全审计", icon: ShieldCheck },
   { id: "settings", label: "控制台设置", icon: Settings2 },
   { id: "identities", label: "用户与群管理", icon: Users },
 ] as const;
@@ -63,12 +75,123 @@ const pageId = (hash: string) =>
 const validPage = (value: string): Page =>
   pages.find((page) => page.id === pageId(value))?.id ?? "simulator";
 
+function readAndClearAuthError(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const error = params.get("auth_error");
+    if (!error) return null;
+    params.delete("auth_error");
+    const nextSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+    window.history.replaceState(window.history.state, "", nextUrl);
+    return error;
+  } catch {
+    return null;
+  }
+}
+
 export function App() {
+  const { theme, accent, setTheme, setAccent } = useAppearance();
+  const [authError, setAuthError] = useState<string | null>(() => readAndClearAuthError());
+  const [session, setSession] = useState<AuthSessionView | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [checkNonce, setCheckNonce] = useState(0);
+
+  const handleUnauthorized = useCallback(() => {
+    setSession((prev) => (prev ? { ...prev, authenticated: false, authMethod: null, user: null } : prev));
+    setAuthError("登录状态已过期，请重新登录。");
+  }, []);
+
+  const api = useMemo(
+    () => new ApiClient("/api/v1", "", handleUnauthorized),
+    [handleUnauthorized],
+  );
+
+  useEffect(() => {
+    let active = true;
+    setCheckingSession(true);
+    void api
+      .authSession()
+      .then((next) => {
+        if (!active) return;
+        setSession(next);
+        if (next.authenticated) setAuthError(null);
+      })
+      .catch(() => {
+        if (!active) return;
+        setSession(null);
+      })
+      .finally(() => {
+        if (active) setCheckingSession(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [api, checkNonce]);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await api.logout();
+    } finally {
+      setSession((prev) =>
+        prev ? { ...prev, authenticated: false, authMethod: null, user: null } : null,
+      );
+      setAuthError(null);
+    }
+  }, [api]);
+
+  if (!session?.authenticated) {
+    return (
+      <Login
+        api={api}
+        session={session}
+        loading={checkingSession}
+        error={authError}
+        onAuthenticated={(next) => {
+          setSession(next);
+          setAuthError(null);
+        }}
+        onRetry={() => {
+          setAuthError(null);
+          setCheckNonce((n) => n + 1);
+        }}
+      />
+    );
+  }
+
+  return (
+    <AuthenticatedConsole
+      api={api}
+      session={session}
+      onLogout={handleLogout}
+      theme={theme}
+      accent={accent}
+      setTheme={setTheme}
+      setAccent={setAccent}
+    />
+  );
+}
+
+function AuthenticatedConsole({
+  api,
+  session,
+  onLogout,
+  theme,
+  accent,
+  setTheme,
+  setAccent,
+}: {
+  api: ApiClient;
+  session: AuthSessionView;
+  onLogout(): Promise<void>;
+  theme: string;
+  accent: string;
+  setTheme(value: string): void;
+  setAccent(value: string): void;
+}) {
   const [route, setRoute] = useState(consoleRoute);
   const page = validPage(route);
   const [workbenchActions, setWorkbenchActions] = useState<HTMLDivElement | null>(null);
-  const [token, setToken] = useState("");
-  const { theme, accent, setTheme, setAccent } = useAppearance();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
       return localStorage.getItem("agent-console-sidebar-collapsed") === "1";
@@ -96,7 +219,6 @@ export function App() {
     },
     [agentDirty],
   );
-  const api = useMemo(() => new ApiClient("/api/v1", token), [token]);
   const health = useResource(
     useCallback(() => api.health(), [api]),
     3000,
@@ -240,6 +362,15 @@ export function App() {
               <Sun size={16} strokeWidth={1.75} aria-hidden="true" />
             )}
           </Button>
+          <Button
+            variant="ghost"
+            iconOnly
+            aria-label="退出登录"
+            title={session.user ? `退出登录 (${session.user.email})` : "退出登录"}
+            onClick={() => void onLogout()}
+          >
+            <LogOut size={16} strokeWidth={1.75} aria-hidden="true" />
+          </Button>
         </div>
         {!sidebarCollapsed && <BuildInfo server={serverBuild} />}
       </aside>
@@ -298,6 +429,7 @@ export function App() {
             <Agents api={api} onDirtyChange={setAgentDirty} confirmDiscard={confirmDiscard} />
           )}
           {page === "tools" && <Tools api={api} section={route.split("/")[1] ?? ""} />}
+          {page === "audit" && <Audit api={api} />}
           {page === "settings" && (
             <ConsoleSettings
               api={api}
@@ -307,7 +439,8 @@ export function App() {
               accent={accent}
               setTheme={setTheme}
               setAccent={setAccent}
-              setToken={setToken}
+              session={session}
+              onLogout={onLogout}
             />
           )}
           {page === "identities" && <Identities api={api} />}
@@ -358,7 +491,8 @@ export function App() {
 
 const settingsSections = [
   { id: "appearance", label: "外观" },
-  { id: "authentication", label: "API 认证" },
+  { id: "authentication", label: "登录认证" },
+  { id: "webhooks", label: "Webhook 通知" },
   { id: "data", label: "数据与备份" },
   { id: "updates", label: "平台更新" },
 ] as const;
@@ -371,7 +505,8 @@ function ConsoleSettings({
   accent,
   setTheme,
   setAccent,
-  setToken,
+  session,
+  onLogout,
 }: {
   api: ApiClient;
   section: string | undefined;
@@ -380,14 +515,14 @@ function ConsoleSettings({
   accent: string;
   setTheme(value: string): void;
   setAccent(value: string): void;
-  setToken(value: string): void;
+  session: AuthSessionView;
+  onLogout(): Promise<void>;
 }) {
-  const [credential, setCredential] = useState("");
   const action = useAction();
   const active = settingsSections.find((item) => item.id === section) ?? settingsSections[0];
   return (
     <>
-      <PageHeader title="控制台设置" description="管理当前浏览器的外观、API 认证和平台更新。" />
+      <PageHeader title="控制台设置" description="管理当前浏览器的外观、登录认证和平台更新。" />
       <div className="console-settings-layout">
         <nav className="surface console-settings-nav model-group-nav" aria-label="控制台设置分类">
           {settingsSections.map(({ id, label }) => (
@@ -429,40 +564,249 @@ function ConsoleSettings({
           </Section>
         )}
         {active.id === "authentication" && (
-          <Section title="API 认证" description="API token 仅保存在当前页面内存中。">
-            <form
-              className="surface-body compact-stack"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void action.execute(async () => {
-                  await new ApiClient("/api/v1", credential).health();
-                  setToken(credential);
-                  setCredential("");
-                }, "认证已应用，页面数据将重新加载。");
-              }}
-            >
-              <PasswordField
-                label="API token"
-                value={credential}
-                onChange={(event) => {
-                  setCredential(event.target.value);
-                  action.reset();
-                }}
-                autoComplete="off"
-                description="仅在服务端配置了 API_TOKEN 时填写。留空可以恢复无 token 请求。"
-              />
-              <ActionFeedback error={action.error} success={action.success} />
-              <div className="form-actions">
-                <Button type="submit" variant="primary" loading={action.pending}>
-                  {action.pending ? "验证认证中" : "应用认证"}
-                </Button>
+          <div className="compact-stack">
+            <Section title="登录认证">
+              <div className="surface-body compact-stack">
+                {session.user ? (
+                  <div className="auth-user-card">
+                    <div className="auth-user-meta">
+                      <strong>{session.user.name}</strong>
+                      <span>{session.user.email} · 管理员（Owner）</span>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="login-hint">当前通过服务端 API Token 会话访问。</p>
+                )}
+                <ActionFeedback error={action.error} success={action.success} />
+                <div className="form-actions">
+                  <Button
+                    variant="danger"
+                    loading={action.pending}
+                    onClick={() => void action.execute(onLogout, "已退出登录。")}
+                  >
+                    <LogOut size={15} strokeWidth={1.75} aria-hidden="true" />
+                    退出登录
+                  </Button>
+                </div>
               </div>
-            </form>
-          </Section>
+            </Section>
+            {session.authMethod === "session" && <ChangePasswordSettings api={api} />}
+            <PublicOriginsSettings api={api} />
+          </div>
         )}
+        {active.id === "webhooks" && <WebhooksSettings api={api} />}
         {active.id === "data" && <DataManagement api={api} />}
         {active.id === "updates" && <PlatformUpdates api={api} serverBuild={serverBuild} />}
       </div>
     </>
+  );
+}
+
+function ChangePasswordSettings({ api }: { api: ApiClient }) {
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [revokeOtherSessions, setRevokeOtherSessions] = useState(true);
+  const action = useAction();
+
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (newPassword !== confirmPassword) {
+      void action.execute(async () => {
+        throw new ApiError(400, "PASSWORD_MISMATCH", "两次输入的新密码不一致");
+      }, "");
+      return;
+    }
+    void action.execute(async () => {
+      await api.changePassword({
+        currentPassword,
+        newPassword,
+        revokeOtherSessions,
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+    }, revokeOtherSessions ? "密码已修改，其他会话已失效。" : "密码已修改。");
+  };
+
+  return (
+    <Section title="修改密码">
+      <form className="surface-body compact-stack" onSubmit={handleSubmit}>
+        <PasswordField
+          label="当前密码"
+          value={currentPassword}
+          onChange={(e) => {
+            setCurrentPassword(e.target.value);
+            action.reset();
+          }}
+          required
+          autoComplete="current-password"
+        />
+        <PasswordField
+          label="新密码"
+          value={newPassword}
+          onChange={(e) => {
+            setNewPassword(e.target.value);
+            action.reset();
+          }}
+          required
+          minLength={8}
+          maxLength={128}
+          autoComplete="new-password"
+          description="至少 8 位字符。"
+        />
+        <PasswordField
+          label="确认新密码"
+          value={confirmPassword}
+          onChange={(e) => {
+            setConfirmPassword(e.target.value);
+            action.reset();
+          }}
+          required
+          minLength={8}
+          maxLength={128}
+          autoComplete="new-password"
+        />
+        <Checkbox
+          label="同时使其他设备的登录会话失效"
+          checked={revokeOtherSessions}
+          onChange={(e) => setRevokeOtherSessions(e.target.checked)}
+        />
+        <ActionFeedback error={action.error} success={action.success} />
+        <div className="form-actions">
+          <Button type="submit" variant="primary" loading={action.pending}>
+            更新密码
+          </Button>
+        </div>
+      </form>
+    </Section>
+  );
+}
+
+function PublicOriginsSettings({ api }: { api: ApiClient }) {
+  const [origins, setOrigins] = useState<string[]>([]);
+  const [envOrigins, setEnvOrigins] = useState<string[]>([]);
+  const [draft, setDraft] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const action = useAction();
+
+  useEffect(() => {
+    let active = true;
+    void api
+      .authSettings()
+      .then((res) => {
+        if (!active) return;
+        setOrigins(res.publicOrigins);
+        setEnvOrigins(res.envOrigins);
+        setLoaded(true);
+      })
+      .catch(() => {
+        if (active) setLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [api]);
+
+  const saveList = (next: string[], message: string, clearDraft = false) => {
+    void action.execute(async () => {
+      const updated = await api.updateAuthSettings(next);
+      setOrigins(updated.publicOrigins);
+      setEnvOrigins(updated.envOrigins);
+      if (clearDraft) setDraft("");
+    }, message);
+  };
+
+  const handleAdd = (event: React.FormEvent) => {
+    event.preventDefault();
+    const raw = draft.trim();
+    if (!raw) return;
+    let normalized: string;
+    try {
+      const parsed = new URL(raw);
+      if (!["http:", "https:"].includes(parsed.protocol)) {
+        throw new Error("protocol");
+      }
+      normalized = parsed.origin;
+    } catch {
+      void action.execute(async () => {
+        throw new ApiError(
+          400,
+          "INVALID_ORIGIN_INPUT",
+          "请输入完整的 http:// 或 https:// 地址，例如 https://agent.example.com",
+        );
+      }, "");
+      return;
+    }
+    if (origins.includes(normalized)) {
+      setDraft("");
+      return;
+    }
+    saveList([...origins, normalized], "已添加公网域名。", true);
+  };
+
+  const handleRemove = (target: string) => {
+    saveList(
+      origins.filter((item) => item !== target),
+      "已移除公网域名。",
+    );
+  };
+
+  return (
+    <Section title="公网访问域名" description="本地地址默认放行，与 Tunnel 域名互不影响。">
+      <div className="surface-body compact-stack">
+        <form className="origin-add-row" onSubmit={handleAdd}>
+          <Input
+            label="添加域名"
+            type="url"
+            disabled={!loaded || action.pending}
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              action.reset();
+            }}
+            placeholder="https://agent.example.com"
+          />
+          <Button
+            type="submit"
+            variant="primary"
+            loading={action.pending}
+            disabled={!loaded || !draft.trim()}
+          >
+            添加
+          </Button>
+        </form>
+
+        <ActionFeedback error={action.error} success={action.success} />
+
+        <div className="origin-list">
+          <div className="origin-item">
+            <span className="audit-mono">http://127.0.0.1 / http://localhost</span>
+            <span className="audit-badge">默认</span>
+          </div>
+          {envOrigins.map((item) => (
+            <div className="origin-item" key={`env-${item}`}>
+              <span className="audit-mono">{item}</span>
+              <span className="audit-badge">环境变量</span>
+            </div>
+          ))}
+          {origins.map((item) => (
+            <div className="origin-item" key={item}>
+              <span className="audit-mono">{item}</span>
+              <Button
+                variant="ghost"
+                iconOnly
+                aria-label={`删除 ${item}`}
+                title="删除"
+                disabled={action.pending}
+                onClick={() => handleRemove(item)}
+              >
+                <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+              </Button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </Section>
   );
 }

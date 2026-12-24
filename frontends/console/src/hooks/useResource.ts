@@ -9,7 +9,7 @@ import {
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 401)
-      return "需要 API 认证。请在左侧导航打开「控制台设置」，输入服务端的 API token。";
+      return "登录状态已失效，请重新登录。";
     if (error.code === "REVISION_CONFLICT")
       return "配置已被更新。请刷新数据后重新编辑，避免覆盖其他修改。";
     return error.message;
