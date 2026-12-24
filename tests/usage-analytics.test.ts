@@ -4,6 +4,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { computeDecodeDurationMs } from "@agent-platform/api-contracts";
 import { createApplication } from "../backends/server/src/app.js";
+import { TEST_API_TOKEN, attachTestAuth } from "./helpers/auth.js";
 import {
   computeCallCost,
   ModelPricingCatalog,
@@ -21,9 +22,9 @@ test("usage summary separates production, mock, regression, agent and conversati
     connectorToken: "",
     databasePath: join(directory, "platform.sqlite"),
     keyPath: join(directory, "master.key"),
-    apiToken: "",
+    apiToken: TEST_API_TOKEN,
   };
-  const instance = await createApplication(config);
+  const instance = attachTestAuth(await createApplication(config));
   try {
     // 1. Empty state must not fabricate numbers
     const emptyRes = await instance.app.inject({ method: "GET", url: "/api/v1/usage/summary" });
@@ -394,9 +395,9 @@ test("batch conversation deletion (mock + external) and batch/scope memory delet
     connectorToken: "",
     databasePath: join(directory, "platform.sqlite"),
     keyPath: join(directory, "master.key"),
-    apiToken: "",
+    apiToken: TEST_API_TOKEN,
   };
-  const instance = await createApplication(config);
+  const instance = attachTestAuth(await createApplication(config));
   try {
     const nowIso = new Date().toISOString();
     const recordMsg = (connectorId: string, platform: string, convId: string, msgId: string) =>
@@ -522,9 +523,9 @@ test("diagnostics expose failed runs and usage identifies retired agents", async
     connectorToken: "",
     databasePath: join(directory, "platform.sqlite"),
     keyPath: join(directory, "master.key"),
-    apiToken: "",
+    apiToken: TEST_API_TOKEN,
   };
-  const instance = await createApplication(config);
+  const instance = attachTestAuth(await createApplication(config));
   try {
     const nowIso = new Date().toISOString();
     const msg = instance.store.archive.ingest("qq-conn", {
@@ -694,9 +695,9 @@ test("outbound LLM usage ledger captures system.memory/router/health and support
     connectorToken: "",
     databasePath: join(directory, "platform.sqlite"),
     keyPath: join(directory, "master.key"),
-    apiToken: "",
+    apiToken: TEST_API_TOKEN,
   };
-  let instance = await createApplication(config);
+  let instance = attachTestAuth(await createApplication(config));
   try {
     const nowIso = new Date().toISOString();
     const msg = instance.store.archive.ingest("qq-conn", {
@@ -918,7 +919,7 @@ test("outbound LLM usage ledger captures system.memory/router/health and support
 
     // 6. Restarting the app must NOT re-import deleted historical execution_nodes
     await instance.app.close();
-    instance = await createApplication(config);
+    instance = attachTestAuth(await createApplication(config));
     const afterRestart = (
       await instance.app.inject({ method: "GET", url: "/api/v1/usage/summary" })
     ).json();

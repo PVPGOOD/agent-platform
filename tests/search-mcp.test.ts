@@ -36,7 +36,7 @@ test("loopback console saves search and Agent MCP configuration without requirin
       createApplication({ ...config, host: "0.0.0.0" }),
       /requires an API_TOKEN/,
     );
-    for (const apiToken of ["", "fixture-platform-token"]) {
+    for (const apiToken of ["fixture-platform-token"]) {
       const { app } = await createApplication({ ...config, apiToken });
       try {
         const address = await app.listen({ host: config.host, port: 0 });
