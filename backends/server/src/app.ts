@@ -20,6 +20,7 @@ import { HttpError } from "./errors.js";
 import { McpExtensions } from "./mcp.js";
 import { SearchMcpConfiguration } from "./search-mcp.js";
 import { GitHubMcpConfiguration } from "./github-mcp.js";
+import { MoshiroMcpConfiguration } from "./moshiro-mcp.js";
 import { WebFetchMcpConfiguration } from "./web-fetch-mcp.js";
 import { SandboxMcpConfiguration } from "./sandbox-mcp.js";
 import { InfoFeedsMcpConfiguration } from "./info-feeds-mcp.js";
@@ -158,7 +159,8 @@ export async function createApplication(
     .register(githubMcp)
     .register(new WebFetchMcpConfiguration(store))
     .register(sandbox)
-    .register(infoFeedsMcp);
+    .register(infoFeedsMcp)
+    .register(new MoshiroMcpConfiguration(store, vault));
   const mcp = new McpExtensions(
     store,
     config.mcpEndpoints ?? {},
@@ -222,8 +224,7 @@ export async function createApplication(
     );
     if (!paused) return false;
     return Boolean(
-      paused.connectors?.includes(connectorId) ||
-        paused.conversations?.includes(conversationKey),
+      paused.connectors?.includes(connectorId) || paused.conversations?.includes(conversationKey),
     );
   });
   configuration.onMainModelSwitch = (event) =>
