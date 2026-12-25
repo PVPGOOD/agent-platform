@@ -2,6 +2,13 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.16.5] - 2026-12-25
+
+### 修复与优化
+
+- **整理 HTTP 客户端默认配置**：统一服务端、工具模块与更新器的默认客户端配置并同步文档。
+- **优化 `moshiro-ops` 路由追踪汇报格式**：支持 Markdown 时默认输出包含跳数、IP、ASN/运营商（含级别与 `netname`）、地区（含来源/置信度/多源差异/Anycast 标注）、rDNS 与延迟的标准表格（不支持时降级为紧凑文本，并视用户偏好收束）；同步补充 `geolite2-city` / `merged-ip` 来源说明。
+
 ## [v0.16.4] - 2026-12-25
 
 ### 修复与优化
