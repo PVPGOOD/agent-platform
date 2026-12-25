@@ -2,6 +2,14 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.16.4] - 2026-12-25
+
+### 修复与优化
+
+- **透传 Moshiro MCP 错误，不再中断整轮对话**：`backends/server/src/moshiro-mcp.ts` 在远端返回 `isError: true` 或 RPC/HTTP/认证错误时改为直接返回 `{ isError: true, error }`，不再误抛 `ToolPolicyError` 导致 Run 直接失败，也不再被外层错误清洗吞成通用提示。
+- **接入 `moshiro_ip_lookup` 与 `moshiro_dns_lookup` 只读分类**：将 `ip_lookup$` 与 `dns_lookup$` 加入 `readToolPattern`（`risk: "read", requiredRole: "admin"`）。
+- **完善 `moshiro-ops` 运维技能**：补充 `ip_lookup`、`dns_lookup`、`target_info`、地区列与 ECMP 混包判读规则，并明确容器模式升级需跳过 `update_download` 直接调用 `update_apply`。
+
 ## [v0.16.3] - 2026-12-25
 
 ### 修复与优化

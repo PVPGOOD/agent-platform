@@ -11,7 +11,9 @@
   - `agents_probe_compare`：横向对比 H1 / H2 / H3 / Raw TCP / Raw QUIC 与双向链路的成功率、长尾比、抖动、吞吐与重传丢包。优先用它回答「哪个协议更稳/更快」。
 - **即时网络诊断**（参数必须使用精确枚举值：`ip_family` 填 `"auto"` / `"ipv4"` / `"ipv6"`，**禁止简写 `"v4"`/`"v6"`**；`protocol` 填 `"auto"` / `"icmp"` / `"udp"` / `"tcp"`）：
   - `agents_ping`：单向或双节点双向 ICMP/TCP Ping（丢包率、Min/Avg/P50/P95/P99/Max/Jitter、TTL）。
-  - `agents_trace`：结构化逐跳路由追踪（ICMP/UDP/TCP、双节点去程/回程对比、rDNS、ASN、线路/运营商归属、国家、ECMP 分支与 RTT）。回答回程/去程线路时先标明源、目标与协议。
+  - `agents_trace`：结构化逐跳路由追踪（ICMP/UDP/TCP、双节点去程/回程对比、rDNS、ASN、线路/运营商归属、`netname`、地区、ECMP 分支与 RTT，并附 `target_info`）。回答回程/去程线路时先标明源、目标与协议。
+  - `ip_lookup`：并发批量查询单个或多个 IP/域名（域名自动先做 DNS 解析）的 ASN、运营商、`netname`、`org` 与地区（`ripe-ipmap` / `dbip-lite`），适合单独核查或补充跳点与域名归属。
+  - `dns_lookup`：并发轻量 DNS/rDNS 解析工具（IP 自动查 `PTR`），支持 `ALL`（`A`/`AAAA`/`CNAME`）、`A`、`AAAA`、`CNAME`、`TXT`、`MX`、`NS`、`PTR`。
   - `agents_diag_run`：即时执行 `http` / `dns` / `dot` / `doh` / `pmtu` / `ping` / `trace` 并返回指标与报文摘要。
 - **定时诊断监控**：`agents_diag_tasks_list` 查看任务列表与最新状态，`agents_diag_results_list` 查询历史结果（含 Trace 跳点、PMTU 1200B 检测、DoT/DoH 解析与 Ping 统计）。
 
@@ -23,5 +25,5 @@
 ## 汇报要点
 
 - 区分「去程」与「回程」、「单次即时」与「24h/历史聚合」，明确单位（`ms`、`%`、`Mbps`）。
-- 判读 `agents_trace` 节点位置时，**不要盲信 IP 库标注的城市**（骨干网/海外 PoP IP 在静态库中常误标为运营商总部，如北京/上海）：优先结合 **ASN / 运营商** 与 **相邻跳 RTT 增量** 判断物理范围（例如：从深圳出发 20 ms 内通常仍在广东/华南，80 ms 左右可能已到北京或日本，150 ms+ 通常已跨洋到美西；同理从美西出发 2 ms 内的 `218.30.*`/`59.43.*` 属海外 PoP）。若库标注与 RTT 物理约束冲突，以 RTT 与 ASN 为准并注明「库标注存疑」。
+- 判读 `agents_trace` 节点位置时，**不要盲信 IP 库标注的城市**（骨干网/海外 PoP IP 在静态库中常误标为运营商总部，如北京/上海）：优先结合 **ASN / 运营商** 与 **相邻跳 RTT 增量** 判断物理范围（例如：从深圳出发 20 ms 内通常仍在广东/华南，80 ms 左右可能已到北京或日本，150 ms+ 通常已跨洋到美西；同理从美西出发 2 ms 内的 `218.30.*`/`59.43.*` 属海外 PoP）。若某跳 `min_ms`/`max_ms` 跨度极大（ECMP 混包），按 `peers` 分开看各路径 RTT，勿把均值误当单跳物理距离。汇报表格保留「地区」列（有 `region_label` 就如实写出并注明来源如 `ripe-ipmap` / `dbip-lite`，无值写 `—`）；若库标注与 RTT 物理约束冲突，以 RTT 与 ASN 为准并注明「库标注存疑」。
 - 遇到高丢包、长尾抖动或 PMTU 异常时，先陈述实测数据，再给出可验证的排查方向，不臆测未测过的链路。
