@@ -2,6 +2,13 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.16.1] - 2026-12-25
+
+### 新增
+
+- **内置可配置 Moshiro 探针与运维 MCP**：在 `BuiltinMcpRegistry` 中注册 `moshiro` 插件（`backends/server/src/moshiro-mcp.ts`），复用声明式控制台面板支持动态配置远程 Streamable HTTP MCP 地址、加密 API Key（含按需查看/复制与清除）、单次请求超时与连通检查同步工具列表（`moshiro_*` 前缀）。全部工具按最小权限隔离：只读工具限 `admin`/`owner`，变更工具限 `owner`。
+- **渐进式 `moshiro-ops` 技能**：新增 `packages/domains/skills/ondemand/chat/moshiro-ops/`（主入口 `SKILL.md` 与 `agents-and-diag.md`、`ops-audit-and-updates.md` 两份子参考页），面向 `owner` / `admin` 询问 VPS 状态、部署、探针监控、互测对比、Ping/Trace 诊断、流量审计、通知与版本更新场景按需读取，明确角色边界与凭据不泄露规范。
+
 ## [v0.16.0] - 2026-12-23
 
 ### 新增
