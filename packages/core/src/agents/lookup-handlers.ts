@@ -155,7 +155,7 @@ export function lookupHandlers(
       });
       if (agent.id === "chat.main") {
         const readKeys = [
-          ...freshSkills.filter((skill) => skill.resumeHint).map((skill) => skill.name),
+          ...freshSkills.map((skill) => skill.name),
           ...freshRefs.map((ref) => `${ref.skill}/${ref.reference}`),
         ].map((key) => formatGuideKey(key, agent.id));
         if (readKeys.length) options.onGuideRead?.(readKeys);

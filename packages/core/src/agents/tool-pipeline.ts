@@ -49,7 +49,6 @@ export function mcpOffloadOptions(
   if (isMcpOffloadTool(toolName, entry)) {
     return {
       thresholdChars: MCP_OFFLOAD_THRESHOLD_CHARS,
-      offloadLargeCollections: true,
     };
   }
   return undefined;
