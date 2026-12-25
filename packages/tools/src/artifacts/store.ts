@@ -14,9 +14,9 @@ import { findWebFocus, webEvidence, type WebEvidenceExcerpt } from "./web-eviden
 export { summarizeJsonSchema } from "./json-summary.js";
 
 export const DEFAULT_OFFLOAD_THRESHOLD_CHARS = 8_000;
-export const MCP_OFFLOAD_THRESHOLD_CHARS = 1_500;
-export const EXTERNAL_MCP_OFFLOAD_THRESHOLD_CHARS = 500;
-export const MCP_ALWAYS_OFFLOAD_MIN_CHARS = 240;
+export const MCP_OFFLOAD_THRESHOLD_CHARS = 6_000;
+export const EXTERNAL_MCP_OFFLOAD_THRESHOLD_CHARS = 4_000;
+export const MCP_ALWAYS_OFFLOAD_MIN_CHARS = 4_000;
 const MAX_OFFLOAD_BYTES = 4 * 1024 * 1024;
 const MAX_SCHEMA_CHARS = 2_000;
 const MAX_GREP_OUTPUT_CHARS = 12_000;
