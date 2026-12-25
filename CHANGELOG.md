@@ -2,6 +2,13 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.16.2] - 2026-12-25
+
+### 修复与优化
+
+- **放宽 MCP 工具落盘阈值，减少多余 `artifact_read` 往返**：将 `MCP_OFFLOAD_THRESHOLD_CHARS` 调整为 `6,000`、`EXTERNAL_MCP_OFFLOAD_THRESHOLD_CHARS` 与 `MCP_ALWAYS_OFFLOAD_MIN_CHARS` 调整为 `4,000`，并移除普通 MCP 工具（如 `moshiro_*`、`platform_*`）的 `offloadLargeCollections` 强制落盘，使小体积结构化返回直接内联进入上下文。
+- **修复顶层 Skill 跨轮重复读取**：`chat.main` 的 `skills_read` 将全部已读顶层 `SKILL.md`（不再仅限含 `resumeHint` 的技能）按内容哈希记入 `guideReads`，避免同一会话跨轮反复调用 `skills_read` 读取 `moshiro-ops`、`platform-ops` 等入口技能。
+
 ## [v0.16.1] - 2026-12-25
 
 ### 新增
