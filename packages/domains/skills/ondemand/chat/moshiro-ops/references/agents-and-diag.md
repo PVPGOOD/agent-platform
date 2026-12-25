@@ -9,7 +9,7 @@
   - `agents_tasks_list`：列出节点间 HTTP/1.1、HTTP/2、HTTP/3 双向互测任务。
   - `agents_results_list`：查询原始探测记录（握手、TTFB、RTT 分位数/长尾样本、TCP/QUIC 传输统计）。
   - `agents_probe_compare`：横向对比 H1 / H2 / H3 / Raw TCP / Raw QUIC 与双向链路的成功率、长尾比、抖动、吞吐与重传丢包。优先用它回答「哪个协议更稳/更快」。
-- **即时网络诊断**：
+- **即时网络诊断**（参数必须使用精确枚举值：`ip_family` 填 `"auto"` / `"ipv4"` / `"ipv6"`，**禁止简写 `"v4"`/`"v6"`**；`protocol` 填 `"auto"` / `"icmp"` / `"udp"` / `"tcp"`）：
   - `agents_ping`：单向或双节点双向 ICMP/TCP Ping（丢包率、Min/Avg/P50/P95/P99/Max/Jitter、TTL）。
   - `agents_trace`：结构化逐跳路由追踪（ICMP/UDP/TCP、双节点去程/回程对比、rDNS、ASN、线路/运营商归属、国家、ECMP 分支与 RTT）。回答回程/去程线路时先标明源、目标与协议。
   - `agents_diag_run`：即时执行 `http` / `dns` / `dot` / `doh` / `pmtu` / `ping` / `trace` 并返回指标与报文摘要。
