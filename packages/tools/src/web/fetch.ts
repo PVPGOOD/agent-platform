@@ -589,7 +589,8 @@ export class WebFetchClient {
             redirect: "follow",
             signal: combined,
             headers: {
-              "User-Agent": "Mozilla/5.0 (compatible; AgentPlatform/1.0)",
+              "User-Agent":
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
               Accept: "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5",
             },
           });

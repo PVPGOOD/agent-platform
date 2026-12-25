@@ -299,7 +299,7 @@ export class MoshiroMcpConfiguration implements BuiltinMcpPlugin {
       await this.rpc(state.endpoint, key, timeoutMs, "initialize", {
         protocolVersion: "2025-03-26",
         capabilities: {},
-        clientInfo: { name: "agent-platform", version: "1.0.0" },
+        clientInfo: { name: "mcp-client", version: "1.0.0" },
       });
       const listRes = await this.rpc(state.endpoint, key, timeoutMs, "tools/list");
       const rawTools = Array.isArray(listRes.result?.tools) ? listRes.result.tools : [];

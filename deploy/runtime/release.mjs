@@ -94,7 +94,11 @@ export class ReleaseClient {
       const allowed = mirror ? url.origin === this.mirror.origin : githubOrigins.has(url.origin);
       if (!allowed || url.username || url.password) throw new Error("Unexpected release redirect");
       const api = !mirror && url.origin === "https://api.github.com";
-      const headers = { "User-Agent": "agent-platform-updater", "Accept-Encoding": "identity" };
+      const headers = {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept-Encoding": "identity",
+      };
       if (api) {
         headers.Accept = url.pathname.includes("/assets/")
           ? "application/octet-stream"

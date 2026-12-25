@@ -21,7 +21,14 @@ const EVENT_LABELS: Record<string, string> = {
 
 function formatPayload(
   format: WebhookFormat,
-  event: { eventType: string; severity: string; ip: string; actor: string; detail: string; ts: string },
+  event: {
+    eventType: string;
+    severity: string;
+    ip: string;
+    actor: string;
+    detail: string;
+    ts: string;
+  },
 ): string {
   const title = EVENT_LABELS[event.eventType] ?? event.eventType;
   const text = [
@@ -61,7 +68,8 @@ function formatPayload(
 function buildHeaders(format: WebhookFormat, secret: string, body: string): Record<string, string> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    "User-Agent": "agent-platform-webhook/1.0",
+    "User-Agent":
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
   };
   if (secret) {
     if (format === "shirobot") {
@@ -191,7 +199,12 @@ export class SecurityWebhookService {
     });
   }
 
-  recordLoginFailure(input: { ip: string; actor: string; userAgent: string; reason: string }): void {
+  recordLoginFailure(input: {
+    ip: string;
+    actor: string;
+    userAgent: string;
+    reason: string;
+  }): void {
     this.emit({
       eventType: "login.failure",
       severity: "warning",
@@ -204,9 +217,7 @@ export class SecurityWebhookService {
     const webhooks = this.store.webhooks
       .list()
       .filter((w) => w.enabled && w.events.includes("brute_force.detected"));
-    const threshold = webhooks.length
-      ? Math.min(...webhooks.map((w) => w.bruteForceThreshold))
-      : 5;
+    const threshold = webhooks.length ? Math.min(...webhooks.map((w) => w.bruteForceThreshold)) : 5;
     const windowSec = webhooks.length
       ? Math.max(...webhooks.map((w) => w.bruteForceWindowSec))
       : 300;

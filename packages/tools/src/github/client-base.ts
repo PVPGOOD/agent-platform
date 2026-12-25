@@ -80,7 +80,8 @@ export class GitHubClientBase {
   ): Record<string, string> {
     return {
       accept,
-      "user-agent": "agent-platform-github-mcp",
+      "user-agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       "x-github-api-version": "2022-11-28",
       ...(token ? { authorization: `Bearer ${token}` } : {}),
     };

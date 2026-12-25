@@ -115,7 +115,8 @@ export type SearchProvider = "exa" | "tavily";
 export type SearchResultProvider =
   SearchProvider | "google_news" | "bing_web" | "bing_news" | "hn_algolia" | "wikipedia" | "arxiv";
 export type SearchHealth = "ok" | "auth" | "limited" | "unavailable";
-const FREE_USER_AGENT = "agent-platform/0.7 (+https://github.com/PVPGOOD/agent-platform)";
+const FREE_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 type Hit = { title: string; url: string; snippet: string; publishedAt: string | null };
 type ProviderResult = { status: SearchHealth; hits: Hit[] };
 type Keys = Partial<Record<SearchProvider, string | readonly string[]>>;
