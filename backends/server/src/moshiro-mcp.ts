@@ -29,7 +29,7 @@ const setting = "builtin-moshiro:configuration";
 const toolPrefix = "moshiro_";
 
 const readToolPattern =
-  /^(system_status|traffic_|audit_|update_status$|update_check$|notify_status$|agents_overview$|agents_list$|agents_tasks_list$|agents_results_list$|agents_probe_compare$|agents_diag_run$|agents_trace$|agents_ping$|agents_diag_tasks_list$|agents_diag_results_list$)/;
+  /^(system_status|ip_lookup$|dns_lookup$|traffic_|audit_|update_status$|update_check$|notify_status$|agents_overview$|agents_list$|agents_tasks_list$|agents_results_list$|agents_probe_compare$|agents_diag_run$|agents_trace$|agents_ping$|agents_diag_tasks_list$|agents_diag_results_list$)/;
 
 const inputSchemaObject = z.record(z.string(), z.unknown());
 
@@ -368,20 +368,34 @@ export class MoshiroMcpConfiguration implements BuiltinMcpPlugin {
             if (!state.enabled || !state.endpoint || !key) {
               throw new ToolPolicyError("Moshiro MCP 未启用或未配置地址/密钥");
             }
-            const res = await this.rpc(
-              state.endpoint,
-              key,
-              state.timeoutSeconds * 1000,
-              "tools/call",
-              { name: tool.name, arguments: input },
-              context.signal,
-            );
+            let res: RpcResponse;
+            try {
+              res = await this.rpc(
+                state.endpoint,
+                key,
+                state.timeoutSeconds * 1000,
+                "tools/call",
+                { name: tool.name, arguments: input },
+                context.signal,
+              );
+            } catch (error) {
+              if (context.signal.aborted) throw error;
+              if (
+                error instanceof HttpError &&
+                (error.code === "MOSHIRO_RPC_ERROR" ||
+                  error.code === "MOSHIRO_HTTP_ERROR" ||
+                  error.code === "MOSHIRO_AUTH_FAILED")
+              ) {
+                return { isError: true, error: error.message };
+              }
+              throw error;
+            }
             const texts = (res.result?.content ?? [])
               .map((entry) => (typeof entry?.text === "string" ? entry.text : ""))
               .filter(Boolean);
             const output = texts.join("\n") || JSON.stringify(res.result ?? {});
             if (res.result?.isError) {
-              throw new ToolPolicyError(`Moshiro 工具执行失败：${output}`);
+              return { isError: true, error: output };
             }
             return output;
           },
