@@ -1,0 +1,26 @@
+# Moshiro 节点管理、互测与网络诊断
+
+调用前先通过 `tool_discover` 确认当前可见工具与参数签名；未授相应 scope 时如实告知缺少权限。
+
+## 只读查询与诊断（可直接执行）
+
+- **节点概览与列表**：先查 `agents_overview` 获取公网 IPv4/IPv6、当前运行 Tag、在线/工作态、QUIC 就绪与 24h 探测摘要；需看单项配置细节再用 `agents_list`。
+- **互测任务与结果对比**：
+  - `agents_tasks_list`：列出节点间 HTTP/1.1、HTTP/2、HTTP/3 双向互测任务。
+  - `agents_results_list`：查询原始探测记录（握手、TTFB、RTT 分位数/长尾样本、TCP/QUIC 传输统计）。
+  - `agents_probe_compare`：横向对比 H1 / H2 / H3 / Raw TCP / Raw QUIC 与双向链路的成功率、长尾比、抖动、吞吐与重传丢包。优先用它回答「哪个协议更稳/更快」。
+- **即时网络诊断**：
+  - `agents_ping`：单向或双节点双向 ICMP/TCP Ping（丢包率、Min/Avg/P50/P95/P99/Max/Jitter、TTL）。
+  - `agents_trace`：结构化逐跳路由追踪（ICMP/UDP/TCP、双节点去程/回程对比、rDNS、ASN、线路/运营商归属、国家、ECMP 分支与 RTT）。回答回程/去程线路时先标明源、目标与协议。
+  - `agents_diag_run`：即时执行 `http` / `dns` / `dot` / `doh` / `pmtu` / `ping` / `trace` 并返回指标与报文摘要。
+- **定时诊断监控**：`agents_diag_tasks_list` 查看任务列表与最新状态，`agents_diag_results_list` 查询历史结果（含 Trace 跳点、PMTU 1200B 检测、DoT/DoH 解析与 Ping 统计）。
+
+## 变更与调度操作（需确认目标与影响）
+
+- **节点生命周期**：`agents_create`（预登记并返回 15 分钟一次性安装指令）、`agents_update`（改探测地址/端口、带宽/并发、暂停或禁用并即时同步 WSS）、`agents_rotate_token`（重签认领令牌）、`agents_trigger_update`（下发节点自更新指令）。
+- **互测与诊断任务**：`agents_task_create`、`agents_task_run_now`、`agents_task_toggle`、`agents_diag_task_create`、`agents_diag_task_toggle`。
+
+## 汇报要点
+
+- 区分「去程」与「回程」、「单次即时」与「24h/历史聚合」，明确单位（`ms`、`%`、`Mbps`）。
+- 遇到高丢包、长尾抖动或 PMTU 异常时，先陈述实测数据，再给出可验证的排查方向，不臆测未测过的链路。
