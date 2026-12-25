@@ -352,7 +352,7 @@ export class MoshiroMcpConfiguration implements BuiltinMcpPlugin {
         scope: "conversation" as const,
         timeoutMs: timeoutMs + 5_000,
         category: "platform" as const,
-        archiveResult: true,
+        archiveResult: false,
       };
       return {
         contract,

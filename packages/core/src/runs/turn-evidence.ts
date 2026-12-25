@@ -187,11 +187,15 @@ export async function prepareTurnEvidence({
           )
       : [];
   const resume = restoreGuides(agent.id, keys, [], recent);
+  const recentLoaded = new Set(recent);
   const recentPersonaRefs = usesPersonaPages(agent)
     ? recent.filter((key) => key.startsWith("system_persona_core/"))
     : [];
+  const recentTopSkills = recent.filter(
+    (key) => !key.startsWith("system_persona_core/") && !key.includes("/") && !keys.has(key),
+  );
   for (const key of recent) {
-    if (key.includes("/")) keys.add(key);
+    keys.add(key);
   }
   const page =
     !recoveryReply && !execOptions?.followUpHint
@@ -211,6 +215,12 @@ export async function prepareTurnEvidence({
         recentPersonaRefs.join("、") +
         "（沿用当前语感，勿重复调用 skills_read；仅在场景或语气明显切换时补读其他页）。"
       : undefined;
+  const recentSkillNote =
+    recentTopSkills.length > 0
+      ? "近期已读按需技能：" +
+        recentTopSkills.join("、") +
+        "（已在当前对话读过，勿重复调用 skills_read；仅在需要未读子参考页时补读）。"
+      : undefined;
   const fallback =
     !page &&
     !recentPersonaRefs.length &&
@@ -226,6 +236,7 @@ export async function prepareTurnEvidence({
     tail:
       [
         resume,
+        recentSkillNote,
         recentPersonaNote,
         fallback,
         page && "语感参考，服从本轮要求，不照搬示例。\n" + page.content,
@@ -233,10 +244,12 @@ export async function prepareTurnEvidence({
         .filter(Boolean)
         .join("\n") || undefined,
   };
-  if (turnIntent?.suggestedSkills?.length && keys.size) {
+  if (turnIntent?.suggestedSkills?.length && (keys.size || recentLoaded.size)) {
     turnIntent = {
       ...turnIntent,
-      suggestedSkills: turnIntent.suggestedSkills.filter((key) => !keys.has(key)),
+      suggestedSkills: turnIntent.suggestedSkills.filter(
+        (key) => !keys.has(key) && !recentLoaded.has(key),
+      ),
     };
   }
   if (turnIntent) {
