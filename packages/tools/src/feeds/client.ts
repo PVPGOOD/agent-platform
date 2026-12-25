@@ -88,7 +88,7 @@ export class InfoFeedsClient {
         redirect: "manual",
         headers: {
           "User-Agent":
-            "agent-platform-info-feeds/1.0 (+https://github.com/PVPGOOD/agent-platform)",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
           Accept:
             "application/json, application/rss+xml, application/atom+xml, application/xml, text/xml, text/html",
         },
@@ -895,7 +895,7 @@ export async function callInfoFeedsMcp(
   );
 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const mcpClient = new Client({ name: "agent-platform-info-feeds-client", version: "1.0.0" });
+  const mcpClient = new Client({ name: "mcp-client", version: "1.0.0" });
   await server.connect(serverTransport);
   await mcpClient.connect(clientTransport);
   try {
