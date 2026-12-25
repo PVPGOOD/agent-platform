@@ -2,6 +2,14 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.16.3] - 2026-12-25
+
+### 修复与优化
+
+- **优化 `moshiro` 与短句追问工具调用**：将内置 `moshiro_*` 工具设为 `archiveResult: false`（保留同轮大结果 `artifactId` 检索，不再误计入 `pollutedResearchTurns` 或过早压成短摘要）；补齐 `turn-evidence` 顶层已读按需 Skill 去重；优化 `turn-intent` 对短句/结果追问的判定，避免无故重复查记忆、重读技能或重跑诊断工具。
+- **收紧 `moshiro-ops` 诊断规范（PR #96）**：约束 `ip_family` / `protocol` 使用规范枚举值，并补充 `agents_trace` 不盲信 IP 库标注城市、优先结合 ASN 与 RTT 增量判读位置的规则。
+- **CI/CD 与纯 WASM 出图优化（PR #94、PR #95）**：`ci.yml` 跳过纯文档变更并开启并发取消；架构图渲染从 `@napi-rs/canvas` 切换为 `@resvg/resvg-wasm`，`release.yml` 收束为单 `ubuntu-latest` runner 打包全部 4 个平台。
+
 ## [v0.16.2] - 2026-12-25
 
 ### 修复与优化
