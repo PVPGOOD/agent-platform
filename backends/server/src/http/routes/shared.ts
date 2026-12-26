@@ -134,7 +134,7 @@ export function createRouteContext(app: FastifyInstance, deps: RouteDependencies
       url,
       // Allow Base64 payloads only on upload routes.
       ...(path === "/mcp/sandbox/workspace" ? { bodyLimit: 12 * 1024 * 1024 } : {}),
-      ...(path === "/data/import" ? { bodyLimit: 64 * 1024 * 1024 } : {}),
+      ...(path === "/data/import" ? { bodyLimit: 128 * 1024 * 1024 } : {}),
       ...(path === "/simulator/messages" ? { bodyLimit: maxUploadBase64Length + 128 * 1024 } : {}),
       handler: async (request, reply) => {
         if (body) body.parse(request.body);
