@@ -18,6 +18,11 @@ const envSchema = z.object({
   MCP_ENDPOINTS: z.string().default("{}"),
   BUILTIN_MOCK_CONNECTOR: z.string().default("1"),
   AGENT_UPDATE_NOTICE_GROUPS: z.string().default("[]"),
+  EXTENSIONS_REPO: z.string().default(""),
+  EXTENSIONS_PUBLIC_KEY: z.string().default(""),
+  EXTENSIONS_SKILLS_DIR: z.string().default(""),
+  EXTENSIONS_MCP_CATALOG: z.string().default(""),
+  EXTENSIONS_AUTO_CHECK: z.string().default("0"),
 });
 const groupId = z.string().trim().min(1).max(128);
 export const noticeGroupsSchema = z
@@ -74,6 +79,11 @@ export interface ServerConfig {
   builtinMock?: boolean;
   sandboxDockerNamespace?: string;
   updateNoticeGroups?: NoticeGroup[];
+  extensionsRepo?: string;
+  extensionsPublicKey?: string;
+  extensionsSkillsDir?: string;
+  extensionsMcpCatalog?: string;
+  extensionsAutoCheck?: boolean;
 }
 export function assertApiAccessConfig(host: string, apiToken: string): void {
   if (!["127.0.0.1", "localhost", "::1"].includes(host) && apiToken.trim().length < 24)
@@ -112,6 +122,19 @@ export function readConfig(): ServerConfig {
     updateNoticeGroups: noticeGroupsSchema.parse(JSON.parse(env.AGENT_UPDATE_NOTICE_GROUPS)),
     builtinMock: !["0", "false", "off", "no"].includes(
       env.BUILTIN_MOCK_CONNECTOR.trim().toLowerCase(),
+    ),
+    ...(env.EXTENSIONS_REPO.trim() ? { extensionsRepo: env.EXTENSIONS_REPO.trim() } : {}),
+    ...(env.EXTENSIONS_PUBLIC_KEY.trim()
+      ? { extensionsPublicKey: env.EXTENSIONS_PUBLIC_KEY.trim() }
+      : {}),
+    ...(env.EXTENSIONS_SKILLS_DIR.trim()
+      ? { extensionsSkillsDir: resolve(projectRoot, env.EXTENSIONS_SKILLS_DIR.trim()) }
+      : {}),
+    ...(env.EXTENSIONS_MCP_CATALOG.trim()
+      ? { extensionsMcpCatalog: resolve(projectRoot, env.EXTENSIONS_MCP_CATALOG.trim()) }
+      : {}),
+    extensionsAutoCheck: ["1", "true", "on", "yes"].includes(
+      env.EXTENSIONS_AUTO_CHECK.trim().toLowerCase(),
     ),
   };
 }

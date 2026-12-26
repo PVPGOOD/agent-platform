@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export type PersonaTier = "compact" | "full";
+export type SkillSource = "bundled" | "pack" | "local";
 
 export interface SkillDefinition {
   name: string;
@@ -18,6 +19,10 @@ export interface SkillDefinition {
   agents?: readonly string[];
   references?: readonly string[];
   scenePages?: readonly string[];
+  /** Origin layer for diagnostics and extension UI. */
+  source?: SkillSource;
+  /** Category folder name (e.g. "chat", "coding", "research", "shared", "persona"). */
+  folder?: string;
 }
 
 export interface LoadedReference {
@@ -31,7 +36,23 @@ export interface ReadSkillsOptions {
   agentId?: string | undefined;
 }
 
-const SKILLS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../skills");
+export interface SkillsOverlayConfig {
+  packDir?: string | null;
+  localDir?: string | null;
+}
+
+export interface SkillsOverlayInfo {
+  generation: number;
+  packDir: string | null;
+  localDir: string | null;
+  bundledCount: number;
+  packCount: number;
+  localCount: number;
+  totalOndemand: number;
+  totalSystem: number;
+}
+
+const BUNDLED_SKILLS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../skills");
 
 function stripQuotes(value: string): string {
   const trimmed = value.trim();
@@ -94,12 +115,18 @@ function listReferenceFiles(skillDir: string): string[] {
     .sort();
 }
 
-function loadSkills(): {
-  skills: readonly SkillDefinition[];
-  skillDirs: ReadonlyMap<string, string>;
+function scanSkillsDirectory(
+  rootDir: string,
+  source: SkillSource,
+  options?: { allowSystem?: boolean; rejectSymlinks?: boolean },
+): {
+  skills: SkillDefinition[];
+  skillDirs: Map<string, string>;
 } {
   const loaded: SkillDefinition[] = [];
   const skillDirs = new Map<string, string>();
+  const allowSystem = options?.allowSystem ?? source === "bundled";
+  const rejectSymlinks = options?.rejectSymlinks ?? source !== "bundled";
 
   const scanDir = (dir: string) => {
     if (!fs.existsSync(dir)) return;
@@ -108,14 +135,27 @@ function loadSkills(): {
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        if (rejectSymlinks)
+          throw new Error(`Symlink not allowed in skills directory: ${entry.name}`);
+        continue;
+      }
       if (entry.isDirectory()) {
         const skillFile = path.join(full, "SKILL.md");
         if (fs.existsSync(skillFile)) {
+          if (rejectSymlinks && fs.lstatSync(skillFile).isSymbolicLink()) {
+            throw new Error(`Symlink not allowed: ${skillFile}`);
+          }
           const raw = fs.readFileSync(skillFile, "utf8");
           const { meta, body } = parseFrontmatter(raw);
           if (!body) continue;
           const name = meta.name || entry.name;
           const kind = meta.kind === "system" ? "system" : "ondemand";
+          if (kind === "system" && !allowSystem) {
+            throw new Error(
+              `Protected kind=system skill "${name}" cannot be loaded from ${source}`,
+            );
+          }
           const category = meta.category?.trim() || undefined;
           const title = meta.title || name;
           const whenToUse = meta.description || meta.whenToUse || "";
@@ -127,6 +167,8 @@ function loadSkills(): {
           const scenePages = parseListField(meta.scenePages).filter((line) =>
             references.includes(line.split(":")[0] + ".md"),
           );
+          const relDir = path.relative(rootDir, dir).replace(/\\/g, "/");
+          const folder = relDir.split("/").filter(Boolean).at(-1) || undefined;
           loaded.push({
             ...(scenePages.length ? { scenePages } : {}),
             name,
@@ -138,6 +180,8 @@ function loadSkills(): {
             ...(meta.resumeHint ? { resumeHint: meta.resumeHint } : {}),
             ...(agents.length ? { agents } : {}),
             ...(references.length ? { references } : {}),
+            source,
+            ...(folder ? { folder } : {}),
           });
           skillDirs.set(name, full);
         } else {
@@ -149,10 +193,15 @@ function loadSkills(): {
         if (!body) continue;
         const name = meta.name || path.basename(entry.name, ".md");
         const kind = meta.kind === "system" ? "system" : "ondemand";
+        if (kind === "system" && !allowSystem) {
+          throw new Error(`Protected kind=system skill "${name}" cannot be loaded from ${source}`);
+        }
         const category = meta.category?.trim() || undefined;
         const title = meta.title || name;
         const whenToUse = meta.description || meta.whenToUse || "";
         const agents = parseListField(meta.agents);
+        const relDir = path.relative(rootDir, dir).replace(/\\/g, "/");
+        const folder = relDir.split("/").filter(Boolean).at(-1) || undefined;
         loaded.push({
           name,
           kind,
@@ -161,29 +210,144 @@ function loadSkills(): {
           whenToUse,
           content: body,
           ...(agents.length ? { agents } : {}),
+          source,
+          ...(folder ? { folder } : {}),
         });
       }
     }
   };
 
-  scanDir(SKILLS_DIR);
-  // Keep prompt order stable when folders are reorganized.
-  loaded.sort((a, b) => a.name.localeCompare(b.name, "en"));
+  scanDir(rootDir);
   if (new Set(loaded.map((s) => s.name)).size !== loaded.length) {
-    throw new Error("Duplicate skill name");
+    throw new Error(`Duplicate skill name in ${source} skills directory`);
   }
   return { skills: loaded, skillDirs };
 }
 
-const { skills: ALL_SKILLS, skillDirs: SKILL_DIRS } = loadSkills();
+export function validateSkillsDirectory(dir: string): {
+  count: number;
+  names: string[];
+} {
+  if (!fs.existsSync(dir)) {
+    throw new Error(`Skills directory does not exist: ${dir}`);
+  }
+  const { skills } = scanSkillsDirectory(dir, "pack", {
+    allowSystem: true,
+    rejectSymlinks: true,
+  });
+  for (const skill of skills) {
+    if (!skill.whenToUse.trim()) {
+      throw new Error(`Skill "${skill.name}" is missing description/whenToUse in frontmatter`);
+    }
+  }
+  return { count: skills.length, names: skills.map((s) => s.name).sort() };
+}
 
-export const SYSTEM_SKILLS: readonly SkillDefinition[] = ALL_SKILLS.filter(
-  (skill) => skill.kind === "system",
-);
+const overlayState: {
+  packDir: string | null;
+  localDir: string | null;
+  generation: number;
+} = {
+  packDir: null,
+  localDir: process.env.EXTENSIONS_SKILLS_DIR?.trim()
+    ? path.resolve(process.env.EXTENSIONS_SKILLS_DIR.trim())
+    : null,
+  generation: 0,
+};
 
-export const ONDEMAND_SKILLS: readonly SkillDefinition[] = ALL_SKILLS.filter(
-  (skill) => skill.kind === "ondemand",
-);
+const systemSkillsMutable: SkillDefinition[] = [];
+const ondemandSkillsMutable: SkillDefinition[] = [];
+const skillDirsMap = new Map<string, string>();
+// Cache only static pages. Authorization and path checks still run on every lookup.
+const pageCache = new Map<string, { version: string; content: string }>();
+
+function applySkillsSnapshot(): SkillsOverlayInfo {
+  const bundled = scanSkillsDirectory(BUNDLED_SKILLS_DIR, "bundled", {
+    allowSystem: true,
+    rejectSymlinks: false,
+  });
+  const byName = new Map<string, SkillDefinition>();
+  const dirs = new Map<string, string>();
+
+  for (const skill of bundled.skills) {
+    byName.set(skill.name, skill);
+    const d = bundled.skillDirs.get(skill.name);
+    if (d) dirs.set(skill.name, d);
+  }
+
+  const applyLayer = (dir: string | null, source: "pack" | "local") => {
+    if (!dir || !fs.existsSync(dir)) return;
+    const scanned = scanSkillsDirectory(dir, source, {
+      allowSystem: true,
+      rejectSymlinks: true,
+    });
+    for (const skill of scanned.skills) {
+      byName.set(skill.name, skill);
+      const d = scanned.skillDirs.get(skill.name);
+      if (d) dirs.set(skill.name, d);
+      else dirs.delete(skill.name);
+    }
+  };
+
+  applyLayer(overlayState.packDir, "pack");
+  applyLayer(overlayState.localDir, "local");
+
+  const merged = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name, "en"));
+  const nextSystem = merged.filter((s) => s.kind === "system");
+  const nextOndemand = merged.filter((s) => s.kind === "ondemand");
+
+  // Mutate exported arrays in place so all module consumers stay live after reloadSkills().
+  systemSkillsMutable.splice(0, systemSkillsMutable.length, ...nextSystem);
+  ondemandSkillsMutable.splice(0, ondemandSkillsMutable.length, ...nextOndemand);
+  skillDirsMap.clear();
+  for (const [name, dir] of dirs) skillDirsMap.set(name, dir);
+  pageCache.clear();
+  overlayState.generation += 1;
+
+  return getSkillsOverlayInfo();
+}
+
+export function getSkillsOverlayInfo(): SkillsOverlayInfo {
+  const ondemand = ondemandSkillsMutable;
+  return {
+    generation: overlayState.generation,
+    packDir: overlayState.packDir,
+    localDir: overlayState.localDir,
+    bundledCount: ondemand.filter((s) => s.source === "bundled").length,
+    packCount: ondemand.filter((s) => s.source === "pack").length,
+    localCount: ondemand.filter((s) => s.source === "local").length,
+    totalOndemand: ondemand.length,
+    totalSystem: systemSkillsMutable.length,
+  };
+}
+
+export function configureSkillsOverlay(config: SkillsOverlayConfig): SkillsOverlayInfo {
+  const prevPack = overlayState.packDir;
+  const prevLocal = overlayState.localDir;
+  if (config.packDir !== undefined) {
+    overlayState.packDir = config.packDir ? path.resolve(config.packDir) : null;
+  }
+  if (config.localDir !== undefined) {
+    overlayState.localDir = config.localDir ? path.resolve(config.localDir) : null;
+  }
+  try {
+    return applySkillsSnapshot();
+  } catch (error) {
+    overlayState.packDir = prevPack;
+    overlayState.localDir = prevLocal;
+    throw error;
+  }
+}
+
+export function reloadSkills(): SkillsOverlayInfo {
+  return applySkillsSnapshot();
+}
+
+// Initial synchronous load (falls back to bundled-only if env overlay is invalid? Let explicit errors surface).
+applySkillsSnapshot();
+
+export const SYSTEM_SKILLS: readonly SkillDefinition[] = systemSkillsMutable;
+export const ONDEMAND_SKILLS: readonly SkillDefinition[] = ondemandSkillsMutable;
 
 export function skillAllowedForAgent(skill: SkillDefinition, agentId?: string): boolean {
   if (!agentId || !skill.agents?.length) return true;
@@ -218,10 +382,7 @@ export function formatSkillsIndexForAgent(agentId: string): string {
 
 export function loadSystemSkillContent(name: string): string {
   const found = SYSTEM_SKILLS.find((skill) => skill.name === name);
-  if (!found?.content.trim()) {
-    throw new Error(`Missing required system skill: ${name}`);
-  }
-  return found.content.trim();
+  return found?.content.trim() ?? "";
 }
 
 export function formatSystemSkillsForAgent(agentId: string): string {
@@ -237,9 +398,6 @@ export function formatSystemSkillsForAgent(agentId: string): string {
     .join("\n\n");
 }
 
-// Cache only static pages. Authorization and path checks still run on every lookup.
-const pageCache = new Map<string, { version: string; content: string }>();
-
 function resolveReference(
   spec: string,
   allowedSkills: ReadonlyMap<string, SkillDefinition>,
@@ -254,7 +412,7 @@ function resolveReference(
   if (!rawRefFile || rawRefFile.includes("/") || rawRefFile.includes("\\")) return null;
   const refFile = rawRefFile.endsWith(".md") ? rawRefFile : `${rawRefFile}.md`;
   if (!skill.references?.includes(refFile)) return null;
-  const skillDir = SKILL_DIRS.get(skillName);
+  const skillDir = skillDirsMap.get(skillName);
   if (!skillDir) return null;
   const refRoot = path.resolve(skillDir, "references");
   if (!fs.existsSync(refRoot)) return null;

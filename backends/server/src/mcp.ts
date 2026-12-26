@@ -28,19 +28,34 @@ const toolIdentifier = (id: string, name: string) =>
   `mcp_${hash(JSON.stringify([id, name])).slice(0, 32)}`;
 
 export class McpExtensions {
+  private readonly baseEndpoints: Map<string, URL>;
   private readonly endpoints: Map<string, URL>;
+  private readonly official: Record<string, OfficialMcpServer>;
   private readonly refreshing = new Set<string>();
 
   constructor(
     private readonly store: PlatformStore,
     endpoints: Record<string, string>,
-    private readonly official: Readonly<Record<string, OfficialMcpServer>> = {},
+    official: Readonly<Record<string, OfficialMcpServer>> = {},
   ) {
-    this.endpoints = new Map(
+    this.baseEndpoints = new Map(
       Object.entries(mcpEndpointsSchema.parse(endpoints)).map(([id, url]) => [id, new URL(url)]),
     );
-    for (const [id, preset] of Object.entries(official))
+    this.official = { ...official };
+    this.endpoints = new Map(this.baseEndpoints);
+    for (const [id, preset] of Object.entries(this.official))
       if (!this.endpoints.has(id)) this.endpoints.set(id, new URL(preset.url));
+  }
+
+  /** Replace dynamic official presets cleanly without dropping user-configured endpoints. */
+  reloadOfficialPresets(presets: Readonly<Record<string, OfficialMcpServer>>): void {
+    for (const key of Object.keys(this.official)) delete this.official[key];
+    Object.assign(this.official, presets);
+    this.endpoints.clear();
+    for (const [id, url] of this.baseEndpoints) this.endpoints.set(id, url);
+    for (const [id, preset] of Object.entries(this.official)) {
+      if (!this.endpoints.has(id)) this.endpoints.set(id, new URL(preset.url));
+    }
   }
 
   private preset(id: string, endpoint: URL): OfficialMcpServer | undefined {
