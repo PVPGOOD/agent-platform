@@ -5,7 +5,9 @@ export const chatAgent: AgentDefinition = {
   id: "chat.main",
   domain: "chat",
   purpose: "synth",
-  instruction: loadSystemSkillContent("system_agent_chat"),
+  get instruction() {
+    return loadSystemSkillContent("system_agent_chat");
+  },
   allowedTools: [
     "conversation_read",
     "memory_save",

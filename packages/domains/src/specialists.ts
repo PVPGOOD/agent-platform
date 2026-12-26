@@ -25,7 +25,9 @@ export const researchAgent: AgentDefinition = {
     maxOutputCharacters: 24_000,
     softTotalTokens: 75_000,
   },
-  instruction: loadSystemSkillContent("system_agent_research"),
+  get instruction() {
+    return loadSystemSkillContent("system_agent_research");
+  },
 };
 
 export const codingAgent: AgentDefinition = {
@@ -50,5 +52,7 @@ export const codingAgent: AgentDefinition = {
     maxOutputTokens: 6_144,
     maxOutputCharacters: 18_000,
   },
-  instruction: loadSystemSkillContent("system_agent_coding"),
+  get instruction() {
+    return loadSystemSkillContent("system_agent_coding");
+  },
 };

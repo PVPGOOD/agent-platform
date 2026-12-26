@@ -20,10 +20,13 @@ export interface AgentPersona {
   examples: PersonaExample[];
 }
 
-/** Single source of truth loaded from `packages/domains/skills/system/persona/system_persona_core/SKILL.md`. */
+const MISSING_PERSONA_PLACEHOLDER =
+  "系统技能包尚未加载（请配置扩展仓库或设置 EXTENSIONS_SKILLS_DIR）。";
+
+/** Single source of truth loaded from `skills/system/persona/system_persona_core/SKILL.md`. */
 export const ATRI_CORE_STYLE = loadSystemSkillContent("system_persona_core");
 
-/** Single source of truth loaded from `packages/domains/skills/system/persona/system_persona_mama.md`. */
+/** Single source of truth loaded from `skills/system/persona/system_persona_mama.md`. */
 export const ATRI_MAMA_STYLE = loadSystemSkillContent("system_persona_mama");
 
 export const ATRI_MAMA_EXAMPLES: PersonaExample[] = [
@@ -68,7 +71,15 @@ export const DEFAULT_CHAT_PERSONA: AgentPersona = {
   enabled: true,
   name: "ATRI",
   pronoun: "我 / ATRI",
-  style: [ATRI_CORE_STYLE, ATRI_MAMA_STYLE].join("\n\n"),
+  get style() {
+    const joined = [
+      loadSystemSkillContent("system_persona_core"),
+      loadSystemSkillContent("system_persona_mama"),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    return joined || MISSING_PERSONA_PLACEHOLDER;
+  },
   examples: [...ATRI_MAMA_EXAMPLES, ...ATRI_CORE_EXAMPLES],
 };
 
