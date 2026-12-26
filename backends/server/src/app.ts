@@ -274,12 +274,15 @@ export async function createApplication(
       throw new HttpError(401, "UNAUTHORIZED", "请先登录后再访问");
     }
   });
+  const noisyPollRoutes = new Set(["/api/v1/health", "/api/v1/data/status", "/api/v1/updates"]);
   app.addHook("onResponse", async (request, reply) => {
     const rawPathname = request.url.split("?")[0] ?? request.url;
     if (!rawPathname.toLowerCase().startsWith("/api/")) return;
+    const route = request.routeOptions?.url || rawPathname;
+    // Skip high-frequency successful polling endpoints so audit_api_requests stays lean.
+    if (request.method === "GET" && reply.statusCode < 400 && noisyPollRoutes.has(route)) return;
     const durationMs =
       request.requestStartMs !== undefined ? performance.now() - request.requestStartMs : 0;
-    const route = request.routeOptions?.url || rawPathname;
     const principal = request.authPrincipal;
     try {
       store.audit.recordRequest({

@@ -998,6 +998,7 @@ export class AgentRunner {
         try {
           this.onUsage({
             executionNodeId: execution ? node.id : null,
+            agentExecutionId: execution ? (node.parentId ?? null) : null,
             runId: execution?.runId || null,
             conversationKey: meta?.conversationKey ?? null,
             connectorId: meta?.connectorId ?? null,
@@ -1013,6 +1014,13 @@ export class AgentRunner {
             startedAt: node.startedAt,
             ttftMs: node.ttftMs ?? null,
             durationMs: node.durationMs ?? null,
+            hasThinking: Boolean(
+              node.output &&
+              typeof node.output === "object" &&
+              typeof (node.output as { thinking?: unknown }).thinking === "string" &&
+              (node.output as { thinking: string }).thinking.length > 0,
+            ),
+            ttftIncludesThinking: node.ttftIncludesThinking ?? true,
             input: node.usage?.input ?? null,
             output: node.usage?.output ?? null,
             cachedInput: node.usage?.cachedInput ?? null,

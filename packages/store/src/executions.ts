@@ -1,6 +1,156 @@
+import { createHash } from "node:crypto";
 import { now } from "@agent-platform/protocol";
 import type { StoreDatabase } from "./database.js";
 import type { ExecutionNode } from "./records.js";
+
+export type ExecutionCompactMode = "drop_llm_request" | "slim_tool_output" | "prune_all";
+
+export interface ExecutionCompactResult {
+  mode: ExecutionCompactMode;
+  olderThanDays: number;
+  cutoffIso: string;
+  matchedNodes: number;
+  affectedNodes: number;
+  estimatedSavedBytes: number;
+  savedBytes: number;
+}
+
+export interface ExecutionBreakdown {
+  totalNodes: number;
+  totalBytes: number;
+  byKind: Array<{
+    kind: string;
+    count: number;
+    bytes: number;
+    requestBytes: number;
+    outputBytes: number;
+  }>;
+  byAgent: Array<{
+    agentId: string;
+    kind: string;
+    count: number;
+    bytes: number;
+    requestBytes: number;
+    outputBytes: number;
+  }>;
+  llmRequestFields: {
+    systemBytes: number;
+    contextBytes: number;
+    messagesBytes: number;
+    toolsBytes: number;
+    inputBytes: number;
+    base64Nodes: number;
+    base64Bytes: number;
+  };
+}
+
+/** Recursively replaces inline `dataBase64` blobs with compact placeholders. */
+export function stripBase64FromPayload(value: unknown, depth = 0): unknown {
+  if (depth > 12 || value === null || value === undefined) return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => stripBase64FromPayload(item, depth + 1));
+  }
+  if (typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(obj)) {
+      if (key === "dataBase64" && typeof entry === "string" && entry.length > 256) {
+        out[key] =
+          `[omitted:${entry.length}b:sha256:${createHash("sha256").update(entry).digest("hex").slice(0, 12)}]`;
+      } else {
+        out[key] = stripBase64FromPayload(entry, depth + 1);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function summarizeLlmRequest(request: unknown): Record<string, unknown> | undefined {
+  if (!request || typeof request !== "object" || Array.isArray(request)) return undefined;
+  const req = request as Record<string, unknown>;
+  const messages = Array.isArray(req.messages) ? req.messages : [];
+  const tools = Array.isArray(req.tools) ? req.tools : [];
+  return {
+    _slimmed: true,
+    ...(typeof req.modelId === "string" ? { modelId: req.modelId } : {}),
+    ...(typeof req.purpose === "string" ? { purpose: req.purpose } : {}),
+    ...(typeof req.temperature === "number" ? { temperature: req.temperature } : {}),
+    ...(typeof req.reasoningEffort === "string" ? { reasoningEffort: req.reasoningEffort } : {}),
+    ...(typeof req.maxOutputTokens === "number" ? { maxOutputTokens: req.maxOutputTokens } : {}),
+    ...(typeof req.input === "string" ? { inputPreview: req.input.slice(0, 200) } : {}),
+    messagesCount: messages.length,
+    toolsCount: tools.length,
+    ...(typeof req.system === "string"
+      ? { systemBytes: Buffer.byteLength(req.system, "utf8") }
+      : {}),
+    ...(typeof req.context === "string"
+      ? { contextBytes: Buffer.byteLength(req.context, "utf8") }
+      : {}),
+  };
+}
+
+function capToolOutput(output: unknown, maxBytes = 500): unknown {
+  if (output === undefined || output === null) return output;
+  const raw = typeof output === "string" ? output : JSON.stringify(output);
+  if (!raw || Buffer.byteLength(raw, "utf8") <= maxBytes) return output;
+  if (typeof output === "object" && !Array.isArray(output)) {
+    const obj = output as Record<string, unknown>;
+    const summary: Record<string, unknown> = {
+      _slimmed: true,
+      originalBytes: Buffer.byteLength(raw, "utf8"),
+    };
+    for (const refKey of ["recordId", "artifactId", "rawArtifactId", "status", "tool", "error"]) {
+      if (
+        typeof obj[refKey] === "string" ||
+        typeof obj[refKey] === "number" ||
+        typeof obj[refKey] === "boolean"
+      ) {
+        summary[refKey] = obj[refKey];
+      }
+    }
+    if (Array.isArray(obj.matches)) {
+      summary.matchesCount = obj.matches.length;
+    }
+    return summary;
+  }
+  return {
+    _slimmed: true,
+    originalBytes: Buffer.byteLength(raw, "utf8"),
+    preview: raw.slice(0, 200),
+  };
+}
+
+export function slimExecutionNodeForStorage(
+  node: ExecutionNode,
+  options?: { mode?: Exclude<ExecutionCompactMode, "prune_all">; maxToolOutputBytes?: number },
+): ExecutionNode {
+  const mode = options?.mode ?? "drop_llm_request";
+  const maxToolBytes = options?.maxToolOutputBytes ?? 500;
+  const next: ExecutionNode = { ...node };
+  if (next.kind === "llm") {
+    const meta = summarizeLlmRequest(next.request);
+    if (meta) next.request = meta;
+    else delete next.request;
+    if (next.output && typeof next.output === "object" && !Array.isArray(next.output)) {
+      const outObj = next.output as Record<string, unknown>;
+      if (typeof outObj.thinking === "string" && outObj.thinking.length > 1000) {
+        next.output = {
+          ...outObj,
+          thinking: outObj.thinking.slice(0, 1000),
+          thinkingTruncated: true,
+        };
+      }
+    }
+  } else if (next.kind === "tool") {
+    // Keep tool.request intact (tiny and required by Workbench tool/skill inspector).
+    if (mode === "slim_tool_output") {
+      if (next.output !== undefined) next.output = capToolOutput(next.output, maxToolBytes);
+      if (next.modelOutput !== undefined) delete next.modelOutput;
+    }
+  }
+  return next;
+}
 
 export interface LlmCallRecord {
   conversationKey: string;
@@ -65,11 +215,204 @@ function decodeDurationMs(
 export class ExecutionRepository {
   constructor(private readonly db: StoreDatabase) {}
   save(node: ExecutionNode): void {
+    const sanitized: ExecutionNode =
+      node.kind === "llm" && node.request !== undefined
+        ? { ...node, request: stripBase64FromPayload(node.request) }
+        : node;
     this.db.sql
       .prepare(
         "INSERT INTO execution_nodes VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
       )
-      .run(node.id, node.runId, JSON.stringify(node));
+      .run(sanitized.id, sanitized.runId, JSON.stringify(sanitized));
+  }
+  breakdown(): ExecutionBreakdown {
+    const totalRow = this.db.sql
+      .prepare(
+        "SELECT count(*) AS cnt, coalesce(sum(octet_length(data)), 0) AS bytes FROM execution_nodes",
+      )
+      .get() as { cnt: number; bytes: number };
+    const byKind = this.db.sql
+      .prepare(
+        `SELECT coalesce(json_extract(data, '$.kind'), 'unknown') AS kind,
+                count(*) AS cnt,
+                coalesce(sum(octet_length(data)), 0) AS bytes,
+                coalesce(sum(octet_length(CAST(coalesce(json_extract(data, '$.request'), '') AS TEXT))), 0) AS reqB,
+                coalesce(sum(octet_length(CAST(coalesce(json_extract(data, '$.output'), '') AS TEXT))), 0) AS outB
+         FROM execution_nodes
+         GROUP BY kind
+         ORDER BY bytes DESC`,
+      )
+      .all() as Array<{ kind: string; cnt: number; bytes: number; reqB: number; outB: number }>;
+    const byAgent = this.db.sql
+      .prepare(
+        `SELECT coalesce(json_extract(data, '$.agentId'), 'unknown') AS agentId,
+                coalesce(json_extract(data, '$.kind'), 'unknown') AS kind,
+                count(*) AS cnt,
+                coalesce(sum(octet_length(data)), 0) AS bytes,
+                coalesce(sum(octet_length(CAST(coalesce(json_extract(data, '$.request'), '') AS TEXT))), 0) AS reqB,
+                coalesce(sum(octet_length(CAST(coalesce(json_extract(data, '$.output'), '') AS TEXT))), 0) AS outB
+         FROM execution_nodes
+         GROUP BY agentId, kind
+         ORDER BY bytes DESC
+         LIMIT 20`,
+      )
+      .all() as Array<{
+      agentId: string;
+      kind: string;
+      cnt: number;
+      bytes: number;
+      reqB: number;
+      outB: number;
+    }>;
+    const fields = this.db.sql
+      .prepare(
+        `SELECT
+           coalesce(sum(octet_length(CAST(coalesce(json_extract(data, '$.request.system'), '') AS TEXT))), 0) AS systemB,
+           coalesce(sum(octet_length(CAST(coalesce(json_extract(data, '$.request.context'), '') AS TEXT))), 0) AS contextB,
+           coalesce(sum(octet_length(CAST(coalesce(json_extract(data, '$.request.messages'), '') AS TEXT))), 0) AS messagesB,
+           coalesce(sum(octet_length(CAST(coalesce(json_extract(data, '$.request.tools'), '') AS TEXT))), 0) AS toolsB,
+           coalesce(sum(octet_length(CAST(coalesce(json_extract(data, '$.request.input'), '') AS TEXT))), 0) AS inputB
+         FROM execution_nodes
+         WHERE json_extract(data, '$.kind') = 'llm'`,
+      )
+      .get() as Record<string, number>;
+    const b64 = this.db.sql
+      .prepare(
+        `SELECT count(*) AS cnt, coalesce(sum(octet_length(data)), 0) AS bytes
+         FROM execution_nodes WHERE data LIKE '%dataBase64%' AND data NOT LIKE '%[omitted:%'`,
+      )
+      .get() as { cnt: number; bytes: number };
+    return {
+      totalNodes: Number(totalRow.cnt),
+      totalBytes: Number(totalRow.bytes),
+      byKind: byKind.map((r) => ({
+        kind: String(r.kind),
+        count: Number(r.cnt),
+        bytes: Number(r.bytes),
+        requestBytes: Number(r.reqB),
+        outputBytes: Number(r.outB),
+      })),
+      byAgent: byAgent.map((r) => ({
+        agentId: String(r.agentId),
+        kind: String(r.kind),
+        count: Number(r.cnt),
+        bytes: Number(r.bytes),
+        requestBytes: Number(r.reqB),
+        outputBytes: Number(r.outB),
+      })),
+      llmRequestFields: {
+        systemBytes: Number(fields.systemB ?? 0),
+        contextBytes: Number(fields.contextB ?? 0),
+        messagesBytes: Number(fields.messagesB ?? 0),
+        toolsBytes: Number(fields.toolsB ?? 0),
+        inputBytes: Number(fields.inputB ?? 0),
+        base64Nodes: Number(b64.cnt ?? 0),
+        base64Bytes: Number(b64.bytes ?? 0),
+      },
+    };
+  }
+  compactOldNodes(options: {
+    olderThanDays: number;
+    mode: ExecutionCompactMode;
+    dryRun?: boolean;
+  }): ExecutionCompactResult {
+    const olderThanDays = Math.max(0, Math.floor(options.olderThanDays));
+    const cutoffIso = new Date(Date.now() - olderThanDays * 24 * 3600_000).toISOString();
+    const rows = this.db.sql
+      .prepare(
+        `SELECT id, data FROM execution_nodes
+         WHERE coalesce(json_extract(data, '$.startedAt'), '') < ?`,
+      )
+      .all(cutoffIso) as Array<{ id: string; data: string }>;
+
+    if (options.mode === "prune_all") {
+      const estimatedSavedBytes = rows.reduce(
+        (sum, r) => sum + Buffer.byteLength(r.data, "utf8"),
+        0,
+      );
+      if (options.dryRun) {
+        return {
+          mode: options.mode,
+          olderThanDays,
+          cutoffIso,
+          matchedNodes: rows.length,
+          affectedNodes: 0,
+          estimatedSavedBytes,
+          savedBytes: 0,
+        };
+      }
+      let affected = 0;
+      this.db.transaction(() => {
+        // Ensure telemetry columns are backfilled before pruning linked execution nodes.
+        this.db.sql
+          .prepare(
+            `UPDATE llm_usage_events
+             SET agent_execution_id = coalesce(agent_execution_id, (SELECT json_extract(n.data, '$.parentId') FROM execution_nodes n WHERE n.id = llm_usage_events.execution_node_id)),
+                 has_thinking = CASE WHEN has_thinking = 1 THEN 1 ELSE coalesce((SELECT length(coalesce(json_extract(n.data, '$.output.thinking'), '')) > 0 FROM execution_nodes n WHERE n.id = llm_usage_events.execution_node_id), 0) END,
+                 ttft_includes_thinking = coalesce((SELECT coalesce(json_extract(n.data, '$.ttftIncludesThinking'), 1) FROM execution_nodes n WHERE n.id = llm_usage_events.execution_node_id), ttft_includes_thinking)
+             WHERE execution_node_id IN (SELECT id FROM execution_nodes WHERE coalesce(json_extract(data, '$.startedAt'), '') < ?)`,
+          )
+          .run(cutoffIso);
+        affected = Number(
+          this.db.sql
+            .prepare(
+              "DELETE FROM execution_nodes WHERE coalesce(json_extract(data, '$.startedAt'), '') < ?",
+            )
+            .run(cutoffIso).changes,
+        );
+      });
+      return {
+        mode: options.mode,
+        olderThanDays,
+        cutoffIso,
+        matchedNodes: rows.length,
+        affectedNodes: affected,
+        estimatedSavedBytes,
+        savedBytes: estimatedSavedBytes,
+      };
+    }
+
+    let matchedNodes = 0;
+    let estimatedSavedBytes = 0;
+    const updates: Array<{ id: string; data: string; saved: number }> = [];
+    for (const row of rows) {
+      const parsed = JSON.parse(row.data) as ExecutionNode;
+      const slimmed = slimExecutionNodeForStorage(parsed, { mode: options.mode });
+      const nextRaw = JSON.stringify(slimmed);
+      const beforeBytes = Buffer.byteLength(row.data, "utf8");
+      const afterBytes = Buffer.byteLength(nextRaw, "utf8");
+      if (afterBytes < beforeBytes) {
+        matchedNodes += 1;
+        estimatedSavedBytes += beforeBytes - afterBytes;
+        updates.push({ id: row.id, data: nextRaw, saved: beforeBytes - afterBytes });
+      }
+    }
+    if (options.dryRun) {
+      return {
+        mode: options.mode,
+        olderThanDays,
+        cutoffIso,
+        matchedNodes,
+        affectedNodes: 0,
+        estimatedSavedBytes,
+        savedBytes: 0,
+      };
+    }
+    this.db.transaction(() => {
+      const stmt = this.db.sql.prepare("UPDATE execution_nodes SET data = ? WHERE id = ?");
+      for (const item of updates) {
+        stmt.run(item.data, item.id);
+      }
+    });
+    return {
+      mode: options.mode,
+      olderThanDays,
+      cutoffIso,
+      matchedNodes,
+      affectedNodes: updates.length,
+      estimatedSavedBytes,
+      savedBytes: estimatedSavedBytes,
+    };
   }
   list(runId: string): ExecutionNode[] {
     return this.db.sql

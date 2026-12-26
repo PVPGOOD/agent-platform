@@ -5,6 +5,8 @@ import {
   now,
   type MessageEvent,
 } from "@agent-platform/protocol";
+import type { ColdChatArchive } from "./cold-chat.js";
+import { toLocalDayKey } from "./cold-chat.js";
 import type { StoreDatabase } from "./database.js";
 import type { GroupsRepository } from "./groups.js";
 import type { ArchivedMessage } from "./records.js";
@@ -36,7 +38,13 @@ export class ArchiveRepository {
     private readonly db: StoreDatabase,
     private readonly users: UsersRepository,
     private readonly groups: GroupsRepository,
+    private readonly cold?: ColdChatArchive,
   ) {}
+  private parseMessage(data: unknown, coldRef?: unknown): ArchivedMessage {
+    const raw = String(data);
+    const ref = typeof coldRef === "string" && coldRef ? coldRef : null;
+    return this.cold ? this.cold.hydrateRow(raw, ref) : (JSON.parse(raw) as ArchivedMessage);
+  }
   ack(connectorId: string): number {
     const row = this.db.sql.prepare("SELECT ack FROM connectors WHERE id=?").get(connectorId);
     return row ? Number(row.ack) : 0;
@@ -70,14 +78,21 @@ export class ArchiveRepository {
         receivedAt: now(),
         ...(replay && !event.payload.self ? { replay: "pending" } : {}),
       };
+      const sentAt = archived.message.sentAt;
+      const dayKey = toLocalDayKey(sentAt) || null;
       const inserted = this.db.sql
-        .prepare("INSERT OR IGNORE INTO messages VALUES (?,?,?,?,?)")
+        .prepare(
+          `INSERT OR IGNORE INTO messages(id, connector_id, external_id, conversation_key, data, sent_at, day_key, cold_ref)
+           VALUES (?,?,?,?,?,?,?,NULL)`,
+        )
         .run(
           archived.id,
           connectorId,
           archived.message.messageId,
           archived.conversationKey,
           JSON.stringify(archived),
+          sentAt,
+          dayKey,
         );
       if (inserted.changes) {
         this.groups.observeMessage(
@@ -103,10 +118,12 @@ export class ArchiveRepository {
     const unique = [...new Set(ids)];
     const placeholders = unique.map(() => "?").join(",");
     const rows = this.db.sql
-      .prepare(`SELECT id, data FROM messages WHERE id IN (${placeholders}) ORDER BY rowid`)
+      .prepare(
+        `SELECT id, data, cold_ref FROM messages WHERE id IN (${placeholders}) ORDER BY rowid`,
+      )
       .all(...unique);
     for (const row of rows) {
-      result.set(String(row.id), JSON.parse(String(row.data)) as ArchivedMessage);
+      result.set(String(row.id), this.parseMessage(row.data, row.cold_ref));
     }
     return result;
   }
@@ -114,15 +131,15 @@ export class ArchiveRepository {
     const rows = key
       ? this.db.sql
           .prepare(
-            "SELECT data FROM (SELECT rowid,data FROM messages WHERE conversation_key=? ORDER BY rowid DESC LIMIT 200) ORDER BY rowid",
+            "SELECT data, cold_ref FROM (SELECT rowid,data,cold_ref FROM messages WHERE conversation_key=? ORDER BY rowid DESC LIMIT 200) ORDER BY rowid",
           )
           .all(key)
       : this.db.sql
           .prepare(
-            "SELECT data FROM (SELECT rowid,data FROM messages ORDER BY rowid DESC LIMIT 200) ORDER BY rowid",
+            "SELECT data, cold_ref FROM (SELECT rowid,data,cold_ref FROM messages ORDER BY rowid DESC LIMIT 200) ORDER BY rowid",
           )
           .all();
-    return rows.map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
+    return rows.map((row) => this.parseMessage(row.data, row.cold_ref));
   }
   historyThrough(id: string, key: string, after?: string, maxTokens = 200_000): ArchivedMessage[] {
     const rows = this.db.sql
@@ -275,20 +292,20 @@ export class ArchiveRepository {
   }
   messageById(key: string, id: string): ArchivedMessage | undefined {
     const row = this.db.sql
-      .prepare("SELECT data FROM messages WHERE conversation_key=? AND id=?")
+      .prepare("SELECT data, cold_ref FROM messages WHERE conversation_key=? AND id=?")
       .get(key, id);
-    return row ? (JSON.parse(String(row.data)) as ArchivedMessage) : undefined;
+    return row ? this.parseMessage(row.data, row.cold_ref) : undefined;
   }
   messagesByIds(key: string, ids: readonly string[]): ArchivedMessage[] {
     const unique = [...new Set(ids.filter(Boolean))];
     if (!unique.length) return [];
     return this.db.sql
       .prepare(
-        `SELECT m.data FROM messages m JOIN json_each(?) AS target ON m.id=target.value
+        `SELECT m.data, m.cold_ref FROM messages m JOIN json_each(?) AS target ON m.id=target.value
          WHERE m.conversation_key=? ORDER BY m.rowid ASC`,
       )
       .all(JSON.stringify(unique), key)
-      .map((row) => JSON.parse(String(row.data)) as ArchivedMessage);
+      .map((row) => this.parseMessage(row.data, row.cold_ref));
   }
   messagesBetween(key: string, startId: string, endId: string, limit = 30): ArchivedMessage[] {
     const startRow = this.db.sql
@@ -490,12 +507,12 @@ export class ArchiveRepository {
   page(key: string, before?: number): { items: ArchivedMessage[]; nextCursor: string | null } {
     const rows = this.db.sql
       .prepare(
-        "SELECT rowid,data FROM messages WHERE conversation_key=? AND rowid<? ORDER BY rowid DESC LIMIT 51",
+        "SELECT rowid,data,cold_ref FROM messages WHERE conversation_key=? AND rowid<? ORDER BY rowid DESC LIMIT 51",
       )
       .all(key, before ?? Number.MAX_SAFE_INTEGER);
     const visible = rows.slice(0, 50);
     return {
-      items: visible.map((row) => JSON.parse(String(row.data)) as ArchivedMessage).reverse(),
+      items: visible.map((row) => this.parseMessage(row.data, row.cold_ref)).reverse(),
       nextCursor: rows.length > 50 ? String(visible.at(-1)!.rowid) : null,
     };
   }
@@ -525,26 +542,33 @@ export class ArchiveRepository {
   ): ArchivedMessage[] {
     const limit = Math.max(1, Math.min(50, options.limit));
     const dir = options.order === "earliest" ? "ASC" : "DESC";
+    // Use indexed day_key filter when populated, falling back safely for unbackfilled rows.
+    const clauses = ["conversation_key=?"];
+    const params: string[] = [key];
+    if (options.date) {
+      clauses.push("(day_key IS NULL OR day_key = ?)");
+      params.push(options.date);
+    }
+    if (options.startDate) {
+      clauses.push("(day_key IS NULL OR day_key >= ?)");
+      params.push(options.startDate);
+    }
+    if (options.endDate) {
+      clauses.push("(day_key IS NULL OR day_key <= ?)");
+      params.push(options.endDate);
+    }
     const rows = this.db.sql
-      .prepare(`SELECT data FROM messages WHERE conversation_key=? ORDER BY rowid ${dir}`)
-      .all(key);
+      .prepare(
+        `SELECT data, cold_ref FROM messages WHERE ${clauses.join(" AND ")} ORDER BY rowid ${dir}`,
+      )
+      .all(...params);
     const q = options.query?.trim().toLowerCase();
     const sender = options.sender?.trim().toLowerCase();
-    const toLocalDate = (iso: string) => {
-      const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return "";
-      return new Intl.DateTimeFormat("sv-SE", {
-        timeZone: "Asia/Shanghai",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }).format(d);
-    };
     const matched: ArchivedMessage[] = [];
     for (const row of rows) {
-      const archived = JSON.parse(String(row.data)) as ArchivedMessage;
+      const archived = this.parseMessage(row.data, row.cold_ref);
       if (options.date || options.startDate || options.endDate) {
-        const localDate = toLocalDate(archived.message.sentAt);
+        const localDate = toLocalDayKey(archived.message.sentAt);
         if (!localDate) continue;
         if (options.date && localDate !== options.date) continue;
         if (options.startDate && localDate < options.startDate) continue;

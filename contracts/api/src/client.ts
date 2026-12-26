@@ -52,6 +52,8 @@ import {
   dataExportRequestSchema,
   dataImportRequestSchema,
   dataImportResultSchema,
+  dataOptimizeRequestSchema,
+  dataOptimizeResultSchema,
   dataResetApplySchema,
   dataResetPreviewSchema,
   dataResetRequestSchema,
@@ -60,6 +62,7 @@ import {
   type DataBackupCreate,
   type DataExportRequest,
   type DataImportRequest,
+  type DataOptimizeRequest,
   type DataResetApply,
   type DataResetRequest,
 } from "./data.js";
@@ -278,7 +281,12 @@ export class ApiClient {
     return this.request(`/webhooks/${encodeURIComponent(id)}`, webhookDeleteResultSchema, "DELETE");
   }
   testWebhook(id: string) {
-    return this.request(`/webhooks/${encodeURIComponent(id)}/test`, webhookDeliverySchema, "POST", {});
+    return this.request(
+      `/webhooks/${encodeURIComponent(id)}/test`,
+      webhookDeliverySchema,
+      "POST",
+      {},
+    );
   }
   testWebhookDraft(input: WebhookTestDraftInput) {
     return this.request(
@@ -770,6 +778,14 @@ export class ApiClient {
       dataImportResultSchema,
       "POST",
       dataImportRequestSchema.parse(input),
+    );
+  }
+  optimizeData(input: DataOptimizeRequest) {
+    return this.request(
+      "/data/optimize",
+      dataOptimizeResultSchema,
+      "POST",
+      dataOptimizeRequestSchema.parse(input),
     );
   }
   revealProviderKey(id: string) {

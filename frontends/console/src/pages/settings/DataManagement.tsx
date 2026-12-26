@@ -6,6 +6,8 @@ import {
   type DataDomain,
   type DataExportBundle,
   type DataImportMode,
+  type DataOptimizeResult,
+  type DataRecommendation,
   type DataResetPreview,
 } from "@agent-platform/api-contracts";
 import { Download, HardDriveDownload, RotateCcw, ShieldAlert, Trash2, Upload } from "lucide-react";
@@ -47,7 +49,15 @@ export function DataManagement({ api }: { api: ApiClient }) {
   const [autoBackup, setAutoBackup] = useState(true);
   const [confirmProtected, setConfirmProtected] = useState(false);
   const [includeSecrets, setIncludeSecrets] = useState(false);
+  const [exportStartDate, setExportStartDate] = useState("");
+  const [exportEndDate, setExportEndDate] = useState("");
+  const [exportIncludeCold, setExportIncludeCold] = useState(true);
   const [restoreTarget, setRestoreTarget] = useState<DataBackupInfo | null>(null);
+  const [optimizeDraft, setOptimizeDraft] = useState<{
+    rec: DataRecommendation;
+    preview: DataOptimizeResult;
+  } | null>(null);
+  const optimizeAction = useAction();
   const [importDraft, setImportDraft] = useState<{
     fileName: string;
     bundle: DataExportBundle;
@@ -75,11 +85,44 @@ export function DataManagement({ api }: { api: ApiClient }) {
 
   const handleExport = async () => {
     if (selected.length === 0) return;
-    await mainAction.execute(async () => {
-      const bundle = await api.exportDataBundle({ domains: selected, includeSecrets });
-      const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
-      downloadJson(`agent-platform-bundle-${stamp}.json`, bundle);
-    }, includeSecrets ? `已导出 ${selected.length} 个数据域（包含密钥与凭据，请妥善保管）。` : `已导出 ${selected.length} 个数据域（密钥已脱敏）。`);
+    await mainAction.execute(
+      async () => {
+        const bundle = await api.exportDataBundle({
+          domains: selected,
+          includeSecrets,
+          ...(exportStartDate.trim() ? { startDate: exportStartDate.trim() } : {}),
+          ...(exportEndDate.trim() ? { endDate: exportEndDate.trim() } : {}),
+          includeCold: exportIncludeCold,
+        });
+        const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
+        downloadJson(`agent-platform-bundle-${stamp}.json`, bundle);
+      },
+      includeSecrets
+        ? `已导出 ${selected.length} 个数据域（包含密钥与凭据，请妥善保管）。`
+        : `已导出 ${selected.length} 个数据域（密钥已脱敏）。`,
+    );
+  };
+
+  const handlePreviewOptimize = async (rec: DataRecommendation) => {
+    optimizeAction.reset();
+    const res = await optimizeAction.execute(
+      () => api.optimizeData({ action: rec.action, dryRun: true }),
+      "",
+    );
+    if (res.ok) setOptimizeDraft({ rec, preview: res.value });
+  };
+
+  const handleApplyOptimize = async () => {
+    if (!optimizeDraft) return;
+    const { rec } = optimizeDraft;
+    const res = await optimizeAction.execute(
+      () => api.optimizeData({ action: rec.action, dryRun: false }),
+      `${rec.title} 已完成。`,
+    );
+    if (res.ok) {
+      setOptimizeDraft(null);
+      status.refresh();
+    }
   };
 
   const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -96,8 +139,9 @@ export function DataManagement({ api }: { api: ApiClient }) {
         }, "");
         return;
       }
-      const validDomains = (["config", "identities", "memory", "knowledge", "chat", "usage"] as const)
-        .filter((d) => Boolean(parsed.data.domains[d]));
+      const validDomains = (
+        ["config", "identities", "memory", "knowledge", "chat", "usage", "audit"] as const
+      ).filter((d) => Boolean(parsed.data.domains[d]));
       if (!validDomains.length) {
         await mainAction.execute(async () => {
           throw new Error("数据包内不包含任何可导入的数据域。");
@@ -207,8 +251,112 @@ export function DataManagement({ api }: { api: ApiClient }) {
     }
   };
 
+  const totalPayloadBytes = data?.totalPayloadBytes ?? 0;
+  const files = data?.filesBreakdown;
+  const cold = data?.coldArchive;
+  const recommendations = data?.recommendations ?? [];
+  const dataMigrations = data?.dataMigrations ?? [];
+
   return (
     <div className="stack">
+      {data && (
+        <Section
+          title="磁盘占用与冷盘概况"
+          description={`Schema v${data.schemaVersion} · 逻辑负载 ${formatBytes(totalPayloadBytes)} · 统计每 15 秒自动缓存防轮询放大`}
+        >
+          <div className="surface-body compact-stack">
+            <div className="data-disk-grid">
+              <div className="data-disk-card">
+                <span className="caption">主库文件</span>
+                <span className="data-disk-value numeric">{formatBytes(data.databaseBytes)}</span>
+                <span className="caption numeric">
+                  WAL {formatBytes(data.walBytes ?? 0)} · 空闲页{" "}
+                  {formatBytes(data.freelistBytes ?? 0)}
+                </span>
+              </div>
+              <div className="data-disk-card">
+                <span className="caption">冷盘聊天归档</span>
+                <span className="data-disk-value numeric">
+                  {formatBytes(cold?.compressedBytes ?? files?.coldBytes ?? 0)}
+                </span>
+                <span className="caption numeric">
+                  {cold && cold.chunks > 0
+                    ? `${cold.chunks} 天 · ${cold.totalRows.toLocaleString("zh-CN")} 条${cold.compressionRatio ? ` · ${cold.compressionRatio}×` : ""}`
+                    : "暂无冷盘分片"}
+                </span>
+              </div>
+              <div className="data-disk-card">
+                <span className="caption">研究资料目录</span>
+                <span className="data-disk-value numeric">
+                  {formatBytes(files?.researchBytes ?? 0)}
+                </span>
+                <span className="caption numeric">
+                  {(files?.researchFiles ?? 0).toLocaleString("zh-CN")} 个本地文件
+                </span>
+              </div>
+              <div className="data-disk-card">
+                <span className="caption">沙箱工作区</span>
+                <span className="data-disk-value numeric">
+                  {formatBytes(files?.workspaceBytes ?? 0)}
+                </span>
+                <span className="caption numeric">
+                  快照 {formatBytes(files?.backupsBytes ?? 0)}
+                </span>
+              </div>
+            </div>
+
+            {dataMigrations.length > 0 && (
+              <p className="caption numeric">
+                后台迁移任务：
+                {dataMigrations
+                  .map((m) => `${m.id}（${m.status} ${m.processedRows}/${m.totalRows}）`)
+                  .join(" · ")}
+              </p>
+            )}
+          </div>
+        </Section>
+      )}
+
+      {recommendations.length > 0 && (
+        <Section
+          title="建议清理与瘦身"
+          description="基于真实表体积自动生成；执行前会展示影响范围并要求二次确认，不删聊天与记忆本体。"
+        >
+          <div className="surface-body compact-stack">
+            <ul className="data-rec-list" aria-label="清理建议列表">
+              {recommendations.map((rec) => (
+                <li key={rec.id} className="data-rec-row">
+                  <div className="data-rec-meta">
+                    <span className="data-domain-title">
+                      <span>{rec.title}</span>
+                      <span
+                        className={`data-tag ${
+                          rec.severity === "high"
+                            ? "data-tag--high"
+                            : rec.severity === "warning"
+                              ? "data-tag--warning"
+                              : ""
+                        }`}
+                      >
+                        约释放 {formatBytes(rec.estimatedReclaimBytes)}
+                      </span>
+                    </span>
+                    <span className="caption">{rec.reason}</span>
+                  </div>
+                  <Button
+                    disabled={optimizeAction.pending}
+                    onClick={() => void handlePreviewOptimize(rec)}
+                  >
+                    预览
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            <ActionFeedback error={optimizeAction.error} success={optimizeAction.success} />
+          </div>
+        </Section>
+      )}
+
       <Section
         title="数据域、导出与按需清理"
         description={
@@ -219,19 +367,13 @@ export function DataManagement({ api }: { api: ApiClient }) {
       >
         <div className="surface-body compact-stack">
           <div className="data-toolbar">
-            <Button
-              onClick={() => setSelected(["config", "identities", "memory"])}
-            >
+            <Button onClick={() => setSelected(["config", "identities", "memory"])}>
               仅选配置与记忆
             </Button>
-            <Button
-              onClick={() => setSelected(["chat", "usage", "knowledge"])}
-            >
+            <Button onClick={() => setSelected(["chat", "usage", "knowledge", "audit"])}>
               仅选可清理缓存
             </Button>
-            <Button onClick={() => setSelected([])}>
-              清空选择
-            </Button>
+            <Button onClick={() => setSelected([])}>清空选择</Button>
           </div>
 
           {status.loading && !data ? (
@@ -242,6 +384,13 @@ export function DataManagement({ api }: { api: ApiClient }) {
             <ul className="data-domain-list" aria-label="数据域列表">
               {domains.map((item) => {
                 const checked = selectedSet.has(item.domain);
+                const bytes = item.bytes ?? 0;
+                const share =
+                  totalPayloadBytes > 0 ? Math.min(100, (bytes / totalPayloadBytes) * 100) : 0;
+                const topTables = Object.entries(item.tableBytes ?? {})
+                  .filter(([, b]) => b > 0)
+                  .sort((a, b) => b[1] - a[1])
+                  .slice(0, 3);
                 return (
                   <li
                     key={item.domain}
@@ -253,16 +402,28 @@ export function DataManagement({ api }: { api: ApiClient }) {
                         checked={checked}
                         onChange={() => toggleDomain(item.domain)}
                       />
-                      <span className="data-domain-meta">
-                        <span className="data-domain-title">
-                          <span>{item.label}</span>
-                          <span className="data-tag numeric">v{item.version}</span>
-                          {item.protected && (
-                            <span className="data-tag data-tag--protected">受保护</span>
-                          )}
+                      <span className="data-domain-meta" style={{ flex: 1 }}>
+                        <span className="data-domain-header">
+                          <span className="data-domain-title">
+                            <span>{item.label}</span>
+                            <span className="data-tag numeric">v{item.version}</span>
+                            {item.protected && (
+                              <span className="data-tag data-tag--protected">受保护</span>
+                            )}
+                          </span>
+                          <span className="data-domain-size numeric">
+                            {formatBytes(bytes)}
+                            {totalPayloadBytes > 0 ? `（${share.toFixed(1)}%）` : ""}
+                          </span>
                         </span>
+                        <div className="data-bar-track" aria-hidden="true">
+                          <div className="data-bar-fill" style={{ width: `${share}%` }} />
+                        </div>
                         <span className="caption numeric">
                           {item.records.toLocaleString("zh-CN")} 条记录
+                          {topTables.length > 0
+                            ? ` · ${topTables.map(([t, b]) => `${t} ${formatBytes(b)}`).join(" / ")}`
+                            : ""}
                           {item.files !== undefined
                             ? ` · ${item.files} 个本地文件（${formatBytes(item.fileBytes ?? 0)}）`
                             : ""}
@@ -274,6 +435,30 @@ export function DataManagement({ api }: { api: ApiClient }) {
               })}
             </ul>
           )}
+
+          <div className="data-date-row">
+            <Input
+              label="按天导出起始日（可选）"
+              value={exportStartDate}
+              onChange={(event) => setExportStartDate(event.target.value)}
+              placeholder="YYYY-MM-DD"
+            />
+            <Input
+              label="按天导出结束日（可选）"
+              value={exportEndDate}
+              onChange={(event) => setExportEndDate(event.target.value)}
+              placeholder="YYYY-MM-DD"
+            />
+          </div>
+
+          <label className="data-inline-check">
+            <input
+              type="checkbox"
+              checked={exportIncludeCold}
+              onChange={(event) => setExportIncludeCold(event.target.checked)}
+            />
+            <span>导出聊天域时自动回填冷盘原文（无损）</span>
+          </label>
 
           <ActionFeedback error={mainAction.error} success={mainAction.success} />
 
@@ -301,12 +486,11 @@ export function DataManagement({ api }: { api: ApiClient }) {
               onClick={() => void handleExport()}
             >
               <Download size={15} strokeWidth={1.75} aria-hidden="true" />
-              {includeSecrets ? `导出数据含密钥（${selected.length}）` : `导出脱敏数据（${selected.length}）`}
+              {includeSecrets
+                ? `导出数据含密钥（${selected.length}）`
+                : `导出脱敏数据（${selected.length}）`}
             </Button>
-            <Button
-              disabled={mainAction.pending}
-              onClick={() => fileInputRef.current?.click()}
-            >
+            <Button disabled={mainAction.pending} onClick={() => fileInputRef.current?.click()}>
               <Upload size={15} strokeWidth={1.75} aria-hidden="true" />
               导入数据包
             </Button>
@@ -343,11 +527,7 @@ export function DataManagement({ api }: { api: ApiClient }) {
               }}
               placeholder="例如 before-upgrade"
             />
-            <Button
-              type="submit"
-              variant="primary"
-              loading={backupAction.pending}
-            >
+            <Button type="submit" variant="primary" loading={backupAction.pending}>
               <HardDriveDownload size={15} strokeWidth={1.75} aria-hidden="true" />
               创建快照
             </Button>
@@ -369,10 +549,7 @@ export function DataManagement({ api }: { api: ApiClient }) {
                       {backup.label ? ` · ${backup.label}` : ""}
                     </span>
                   </div>
-                  <Button
-                    disabled={backupAction.pending}
-                    onClick={() => setRestoreTarget(backup)}
-                  >
+                  <Button disabled={backupAction.pending} onClick={() => setRestoreTarget(backup)}>
                     <RotateCcw size={14} strokeWidth={1.75} aria-hidden="true" />
                     恢复
                   </Button>
@@ -477,7 +654,8 @@ export function DataManagement({ api }: { api: ApiClient }) {
                           )}
                         </span>
                         <span className="caption numeric">
-                          {countBundleDomain(importDraft.bundle, domain).toLocaleString("zh-CN")} 条记录
+                          {countBundleDomain(importDraft.bundle, domain).toLocaleString("zh-CN")}{" "}
+                          条记录
                         </span>
                       </span>
                     </label>
@@ -579,6 +757,35 @@ export function DataManagement({ api }: { api: ApiClient }) {
             确认恢复
           </Button>
         </div>
+      </Dialog>
+
+      <Dialog
+        open={optimizeDraft !== null}
+        title={optimizeDraft?.rec.title ?? "确认执行优化"}
+        description={optimizeDraft?.preview.summary ?? ""}
+        onClose={() => setOptimizeDraft(null)}
+      >
+        {optimizeDraft && (
+          <div className="compact-stack">
+            <p className="caption numeric">
+              涉及记录：{optimizeDraft.preview.affectedRecords.toLocaleString("zh-CN")} 条 ·
+              预计释放：
+              {formatBytes(optimizeDraft.preview.estimatedReclaimBytes)}
+            </p>
+            <div className="form-actions">
+              <Button data-dialog-initial-focus onClick={() => setOptimizeDraft(null)}>
+                取消
+              </Button>
+              <Button
+                variant="primary"
+                loading={optimizeAction.pending}
+                onClick={() => void handleApplyOptimize()}
+              >
+                确认执行
+              </Button>
+            </div>
+          </div>
+        )}
       </Dialog>
     </div>
   );

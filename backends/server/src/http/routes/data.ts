@@ -6,6 +6,8 @@ import {
   dataExportRequestSchema,
   dataImportRequestSchema,
   dataImportResultSchema,
+  dataOptimizeRequestSchema,
+  dataOptimizeResultSchema,
   dataResetApplySchema,
   dataResetPreviewSchema,
   dataResetRequestSchema,
@@ -127,7 +129,8 @@ function restoreRedactedSecrets(incoming: unknown, existing: unknown, parentKey?
       ) {
         out[key] = existingObj[key];
       } else if (key === "hasCredential" && entry === REDACTED_MARKER) {
-        out[key] = typeof existingObj.hasCredential === "boolean" ? existingObj.hasCredential : false;
+        out[key] =
+          typeof existingObj.hasCredential === "boolean" ? existingObj.hasCredential : false;
       } else {
         out[key] = restoreRedactedSecrets(entry, existingObj[key], key);
       }
@@ -155,7 +158,7 @@ function sanitizeExportedRows(
       return copy;
     });
   }
-  if (domain === "config" && table === "audit_events") {
+  if ((domain === "audit" || domain === "config") && table === "audit_events") {
     return rows.map((row) => {
       const copy = { ...row };
       if (typeof copy.data === "string") {
@@ -171,11 +174,7 @@ function sanitizeExportedRows(
   return rows;
 }
 
-export function registerDataRoutes({
-  route,
-  id,
-  deps: { store, vault },
-}: RouteContext): void {
+export function registerDataRoutes({ route, id, deps: { store, vault } }: RouteContext): void {
   route("GET", "/data/status", dataStatusSchema, () => store.data.status());
 
   route(
@@ -195,26 +194,21 @@ export function registerDataRoutes({
     dataBackupCreateSchema,
   );
 
-  route(
-    "POST",
-    "/data/backups/:id/restore",
-    dataBackupRestoreResultSchema,
-    (request) => {
-      const backupId = id(request);
-      try {
-        const result = store.data.restoreBackup(backupId);
-        store.data.recordAudit("data.backup.restored", {
-          restoredId: result.restoredId,
-          safetyBackupId: result.safetyBackup.id,
-        });
-        return result;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes("not found")) throw new HttpError(404, "BACKUP_NOT_FOUND", message);
-        throw new HttpError(400, "INVALID_BACKUP", message);
-      }
-    },
-  );
+  route("POST", "/data/backups/:id/restore", dataBackupRestoreResultSchema, (request) => {
+    const backupId = id(request);
+    try {
+      const result = store.data.restoreBackup(backupId);
+      store.data.recordAudit("data.backup.restored", {
+        restoredId: result.restoredId,
+        safetyBackupId: result.safetyBackup.id,
+      });
+      return result;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("not found")) throw new HttpError(404, "BACKUP_NOT_FOUND", message);
+      throw new HttpError(400, "INVALID_BACKUP", message);
+    }
+  });
 
   route(
     "POST",
@@ -264,7 +258,11 @@ export function registerDataRoutes({
       const input = dataExportRequestSchema.parse(request.body ?? {});
       const includeSecrets = input.includeSecrets === true;
       const portablePlaintext = includeSecrets && Boolean(vault);
-      const raw = store.data.exportDomainData(input.domains);
+      const raw = store.data.exportDomainData(input.domains, {
+        ...(input.startDate ? { startDate: input.startDate } : {}),
+        ...(input.endDate ? { endDate: input.endDate } : {}),
+        ...(input.includeCold ? { includeCold: input.includeCold } : {}),
+      });
       const domains: Record<string, Record<string, Array<Record<string, unknown>>>> = {};
       const checksums: Record<string, string> = {};
       for (const [domain, tables] of Object.entries(raw.domains)) {
@@ -293,10 +291,14 @@ export function registerDataRoutes({
             : "导出模式为 vault（保留原始密文字段）：迁移到另一台机器时需匹配 .data/master.key。",
       ];
       if (input.domains.includes("memory") && !input.domains.includes("chat")) {
-        notes.push("已导出记忆域但未包含聊天域：memory_evidence 中的 message_id 仅作历史引用保留。");
+        notes.push(
+          "已导出记忆域但未包含聊天域：memory_evidence 中的 message_id 仅作历史引用保留。",
+        );
       }
       if (input.domains.includes("knowledge")) {
-        notes.push("研究库磁盘文件（.data/research/）不包含在 JSON 导出内，如需完整备份请使用快照功能。");
+        notes.push(
+          "研究库磁盘文件（.data/research/）不包含在 JSON 导出内，如需完整备份请使用快照功能。",
+        );
       }
       return {
         format: "agent-platform-bundle/v1" as const,
@@ -359,10 +361,14 @@ export function registerDataRoutes({
           "导入的配置包为脱敏包（含 [REDACTED]）：已自动保留本机已存在的真实密钥，缺失的凭据请在「供应商与模型」中补充填写。",
         );
       } else if (domains.includes("config") && bundle.secretEncoding === "plain" && vault) {
-        warnings.push("已使用本机 master.key 自动重新加密导入的明文密钥，无需手动拷贝源机 master.key。");
+        warnings.push(
+          "已使用本机 master.key 自动重新加密导入的明文密钥，无需手动拷贝源机 master.key。",
+        );
       }
       if (domains.includes("memory") && !domains.includes("chat")) {
-        warnings.push("已导入记忆域但未包含聊天域：memory_evidence 中的 message_id 仅作历史引用保留。");
+        warnings.push(
+          "已导入记忆域但未包含聊天域：memory_evidence 中的 message_id 仅作历史引用保留。",
+        );
       }
       if (domains.includes("knowledge")) {
         warnings.push("JSON 数据包不包含研究库磁盘文件（.data/research/）。");
@@ -415,7 +421,9 @@ export function registerDataRoutes({
           result.warnings.push(`已为 ${preservedSecretCount} 项配置保留本机现有密钥/凭据。`);
         }
         if (missingSecretCount > 0) {
-          result.warnings.push(`有 ${missingSecretCount} 项配置包含 [REDACTED] 且本机无对应旧值，请手动补齐密钥。`);
+          result.warnings.push(
+            `有 ${missingSecretCount} 项配置包含 [REDACTED] 且本机无对应旧值，请手动补齐密钥。`,
+          );
         }
         store.data.recordAudit("data.import.applied", {
           domains: result.domains,
@@ -433,5 +441,146 @@ export function registerDataRoutes({
       }
     },
     dataImportRequestSchema,
+  );
+
+  route(
+    "POST",
+    "/data/optimize",
+    dataOptimizeResultSchema,
+    (request) => {
+      const input = dataOptimizeRequestSchema.parse(request.body);
+      const dryRun = input.dryRun !== false;
+      if (input.action === "compact_executions") {
+        const res = store.executions.compactOldNodes({
+          olderThanDays: input.olderThanDays ?? 3,
+          mode: input.executionMode ?? "slim_tool_output",
+          dryRun,
+        });
+        if (!dryRun) {
+          store.data.invalidateStatusCache();
+          store.data.recordAudit("data.optimize.executions", {
+            mode: res.mode,
+            olderThanDays: res.olderThanDays,
+            affectedNodes: res.affectedNodes,
+            savedBytes: res.savedBytes,
+          });
+        }
+        return {
+          action: input.action,
+          dryRun,
+          affectedRecords: dryRun ? res.matchedNodes : res.affectedNodes,
+          estimatedReclaimBytes: res.estimatedSavedBytes,
+          reclaimedBytes: res.savedBytes,
+          summary: dryRun
+            ? `预计可瘦身 ${res.matchedNodes} 个执行节点，释放约 ${(res.estimatedSavedBytes / 1048576).toFixed(2)} MiB。`
+            : `已瘦身 ${res.affectedNodes} 个执行节点，逻辑释放 ${(res.savedBytes / 1048576).toFixed(2)} MiB（可配合 VACUUM 回收文件空间）。`,
+        };
+      }
+      if (input.action === "prune_audit") {
+        const olderThanDays = input.olderThanDays ?? 14;
+        const ev = store.audit.pruneAuditEvents({
+          olderThanDays,
+          ...(input.auditKinds ? { kinds: input.auditKinds } : {}),
+          dryRun,
+        });
+        const req = store.audit.pruneApiRequests({ olderThanDays, dryRun });
+        if (!dryRun) {
+          store.data.invalidateStatusCache();
+          store.data.recordAudit("data.optimize.audit", {
+            olderThanDays,
+            deletedEvents: ev.deleted,
+            deletedRequests: req.deleted,
+          });
+        }
+        const totalEst = ev.estimatedBytes + req.estimatedBytes;
+        return {
+          action: input.action,
+          dryRun,
+          affectedRecords: dryRun ? ev.matched + req.matched : ev.deleted + req.deleted,
+          estimatedReclaimBytes: totalEst,
+          reclaimedBytes: dryRun ? 0 : totalEst,
+          summary: dryRun
+            ? `预计可清理 ${ev.matched} 条审计事件和 ${req.matched} 条请求日志。`
+            : `已清理 ${ev.deleted} 条审计事件和 ${req.deleted} 条请求日志。`,
+        };
+      }
+      if (input.action === "archive_chat") {
+        const beforeDate =
+          input.beforeDate ??
+          new Date(Date.now() - (input.olderThanDays ?? 30) * 24 * 3600_000)
+            .toISOString()
+            .slice(0, 10);
+        if (dryRun) {
+          const preview = store.coldChat.previewArchive(beforeDate);
+          const estReclaim = Math.max(0, preview.totalRawBytes - preview.estimatedCompressedBytes);
+          return {
+            action: input.action,
+            dryRun: true,
+            affectedRecords: preview.totalRows,
+            estimatedReclaimBytes: estReclaim,
+            reclaimedBytes: 0,
+            summary: `预计将 ${preview.days.length} 天共 ${preview.totalRows} 条消息无损压缩至冷盘（预计压缩后 ${(preview.estimatedCompressedBytes / 1024).toFixed(1)} KiB）。`,
+          };
+        }
+        const result = store.coldChat.archiveBefore(beforeDate);
+        store.data.invalidateStatusCache();
+        store.data.recordAudit("data.optimize.archive_chat", {
+          beforeDate,
+          days: result.archivedDays.length,
+          rows: result.archivedRows,
+          rawBytes: result.rawBytes,
+          compressedBytes: result.compressedBytes,
+        });
+        return {
+          action: input.action,
+          dryRun: false,
+          affectedRecords: result.archivedRows,
+          estimatedReclaimBytes: Math.max(0, result.rawBytes - result.compressedBytes),
+          reclaimedBytes: Math.max(0, result.rawBytes - result.compressedBytes),
+          summary: `已将 ${result.archivedDays.length} 天共 ${result.archivedRows} 条消息无损归档至冷盘（${(result.rawBytes / 1024).toFixed(1)} KiB → ${(result.compressedBytes / 1024).toFixed(1)} KiB）。`,
+        };
+      }
+      if (input.action === "clean_inbound_events") {
+        const res = store.data.cleanInboundEvents(input.olderThanDays ?? 7, dryRun);
+        if (!dryRun) {
+          store.data.recordAudit("data.optimize.events", {
+            deleted: res.deleted,
+            estimatedBytes: res.estimatedBytes,
+          });
+        }
+        return {
+          action: input.action,
+          dryRun,
+          affectedRecords: dryRun ? res.matched : res.deleted,
+          estimatedReclaimBytes: res.estimatedBytes,
+          reclaimedBytes: dryRun ? 0 : res.estimatedBytes,
+          summary: dryRun
+            ? `预计可清理 ${res.matched} 条过期入站原始帧（约 ${(res.estimatedBytes / 1024).toFixed(1)} KiB）。`
+            : `已清理 ${res.deleted} 条过期入站原始帧（不影响 connectors.ack 水位）。`,
+        };
+      }
+      if (dryRun) {
+        const st = store.data.status();
+        return {
+          action: input.action,
+          dryRun: true,
+          affectedRecords: 0,
+          estimatedReclaimBytes: st.freelistBytes,
+          reclaimedBytes: 0,
+          summary: `当前数据库空闲页约 ${(st.freelistBytes / 1048576).toFixed(2)} MiB，确认后将执行 VACUUM 收缩文件。`,
+        };
+      }
+      const vac = store.data.vacuum();
+      store.data.recordAudit("data.optimize.vacuum", vac);
+      return {
+        action: input.action,
+        dryRun: false,
+        affectedRecords: 0,
+        estimatedReclaimBytes: vac.reclaimedBytes,
+        reclaimedBytes: vac.reclaimedBytes,
+        summary: `VACUUM 完成：${(vac.beforeBytes / 1048576).toFixed(2)} MiB → ${(vac.afterBytes / 1048576).toFixed(2)} MiB（回收 ${(vac.reclaimedBytes / 1048576).toFixed(2)} MiB）。`,
+      };
+    },
+    dataOptimizeRequestSchema,
   );
 }
