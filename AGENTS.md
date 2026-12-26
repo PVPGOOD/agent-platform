@@ -109,11 +109,12 @@ corepack pnpm dev
 
 ### 4.3 Git 分支、提交与 PR 规范
 
-- **禁止直接向 `main` 推送新功能**：一律先 `git fetch origin main`，从最新 `origin/main` 切出语义化分支（如 `feat/<topic>`、`fix/<topic>`、`refactor/<topic>`），通过 PR 合并；若 `main` 有新提交（尤其是 squash merge 之后），开 PR 前先 `git rebase origin/main` 保持线性无冲突。
-- **Conventional Commits + 原子提交**：格式 `<type>(<scope>): <description>`（如 `feat(workbench): ...`、`refactor(console): ...`、`fix(models): ...`、`docs(search): ...`），按职责拆分独立可编译的 commit，不把无关改动揉成一个大提交。
-- **提交前必跑检查**：完成第 5 节要求的验证，并通过 `corepack pnpm typecheck`；严禁提交 `.data/`、`.env`、密钥或真实用户数据。
-- **PR 创建提示**：本机 `gh` 已通过 keyring 绑定 Web OAuth 登录；若环境变量残留失效的 `GITHUB_TOKEN` 导致 `gh` 报 401，先在当前终端清掉 `Env:GITHUB_TOKEN` 再执行 `gh pr create`。
-- **变更日志（`CHANGELOG.md`）与发版规范**：发版更新 `CHANGELOG.md` 时，必须以上一个正式发布 tag 为基线完整比对（`git log <prev-tag>..HEAD` / `git diff --stat <prev-tag>`），覆盖该 tag 之后已合入 `main` 的提交与本次全部改动，不得遗漏；条目按 `### 新增`、`### 修复与优化`、`### 移除` 分节清晰归纳（无移除项时可省略该小节），确保语义准确、简明可读。
+1. **分支与堆叠 PR**：禁止直接向 `main` 推送新功能。小改动开单个 PR；存在依赖的大改动拆成堆叠 PR，按变更自然分层，依次以 `main`、前一层分支为目标，并在 PR 正文注明依赖关系。上一层合入后，先将下一层 PR 目标切回 `main`，再 `git rebase origin/main` 并推送触发复检。
+2. **中文与简约风格**：Commit 与 PR 标题、正文统一使用简短中文。Commit 遵循 Conventional Commits，例如 `feat(mcp): 接入通用插件运行时`、`fix(data): 修复导入进度预览`、`docs: 更新规范`；按职责拆分原子提交，不揉杂无关改动。
+3. **PR 正文格式（禁止 PowerShell 换行符）**：PR 标题和正文保持简短纯文本，只写核心改动、依赖（如有）和验证结果。创建 PR 或写多行 Commit 时**禁止使用 PowerShell 换行符**（如 `` `n `` 或双引号转义换行），统一写入 UTF-8 LF（`\n`）临时文件并通过 `gh pr create --body-file` / `git commit -F` 传递。
+4. **提交前安全自查与本地验证**：确认 diff 不含 `.data/`、`.env`、密钥、口令、认领码、真实邮箱、内部地址或本机路径；推送前在本地通过 `corepack pnpm check`（以及对应回归/前端检查），避免底层失败导致上层并发空跑 CI。
+5. **Squash 合并与 PR 工具提示**：Actions 通过且评审意见解决后使用 Squash and Merge，合并提交消息用简短中文归纳并纯文本列出关联 PR（例如 `PR: <标题> (#105)`）。本机 `gh` 走 keyring Web OAuth，若环境变量残留失效的 `GITHUB_TOKEN` 报 401，先清掉 `Env:GITHUB_TOKEN` 再执行。
+6. **变更日志（`CHANGELOG.md`）与发版规范**：发版更新 `CHANGELOG.md` 时，以上一个正式发布 tag 为基线完整比对（`git log <prev-tag>..HEAD` / `git diff --stat <prev-tag>`），按 `### 新增`、`### 修复与优化`、`### 移除` 分节归纳，语言简明中性。未正式发布前可暂标 `## [vX.Y.Z] - 未发布`，确认无误后再补日期并打标签发布。
 
 ## 5. 测试要求
 
