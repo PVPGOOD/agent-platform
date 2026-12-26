@@ -1,11 +1,12 @@
 import { useCallback, useRef, useState, type ChangeEvent } from "react";
 import {
+  ApiError,
   dataExportBundleSchema,
   type ApiClient,
   type DataBackupInfo,
   type DataDomain,
-  type DataExportBundle,
   type DataImportMode,
+  type DataImportResult,
   type DataResetPreview,
 } from "@agent-platform/api-contracts";
 import {
@@ -24,29 +25,23 @@ import { Input } from "../../components/ui/Fields.js";
 import { ActionFeedback, Section } from "../../components/Layout.js";
 import { useResource } from "../../hooks/useResource.js";
 import { useAction } from "../../hooks/useAction.js";
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const unit = bytes < 1024 ** 2 ? "KiB" : "MiB";
-  return `${(bytes / (unit === "KiB" ? 1024 : 1024 ** 2)).toLocaleString("zh-CN", { maximumFractionDigits: 1 })} ${unit}`;
-}
-
-function downloadJson(fileName: string, payload: unknown): void {
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-}
-
-const HIGH_VALUE_DOMAINS: readonly DataDomain[] = ["config", "identities", "memory", "chat"];
-const LOW_VALUE_DOMAINS: readonly DataDomain[] = ["usage", "knowledge", "audit"];
-const DEFAULT_SELECTED: readonly DataDomain[] = HIGH_VALUE_DOMAINS;
-const DOMAIN_ORDER: readonly DataDomain[] = [...HIGH_VALUE_DOMAINS, ...LOW_VALUE_DOMAINS];
+import { ImportConfirmDialog } from "./data/ImportConfirmDialog.js";
+import { TransferStatusCards } from "./data/TransferStatusCards.js";
+import {
+  CHUNK_DOMAIN_THRESHOLD_BYTES,
+  DEFAULT_SELECTED,
+  DOMAIN_ORDER,
+  HIGH_VALUE_DOMAINS,
+  LOW_VALUE_DOMAINS,
+  estimateBundleBytes,
+  formatBytes,
+  gzipCompress,
+  readMaybeGzipText,
+  triggerDownload,
+  type ExportState,
+  type ImportDraft,
+  type ImportState,
+} from "./data/transfer-helpers.js";
 
 export function DataManagement({ api }: { api: ApiClient }) {
   const status = useResource(
@@ -60,19 +55,18 @@ export function DataManagement({ api }: { api: ApiClient }) {
   const [autoBackup, setAutoBackup] = useState(true);
   const [confirmProtected, setConfirmProtected] = useState(false);
   const [includeSecrets, setIncludeSecrets] = useState(true);
+  const [compressExport, setCompressExport] = useState(true);
   const [exportStartDate, setExportStartDate] = useState("");
   const [exportEndDate, setExportEndDate] = useState("");
   const [exportIncludeCold, setExportIncludeCold] = useState(true);
   const [restoreTarget, setRestoreTarget] = useState<DataBackupInfo | null>(null);
-  const [importDraft, setImportDraft] = useState<{
-    fileName: string;
-    bundle: DataExportBundle;
-    domains: DataDomain[];
-    selected: DataDomain[];
-  } | null>(null);
+  const [exportState, setExportState] = useState<ExportState>({ phase: "idle" });
+  const [importState, setImportState] = useState<ImportState>({ phase: "idle" });
+  const [importDraft, setImportDraft] = useState<ImportDraft | null>(null);
   const [importMode, setImportMode] = useState<DataImportMode>("merge");
   const [importBackup, setImportBackup] = useState(true);
   const [importConfirmProtected, setImportConfirmProtected] = useState(false);
+  const [undoOpen, setUndoOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mainAction = useAction();
   const backupAction = useAction();
@@ -81,6 +75,16 @@ export function DataManagement({ api }: { api: ApiClient }) {
   const domains = data?.domains ?? [];
   const backups = data?.backups ?? [];
   const selectedSet = new Set(selected);
+  const transferBusy =
+    exportState.phase === "exporting" ||
+    exportState.phase === "compressing" ||
+    importState.phase === "reading" ||
+    importState.phase === "compressing" ||
+    importState.phase === "uploading" ||
+    importState.phase === "applying";
+
+  const labelForDomain = (domain: DataDomain) =>
+    domains.find((item) => item.domain === domain)?.label ?? domain;
 
   const toggleDomain = (domain: DataDomain) => {
     setSelected((prev) =>
@@ -90,23 +94,54 @@ export function DataManagement({ api }: { api: ApiClient }) {
   };
 
   const handleExport = async () => {
-    if (selected.length === 0) return;
-    await mainAction.execute(
-      async () => {
-        const bundle = await api.exportDataBundle({
+    if (selected.length === 0 || transferBusy) return;
+    mainAction.reset();
+    setExportState({ phase: "exporting", receivedBytes: 0, totalBytes: null });
+    try {
+      const bundle = await api.exportDataBundleWithProgress(
+        {
           domains: selected,
           includeSecrets,
           ...(exportStartDate.trim() ? { startDate: exportStartDate.trim() } : {}),
           ...(exportEndDate.trim() ? { endDate: exportEndDate.trim() } : {}),
           includeCold: exportIncludeCold,
-        });
-        const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
-        downloadJson(`agent-platform-bundle-${stamp}.json`, bundle);
-      },
-      includeSecrets
-        ? `已导出 ${selected.length} 个数据域（包含密钥与凭据，请妥善保管）。`
-        : `已导出 ${selected.length} 个数据域（密钥已脱敏）。`,
-    );
+        },
+        ({ receivedBytes, totalBytes }) => {
+          setExportState({ phase: "exporting", receivedBytes, totalBytes });
+        },
+      );
+      const rawBytes = new TextEncoder().encode(JSON.stringify(bundle));
+      const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
+      let fileName = `agent-platform-bundle-${stamp}.json`;
+      let finalBlob = new Blob([rawBytes as unknown as BlobPart], { type: "application/json" });
+      let compressed = false;
+
+      if (compressExport) {
+        setExportState({ phase: "compressing", rawBytes: rawBytes.byteLength });
+        const gz = await gzipCompress(rawBytes);
+        if (gz && gz.byteLength < rawBytes.byteLength) {
+          fileName = `agent-platform-bundle-${stamp}.json.gz`;
+          finalBlob = new Blob([gz as unknown as BlobPart], { type: "application/gzip" });
+          compressed = true;
+        }
+      }
+
+      triggerDownload(fileName, finalBlob);
+      setExportState({
+        phase: "done",
+        fileName,
+        rawBytes: rawBytes.byteLength,
+        finalBytes: finalBlob.size,
+        compressed,
+        domainCount: selected.length,
+        finishedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      setExportState({
+        phase: "failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   };
 
   const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -114,22 +149,28 @@ export function DataManagement({ api }: { api: ApiClient }) {
     event.target.value = "";
     if (!file) return;
     mainAction.reset();
+    setImportState({ phase: "reading", fileName: file.name });
     try {
-      const parsedJson: unknown = JSON.parse(await file.text());
+      const { text, compressed } = await readMaybeGzipText(file);
+      const parsedJson: unknown = JSON.parse(text);
       const parsed = dataExportBundleSchema.safeParse(parsedJson);
       if (!parsed.success) {
-        await mainAction.execute(async () => {
-          throw new Error("无效的数据包格式，请选择 agent-platform-bundle/v1 JSON 文件。");
-        }, "");
+        setImportState({
+          phase: "failed",
+          fileName: file.name,
+          error: "无效的数据包格式，请选择 agent-platform-bundle/v1 的 .json 或 .json.gz 文件。",
+        });
         return;
       }
       const validDomains = (
         ["config", "identities", "memory", "knowledge", "chat", "usage", "audit"] as const
       ).filter((d) => Boolean(parsed.data.domains[d]));
       if (!validDomains.length) {
-        await mainAction.execute(async () => {
-          throw new Error("数据包内不包含任何可导入的数据域。");
-        }, "");
+        setImportState({
+          phase: "failed",
+          fileName: file.name,
+          error: "数据包内不包含任何可导入的数据域。",
+        });
         return;
       }
       setImportMode("merge");
@@ -137,14 +178,20 @@ export function DataManagement({ api }: { api: ApiClient }) {
       setImportConfirmProtected(false);
       setImportDraft({
         fileName: file.name,
+        fileBytes: file.size,
+        compressedInput: compressed,
         bundle: parsed.data,
         domains: validDomains,
         selected: [...validDomains],
       });
-    } catch {
-      await mainAction.execute(async () => {
-        throw new Error("无法解析 JSON 文件，请确认文件未损坏。");
-      }, "");
+      setImportState({ phase: "preview_ready", fileName: file.name });
+    } catch (error) {
+      setImportState({
+        phase: "failed",
+        fileName: file.name,
+        error:
+          error instanceof Error ? `文件读取或解压失败：${error.message}` : "无法解析数据包文件。",
+      });
     }
   };
 
@@ -161,30 +208,122 @@ export function DataManagement({ api }: { api: ApiClient }) {
   const handleApplyImport = async () => {
     if (!importDraft || !importDraft.selected.length) return;
     const target = importDraft;
-    const result = await mainAction.execute(
-      () =>
-        api.importDataBundle({
-          bundle: target.bundle,
-          domains: target.selected,
-          mode: importMode,
-          createBackup: importBackup,
-          confirmProtected: importConfirmProtected,
-        }),
-      "数据导入完成。",
-    );
-    if (result.ok) {
-      setImportDraft(null);
+    setImportDraft(null);
+    const totalRawBytes = estimateBundleBytes(target.bundle, target.selected);
+    const batches: DataDomain[][] =
+      target.selected.length > 1 && totalRawBytes > CHUNK_DOMAIN_THRESHOLD_BYTES
+        ? target.selected.map((domain) => [domain])
+        : [target.selected];
+
+    const aggregate: DataImportResult = {
+      domains: [],
+      mode: importMode,
+      importedRecords: 0,
+      byDomain: {},
+      backup: null,
+      warnings: [],
+    };
+    const seenWarnings = new Set<string>();
+
+    try {
+      for (let i = 0; i < batches.length; i++) {
+        const batchDomains = batches[i]!;
+        const batchLabel = batchDomains.map(labelForDomain).join("、");
+        const subsetDomains: Record<string, Record<string, Array<Record<string, unknown>>>> = {};
+        const subsetChecksums: Record<string, string> = {};
+        for (const domain of batchDomains) {
+          const tables = target.bundle.domains[domain];
+          if (tables) subsetDomains[domain] = tables;
+          for (const [k, v] of Object.entries(target.bundle.checksums)) {
+            if (k.startsWith(`${domain}/`)) subsetChecksums[k] = v;
+          }
+        }
+        const batchBundle = {
+          ...target.bundle,
+          domains: subsetDomains,
+          checksums: subsetChecksums,
+        };
+        const res = await api.importDataBundleWithProgress(
+          {
+            bundle: batchBundle,
+            domains: batchDomains,
+            mode: importMode,
+            createBackup: i === 0 ? importBackup : false,
+            confirmProtected: importConfirmProtected,
+          },
+          {
+            gzip: true,
+            onProgress: (info) => {
+              setImportState({
+                phase: info.phase,
+                fileName: target.fileName,
+                loaded: info.loaded,
+                total: info.total,
+                rawBytes: info.rawBytes,
+                wireBytes: info.wireBytes,
+                batchIndex: i + 1,
+                batchTotal: batches.length,
+                batchLabel,
+              });
+            },
+          },
+        );
+        aggregate.domains.push(...res.domains);
+        aggregate.importedRecords += res.importedRecords;
+        Object.assign(aggregate.byDomain, res.byDomain);
+        if (i === 0 && res.backup) aggregate.backup = res.backup;
+        for (const w of res.warnings) {
+          if (!seenWarnings.has(w)) {
+            seenWarnings.add(w);
+            aggregate.warnings.push(w);
+          }
+        }
+      }
+      setImportState({
+        phase: "applied",
+        fileName: target.fileName,
+        result: aggregate,
+        finishedAt: new Date().toISOString(),
+      });
       status.refresh();
+    } catch (error) {
+      const message =
+        error instanceof ApiError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      const partialNote =
+        aggregate.importedRecords > 0
+          ? `（前序批次已写入 ${aggregate.importedRecords} 条${aggregate.backup ? `，可从快照 ${aggregate.backup.fileName} 恢复` : ""}）`
+          : "";
+      setImportState({
+        phase: "failed",
+        fileName: target.fileName,
+        error: `${message}${partialNote}`,
+      });
     }
   };
 
-  const importRequiresProtected = Boolean(
-    importDraft?.selected.some((d) => d === "config" || d === "identities"),
-  );
-  const countBundleDomain = (bundle: DataExportBundle, domain: DataDomain) =>
-    Object.values(bundle.domains[domain] ?? {}).reduce((sum, rows) => sum + rows.length, 0);
-  const labelForDomain = (domain: DataDomain) =>
-    domains.find((item) => item.domain === domain)?.label ?? domain;
+  const handleUndoLastImport = async () => {
+    if (importState.phase !== "applied" || !importState.result.backup) return;
+    const backup = importState.result.backup;
+    const fileName = importState.fileName;
+    const res = await backupAction.execute(
+      () => api.restoreDataBackup(backup.id),
+      `已撤销本次导入并恢复至 ${backup.fileName}。`,
+    );
+    if (res.ok) {
+      setUndoOpen(false);
+      setImportState({
+        phase: "rolled_back",
+        fileName,
+        backupFileName: backup.fileName,
+        finishedAt: new Date().toISOString(),
+      });
+      status.refresh();
+    }
+  };
 
   const handleOpenResetPreview = async () => {
     if (selected.length === 0) return;
@@ -300,7 +439,7 @@ export function DataManagement({ api }: { api: ApiClient }) {
         description={
           data
             ? `数据库 Schema v${data.schemaVersion} · 主库体积 ${formatBytes(data.databaseBytes)} · 默认勾选高价值迁移项（配置/密钥、身份、记忆、聊天记录）`
-            : "统一查看各数据域规模，按需导出数据包或清理指定数据。"
+            : "统一查看各数据域规模，支持 gzip 压缩导出、分批上传与一键撤销导入。"
         }
       >
         <div className="surface-body compact-stack">
@@ -363,8 +502,9 @@ export function DataManagement({ api }: { api: ApiClient }) {
 
               <div className="data-selection-summary numeric">
                 已选 <strong>{selected.length}</strong> 项 ·{" "}
-                <strong>{selectedRecords.toLocaleString("zh-CN")}</strong> 条记录 · 预计大小约{" "}
+                <strong>{selectedRecords.toLocaleString("zh-CN")}</strong> 条记录 · 预计原始大小约{" "}
                 <strong>{formatBytes(selectedBytes)}</strong>
+                {compressExport ? "（开启 gzip 后通常会缩小 3–5 倍）" : ""}
               </div>
             </div>
           )}
@@ -392,9 +532,14 @@ export function DataManagement({ api }: { api: ApiClient }) {
             />
             <span>导出聊天域时自动回填冷盘原文（无损）</span>
           </label>
-
-          <ActionFeedback error={mainAction.error} success={mainAction.success} />
-
+          <label className="data-inline-check">
+            <input
+              type="checkbox"
+              checked={compressExport}
+              onChange={(event) => setCompressExport(event.target.checked)}
+            />
+            <span>使用 gzip 压缩导出（.json.gz，推荐；适配 Cloudflare Tunnel 100 MB 限制）</span>
+          </label>
           <label className="data-inline-check">
             <input
               type="checkbox"
@@ -404,32 +549,44 @@ export function DataManagement({ api }: { api: ApiClient }) {
             <span>导出时包含密钥与凭据（不脱敏/不加密，请妥善保管导出文件）</span>
           </label>
 
+          <TransferStatusCards
+            exportState={exportState}
+            importState={importState}
+            labelForDomain={labelForDomain}
+            onUndoImport={() => setUndoOpen(true)}
+          />
+
+          <ActionFeedback error={mainAction.error} success={mainAction.success} />
+
           <div className="form-actions data-actions">
             <input
               ref={fileInputRef}
               type="file"
-              accept=".json,application/json"
+              accept=".json,.gz,application/json,application/gzip"
               hidden
               onChange={(event) => void handleImportFile(event)}
             />
             <Button
               variant="primary"
-              disabled={selected.length === 0 || mainAction.pending}
-              loading={mainAction.pending}
+              disabled={selected.length === 0 || transferBusy || mainAction.pending}
+              loading={exportState.phase === "exporting" || exportState.phase === "compressing"}
               onClick={() => void handleExport()}
             >
               <Download size={15} strokeWidth={1.75} aria-hidden="true" />
               {includeSecrets
-                ? `导出数据含密钥（${selected.length}）`
-                : `导出脱敏数据（${selected.length}）`}
+                ? `导出含密钥${compressExport ? "（gz）" : ""}（${selected.length}）`
+                : `导出脱敏${compressExport ? "（gz）" : ""}（${selected.length}）`}
             </Button>
-            <Button disabled={mainAction.pending} onClick={() => fileInputRef.current?.click()}>
+            <Button
+              disabled={transferBusy || mainAction.pending}
+              onClick={() => fileInputRef.current?.click()}
+            >
               <Upload size={15} strokeWidth={1.75} aria-hidden="true" />
-              导入数据包
+              导入数据包（.json / .gz）
             </Button>
             <Button
               variant="danger"
-              disabled={selected.length === 0 || mainAction.pending}
+              disabled={selected.length === 0 || transferBusy || mainAction.pending}
               onClick={() => void handleOpenResetPreview()}
             >
               <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" />
@@ -552,120 +709,45 @@ export function DataManagement({ api }: { api: ApiClient }) {
         )}
       </Dialog>
 
+      <ImportConfirmDialog
+        draft={importDraft}
+        importMode={importMode}
+        importBackup={importBackup}
+        importConfirmProtected={importConfirmProtected}
+        labelForDomain={labelForDomain}
+        onToggleDomain={toggleImportDomain}
+        onModeChange={setImportMode}
+        onBackupChange={setImportBackup}
+        onConfirmProtectedChange={setImportConfirmProtected}
+        onCancel={() => {
+          setImportDraft(null);
+          if (importState.phase === "preview_ready") setImportState({ phase: "idle" });
+        }}
+        onConfirm={() => void handleApplyImport()}
+      />
+
       <Dialog
-        open={importDraft !== null}
-        title="确认导入数据包"
+        open={undoOpen}
+        title="撤销本次导入？"
         description={
-          importDraft
-            ? `${importDraft.fileName} · Schema v${importDraft.bundle.schemaVersion} · 导出于 ${new Date(importDraft.bundle.exportedAt).toLocaleString("zh-CN")}`
+          importState.phase === "applied" && importState.result.backup
+            ? `将立即恢复到导入前自动创建的快照 ${importState.result.backup.fileName}。`
             : ""
         }
-        onClose={() => setImportDraft(null)}
+        onClose={() => setUndoOpen(false)}
       >
-        {importDraft && (
-          <div className="compact-stack">
-            <ul className="data-domain-list" aria-label="可导入数据域">
-              {importDraft.domains.map((domain) => {
-                const checked = importDraft.selected.includes(domain);
-                const isProtected = domain === "config" || domain === "identities";
-                return (
-                  <li
-                    key={domain}
-                    className={`data-domain-row ${checked ? "data-domain-row--selected" : ""}`}
-                  >
-                    <label className="data-domain-check">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleImportDomain(domain)}
-                      />
-                      <span className="data-domain-meta">
-                        <span className="data-domain-title">
-                          <span>{labelForDomain(domain)}</span>
-                          {isProtected && (
-                            <span className="data-tag data-tag--protected">受保护</span>
-                          )}
-                        </span>
-                        <span className="caption numeric">
-                          {countBundleDomain(importDraft.bundle, domain).toLocaleString("zh-CN")}{" "}
-                          条记录
-                        </span>
-                      </span>
-                    </label>
-                  </li>
-                );
-              })}
-            </ul>
-            <div className="data-toolbar">
-              <label className="data-inline-check">
-                <input
-                  type="radio"
-                  name="import-mode"
-                  checked={importMode === "merge"}
-                  onChange={() => setImportMode("merge")}
-                />
-                <span>合并（保留现有数据，按主键覆盖）</span>
-              </label>
-              <label className="data-inline-check">
-                <input
-                  type="radio"
-                  name="import-mode"
-                  checked={importMode === "replace"}
-                  onChange={() => setImportMode("replace")}
-                />
-                <span>替换（清空所选域后写入）</span>
-              </label>
-            </div>
-            {importDraft.selected.includes("config") && (
-              <div className="data-warning-box" role="note">
-                <ShieldAlert size={16} strokeWidth={1.75} aria-hidden="true" />
-                <ul>
-                  <li>
-                    {importDraft.bundle.sanitized
-                      ? "脱敏配置包中的 [REDACTED] 字段会自动保留本机已有密钥；若本机无旧值，请在导入后于「供应商与模型」中补齐 API Key。"
-                      : importDraft.bundle.secretEncoding === "plain"
-                        ? "该数据包为可迁移明文密钥包：导入时会自动使用本机 master.key 重新加密保存，无需拷贝源机 master.key。"
-                        : "该数据包包含原始密文；若来自其他机器，请确保 .data/master.key 一致，否则需要重新填写 API Key。"}
-                  </li>
-                </ul>
-              </div>
-            )}
-            <label className="data-inline-check">
-              <input
-                type="checkbox"
-                checked={importBackup}
-                onChange={(event) => setImportBackup(event.target.checked)}
-              />
-              <span>导入前自动创建快照备份（推荐）</span>
-            </label>
-            {importRequiresProtected && (
-              <label className="data-inline-check data-inline-check--danger">
-                <input
-                  type="checkbox"
-                  checked={importConfirmProtected}
-                  onChange={(event) => setImportConfirmProtected(event.target.checked)}
-                />
-                <span>我已确认导入受保护域（配置或用户/群组身份）</span>
-              </label>
-            )}
-            <div className="form-actions">
-              <Button data-dialog-initial-focus onClick={() => setImportDraft(null)}>
-                取消
-              </Button>
-              <Button
-                variant="primary"
-                loading={mainAction.pending}
-                disabled={
-                  importDraft.selected.length === 0 ||
-                  (importRequiresProtected && !importConfirmProtected)
-                }
-                onClick={() => void handleApplyImport()}
-              >
-                确认导入（{importDraft.selected.length}）
-              </Button>
-            </div>
-          </div>
-        )}
+        <div className="form-actions">
+          <Button data-dialog-initial-focus onClick={() => setUndoOpen(false)}>
+            取消
+          </Button>
+          <Button
+            variant="danger"
+            loading={backupAction.pending}
+            onClick={() => void handleUndoLastImport()}
+          >
+            确认撤销
+          </Button>
+        </div>
       </Dialog>
 
       <Dialog

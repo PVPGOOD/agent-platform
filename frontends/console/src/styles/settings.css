@@ -996,6 +996,66 @@
   color: var(--foreground);
 }
 
+.data-transfer-card {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-panel);
+  background: var(--surface-muted);
+  font-size: var(--text-sm);
+}
+
+.data-transfer-card--success {
+  border-color: var(--success);
+}
+
+.data-transfer-card--danger {
+  border-color: var(--danger);
+}
+
+.data-transfer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.data-transfer-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 500;
+}
+
+.data-transfer-list {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.data-progress-track {
+  height: 6px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.data-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 160ms ease;
+}
+
+.data-progress-fill--indeterminate {
+  width: 40%;
+  opacity: 0.7;
+}
+
 @media (max-width: 640px) {
   .data-backup-form,
   .data-backup-row,

@@ -3,6 +3,8 @@ import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { Transform } from "node:stream";
+import { createGunzip } from "node:zlib";
 import { z } from "zod";
 import { AgentPlatform, agentToolCatalog } from "@agent-platform/core";
 import { PlatformStore } from "@agent-platform/store";
@@ -43,6 +45,42 @@ export async function createApplication(
   if (Object.keys(config.mcpEndpoints ?? {}).length && !config.apiToken.trim())
     throw new Error("MCP_ENDPOINTS requires an API_TOKEN for tool approval");
   const app = Fastify({ bodyLimit: 65_536, logger: false, requestTimeout: 30_000 });
+  app.addHook("preParsing", async (request, _reply, payload) => {
+    const pathname = (request.url.split("?")[0] ?? request.url).toLowerCase();
+    const encoding = request.headers["content-encoding"];
+    if (request.method !== "POST" || pathname !== "/api/v1/data/import" || encoding !== "gzip") {
+      return payload;
+    }
+    const maxDecompressedBytes = 128 * 1024 * 1024;
+    let total = 0;
+    const limiter = new Transform({
+      transform(chunk: Buffer, _enc, callback) {
+        total += chunk.byteLength;
+        if (total > maxDecompressedBytes) {
+          callback(
+            new HttpError(
+              413,
+              "PAYLOAD_TOO_LARGE",
+              "解压后的数据包超过 128 MiB 上限，请精简数据域。",
+            ),
+          );
+          return;
+        }
+        callback(null, chunk);
+      },
+    });
+    delete request.headers["content-length"];
+    const gunzip = createGunzip();
+    gunzip.on("error", () => {
+      limiter.destroy(
+        new HttpError(400, "INVALID_GZIP", "gzip 数据包解压失败，请检查文件是否损坏。"),
+      );
+    });
+    payload.on("error", (err) => {
+      limiter.destroy(err);
+    });
+    return payload.pipe(gunzip).pipe(limiter);
+  });
   const store = new PlatformStore(config.databasePath);
   const webhooks = new SecurityWebhookService(store, {
     ...(options?.webhookFetch ? { fetchImpl: options.webhookFetch } : {}),

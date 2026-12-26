@@ -312,7 +312,9 @@ export class MemoryRepository {
   }
 
   listSubjects(): MemorySubjectSummary[] {
-    return this.users.list().map((user) => ({
+    const known = this.users.list();
+    const knownIds = new Set(known.map((u) => u.id));
+    const result: MemorySubjectSummary[] = known.map((user) => ({
       id: user.id,
       name: user.displayName,
       userId: user.id,
@@ -321,6 +323,37 @@ export class MemoryRepository {
       retiredCount: user.retiredMemoryCount,
       latestAt: user.updatedAt,
     }));
+    // Surface imported/orphaned memory subjects that are not linked to platform_users yet.
+    const orphanRows = this.db.sql
+      .prepare(
+        `SELECT m.subject AS id,
+                SUM(CASE WHEN v.valid_to IS NULL THEN 1 ELSE 0 END) AS activeCount,
+                SUM(CASE WHEN v.valid_to IS NOT NULL THEN 1 ELSE 0 END) AS retiredCount,
+                MAX(v.valid_from) AS latestAt
+         FROM memory_items m
+         JOIN memory_versions v ON v.item_id = m.id AND ${latestPerItem}
+         WHERE m.subject != 'group'
+         GROUP BY m.subject`,
+      )
+      .all() as {
+      id: string;
+      activeCount: number;
+      retiredCount: number;
+      latestAt: string | null;
+    }[];
+    for (const row of orphanRows) {
+      if (knownIds.has(row.id)) continue;
+      result.push({
+        id: row.id,
+        name: `未关联用户 · ${row.id.slice(0, 12)}`,
+        userId: row.id,
+        platform: "imported",
+        activeCount: Number(row.activeCount ?? 0),
+        retiredCount: Number(row.retiredCount ?? 0),
+        latestAt: row.latestAt ?? new Date(0).toISOString(),
+      });
+    }
+    return result;
   }
 
   listBySubject(subject: string, includeRetired = false): MemoryEntry[] {

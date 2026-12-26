@@ -775,6 +775,61 @@ export class ApiClient {
       dataExportRequestSchema.parse(input ?? {}),
     );
   }
+  async exportDataBundleWithProgress(
+    input: DataExportRequest,
+    onProgress?: (info: { receivedBytes: number; totalBytes: number | null }) => void,
+  ) {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (this.token) headers.Authorization = `Bearer ${this.token}`;
+    const response = await fetch(`${this.base}/data/export`, {
+      method: "POST",
+      headers,
+      credentials: "same-origin",
+      body: JSON.stringify(dataExportRequestSchema.parse(input)),
+    });
+    if (!response.ok) {
+      if (response.status === 401) this.onUnauthorized?.();
+      let json: unknown;
+      try {
+        json = await response.json();
+      } catch {
+        json = undefined;
+      }
+      const parsed = errorSchema.safeParse(json);
+      throw new ApiError(
+        response.status,
+        parsed.success ? parsed.data.error.code : "HTTP_ERROR",
+        parsed.success ? parsed.data.error.message : `HTTP ${response.status}`,
+      );
+    }
+    const totalHeader = Number(response.headers.get("content-length"));
+    const totalBytes = Number.isFinite(totalHeader) && totalHeader > 0 ? totalHeader : null;
+    if (!response.body || !onProgress) {
+      const text = await response.text();
+      onProgress?.({ receivedBytes: text.length, totalBytes: totalBytes ?? text.length });
+      return dataExportBundleSchema.parse(JSON.parse(text));
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let receivedBytes = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        receivedBytes += value.byteLength;
+        onProgress({ receivedBytes, totalBytes });
+      }
+    }
+    const merged = new Uint8Array(receivedBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    const text = new TextDecoder().decode(merged);
+    return dataExportBundleSchema.parse(JSON.parse(text));
+  }
   importDataBundle(input: DataImportRequest) {
     return this.request(
       "/data/import",
@@ -782,6 +837,154 @@ export class ApiClient {
       "POST",
       dataImportRequestSchema.parse(input),
     );
+  }
+  async importDataBundleWithProgress(
+    input: DataImportRequest,
+    options?: {
+      gzip?: boolean;
+      onProgress?: (info: {
+        phase: "compressing" | "uploading" | "applying";
+        loaded: number;
+        total: number;
+        rawBytes: number;
+        wireBytes: number;
+      }) => void;
+    },
+  ) {
+    const validated = dataImportRequestSchema.parse(input);
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(validated));
+    const rawBytes = jsonBytes.byteLength;
+    let bodyBytes: Uint8Array = jsonBytes;
+    let contentEncoding: string | undefined;
+
+    if (options?.gzip !== false && typeof CompressionStream === "function") {
+      options?.onProgress?.({
+        phase: "compressing",
+        loaded: 0,
+        total: rawBytes,
+        rawBytes,
+        wireBytes: rawBytes,
+      });
+      const stream = new Blob([jsonBytes]).stream().pipeThrough(new CompressionStream("gzip"));
+      const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
+      if (compressed.byteLength > 0 && compressed.byteLength < rawBytes) {
+        bodyBytes = compressed;
+        contentEncoding = "gzip";
+      }
+    }
+    const wireBytes = bodyBytes.byteLength;
+    const cfSafeBytes = 95 * 1024 * 1024;
+    if (wireBytes > cfSafeBytes) {
+      throw new ApiError(
+        413,
+        "PAYLOAD_TOO_LARGE",
+        `压缩后体积仍达 ${(wireBytes / 1048576).toFixed(1)} MiB，超过 Cloudflare Tunnel 100 MB 硬上限；请取消勾选低价值域（如聊天执行记录）后重试。`,
+      );
+    }
+
+    type XhrLike = {
+      open(method: string, url: string, async: boolean): void;
+      withCredentials: boolean;
+      timeout: number;
+      status: number;
+      responseText: string;
+      setRequestHeader(name: string, value: string): void;
+      send(body: Blob): void;
+      upload: {
+        onprogress:
+          | ((event: { lengthComputable: boolean; loaded: number; total: number }) => void)
+          | null;
+        onload: (() => void) | null;
+      };
+      onerror: (() => void) | null;
+      ontimeout: (() => void) | null;
+      onload: (() => void) | null;
+    };
+    const XhrCtor = (globalThis as { XMLHttpRequest?: new () => XhrLike }).XMLHttpRequest;
+    if (!XhrCtor) {
+      options?.onProgress?.({
+        phase: "applying",
+        loaded: wireBytes,
+        total: wireBytes,
+        rawBytes,
+        wireBytes,
+      });
+      return this.importDataBundle(validated);
+    }
+
+    return new Promise<z.infer<typeof dataImportResultSchema>>((resolve, reject) => {
+      const xhr = new XhrCtor();
+      xhr.open("POST", `${this.base}/data/import`, true);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader("Content-Type", "application/json");
+      if (contentEncoding) xhr.setRequestHeader("Content-Encoding", contentEncoding);
+      if (this.token) xhr.setRequestHeader("Authorization", `Bearer ${this.token}`);
+      xhr.upload.onprogress = (event) => {
+        const total = event.lengthComputable ? event.total : wireBytes;
+        const loaded = Math.min(event.loaded, total);
+        options?.onProgress?.({
+          phase: loaded >= total && total > 0 ? "applying" : "uploading",
+          loaded,
+          total,
+          rawBytes,
+          wireBytes,
+        });
+      };
+      xhr.upload.onload = () => {
+        options?.onProgress?.({
+          phase: "applying",
+          loaded: wireBytes,
+          total: wireBytes,
+          rawBytes,
+          wireBytes,
+        });
+      };
+      xhr.onerror = () => {
+        reject(new ApiError(0, "NETWORK_ERROR", "网络中断，导入请求未送达服务端。"));
+      };
+      xhr.ontimeout = () => {
+        reject(
+          new ApiError(0, "TIMEOUT", "上传或应用超时，请尝试仅导出高价值域并开启 gzip 压缩。"),
+        );
+      };
+      xhr.timeout = 180_000;
+      xhr.onload = () => {
+        let json: unknown;
+        try {
+          json = JSON.parse(xhr.responseText);
+        } catch {
+          json = undefined;
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          const parsed = dataImportResultSchema.safeParse(json);
+          if (parsed.success) resolve(parsed.data);
+          else reject(new ApiError(xhr.status, "INVALID_RESPONSE", "服务端响应格式异常。"));
+          return;
+        }
+        if (xhr.status === 401) this.onUnauthorized?.();
+        const parsed = errorSchema.safeParse(json);
+        const fallback =
+          xhr.status === 413
+            ? "数据包体积超出限制（413），请取消勾选低价值域（如执行记录）或开启 gzip 压缩后重试。"
+            : xhr.status === 524
+              ? "Cloudflare Tunnel 等待源站响应超时（524），请改用单域分批导入。"
+              : `HTTP ${xhr.status}`;
+        reject(
+          new ApiError(
+            xhr.status,
+            parsed.success
+              ? parsed.data.error.code
+              : xhr.status === 413
+                ? "PAYLOAD_TOO_LARGE"
+                : "HTTP_ERROR",
+            parsed.success ? parsed.data.error.message : fallback,
+          ),
+        );
+      };
+      const copy = new Uint8Array(bodyBytes.byteLength);
+      copy.set(bodyBytes);
+      xhr.send(new Blob([copy], { type: "application/json" }));
+    });
   }
   optimizeData(input: DataOptimizeRequest) {
     return this.request(
