@@ -382,6 +382,7 @@ test("POST /api/v1/configuration/reset-defaults resets persona, subagents, agent
     keyPath,
     connectorUrl: "ws://127.0.0.1:1/ws",
     connectorToken: "",
+    extensionsMcpCatalog: path.resolve("../agent-platform-extensions/mcp/catalog.json"),
   });
   const headers = { authorization: "Bearer test-reset-token" };
   const inject = (method: "GET" | "POST" | "PUT" | "PATCH", url: string, payload?: object) =>
@@ -460,7 +461,7 @@ test("POST /api/v1/configuration/reset-defaults resets persona, subagents, agent
           revision: gh.revision,
           enabled: true,
           toolsets: ["repos"],
-          secrets: { token: "ghp_preserve_me_12345" },
+          secrets: { "github.token": "ghp_preserve_me_12345" },
         })
       ).statusCode,
       200,
@@ -543,13 +544,13 @@ test("POST /api/v1/configuration/reset-defaults resets persona, subagents, agent
     const ghAfter = builtinsAfter.find((b) => b.id === "github")!;
     assert.equal(ghAfter.enabled, true);
     assert.equal(
-      ghAfter.fields.find((f) => f.key === "token")?.hasValue,
+      ghAfter.fields.find((f) => f.key === "github.token")?.hasValue,
       true,
       "GitHub token must be preserved on reset",
     );
     assert.ok(
-      ghAfter.toolsets.every((t) => t.enabled),
-      "All GitHub toolsets must be restored to default enabled",
+      ghAfter.toolsets.filter((t) => t.id !== "write").every((t) => t.enabled),
+      "All default read GitHub toolsets must be restored to enabled",
     );
     const sbAfter = builtinsAfter.find((b) => b.id === "sandbox")!;
     assert.equal(sbAfter.enabled, true);

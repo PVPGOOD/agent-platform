@@ -233,7 +233,7 @@ export const tools: readonly Scenario[] = [
     suite: "tools",
     prompt: "你自己现在运行的 Agent Platform 是哪个版本？顺便告诉我这次构建的短提交号。",
     mustUse: ["platform_version"],
-    forbidOtherTools: true,
+    forbidOtherTools: "except-context-reads",
     checkAnswer(answer, { visibleTools, toolResults }) {
       const failures: string[] = [];
       const info = (toolResults[0] as { build?: { version?: string; commit?: string } } | undefined)

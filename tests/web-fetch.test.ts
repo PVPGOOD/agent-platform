@@ -16,7 +16,8 @@ import {
 } from "@agent-platform/tools";
 import { PlatformStore } from "@agent-platform/store";
 import { BuiltinMcpRegistry } from "../backends/server/src/builtin-mcp.js";
-import { WebFetchMcpConfiguration } from "../backends/server/src/web-fetch-mcp.js";
+import { CredentialVault } from "../backends/server/src/credentials.js";
+import { ExtensionPluginMcpAdapter } from "../backends/server/src/extensions/plugin-adapter.js";
 
 test("docsQuery ranks the full navigation before sampling and preserves hits after offload", async () => {
   const url = "https://docs.example.com/docs/";
@@ -246,10 +247,17 @@ test("WebFetchClient extracts clean text/links from static HTML and falls back t
   assert.equal(extracted.links.length, 0);
 });
 
-test("WebFetchMcpConfiguration auto-registers in BuiltinMcpRegistry and persists settings", async () => {
+test("web-fetch extension plugin auto-registers in BuiltinMcpRegistry and persists settings", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-platform-webfetch-"));
   const store = new PlatformStore(path.join(dir, "platform.sqlite"));
-  const registry = new BuiltinMcpRegistry().register(new WebFetchMcpConfiguration(store));
+  const vault = new CredentialVault(path.join(dir, "master.key"));
+  const adapter = await ExtensionPluginMcpAdapter.create({
+    entryFilePath: path.resolve("../agent-platform-extensions/mcp/plugins/web-fetch/index.mjs"),
+    catalogDir: path.resolve("../agent-platform-extensions/mcp"),
+    store,
+    vault,
+  });
+  const registry = new BuiltinMcpRegistry().register(adapter);
 
   try {
     const initial = registry.list().find((item) => item.id === "web-fetch")!;

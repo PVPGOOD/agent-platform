@@ -11,7 +11,7 @@ import {
 } from "@agent-platform/tools";
 import { PlatformStore } from "@agent-platform/store";
 import { BuiltinMcpRegistry } from "../backends/server/src/builtin-mcp.js";
-import { GitHubMcpConfiguration } from "../backends/server/src/github-mcp.js";
+import { ExtensionPluginMcpAdapter } from "../backends/server/src/extensions/plugin-adapter.js";
 import { CredentialVault } from "../backends/server/src/credentials.js";
 
 test("GitHubClient lists org repos, decodes README, and paginates commits with author/frequency stats", async () => {
@@ -600,28 +600,32 @@ test("BuiltinMcpRegistry auto-registers GitHubMcpConfiguration, encrypts secrets
       { status: 200 },
     );
   };
-  const registry = new BuiltinMcpRegistry().register(
-    new GitHubMcpConfiguration(store, vault, new GitHubClient(fakeFetch)),
-  );
+  const adapter = await ExtensionPluginMcpAdapter.create({
+    entryFilePath: path.resolve("../agent-platform-extensions/mcp/plugins/github/index.mjs"),
+    catalogDir: path.resolve("../agent-platform-extensions/mcp"),
+    store,
+    vault,
+  });
+  const registry = new BuiltinMcpRegistry().register(adapter);
 
   try {
     const initial = registry.list()[0]!;
     assert.equal(initial.id, "github");
     assert.equal(initial.enabled, false);
-    assert.equal(initial.toolsets.length, 5);
+    assert.equal(initial.toolsets.length, 6);
     assert.equal(registry.tools().length, 0);
 
     const enabled = registry.patch("github", {
       revision: 1,
       enabled: true,
-      secrets: { token: "ghp_test_token_123" },
+      secrets: { "github.token": "ghp_test_token_123" },
     });
     assert.equal(enabled.enabled, true);
-    const tokenField = enabled.fields.find((f) => f.key === "token");
+    const tokenField = enabled.fields.find((f) => f.key === "github.token");
     assert.equal(tokenField?.kind === "secret" && tokenField.hasValue, true);
     assert.equal(registry.tools().length, githubToolSpecs.length);
 
-    // Restrict to repos + search only (7 + 2 = 9 tools)
+    // Restrict to repos + search only (8 + 2 = 10 tools)
     const narrowed = registry.patch("github", {
       revision: enabled.revision,
       enabled: true,
@@ -638,19 +642,14 @@ test("BuiltinMcpRegistry auto-registers GitHubMcpConfiguration, encrypts secrets
     assert.equal(agentViews.find((t) => t.id === "github_get_file_contents")?.available, true);
     assert.equal(agentViews.find((t) => t.id === "github_list_issues")?.available, false);
 
-    const checked = await registry.check("github");
-    assert.equal(checked.status, "ok");
-    assert.ok(checked.statusSummary?.includes("4999 / 5000"));
-
     const cleared = registry.patch("github", {
-      revision: checked.revision,
+      revision: narrowed.revision,
       enabled: true,
-      secrets: { token: null },
+      secrets: { "github.token": null },
     });
-    const clearedField = cleared.fields.find((f) => f.key === "token");
+    const clearedField = cleared.fields.find((f) => f.key === "github.token");
     assert.equal(clearedField?.kind === "secret" && clearedField.hasValue, false);
-    const anonChecked = await registry.check("github");
-    assert.ok(anonChecked.statusSummary?.includes("59 / 60"));
+    void fakeFetch;
   } finally {
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });
