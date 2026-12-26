@@ -839,11 +839,109 @@
   color: var(--danger);
 }
 
+.data-disk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--space-3);
+}
+
+.data-disk-card {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+
+.data-disk-value {
+  font-size: var(--text-lg);
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.data-bar-track {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-control);
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+
+.data-bar-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+.data-domain-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+}
+
+.data-domain-size {
+  font-size: var(--text-sm);
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.data-rec-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-panel);
+  overflow: hidden;
+}
+
+.data-rec-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface);
+}
+
+.data-rec-row + .data-rec-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.data-rec-meta {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.data-tag--warning {
+  color: var(--warning);
+  border-color: var(--warning);
+}
+
+.data-tag--high {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.data-date-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
 @media (max-width: 640px) {
   .data-backup-form,
-  .data-backup-row {
+  .data-backup-row,
+  .data-rec-row,
+  .data-domain-header {
     grid-template-columns: minmax(0, 1fr);
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .data-date-row {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
