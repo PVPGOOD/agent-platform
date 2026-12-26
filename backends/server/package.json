@@ -7,7 +7,7 @@
     "dist"
   ],
   "scripts": {
-    "dev": "tsx watch --clear-screen=false --include src --include ../../contracts/api/src --include \"../../packages/*/src\" --include ../../packages/domains/skills --conditions=development src/main.ts",
+    "dev": "tsx watch --clear-screen=false --include src --include ../../contracts/api/src --include \"../../packages/*/src\" --conditions=development src/main.ts",
     "start": "node dist/main.js",
     "build": "tsc -p tsconfig.json && node ../../deploy/build-info.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"

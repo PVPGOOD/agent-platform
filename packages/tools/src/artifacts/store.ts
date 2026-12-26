@@ -409,6 +409,7 @@ export class ToolArtifactStore {
       tool === "artifact_grep" ||
       tool === "artifact_read" ||
       tool === "research_read" ||
+      tool === "skills_read" ||
       tool === "tool_discover"
     )
       return null;

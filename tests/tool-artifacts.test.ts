@@ -185,6 +185,10 @@ test("ToolArtifactStore offloads large JSON results, supports multiline grep and
     // Self-tools are never offloaded
     assert.equal(store.maybeOffload("artifact_read", { content: "x".repeat(2000) }), null);
     assert.equal(store.maybeOffload("research_read", { content: "x".repeat(2000) }), null);
+    assert.equal(
+      store.maybeOffload("skills_read", { skills: [{ content: "x".repeat(12_000) }] }),
+      null,
+    );
 
     // Large payload is offloaded to disk as formatted JSON
     const docLines = Array.from({ length: 80 }, (_, idx) =>
@@ -462,6 +466,45 @@ test("ToolHub and LazyToolRuntime unify registration, annotations, VM async scri
   assert.equal(discovered.tools?.[0]?.params.folder?.type, "string");
   assert.equal(runtime.resolveName("github.list_repos", "member", allowed), "github_list_repos");
   assert.equal(runtime.resolveName("mcp.gmail.list_emails", "member", allowed), "mcp_deadbeef1234");
+  assert.equal(runtime.resolveName("list_emails", "member", allowed), "mcp_deadbeef1234");
+  assert.deepEqual(runtime.suggestNames("emails", "member", allowed), ["mcp.gmail.list_emails"]);
+
+  // Required parameters sort before optional ones so +N truncation never hides required fields.
+  const manyHub = new ToolHub([
+    makeEntry(
+      {
+        name: "demo_many",
+        description: "Many params",
+        requiredRole: "member",
+        risk: "read",
+        sideEffects: false,
+        idempotent: true,
+        scope: "conversation",
+        timeoutMs: 10_000,
+        category: "external",
+      },
+      {
+        type: "object",
+        required: ["target_id"],
+        properties: {
+          opt1: { type: "string" },
+          opt2: { type: "string" },
+          opt3: { type: "string" },
+          opt4: { type: "string" },
+          opt5: { type: "string" },
+          opt6: { type: "string" },
+          opt7: { type: "string" },
+          opt8: { type: "string" },
+          opt9: { type: "string" },
+          target_id: { type: "string" },
+        },
+      },
+    ),
+  ]);
+  const manySig = new LazyToolRuntime(manyHub).summarizeVisibleGroups("member", ["demo_many"])
+    .external?.[0];
+  assert.ok(manySig?.startsWith("demo_many(target_id:string,"), `unexpected sig: ${manySig}`);
+  assert.ok(manySig?.endsWith(",+1)"));
 
   // Code-mode async script orchestrates multiple tools in memory and returns compact filtered output.
   const called: { name: string; args: Record<string, unknown> }[] = [];

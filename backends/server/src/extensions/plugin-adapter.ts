@@ -7,7 +7,11 @@ import type {
 } from "@agent-platform/api-contracts";
 import { mcpUiResponseSchema } from "@agent-platform/api-contracts";
 import type { PlatformStore } from "@agent-platform/store";
-import { ToolPolicyError, type ToolCatalogEntry } from "@agent-platform/tools";
+import {
+  ToolPolicyError,
+  formatToolMessageContent,
+  type ToolCatalogEntry,
+} from "@agent-platform/tools";
 import {
   loadExtensionPlugin,
   type ExtensionToolManifest,
@@ -35,6 +39,17 @@ export interface ExtensionPluginAdapterOptions {
   store: PlatformStore;
   vault: CredentialVault;
   enableBrowser?: boolean;
+  cacheBust?: boolean;
+}
+
+function compactIfJson(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return raw;
+  try {
+    return formatToolMessageContent(JSON.parse(trimmed));
+  } catch {
+    return raw;
+  }
 }
 
 /**
@@ -44,6 +59,7 @@ export interface ExtensionPluginAdapterOptions {
  */
 export class ExtensionPluginMcpAdapter implements BuiltinMcpPlugin {
   readonly id: string;
+  readonly defaultAssignAgents?: readonly string[];
   private plugin: LoadedExtensionPlugin;
 
   private constructor(
@@ -51,6 +67,9 @@ export class ExtensionPluginMcpAdapter implements BuiltinMcpPlugin {
     private readonly options: ExtensionPluginAdapterOptions,
   ) {
     this.id = plugin.manifest.id;
+    if (plugin.manifest.defaultAssignAgents?.length) {
+      this.defaultAssignAgents = [...plugin.manifest.defaultAssignAgents];
+    }
     this.plugin = plugin;
   }
 
@@ -63,6 +82,7 @@ export class ExtensionPluginMcpAdapter implements BuiltinMcpPlugin {
     const loaded = await loadExtensionPlugin(options.entryFilePath, {
       catalogDir: options.catalogDir,
       ...(options.enableBrowser !== undefined ? { enableBrowser: options.enableBrowser } : {}),
+      ...(options.cacheBust ? { cacheBust: true } : {}),
       storageBacking: {
         get: (key) => options.store.settings.get(key),
         set: (key, value) => options.store.settings.set(key, value),
@@ -464,6 +484,9 @@ export class ExtensionPluginMcpAdapter implements BuiltinMcpPlugin {
       (t) => !hasToolsets || !t.toolset || activeSet.has(t.toolset),
     );
     return list.map((spec) => {
+      const isExternal = this.plugin.manifest.category === "external";
+      const prefix = `${this.id}_`;
+      const remoteName = spec.name.startsWith(prefix) ? spec.name.slice(prefix.length) : spec.name;
       const contract = {
         name: spec.name,
         description: spec.description,
@@ -476,6 +499,7 @@ export class ExtensionPluginMcpAdapter implements BuiltinMcpPlugin {
         timeoutMs: spec.timeoutMs ?? 25_000,
         category: this.plugin.manifest.category,
         archiveResult: spec.risk === "read" && this.plugin.manifest.category === "research",
+        ...(isExternal ? { serverId: this.id, remoteName } : {}),
       };
       const schema = spec.inputSchema as unknown as Record<string, unknown>;
       return {
@@ -496,15 +520,19 @@ export class ExtensionPluginMcpAdapter implements BuiltinMcpPlugin {
               config: current.values ?? {},
               enabledToolsets: current.toolsets ?? [],
             });
-            if (res.data !== undefined && res.text) {
+            const compactText =
+              spec.risk === "read" && typeof res.text === "string"
+                ? compactIfJson(res.text)
+                : res.text;
+            if (res.data !== undefined && compactText) {
               return {
-                text: res.text,
+                text: compactText,
                 ...(res.sources ? { sources: res.sources } : {}),
                 data: res.data,
               };
             }
             if (res.data !== undefined) return res.data;
-            return res.text ?? "";
+            return compactText ?? "";
           },
         }),
       };

@@ -306,10 +306,16 @@ async function main() {
           await executeScenario(idx);
         } catch (error) {
           const { id } = selected[idx]!;
+          const detail =
+            error instanceof Error && error.message
+              ? error.message.replace(/\s+/g, " ").trim().slice(0, 200)
+              : String(error).replace(/\s+/g, " ").trim().slice(0, 200);
           const reason =
             error instanceof Error && error.message === "Condition timed out"
               ? "等待连接器入站或 Run 完成超时"
-              : "场景执行未完成";
+              : detail
+                ? `场景执行未完成：${detail}`
+                : "场景执行未完成";
           executionErrors.push({ id, reason });
           console.log(`FAIL ${id}  ${reason}`);
         }

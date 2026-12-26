@@ -11,6 +11,8 @@ type StoredAgentMcp = {
   revision: number;
   custom?: boolean;
   toolIds?: string[];
+  autoServers?: string[];
+  excludedToolIds?: string[];
 };
 
 function sameToolSet(a: readonly string[], b: readonly string[]): boolean {
@@ -38,28 +40,59 @@ export class AgentMcp {
     private readonly builtins?: BuiltinMcpRegistry,
   ) {}
 
+  private defaultAutoServers(id: string): string[] {
+    return this.builtins?.defaultAssignAgentsFor(id) ?? [];
+  }
+
+  private expandAutoServerTools(autoServers: readonly string[]): string[] {
+    if (!autoServers.length) return [];
+    const serverSet = new Set(autoServers);
+    const out: string[] = [];
+    for (const serverId of serverSet) {
+      for (const toolId of this.builtins?.toolIdsForServer(serverId) ?? []) {
+        out.push(toolId);
+      }
+    }
+    for (const server of this.mcp.catalog().servers) {
+      if (!serverSet.has(server.id) || !server.enabled) continue;
+      for (const tool of server.tools) {
+        if (tool.supported && tool.approval) out.push(tool.id);
+      }
+    }
+    return [...new Set(out)];
+  }
+
   private defaultToolIds(id: string): string[] {
     const categories = subagentPolicy(id)?.defaultToolCategories;
-    if (!categories?.length) return [];
+    const autoTools = this.expandAutoServerTools(this.defaultAutoServers(id));
+    if (!categories?.length) return autoTools;
     const allowed = new Set<string>(categories);
-    return dedupeToolEntries([
+    const categoryTools = dedupeToolEntries([
       ...this.search.tools(),
       ...(this.builtins?.tools() ?? []),
       ...this.mcp.tools(true),
     ])
       .filter((entry) => entry.contract.category && allowed.has(entry.contract.category))
       .map((entry) => entry.contract.name);
+    return [...new Set([...categoryTools, ...autoTools])];
   }
 
-  private read(id: string): AgentMcpSelection & { usesDefault: boolean } {
+  private read(id: string): AgentMcpSelection & { usesDefault: boolean; autoServers: string[] } {
     const stored = this.store.settings.get<StoredAgentMcp>(`agent-mcp:${id}`);
-    if (stored?.custom && stored.toolIds) {
-      return { revision: stored.revision, toolIds: stored.toolIds, usesDefault: false };
-    }
+    const defaultAutos = this.defaultAutoServers(id);
+    const autoServers = stored?.autoServers ?? defaultAutos;
+    const autoTools = this.expandAutoServerTools(autoServers);
+    const excluded = new Set(stored?.excludedToolIds ?? []);
+    const usesDefault = !stored?.custom;
+    const baseToolIds = stored?.custom && stored.toolIds ? stored.toolIds : this.defaultToolIds(id);
+    const effective = [...new Set([...baseToolIds, ...autoTools])].filter(
+      (toolId) => !excluded.has(toolId),
+    );
     return {
       revision: stored?.revision ?? 1,
-      toolIds: this.defaultToolIds(id),
-      usesDefault: true,
+      toolIds: effective,
+      autoServers,
+      usesDefault,
     };
   }
 
@@ -106,14 +139,31 @@ export class AgentMcp {
         !current.tools.some((tool) => tool.id === toolId && tool.available)
       )
         throw new HttpError(400, "MCP_TOOL_UNAVAILABLE", "只能新增已启用并通过审核的工具");
-    const matchesDefault = sameToolSet(input.toolIds, this.defaultToolIds(id));
+    const defaultAutos = this.defaultAutoServers(id);
+    const autoServers = input.autoServers ?? current.autoServers ?? defaultAutos;
+    const autoTools = this.expandAutoServerTools(autoServers);
+    const autoToolSet = new Set(autoTools);
+    const excludedToolIds = autoTools.filter((toolId) => !input.toolIds.includes(toolId));
+    const explicitToolIds = input.toolIds.filter((toolId) => !autoToolSet.has(toolId));
+    const matchesDefault =
+      sameToolSet(autoServers, defaultAutos) &&
+      excludedToolIds.length === 0 &&
+      sameToolSet(input.toolIds, this.defaultToolIds(id));
     const nextRecord: StoredAgentMcp = matchesDefault
       ? { revision: input.revision + 1, toolIds: [] }
-      : { revision: input.revision + 1, custom: true, toolIds: input.toolIds };
+      : {
+          revision: input.revision + 1,
+          custom: true,
+          toolIds: explicitToolIds,
+          autoServers,
+          ...(excludedToolIds.length ? { excludedToolIds } : {}),
+        };
     this.store.settings.set(`agent-mcp:${id}`, nextRecord);
     this.store.settings.audit("agent.mcp.updated", {
       agentId: id,
       toolIds: input.toolIds,
+      autoServers,
+      excludedToolIds,
       usesDefault: matchesDefault,
     });
     return this.view(id);

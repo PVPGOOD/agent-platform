@@ -171,6 +171,8 @@ export interface ExtensionPluginManifest {
   description?: string;
   category: "research" | "sandbox" | "external";
   defaultEnabled?: boolean;
+  /** Agents that automatically receive all current and future tools from this plugin by default. */
+  defaultAssignAgents?: readonly string[];
   secretSlots: readonly HostSecretSlotRule[];
   fields?: readonly ExtensionPluginField[];
   toolsets?: readonly ExtensionPluginToolset[];

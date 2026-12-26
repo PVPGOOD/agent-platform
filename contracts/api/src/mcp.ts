@@ -153,12 +153,18 @@ export const agentMcpSelectionSchema = z
     revision: z.number().int().positive(),
     toolIds: z
       .array(z.string().min(1).max(64))
-      .max(64)
+      .max(256)
       .refine((ids) => new Set(ids).size === ids.length),
+    autoServers: z
+      .array(z.string().min(1).max(64))
+      .max(32)
+      .refine((ids) => new Set(ids).size === ids.length)
+      .optional(),
   })
   .strict();
 export const agentMcpViewSchema = agentMcpSelectionSchema.extend({
   usesDefault: z.boolean().optional(),
+  autoServers: z.array(z.string()).optional(),
   tools: z.array(
     z.object({
       id: z.string(),

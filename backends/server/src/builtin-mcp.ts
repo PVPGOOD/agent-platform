@@ -17,6 +17,8 @@ import { HttpError } from "./errors.js";
  */
 export interface BuiltinMcpPlugin {
   readonly id: string;
+  /** Optional list of Agent IDs that automatically include all current & future tools of this plugin. */
+  readonly defaultAssignAgents?: readonly string[];
   builtinView(): BuiltinMcpView;
   patchBuiltin(input: BuiltinMcpPatch): BuiltinMcpView;
   resetDefaults?(): BuiltinMcpView;
@@ -49,6 +51,18 @@ export class BuiltinMcpRegistry {
 
   has(id: string): boolean {
     return this.plugins.has(id);
+  }
+
+  defaultAssignAgentsFor(agentId: string): string[] {
+    return [...this.plugins.values()]
+      .filter((plugin) => plugin.defaultAssignAgents?.includes(agentId))
+      .map((plugin) => plugin.id);
+  }
+
+  toolIdsForServer(serverId: string): string[] {
+    const plugin = this.plugins.get(serverId);
+    if (!plugin) return [];
+    return plugin.tools().map((entry) => entry.contract.name);
   }
 
   list(): BuiltinMcpView[] {

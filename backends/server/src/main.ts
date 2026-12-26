@@ -44,7 +44,7 @@ const application = await createApplication(
         trial: process.env.AGENT_UPDATE_TRIAL === "1",
       }
     : undefined,
-  { refreshKnowledge: true, officialDocsMcp: true },
+  { refreshKnowledge: true, officialDocsMcp: true, autoUpdateExtensions: true },
 );
 const { app, connector } = application;
 let closing = false;

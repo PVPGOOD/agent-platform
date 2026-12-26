@@ -36,7 +36,12 @@ import { ExtensionManager } from "./extensions/index.js";
 export async function createApplication(
   config: ServerConfig,
   deployment?: { updates: UpdateControl; trial: boolean },
-  options?: { refreshKnowledge?: boolean; officialDocsMcp?: boolean; webhookFetch?: typeof fetch },
+  options?: {
+    refreshKnowledge?: boolean;
+    officialDocsMcp?: boolean;
+    autoUpdateExtensions?: boolean;
+    webhookFetch?: typeof fetch;
+  },
 ) {
   assertApiAccessConfig(config.host, config.apiToken);
   if (Object.keys(config.mcpEndpoints ?? {}).length && !config.apiToken.trim())
@@ -228,6 +233,7 @@ export async function createApplication(
     officialDocsMcp: Boolean(options?.officialDocsMcp),
     builtinRegistry: builtinMcps,
     vault,
+    isIdle: () => platform.isIdle(),
   });
   extensionsRef = extensions;
   extensions.loadInstalledOverlays();
@@ -471,11 +477,13 @@ export async function createApplication(
     pricing.ensureFreshInBackground();
     if (serving) {
       knowledgeRefresh?.start();
+      if (options?.autoUpdateExtensions) extensions.startAutoUpdate();
       platform.resumePendingMemory();
       connector.start();
     }
   });
   app.addHook("onClose", async () => {
+    extensions.stopAutoUpdate();
     sandbox.terminals.stop();
     connector.stop();
     await knowledgeRefresh?.stop();
@@ -496,12 +504,13 @@ export async function createApplication(
       if (serving && deployment && !(await broadcasts.readyForUpdate())) return false;
       return platform.isIdle();
     },
-    activate(version: string, options?: { rollback?: boolean; build?: string }) {
+    activate(version: string, activateOptions?: { rollback?: boolean; build?: string }) {
       if (serving) return;
       serving = true;
       knowledgeRefresh?.start();
+      if (options?.autoUpdateExtensions) extensions.startAutoUpdate();
       platform.resumePendingMemory();
-      if (!options?.rollback) broadcasts.activate(version, options?.build);
+      if (!activateOptions?.rollback) broadcasts.activate(version, activateOptions?.build);
       connector.start();
     },
   };

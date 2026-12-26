@@ -32,7 +32,7 @@ export function mcpOffloadOptions(
   const category = entry?.contract.category;
   // Script output has already been filtered by the worker. Keep useful summaries inline to avoid artifact_read churn.
   if (toolName === "tool_exec") return { thresholdChars: TOOL_EXEC_INLINE_THRESHOLD_CHARS };
-  if (category === "external" || category === "research" || category === "sandbox") {
+  if (category === "research" || category === "sandbox") {
     return {
       thresholdChars: MCP_ALWAYS_OFFLOAD_MIN_CHARS,
       offloadLargeCollections: true,
@@ -46,6 +46,12 @@ export function mcpOffloadOptions(
         : {}),
     };
   }
+  if (category === "external") {
+    // External admin/ops MCP tools return compact structured JSON; keep <=8k inline to cut artifact_read churn.
+    return {
+      thresholdChars: TOOL_EXEC_INLINE_THRESHOLD_CHARS,
+    };
+  }
   if (isMcpOffloadTool(toolName, entry)) {
     return {
       thresholdChars: MCP_OFFLOAD_THRESHOLD_CHARS,
@@ -53,6 +59,8 @@ export function mcpOffloadOptions(
   }
   return undefined;
 }
+
+const SKIP_OFFLOAD_TOOLS = new Set(["skills_read", "agent_delegate", "agent_resume"]);
 
 const SKIP_REF_COMPACT_TOOLS = new Set([
   "skills_read",
@@ -291,8 +299,7 @@ export function processToolResult(params: ProcessToolResultParams): ProcessedToo
 
   const canOffload =
     !skipOffload &&
-    toolName !== "agent_delegate" &&
-    toolName !== "agent_resume" &&
+    !SKIP_OFFLOAD_TOOLS.has(toolName) &&
     agentAllowedTools.includes("artifact_read");
   const rawMeta = rawArtifact && canOffload ? artifacts.saveRaw(toolName, rawArtifact) : null;
   if (rawMeta && rawArtifact) {

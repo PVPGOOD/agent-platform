@@ -106,6 +106,7 @@ export interface ExtensionManagerOptions {
   builtinRegistry?: BuiltinMcpRegistry;
   vault?: CredentialVault;
   fetchImpl?: typeof fetch;
+  isIdle?: () => boolean;
   /** Allow custom loopback HTTP origin during tests only. */
   allowLoopbackFetch?: boolean;
 }
@@ -159,6 +160,12 @@ export class ExtensionManager {
   private readonly plugins = new Map<string, LoadedExtensionPlugin>();
   private readonly mountedPluginIds = new Set<string>();
   private readonly adapters = new Map<string, ExtensionPluginMcpAdapter>();
+  private pluginErrors: string[] = [];
+  private readonly blockedAutoVersions = new Set<string>();
+  private readonly autoAbort = new AbortController();
+  private autoTimer: ReturnType<typeof setTimeout> | undefined;
+  private autoRunning = false;
+  private autoStopped = false;
 
   constructor(
     private readonly store: PlatformStore,
@@ -329,6 +336,7 @@ export class ExtensionManager {
 
     const nextPlugins = new Map<string, LoadedExtensionPlugin>();
     const nextAdapters = new Map<string, ExtensionPluginMcpAdapter>();
+    const nextErrors: string[] = [];
     const registry = this.options.builtinRegistry;
     const vault = this.options.vault;
 
@@ -345,18 +353,22 @@ export class ExtensionManager {
               catalogDir: mcpDir,
               store: this.store,
               vault,
+              cacheBust: true,
             });
             nextAdapters.set(adapter.id, adapter);
             nextPlugins.set(adapter.id, adapter.getPlugin());
           } else {
             const loaded = await loadExtensionPlugin(entryFile, {
               catalogDir: mcpDir,
+              cacheBust: true,
               ...(resolveSecret ? { resolveSecret } : {}),
             });
             nextPlugins.set(loaded.manifest.id, loaded);
           }
-        } catch {
-          // Skip broken plugin cleanly so the platform stays healthy.
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          nextErrors.push(`${entry.name}: ${message}`);
+          console.warn(`[extensions] Failed to load MCP plugin "${entry.name}": ${message}`);
         }
       }
     }
@@ -378,6 +390,7 @@ export class ExtensionManager {
     for (const [id, adapter] of nextAdapters) this.adapters.set(id, adapter);
     this.plugins.clear();
     for (const [id, plugin] of nextPlugins) this.plugins.set(id, plugin);
+    this.pluginErrors = nextErrors;
     return this.plugins.size;
   }
 
@@ -715,7 +728,7 @@ export class ExtensionManager {
       let stagedSummary: string;
       if (pack === "skills") {
         const res = validateSkillsDirectory(join(extractedDir, "skills"));
-        stagedSummary = `${res.count} 项按需技能已通过验签与格式校验`;
+        stagedSummary = `${res.count} 项技能已通过验签与格式校验`;
       } else {
         const servers = loadOfficialMcpCatalogFile(join(extractedDir, "mcp", "catalog.json"));
         const serverCount = Object.keys(servers).length;
@@ -778,6 +791,12 @@ export class ExtensionManager {
       (acc, p) => acc + p.manifest.tools.length,
       0,
     );
+    if (this.pluginErrors.length > 0) {
+      return {
+        ok: false,
+        message: `异常：${this.pluginErrors.length} 个插件加载失败（${this.pluginErrors.join("；")}）`,
+      };
+    }
     return {
       ok: true,
       message: `健康：已注册 ${mcpServers.length} 个预设/外部 MCP（${tools} 工具）${pluginCount > 0 ? `，已加载 ${pluginCount} 个原生插件（${pluginTools} 工具）` : ""}`,
@@ -912,6 +931,183 @@ export class ExtensionManager {
       return this.packStatus(pack);
     } finally {
       this.busy.delete(pack);
+    }
+  }
+
+  private hasLocalOverride(pack: ExtensionPack): boolean {
+    if (pack === "skills") {
+      return Boolean(this.options.localSkillsDir?.trim());
+    }
+    return Boolean(
+      this.options.localMcpCatalog?.trim() && existsSync(this.options.localMcpCatalog.trim()),
+    );
+  }
+
+  /**
+   * Silently check, download, verify, apply when idle, health-check, and auto-rollback on failure.
+   */
+  async autoUpdatePack(pack: ExtensionPack): Promise<{
+    updated: boolean;
+    rolledBack: boolean;
+    waitingForIdle: boolean;
+    skipped: boolean;
+    version: string | null;
+  }> {
+    const settings = this.readSettings();
+    if (!settings.autoCheck || !settings.repository || this.busy.has(pack)) {
+      return {
+        updated: false,
+        rolledBack: false,
+        waitingForIdle: false,
+        skipped: true,
+        version: null,
+      };
+    }
+    if (this.hasLocalOverride(pack)) {
+      return {
+        updated: false,
+        rolledBack: false,
+        waitingForIdle: false,
+        skipped: true,
+        version: null,
+      };
+    }
+
+    const checked = await this.check(pack);
+    const targetVersion = checked.latestVersion;
+    const needsDownload =
+      Boolean(targetVersion && checked.updateAvailable) &&
+      checked.stagedVersion !== targetVersion &&
+      !this.blockedAutoVersions.has(`${pack}:${targetVersion}`);
+
+    let readyVersion =
+      checked.stagedVersion && !this.blockedAutoVersions.has(`${pack}:${checked.stagedVersion}`)
+        ? checked.stagedVersion
+        : null;
+
+    if (needsDownload && targetVersion) {
+      const downloaded = await this.download(pack);
+      readyVersion = downloaded.stagedVersion;
+    }
+
+    if (!readyVersion) {
+      return {
+        updated: false,
+        rolledBack: false,
+        waitingForIdle: false,
+        skipped: false,
+        version: null,
+      };
+    }
+
+    if (this.options.isIdle && !this.options.isIdle()) {
+      return {
+        updated: false,
+        rolledBack: false,
+        waitingForIdle: true,
+        skipped: false,
+        version: readyVersion,
+      };
+    }
+
+    let status = this.apply(pack);
+    if (pack === "mcp") {
+      await this.reloadMcpPlugins();
+      status = this.healthCheck("mcp");
+    }
+
+    if (status.healthOk === false) {
+      this.blockedAutoVersions.add(`${pack}:${readyVersion}`);
+      this.rollback(pack);
+      if (pack === "mcp") {
+        await this.reloadMcpPlugins();
+      }
+      this.store.settings.audit("extensions.auto_rolled_back", {
+        pack,
+        version: readyVersion,
+        reason: status.healthMessage ?? status.error ?? "health check failed",
+      });
+      console.warn(
+        `[extensions] Auto-update rolled back ${pack} ${readyVersion}: ${status.healthMessage ?? status.error ?? "health check failed"}`,
+      );
+      return {
+        updated: false,
+        rolledBack: true,
+        waitingForIdle: false,
+        skipped: false,
+        version: readyVersion,
+      };
+    }
+
+    this.store.settings.audit("extensions.auto_updated", {
+      pack,
+      version: readyVersion,
+      previousVersion: status.previousVersion,
+    });
+    console.log(`[extensions] Auto-updated ${pack} to ${readyVersion}`);
+    return {
+      updated: true,
+      rolledBack: false,
+      waitingForIdle: false,
+      skipped: false,
+      version: readyVersion,
+    };
+  }
+
+  async runAutoUpdateCycle(): Promise<{ waitingForIdle: boolean }> {
+    if (this.autoRunning || this.autoStopped) return { waitingForIdle: false };
+    this.autoRunning = true;
+    let waitingForIdle = false;
+    try {
+      for (const pack of ["skills", "mcp"] as const) {
+        if (this.autoStopped || this.autoAbort.signal.aborted) break;
+        try {
+          const res = await this.autoUpdatePack(pack);
+          if (res.waitingForIdle) waitingForIdle = true;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          console.warn(`[extensions] Silent update skipped for ${pack}: ${message}`);
+        }
+      }
+    } finally {
+      this.autoRunning = false;
+    }
+    return { waitingForIdle };
+  }
+
+  startAutoUpdate(options?: {
+    initialDelayMs?: number;
+    intervalMs?: number;
+    idleRetryMs?: number;
+  }): void {
+    if (this.autoTimer || this.autoStopped) return;
+    const intervalMs = options?.intervalMs ?? 6 * 60 * 60_000;
+    const idleRetryMs = options?.idleRetryMs ?? 60_000;
+    const hasInstalled =
+      this.readPackState("skills").currentVersion !== null &&
+      this.readPackState("mcp").currentVersion !== null;
+    const initialDelayMs = options?.initialDelayMs ?? (hasInstalled ? 60_000 : 5_000);
+
+    const schedule = (delayMs: number) => {
+      if (this.autoStopped || this.autoAbort.signal.aborted) return;
+      this.autoTimer = setTimeout(() => {
+        this.autoTimer = undefined;
+        void this.runAutoUpdateCycle().then((result) => {
+          schedule(result.waitingForIdle ? idleRetryMs : intervalMs);
+        });
+      }, delayMs);
+      this.autoTimer.unref?.();
+    };
+
+    schedule(initialDelayMs);
+  }
+
+  stopAutoUpdate(): void {
+    this.autoStopped = true;
+    this.autoAbort.abort();
+    if (this.autoTimer) {
+      clearTimeout(this.autoTimer);
+      this.autoTimer = undefined;
     }
   }
 }

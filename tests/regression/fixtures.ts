@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { conversationKey, type ConversationRef } from "@agent-platform/protocol";
-import type { PlatformStore } from "@agent-platform/store";
+import { toLocalDayKey, type PlatformStore } from "@agent-platform/store";
 import type { Scenario } from "./scenario.js";
 
 export function seedFixtures(
@@ -15,7 +15,10 @@ export function seedFixtures(
   if (scenario.seedHistory?.length) {
     const seedDb = new DatabaseSync(databasePath);
     try {
-      const insert = seedDb.prepare("INSERT INTO messages VALUES (?,?,?,?,?)");
+      const insert = seedDb.prepare(
+        `INSERT INTO messages(id, connector_id, external_id, conversation_key, data, sent_at, day_key, cold_ref)
+         VALUES (?,?,?,?,?,?,?,NULL)`,
+      );
       for (const turn of scenario.seedHistory) {
         const isSelf = turn.role === "assistant";
         const sentAt = new Date(Date.now() + (turn.offsetMs ?? 0)).toISOString();
@@ -41,7 +44,15 @@ export function seedFixtures(
           self: isSelf,
           receivedAt: sentAt,
         };
-        insert.run(archived.id, connectorId, messageId, convKey, JSON.stringify(archived));
+        insert.run(
+          archived.id,
+          connectorId,
+          messageId,
+          convKey,
+          JSON.stringify(archived),
+          sentAt,
+          toLocalDayKey(sentAt) || null,
+        );
       }
     } finally {
       seedDb.close();

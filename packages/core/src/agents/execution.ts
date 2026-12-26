@@ -239,9 +239,16 @@ export function createExecution(
     callLazyTool: async (input, toolContext) => {
       const resolved = lazyRuntime.resolveName(input.tool, toolContext.role, context.allowedTools);
       if (!resolved) {
+        const suggestions = lazyRuntime.suggestNames(
+          input.tool,
+          toolContext.role,
+          context.allowedTools,
+        );
         return {
           status: "unavailable",
-          error: `工具 ${input.tool} 不存在或未对当前 Agent / 角色授权，请先调用 tool_discover 查看可用工具。`,
+          error: suggestions.length
+            ? `工具 ${input.tool} 不存在或未授权；最接近的可用工具：${suggestions.join(", ")}`
+            : `工具 ${input.tool} 不存在或未对当前 Agent / 角色授权，请先调用 tool_discover 查看可用工具。`,
         };
       }
       const outcome = await invokeSingle(

@@ -34,7 +34,7 @@ function copyConfiguration(
       const endpoints = new Set(mcpEndpointIds.map((id) => `mcp:${id}`));
       const mcpRows = source
         .prepare(
-          "SELECT key, data FROM settings WHERE key LIKE 'mcp:%' OR key LIKE 'agent-mcp:%' OR key GLOB 'builtin-*:configuration'",
+          "SELECT key, data FROM settings WHERE key LIKE 'mcp:%' OR key LIKE 'agent-mcp:%' OR key GLOB 'builtin-*:configuration' OR key LIKE 'mcp-plugin:%:config'",
         )
         .all();
       let dockerEnabled = false;

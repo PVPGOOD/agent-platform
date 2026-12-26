@@ -18,11 +18,11 @@ const envSchema = z.object({
   MCP_ENDPOINTS: z.string().default("{}"),
   BUILTIN_MOCK_CONNECTOR: z.string().default("1"),
   AGENT_UPDATE_NOTICE_GROUPS: z.string().default("[]"),
-  EXTENSIONS_REPO: z.string().default(""),
+  EXTENSIONS_REPO: z.string().default("PVPGOOD/agent-platform-extensions"),
   EXTENSIONS_PUBLIC_KEY: z.string().default(""),
   EXTENSIONS_SKILLS_DIR: z.string().default(""),
   EXTENSIONS_MCP_CATALOG: z.string().default(""),
-  EXTENSIONS_AUTO_CHECK: z.string().default("0"),
+  EXTENSIONS_AUTO_CHECK: z.string().default("1"),
 });
 const groupId = z.string().trim().min(1).max(128);
 export const noticeGroupsSchema = z
