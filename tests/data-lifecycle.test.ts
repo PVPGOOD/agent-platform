@@ -46,7 +46,9 @@ function seedAllDomains(dir: string, dbPath: string, store: PlatformStore): void
   const sql = new DatabaseSync(dbPath);
   try {
     sql
-      .prepare("INSERT INTO messages(id, connector_id, external_id, conversation_key, data) VALUES (?,?,?,?,?)")
+      .prepare(
+        "INSERT INTO messages(id, connector_id, external_id, conversation_key, data) VALUES (?,?,?,?,?)",
+      )
       .run(
         "msg-1",
         "mock",
@@ -92,7 +94,15 @@ function seedAllDomains(dir: string, dbPath: string, store: PlatformStore): void
       .prepare(
         "INSERT INTO memory_versions(item_id, revision, content, status, source, evidence_id, valid_from) VALUES (?,?,?,?,?,?,?)",
       )
-      .run("mem-1", 1, "Likes concise answers", "active", "manual", "msg-1", "2026-12-22T00:00:00.000Z");
+      .run(
+        "mem-1",
+        1,
+        "Likes concise answers",
+        "active",
+        "manual",
+        "msg-1",
+        "2026-12-22T00:00:00.000Z",
+      );
     sql
       .prepare("INSERT INTO memory_evidence(item_id, revision, message_id) VALUES (?,?,?)")
       .run("mem-1", 1, "msg-1");
@@ -182,7 +192,12 @@ test("data routes: sanitized export redacts secrets and computes valid checksums
     });
 
     const status = dataStatusSchema.parse(await handlers.get("GET /data/status")!({}));
-    assert.ok(status.domains.length === 6);
+    assert.equal(status.domains.length, 7);
+    const auditDomain = status.domains.find((d) => d.domain === "audit");
+    assert.equal(auditDomain?.protected, false);
+    const configDomain = status.domains.find((d) => d.domain === "config");
+    assert.equal(configDomain?.protected, true);
+    assert.equal("audit_events" in (configDomain?.tables ?? {}), false);
 
     const bundle = dataExportBundleSchema.parse(
       await handlers.get("POST /data/export")!({
@@ -209,10 +224,7 @@ test("data routes: sanitized export redacts secrets and computes valid checksums
     assert.equal(JSON.stringify(rawBundle.domains).includes("enc-secret-value-123"), true);
 
     // Verify checksum integrity
-    assert.equal(
-      bundle.checksums["config/settings"],
-      sha256Json(bundle.domains.config!.settings),
-    );
+    assert.equal(bundle.checksums["config/settings"], sha256Json(bundle.domains.config!.settings));
 
     // Reset via route handler
     const reset = dataResetResultSchema.parse(
@@ -276,10 +288,7 @@ test("data routes: sanitized export redacts secrets and computes valid checksums
 
     // Replace import on memory clears old rows and restores exported rows without touching config
     store.data.applyReset(["memory"], { createBackup: false });
-    assert.equal(
-      store.data.status().domains.find((d) => d.domain === "memory")?.records,
-      0,
-    );
+    assert.equal(store.data.status().domains.find((d) => d.domain === "memory")?.records, 0);
     const restoredMem = (await handlers.get("POST /data/import")!({
       body: {
         bundle,
