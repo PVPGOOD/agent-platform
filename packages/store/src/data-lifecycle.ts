@@ -1,23 +1,11 @@
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  rmSync,
-  statSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { now } from "@agent-platform/protocol";
 import type { StoreDatabase } from "./database.js";
 
-export type DataDomain =
-  | "chat"
-  | "usage"
-  | "memory"
-  | "knowledge"
-  | "identities"
-  | "config";
+export type DataDomain = "chat" | "usage" | "memory" | "knowledge" | "identities" | "config";
 
 export interface DomainSpec {
   domain: DataDomain;
@@ -287,9 +275,8 @@ export class DataLifecycleRepository {
   }
 
   schemaVersion(): number {
-    const row = this.db.sql
-      .prepare("SELECT max(version) AS version FROM schema_version")
-      .get() as { version?: number } | undefined;
+    const row = this.db.sql.prepare("SELECT max(version) AS version FROM schema_version").get() as
+      { version?: number } | undefined;
     return Number(row?.version ?? 0);
   }
 
@@ -300,9 +287,8 @@ export class DataLifecycleRepository {
         .get(DOMAIN_VERSIONS_KEY) as { count?: number } | undefined;
       return Number(row?.count ?? 0);
     }
-    const row = this.db.sql
-      .prepare(`SELECT count(*) AS count FROM ${table}`)
-      .get() as { count?: number } | undefined;
+    const row = this.db.sql.prepare(`SELECT count(*) AS count FROM ${table}`).get() as
+      { count?: number } | undefined;
     return Number(row?.count ?? 0);
   }
 
@@ -332,9 +318,7 @@ export class DataLifecycleRepository {
       return status;
     });
     const databaseBytes =
-      this.dbPath !== ":memory:" && existsSync(this.dbPath)
-        ? statSync(this.dbPath).size
-        : 0;
+      this.dbPath !== ":memory:" && existsSync(this.dbPath) ? statSync(this.dbPath).size : 0;
     return {
       schemaVersion: this.schemaVersion(),
       databaseBytes,
@@ -466,9 +450,9 @@ export class DataLifecycleRepository {
             ).map((c) => c.name);
             const srcCols = new Set(
               (
-                this.db.sql
-                  .prepare(`PRAGMA restore_src.table_info(${table})`)
-                  .all() as Array<{ name: string }>
+                this.db.sql.prepare(`PRAGMA restore_src.table_info(${table})`).all() as Array<{
+                  name: string;
+                }>
               ).map((c) => c.name),
             );
             const common = mainCols.filter((c) => srcCols.has(c));
@@ -485,6 +469,7 @@ export class DataLifecycleRepository {
     } finally {
       this.db.sql.exec("DETACH DATABASE restore_src");
     }
+    this.db.runMigrations({ skipBackup: true });
     this.ensureDomainVersions();
     return { restoredId: safeName, safetyBackup };
   }
@@ -568,9 +553,8 @@ export class DataLifecycleRepository {
           deletedTables.add(table);
           const changes =
             table === "settings"
-              ? this.db.sql
-                  .prepare("DELETE FROM settings WHERE key <> ?")
-                  .run(DOMAIN_VERSIONS_KEY).changes
+              ? this.db.sql.prepare("DELETE FROM settings WHERE key <> ?").run(DOMAIN_VERSIONS_KEY)
+                  .changes
               : this.db.sql.prepare(`DELETE FROM ${table}`).run().changes;
           domainCount += Number(changes);
         }
@@ -660,9 +644,7 @@ export class DataLifecycleRepository {
               if (deletedTables.has(table)) continue;
               deletedTables.add(table);
               if (table === "settings") {
-                this.db.sql
-                  .prepare("DELETE FROM settings WHERE key <> ?")
-                  .run(DOMAIN_VERSIONS_KEY);
+                this.db.sql.prepare("DELETE FROM settings WHERE key <> ?").run(DOMAIN_VERSIONS_KEY);
               } else {
                 this.db.sql.prepare(`DELETE FROM ${table}`).run();
               }
@@ -685,7 +667,9 @@ export class DataLifecycleRepository {
             );
             for (const rawRow of rows) {
               if (table === "settings" && rawRow.key === DOMAIN_VERSIONS_KEY) continue;
-              const row = options?.transformRow ? options.transformRow(domain, table, rawRow) : rawRow;
+              const row = options?.transformRow
+                ? options.transformRow(domain, table, rawRow)
+                : rawRow;
               const cols = Object.keys(row).filter((col) => liveCols.has(col));
               if (!cols.length) continue;
               const colSql = cols.map((c) => `"${c}"`).join(", ");
