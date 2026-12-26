@@ -2,6 +2,7 @@ import { withRegressionEnvironment } from "./environment.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { configureSkillsOverlay } from "@agent-platform/domains";
 import type { CacheAlert, CacheAlertOptions } from "@agent-platform/models";
 import { projectRoot } from "../../backends/server/src/config.js";
 import { compare } from "./report.js";
@@ -48,8 +49,18 @@ async function main() {
       "warn-cache-below": { type: "string", default: "60" },
       "max-scenario-tokens": { type: "string", default: "120000" },
       "strict-cache": { type: "boolean" },
+      "skills-dir": { type: "string" },
+      "mcp-catalog": { type: "string" },
     },
   });
+  if (values["skills-dir"]) {
+    const resolvedSkills = resolve(values["skills-dir"]);
+    process.env.EXTENSIONS_SKILLS_DIR = resolvedSkills;
+    configureSkillsOverlay({ localDir: resolvedSkills });
+  }
+  if (values["mcp-catalog"]) {
+    process.env.EXTENSIONS_MCP_CATALOG = resolve(values["mcp-catalog"]);
+  }
   const concurrency = Math.max(1, Math.min(4, Number.parseInt(values.concurrency ?? "1", 10) || 1));
   if (values.list) {
     for (const scenario of scenarios)

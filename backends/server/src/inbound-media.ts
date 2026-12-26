@@ -7,7 +7,7 @@ import {
   type SimulatorMessage,
 } from "@agent-platform/api-contracts";
 import type { MediaSegment } from "@agent-platform/protocol";
-import { assertSafePublicUrl } from "@agent-platform/tools";
+import { assertSafePublicUrl } from "@agent-platform/tools/host";
 import { connectorHttpUrl, type ConnectorManager } from "./connectors/manager.js";
 import { HttpError } from "./errors.js";
 import type { SandboxMcpConfiguration } from "./sandbox-mcp.js";
@@ -59,7 +59,8 @@ export class InboundMedia {
     if (bytes) return { bytes, mimeType: imageType(bytes) ?? "application/octet-stream" };
   }
   async saveLocal(id: string, bytes: Buffer, mimeType?: string) {
-    if (!id.startsWith("mock-")) throw new Error("Local media is only supported for mock connectors");
+    if (!id.startsWith("mock-"))
+      throw new Error("Local media is only supported for mock connectors");
     const dir = this.directory(id);
     await mkdir(dir, { recursive: true });
     const mediaId = randomUUID().replaceAll("-", "");

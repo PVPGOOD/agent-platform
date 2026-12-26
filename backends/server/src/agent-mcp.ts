@@ -19,6 +19,17 @@ function sameToolSet(a: readonly string[], b: readonly string[]): boolean {
   return a.every((id) => set.has(id));
 }
 
+function dedupeToolEntries(entries: ToolCatalogEntry[]): ToolCatalogEntry[] {
+  const seen = new Set<string>();
+  const out: ToolCatalogEntry[] = [];
+  for (const entry of entries) {
+    if (seen.has(entry.contract.name)) continue;
+    seen.add(entry.contract.name);
+    out.push(entry);
+  }
+  return out;
+}
+
 export class AgentMcp {
   constructor(
     private readonly store: PlatformStore,
@@ -31,7 +42,11 @@ export class AgentMcp {
     const categories = subagentPolicy(id)?.defaultToolCategories;
     if (!categories?.length) return [];
     const allowed = new Set<string>(categories);
-    return [...this.search.tools(), ...(this.builtins?.tools() ?? []), ...this.mcp.tools(true)]
+    return dedupeToolEntries([
+      ...this.search.tools(),
+      ...(this.builtins?.tools() ?? []),
+      ...this.mcp.tools(true),
+    ])
       .filter((entry) => entry.contract.category && allowed.has(entry.contract.category))
       .map((entry) => entry.contract.name);
   }
@@ -52,6 +67,20 @@ export class AgentMcp {
     if (!configurableAgents.some(({ agent, kind }) => kind !== "internal" && agent.id === id))
       throw new HttpError(404, "AGENT_NOT_FOUND", "未找到可配置的 Agent");
     const search = this.search.view();
+    const seenToolIds = new Set<string>([searchMcpToolId]);
+    const builtinViews = (this.builtins?.agentToolViews() ?? []).filter((tool) => {
+      if (seenToolIds.has(tool.id)) return false;
+      seenToolIds.add(tool.id);
+      return true;
+    });
+    const remoteViews = this.mcp.catalog().servers.flatMap((server) =>
+      server.tools.map((tool) => ({
+        id: tool.id,
+        name: tool.remoteName,
+        server: server.id,
+        available: server.enabled && tool.supported && Boolean(tool.approval),
+      })),
+    );
     return {
       ...this.read(id),
       tools: [
@@ -61,15 +90,8 @@ export class AgentMcp {
           server: "Exa + Tavily",
           available: search.enabled,
         },
-        ...(this.builtins?.agentToolViews() ?? []),
-        ...this.mcp.catalog().servers.flatMap((server) =>
-          server.tools.map((tool) => ({
-            id: tool.id,
-            name: tool.remoteName,
-            server: server.id,
-            available: server.enabled && tool.supported && Boolean(tool.approval),
-          })),
-        ),
+        ...builtinViews,
+        ...remoteViews,
       ],
     };
   }
@@ -120,7 +142,11 @@ export class AgentMcp {
       return [];
     const selected = this.read(id).toolIds;
     if (!selected.length) return [];
-    return [...this.search.tools(), ...(this.builtins?.tools() ?? []), ...this.mcp.tools()]
+    return dedupeToolEntries([
+      ...this.search.tools(),
+      ...(this.builtins?.tools() ?? []),
+      ...this.mcp.tools(),
+    ])
       .filter((entry) => selected.includes(entry.contract.name))
       .map((entry) => ({
         ...entry,

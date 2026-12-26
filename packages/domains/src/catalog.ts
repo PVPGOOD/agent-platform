@@ -26,7 +26,9 @@ export const guardAgent: AgentDefinition = {
   id: "system.guard",
   domain: "chat",
   purpose: "guard",
-  instruction: loadSystemSkillContent("system_agent_guard"),
+  get instruction() {
+    return loadSystemSkillContent("system_agent_guard");
+  },
   allowedTools: [],
   budget: { wallMs: 15_000, maxOutputTokens: 128, maxOutputCharacters: 1000 },
 };

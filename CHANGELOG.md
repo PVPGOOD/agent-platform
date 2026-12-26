@@ -2,6 +2,25 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.17.0] - 未发布
+
+### 新增
+
+- **独立扩展仓库与通用宿主能力（`@agent-platform/tools/host`）**：将宿主能力收束为通用原语（`host.storage` 命名空间持久化 KV、`host.http` 公开请求与内容提取、`host.text` 清洗与 RSS 解析、`host.browser` 无头渲染、`host.vault` 域名白名单与多密钥轮换）；支持独立扩展仓库 [agent-platform-extensions](https://github.com/PVPGOOD/agent-platform-extensions) 按 `skills-v*` / `mcp-v*` 独立检查、下载、验签切换、健康探测与回滚，控制台新增独立 **Skills**（`#skills`）页面与 `ExtensionUpdateBar`。
+- **声明式 MCP 插件运行时与宿主 UI 组件包**：新增 `contracts/api/src/mcp-ui.ts`、`ExtensionPluginMcpAdapter` 与通用路由 `POST /api/v1/mcp/builtins/:id/ui/:viewId`、`POST /api/v1/mcp/builtins/:id/action/:actionId`；新增 `McpUiRenderer` / `McpUiViewHost`，插件复用宿主语义 token 渲染视图，宿主不再感知插件业务域。
+- **数据导入导出压缩、进度预览与一键撤销**：支持 `.json.gz` gzip 导出与解压导入、上传/下载/压缩/应用状态机与进度条、`pre-import` 自动快照与导入后撤销入口、Cloudflare Tunnel 100 MB / 100s 大包提醒，并拆分 `DataManagement.tsx` 为 `data/` 子模块。
+
+### 修复与优化
+
+- **Skills 全量外置与运行时动态读**：将按需与系统技能文本迁至 `agent-platform-extensions/skills/`，保留宿主加载、哈希版本化与 KV 缓存引擎；`persona.ts` 与 `turn-evidence.ts` 改为动态读取，无扩展包挂载时不再启动报错或导致 `GET /api/v1/agents` 返回 500。
+- **动态 MCP 工具分发与旧配置兼容**：`host/loader.ts` 新增 `setDynamicTools()` 修复远程 MCP（如 Moshiro）动态发现工具调用报 `Unknown tool`；`plugin-adapter.ts` 兼容迁移旧版 `builtin-<id>:configuration` 配置与加密密钥；`agent-mcp.ts` 按工具名去重避免 `GET /agents/:id/mcp` 契约冲突。
+- **孤儿记忆主题可见**：`MemoryRepository.listSubjects()` 补充展示导入后尚未关联 `platform_users` 的 `memory_items.subject`。
+- **回归断言与文档规范**：放宽过度严格的回归断言（`skills.ts`、`tools.ts`）；更新 `AGENTS.md` 统一中文 Commit/PR、堆叠 PR 与禁止 PowerShell 换行符约定，精简更新 `README.md`。
+
+### 移除
+
+- 移除已迁往 `agent-platform-extensions` 的宿主内置实现与页面：`Knowledge.tsx`、`InfoFeedsPreview.tsx`、`knowledge-sources.ts`、`knowledge-catalog.ts`、`info-feeds-mcp.ts`、`web-fetch-mcp.ts`、`github-mcp.ts`、`moshiro-mcp.ts`、`GET /api/v1/info-feeds/preview`、`knowledge:catalog` 脚本及 `packages/domains/skills/`。
+
 ## [v0.16.6] - 2026-12-25
 
 ### 新增

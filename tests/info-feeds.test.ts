@@ -11,7 +11,8 @@ import {
   resolveSearchFilters,
 } from "@agent-platform/tools";
 import { BuiltinMcpRegistry } from "../backends/server/src/builtin-mcp.js";
-import { InfoFeedsMcpConfiguration } from "../backends/server/src/info-feeds-mcp.js";
+import { CredentialVault } from "../backends/server/src/credentials.js";
+import { ExtensionPluginMcpAdapter } from "../backends/server/src/extensions/plugin-adapter.js";
 
 test("resolveSearchFilters converts timeRange into absolute Asia/Shanghai date bounds", () => {
   const res = resolveSearchFilters({
@@ -143,15 +144,23 @@ test("InfoFeedsClient aggregates HN, HF Papers, and boosts preferred user topics
   assert.match(digest.items[0]?.title ?? "", /\.NET 11/);
 });
 
-test("InfoFeedsMcpConfiguration auto-registers in BuiltinMcpRegistry", async () => {
+test("info-feeds extension plugin auto-registers in BuiltinMcpRegistry", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-platform-info-feeds-"));
   const store = new PlatformStore(path.join(dir, "platform.sqlite"));
-  const registry = new BuiltinMcpRegistry().register(new InfoFeedsMcpConfiguration(store));
+  const vault = new CredentialVault(path.join(dir, "master.key"));
+  const adapter = await ExtensionPluginMcpAdapter.create({
+    entryFilePath: path.resolve("../agent-platform-extensions/mcp/plugins/info-feeds/index.mjs"),
+    catalogDir: path.resolve("../agent-platform-extensions/mcp"),
+    store,
+    vault,
+  });
+  const registry = new BuiltinMcpRegistry().register(adapter);
   try {
     const initial = registry.list().find((item) => item.id === "info-feeds")!;
     assert.equal(initial.enabled, false);
     assert.equal(initial.tools.length, 3);
     assert.equal(initial.toolsets.length, 7);
+    assert.ok(initial.uiViews?.some((v) => v.id === "preview"));
 
     const enabled = registry.patch("info-feeds", {
       revision: initial.revision,

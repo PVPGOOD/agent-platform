@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import {
   defaultModelConfiguration,
@@ -57,7 +57,12 @@ test("classifySemverDiff distinguishes major, minor, patch, same, and unknown ve
 
 test("Agent platform tools expose token usage and MCP switch with confirmation and silent systemEvents", async () => {
   const directory = await temporaryDirectory("agent-mcp-usage");
-  const app = attachTestAuth(await createApplication(makeConfig(directory)));
+  const app = attachTestAuth(
+    await createApplication({
+      ...makeConfig(directory),
+      extensionsMcpCatalog: resolve("../agent-platform-extensions/mcp/catalog.json"),
+    }),
+  );
   let nextToolCall: { name: string; args: Record<string, unknown> } | null = null;
   let lastSeenContext = "";
 
@@ -124,7 +129,7 @@ test("Agent platform tools expose token usage and MCP switch with confirmation a
       payload: {
         revision: gh.revision,
         enabled: false,
-        secrets: { token: "ghp_super_secret_do_not_leak" },
+        secrets: { "github.token": "ghp_super_secret_do_not_leak" },
       },
     });
     await app.broadcasts.idle();
@@ -284,7 +289,12 @@ test("Agent platform tools expose token usage and MCP switch with confirmation a
 
 test("SystemBroadcastService unifies announcements, identity role change notices, and dedup", async () => {
   const directory = await temporaryDirectory("sys-broadcast-events");
-  const app = attachTestAuth(await createApplication(makeConfig(directory)));
+  const app = attachTestAuth(
+    await createApplication({
+      ...makeConfig(directory),
+      extensionsMcpCatalog: resolve("../agent-platform-extensions/mcp/catalog.json"),
+    }),
+  );
   app.configuration.router = () =>
     makeRouter(async function* (request) {
       if (request.purpose === "memory") {
@@ -443,7 +453,9 @@ test("Autonomous update evaluation skips small patch when Agent declines and enf
     },
   };
 
-  const app = attachTestAuth(await createApplication(makeConfig(directory), { updates, trial: false }));
+  const app = attachTestAuth(
+    await createApplication(makeConfig(directory), { updates, trial: false }),
+  );
   try {
     await app.app.ready();
     await app.connector.simulateBuiltinMock({

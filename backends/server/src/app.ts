@@ -21,11 +21,7 @@ import { SecurityWebhookService } from "./webhooks.js";
 import { HttpError } from "./errors.js";
 import { McpExtensions } from "./mcp.js";
 import { SearchMcpConfiguration } from "./search-mcp.js";
-import { GitHubMcpConfiguration } from "./github-mcp.js";
-import { MoshiroMcpConfiguration } from "./moshiro-mcp.js";
-import { WebFetchMcpConfiguration } from "./web-fetch-mcp.js";
 import { SandboxMcpConfiguration } from "./sandbox-mcp.js";
-import { InfoFeedsMcpConfiguration } from "./info-feeds-mcp.js";
 import { BuiltinMcpRegistry } from "./builtin-mcp.js";
 import { AgentMcp } from "./agent-mcp.js";
 import { assertApiAccessConfig, projectRoot, type ServerConfig } from "./config.js";
@@ -35,6 +31,7 @@ import { SystemBroadcastService } from "./system-broadcast.js";
 import { ModelPricingCatalog } from "./pricing-catalog.js";
 import { KnowledgeRefresh } from "./knowledge-refresh.js";
 import { officialMcpServers } from "./official-mcp.js";
+import { ExtensionManager } from "./extensions/index.js";
 
 export async function createApplication(
   config: ServerConfig,
@@ -86,11 +83,13 @@ export async function createApplication(
     ...(options?.webhookFetch ? { fetchImpl: options.webhookFetch } : {}),
   });
   const auth = new AuthService(store, config, webhooks);
-  const knowledgeRefresh = options?.refreshKnowledge ? new KnowledgeRefresh(store) : undefined;
   const vault = new CredentialVault(config.keyPath);
   const configuration = new ConfigurationService(store, vault);
   const searchMcp = new SearchMcpConfiguration(store, vault);
-  const infoFeedsMcp = new InfoFeedsMcpConfiguration(store);
+  let extensionsRef: ExtensionManager | undefined;
+  const knowledgeRefresh = options?.refreshKnowledge
+    ? new KnowledgeRefresh(store, () => extensionsRef?.knowledgeSources() ?? [])
+    : undefined;
   let platform: AgentPlatform;
   const connector = new ConnectorManager(config, store, {
     event: (id, event, replay) => platform.receive(id, event, replay),
@@ -100,8 +99,9 @@ export async function createApplication(
       broadcasts.online(id);
     },
   });
-  const githubMcp = new GitHubMcpConfiguration(store, vault);
   let inboundMediaRef: InboundMedia | undefined;
+  const readGitHubToken = () =>
+    extensionsRef?.pluginAdapter("github")?.revealSecret("github.token") ?? undefined;
   const sandbox = new SandboxMcpConfiguration(
     store,
     undefined,
@@ -176,8 +176,21 @@ export async function createApplication(
       };
     },
     () => ({
-      token: githubMcp.getToken(),
-      createPullRequest: (input, signal) => githubMcp.createPullRequest(input, signal),
+      token: readGitHubToken(),
+      createPullRequest: async (input, signal) => {
+        const plugin = extensionsRef?.pluginAdapter("github");
+        if (!plugin) {
+          throw new Error("未加载 GitHub 扩展插件，无法创建 PR");
+        }
+        const res = await plugin.getPlugin().invoke("github_create_pull_request", input, {
+          ...(signal ? { signal } : {}),
+        });
+        const data = res.data as
+          | { number: number; title: string; htmlUrl: string; draft: boolean; state: string }
+          | undefined;
+        if (!data?.htmlUrl) throw new Error(res.text ?? "创建 GitHub PR 失败");
+        return data;
+      },
     }),
     config.databasePath && config.databasePath !== ":memory:"
       ? resolve(dirname(config.databasePath), "workspace")
@@ -193,17 +206,32 @@ export async function createApplication(
     connector,
   );
   inboundMediaRef = inboundMedia;
-  const builtinMcps = new BuiltinMcpRegistry()
-    .register(githubMcp)
-    .register(new WebFetchMcpConfiguration(store))
-    .register(sandbox)
-    .register(infoFeedsMcp)
-    .register(new MoshiroMcpConfiguration(store, vault));
+  const builtinMcps = new BuiltinMcpRegistry().register(sandbox);
   const mcp = new McpExtensions(
     store,
     config.mcpEndpoints ?? {},
     options?.officialDocsMcp ? officialMcpServers : undefined,
   );
+  const extensions = new ExtensionManager(store, mcp, {
+    dataDir:
+      config.databasePath && config.databasePath !== ":memory:"
+        ? dirname(config.databasePath)
+        : dirname(config.keyPath),
+    ...(config.build?.version ? { platformVersion: config.build.version } : {}),
+    ...(config.extensionsRepo ? { defaultRepo: config.extensionsRepo } : {}),
+    ...(config.extensionsPublicKey ? { defaultPublicKey: config.extensionsPublicKey } : {}),
+    ...(config.extensionsAutoCheck !== undefined
+      ? { defaultAutoCheck: config.extensionsAutoCheck }
+      : {}),
+    ...(config.extensionsSkillsDir ? { localSkillsDir: config.extensionsSkillsDir } : {}),
+    ...(config.extensionsMcpCatalog ? { localMcpCatalog: config.extensionsMcpCatalog } : {}),
+    officialDocsMcp: Boolean(options?.officialDocsMcp),
+    builtinRegistry: builtinMcps,
+    vault,
+  });
+  extensionsRef = extensions;
+  extensions.loadInstalledOverlays();
+  await extensions.reloadMcpPlugins();
   const agentMcp = new AgentMcp(store, mcp, searchMcp, builtinMcps);
   store.groups.seedUpdateNoticeDefaults(config.updateNoticeGroups ?? []);
   const regressionDir =
@@ -399,8 +427,8 @@ export async function createApplication(
     sandbox,
     apiAuthenticated: true,
     builtinMcps,
-    infoFeedsMcp,
     agentMcp,
+    extensions,
     updates: deployment?.updates,
     broadcasts,
     pricing,

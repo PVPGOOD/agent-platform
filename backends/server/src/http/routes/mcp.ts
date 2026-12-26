@@ -6,10 +6,11 @@ import {
   agentMcpViewSchema,
   builtinMcpPatchSchema,
   builtinMcpViewSchema,
-  infoFeedsPreviewSchema,
   mcpCatalogSchema,
   mcpReviewSchema,
   mcpSwitchSchema,
+  mcpUiRequestSchema,
+  mcpUiResponseSchema,
   searchMcpCheckSchema,
   searchMcpPatchSchema,
   searchMcpSchema,
@@ -21,7 +22,7 @@ import type { RouteContext } from "./shared.js";
 
 export function registerMcpRoutes(ctx: RouteContext): void {
   const { route, id, deps } = ctx;
-  const { mcp, searchMcp, builtinMcps, infoFeedsMcp, agentMcp, broadcasts } = deps;
+  const { mcp, searchMcp, builtinMcps, agentMcp, broadcasts } = deps;
 
   route(
     "POST",
@@ -157,25 +158,38 @@ export function registerMcpRoutes(ctx: RouteContext): void {
   route("POST", "/mcp/builtins/:id/check", builtinMcpViewSchema, (request) =>
     builtinMcps.check(id(request)),
   );
-  route("GET", "/info-feeds/preview", infoFeedsPreviewSchema, (request) => {
-    const q = request.query as { category?: string; timeRange?: string; refresh?: string };
-    const category =
-      q.category === "daily_digests" ||
-      q.category === "ai" ||
-      q.category === "engineering" ||
-      q.category === "papers" ||
-      q.category === "official_blogs" ||
-      q.category === "security" ||
-      q.category === "world"
-        ? q.category
-        : "all";
-    const timeRange = q.timeRange === "24h" || q.timeRange === "30d" ? q.timeRange : "7d";
-    return infoFeedsMcp.preview({
-      category,
-      timeRange,
-      refresh: q.refresh === "1" || q.refresh === "true",
-    });
-  });
+  route(
+    "POST",
+    "/mcp/builtins/:id/ui/:viewId",
+    mcpUiResponseSchema,
+    (request) => {
+      const params = z
+        .object({ id: z.string().min(1), viewId: z.string().min(1) })
+        .parse(request.params);
+      return builtinMcps.renderUiView(
+        params.id,
+        params.viewId,
+        mcpUiRequestSchema.parse(request.body ?? {}),
+      );
+    },
+    mcpUiRequestSchema,
+  );
+  route(
+    "POST",
+    "/mcp/builtins/:id/action/:actionId",
+    z.object({ ok: z.literal(true), data: z.unknown() }),
+    async (request) => {
+      const params = z
+        .object({
+          id: z.string().min(1).max(64),
+          actionId: z.string().regex(/^[a-z][a-z0-9_.:-]{0,63}$/),
+        })
+        .parse(request.params);
+      const data = await builtinMcps.invokeAction(params.id, params.actionId, request.body ?? {});
+      return { ok: true as const, data };
+    },
+    z.unknown(),
+  );
   route("POST", "/mcp/:id/refresh", mcpCatalogSchema, (request) => mcp.refresh(id(request)));
   route(
     "PUT",

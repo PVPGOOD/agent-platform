@@ -18,8 +18,9 @@ import { analyzeTurnIntent, type TurnIntentAnalysis, type TurnReference } from "
 import type { ExecuteOptions } from "./run-coordinator.js";
 import type { TraceSink } from "../agents/runner.js";
 
-const personaGuide = SYSTEM_SKILLS.find((s) => s.name === "system_persona_core");
-const scenes = personaGuide?.scenePages ?? [];
+function getPersonaScenes(): readonly string[] {
+  return SYSTEM_SKILLS.find((s) => s.name === "system_persona_core")?.scenePages ?? [];
+}
 
 function usesPersonaPages(agent: AgentDefinition) {
   return (
@@ -31,7 +32,11 @@ function usesPersonaPages(agent: AgentDefinition) {
 }
 
 export function turnPersonaPage(agent: AgentDefinition, scene?: string) {
-  if (!usesPersonaPages(agent) || !scene || !scenes.some((line) => line.split(":")[0] === scene))
+  if (
+    !usesPersonaPages(agent) ||
+    !scene ||
+    !getPersonaScenes().some((line) => line.split(":")[0] === scene)
+  )
     return;
   const key = "system_persona_core/" + scene + ".md";
   const page = readSkills([key], { agentId: agent.id }).references[0];
@@ -152,7 +157,7 @@ export async function prepareTurnEvidence({
             userHabits,
             memoryIndex: memoryHints,
             availableSkills: skillHints,
-            ...(usesPersonaPages(agent) ? { personaScenes: scenes } : {}),
+            ...(usesPersonaPages(agent) ? { personaScenes: getPersonaScenes() } : {}),
             researchThreads: researchThreadHints.map(({ question, quoted }) => ({
               question,
               ...(quoted ? { quoted } : {}),
@@ -229,7 +234,7 @@ export async function prepareTurnEvidence({
     usesPersonaPages(agent) &&
     turnIntent?.personaScene !== "plain"
       ? "请根据上下文自行选择语感页，用 skills_read 读取 system_persona_core/页名.md。严格格式或不适用时略过。可选页 " +
-        scenes.join("，")
+        getPersonaScenes().join("，")
       : undefined;
   const mainGuides = {
     keys,
