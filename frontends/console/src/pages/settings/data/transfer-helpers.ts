@@ -9,6 +9,16 @@ export const HIGH_VALUE_DOMAINS: readonly DataDomain[] = ["config", "identities"
 export const LOW_VALUE_DOMAINS: readonly DataDomain[] = ["usage", "knowledge", "audit"];
 export const DEFAULT_SELECTED: readonly DataDomain[] = HIGH_VALUE_DOMAINS;
 export const DOMAIN_ORDER: readonly DataDomain[] = [...HIGH_VALUE_DOMAINS, ...LOW_VALUE_DOMAINS];
+/** Import order keeps referenced parent domains (chat/messages) before dependent domains (memory/knowledge). */
+export const IMPORT_DOMAIN_ORDER: readonly DataDomain[] = [
+  "config",
+  "identities",
+  "chat",
+  "memory",
+  "knowledge",
+  "usage",
+  "audit",
+];
 
 export type ExportState =
   | { phase: "idle" }

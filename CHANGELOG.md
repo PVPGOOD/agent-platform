@@ -2,6 +2,12 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.17.1] - 2026-12-26
+
+### 修复与优化
+
+- **修复大包分批导入与快照恢复的外键约束失败**：SQLite 会忽略事务内的 `PRAGMA foreign_keys` 切换；将 `DataLifecycleRepository.importDomainData()` 与 `restoreBackup()` 中的 `PRAGMA foreign_keys=OFF/ON` 移出 `transaction()`（`finally` 确保恢复开启），并将控制台分批导入顺序（`IMPORT_DOMAIN_ORDER`）调整为 `config → identities → chat → memory → knowledge → usage → audit`，避免 `memory` 先于 `chat` 导入时触发 `FOREIGN KEY constraint failed`。补充 `tests/data-lifecycle.test.ts` 回归用例。
+
 ## [v0.17.0] - 2026-12-26
 
 ### 新增
