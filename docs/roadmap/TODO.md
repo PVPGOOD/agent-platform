@@ -2,16 +2,19 @@
 
 > 本目录存放**尚未实现**的功能规划与设计草案，与 `docs/` 根目录的长期架构文档隔离。功能落地后，将核心边界回写到对应长期文档并从此处移除。
 
+## 已落地归档（不再列为待办）
+
+以下早期计划已在 `v0.14.0`–`v0.16.0` 落地并写入对应设计文档或发行说明：
+
+- **沙箱工作区与命令执行**：已落地为内置 `sandbox` MCP（宿主机受控工作区 / Docker Alpine），并配套 `sandbox_render_diagram`（ELK.js + `@resvg/resvg-wasm` 架构与调用链出图，v0.15.5 起，v0.16.3 迁至纯 WASM）及 `mock-builtin` 媒体桥接。
+- **联网搜索增强与资讯引擎（阶段 1–2）**：已落地 `web_search`（含 `quick`/`deep`、`scope`、`timeRange`）、`web_fetch`（含 `docsQuery`、浏览器回退、HTML/表格清洗）、精选 RSS 与 SQLite 资讯库（详见 [08-知识库](../08-知识库.md)）。
+- **平台运维与数据生命周期**：已落地 6 大数据域在线快照、按需清理与带校验和 JSON 导入/导出（支持 `pre-import` 快照与可迁移密钥，v0.15.3–v0.15.4）、在线重启与消息接收暂停（v0.15.5），以及 Better Auth 登录鉴权、安全审计与 Webhook 告警（v0.16.0，详见 [06-安全](../06-安全.md)）。
+- **模型路由与压缩体验**：已落地 OpenRouter 独立适配器与上游路由（v0.15.0）、可配置轻量路由 `system.router` 与 Skill 哈希版本化（v0.15.5）、切换主模型防抖自动压缩（v0.15.4）及按需密钥查看 `RevealSecretControl`（v0.15.4）。
+
 ## 近期计划
 
-1. **受控工作区执行工具（`workspace_exec`）**
-   - 为 Agent 提供隔离本地工作区（如 `.data/agent-workspace/`），允许白名单直调基础命令（`git`、`curl`、`node`），禁用 shell 注入与路径穿越，剥离宿主密钥环境变量。
-   - 支撑 `git clone --bare --filter=blob:none` / `git pull` 本地仓库镜像与全量 commit 离线分析。
-2. **联网搜索增强与资讯引擎**
-   - 详见 [搜索与资讯引擎](搜索与资讯引擎.md)：
-     - 阶段 1：`web_search` 必填 `scope` + `timeRange`（东八区换算）与子 Agent 时间锚定；
-     - 阶段 2：统一 `InfoSourceAdapter` + SQLite 资讯库 + 首期 RSS（如 Hacker News）；
-     - 阶段 3：多平台信息源适配器（如 Bilibili 动态）。
+1. **多平台信息源适配器（阶段 3）**
+   - 详见 [搜索与资讯引擎](搜索与资讯引擎.md)：扩展非 RSS 平台适配器（如 Bilibili 动态等）。
 
 ### Agentic 能力优化
 
