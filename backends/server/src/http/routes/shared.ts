@@ -10,7 +10,6 @@ import { HttpError } from "../../errors.js";
 import type { McpExtensions } from "../../mcp.js";
 import type { SearchMcpConfiguration } from "../../search-mcp.js";
 import type { BuiltinMcpRegistry } from "../../builtin-mcp.js";
-import type { InfoFeedsMcpConfiguration } from "../../info-feeds-mcp.js";
 import type { AgentMcp } from "../../agent-mcp.js";
 import type { UpdateControl } from "../../updates.js";
 import type { SystemBroadcastService } from "../../system-broadcast.js";
@@ -18,6 +17,7 @@ import type { ModelPricingCatalog } from "../../pricing-catalog.js";
 import type { CredentialVault } from "../../credentials.js";
 import type { AuthService } from "../../auth.js";
 import type { SecurityWebhookService } from "../../webhooks.js";
+import type { ExtensionManager } from "../../extensions/index.js";
 
 export interface RouteDependencies {
   auth: AuthService;
@@ -34,8 +34,8 @@ export interface RouteDependencies {
   sandbox: import("../../sandbox-mcp.js").SandboxMcpConfiguration;
   apiAuthenticated: boolean;
   builtinMcps: BuiltinMcpRegistry;
-  infoFeedsMcp: InfoFeedsMcpConfiguration;
   agentMcp: AgentMcp;
+  extensions: ExtensionManager;
   updates: UpdateControl | undefined;
   broadcasts: SystemBroadcastService;
   pricing?: ModelPricingCatalog | undefined;

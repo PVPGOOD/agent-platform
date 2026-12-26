@@ -126,7 +126,6 @@ import {
 import {
   agentMcpViewSchema,
   builtinMcpViewSchema,
-  infoFeedsPreviewSchema,
   mcpCatalogSchema,
   searchMcpSchema,
   type AgentMcpSelection,
@@ -675,25 +674,21 @@ export class ApiClient {
       {},
     );
   }
-  infoFeedsPreview(params?: {
-    category?:
-      | "all"
-      | "daily_digests"
-      | "ai"
-      | "engineering"
-      | "papers"
-      | "official_blogs"
-      | "security"
-      | "world";
-    timeRange?: "24h" | "7d" | "30d";
-    refresh?: boolean;
-  }) {
-    const query = new URLSearchParams();
-    if (params?.category) query.set("category", params.category);
-    if (params?.timeRange) query.set("timeRange", params.timeRange);
-    if (params?.refresh) query.set("refresh", "1");
-    const suffix = query.size ? `?${query}` : "";
-    return this.request(`/info-feeds/preview${suffix}`, infoFeedsPreviewSchema);
+  mcpUiView(id: string, viewId: string, input?: Partial<McpUiRequest>) {
+    return this.request(
+      `/mcp/builtins/${encodeURIComponent(id)}/ui/${encodeURIComponent(viewId)}`,
+      mcpUiResponseSchema,
+      "POST",
+      mcpUiRequestSchema.parse(input ?? {}),
+    );
+  }
+  mcpAction(id: string, actionId: string, payload?: unknown) {
+    return this.request(
+      `/mcp/builtins/${encodeURIComponent(id)}/action/${encodeURIComponent(actionId)}`,
+      z.object({ ok: z.literal(true), data: z.unknown() }),
+      "POST",
+      payload ?? {},
+    );
   }
   refreshMcp(id: string) {
     return this.request(`/mcp/${encodeURIComponent(id)}/refresh`, mcpCatalogSchema, "POST");
@@ -901,8 +896,7 @@ export class ApiClient {
       send(body: Blob): void;
       upload: {
         onprogress:
-          | ((event: { lengthComputable: boolean; loaded: number; total: number }) => void)
-          | null;
+          ((event: { lengthComputable: boolean; loaded: number; total: number }) => void) | null;
         onload: (() => void) | null;
       };
       onerror: (() => void) | null;
@@ -1011,6 +1005,35 @@ export class ApiClient {
       dataTableClearRequestSchema.parse(input),
     );
   }
+  extensionsStatus() {
+    return this.request("/extensions", extensionsOverviewSchema);
+  }
+  patchExtensionsSettings(input: ExtensionSettingsPatch) {
+    return this.request(
+      "/extensions/settings",
+      extensionsOverviewSchema,
+      "PATCH",
+      extensionSettingsPatchSchema.parse(input),
+    );
+  }
+  checkExtension(pack: ExtensionPack) {
+    return this.request(`/extensions/${pack}/check`, extensionPackStatusSchema, "POST");
+  }
+  downloadExtension(pack: ExtensionPack) {
+    return this.request(`/extensions/${pack}/download`, extensionPackStatusSchema, "POST");
+  }
+  applyExtension(pack: ExtensionPack) {
+    return this.request(`/extensions/${pack}/apply`, extensionPackStatusSchema, "POST");
+  }
+  rollbackExtension(pack: ExtensionPack) {
+    return this.request(`/extensions/${pack}/rollback`, extensionPackStatusSchema, "POST");
+  }
+  checkExtensionHealth(pack: ExtensionPack) {
+    return this.request(`/extensions/${pack}/health`, extensionPackStatusSchema, "POST");
+  }
+  skillsCatalog() {
+    return this.request("/skills", skillsCatalogSchema);
+  }
   revealProviderKey(id: string) {
     return this.request(
       `/providers/${encodeURIComponent(id)}/reveal-key`,
@@ -1051,50 +1074,5 @@ export class ApiClient {
       "PUT",
       ingestStatePatchSchema.parse(input),
     );
-  }
-  mcpUiView(id: string, viewId: string, input?: Partial<McpUiRequest>) {
-    return this.request(
-      `/mcp/builtins/${encodeURIComponent(id)}/ui/${encodeURIComponent(viewId)}`,
-      mcpUiResponseSchema,
-      "POST",
-      mcpUiRequestSchema.parse(input ?? {}),
-    );
-  }
-  mcpAction(id: string, actionId: string, payload?: unknown) {
-    return this.request(
-      `/mcp/builtins/${encodeURIComponent(id)}/action/${encodeURIComponent(actionId)}`,
-      z.object({ ok: z.literal(true), data: z.unknown() }),
-      "POST",
-      payload ?? {},
-    );
-  }
-  extensionsStatus() {
-    return this.request("/extensions", extensionsOverviewSchema);
-  }
-  patchExtensionsSettings(input: ExtensionSettingsPatch) {
-    return this.request(
-      "/extensions/settings",
-      extensionsOverviewSchema,
-      "PATCH",
-      extensionSettingsPatchSchema.parse(input),
-    );
-  }
-  checkExtension(pack: ExtensionPack) {
-    return this.request(`/extensions/${pack}/check`, extensionPackStatusSchema, "POST");
-  }
-  downloadExtension(pack: ExtensionPack) {
-    return this.request(`/extensions/${pack}/download`, extensionPackStatusSchema, "POST");
-  }
-  applyExtension(pack: ExtensionPack) {
-    return this.request(`/extensions/${pack}/apply`, extensionPackStatusSchema, "POST");
-  }
-  rollbackExtension(pack: ExtensionPack) {
-    return this.request(`/extensions/${pack}/rollback`, extensionPackStatusSchema, "POST");
-  }
-  checkExtensionHealth(pack: ExtensionPack) {
-    return this.request(`/extensions/${pack}/health`, extensionPackStatusSchema, "POST");
-  }
-  skillsCatalog() {
-    return this.request("/skills", skillsCatalogSchema);
   }
 }

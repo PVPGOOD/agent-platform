@@ -12,12 +12,12 @@ import {
   Bot,
   BookOpen,
   HardDrive,
-  Library,
   LogOut,
   MessageSquare,
   Moon,
   PanelLeft,
   Plug,
+  Puzzle,
   Settings2,
   ShieldCheck,
   Sun,
@@ -31,10 +31,10 @@ import { Workbench } from "./pages/Workbench.js";
 import { Runs } from "./pages/Runs.js";
 import { Usage } from "./pages/Usage.js";
 import { Memory } from "./pages/Memory.js";
-import { Knowledge } from "./pages/Knowledge.js";
 import { Tools } from "./pages/Tools.js";
 import { Audit } from "./pages/Audit.js";
 import { Ops } from "./pages/Ops.js";
+import { Skills } from "./pages/Skills.js";
 import { Login } from "./pages/Login.js";
 import { BuildInfo, consoleBuild } from "./components/BuildInfo.js";
 import { Button } from "./components/ui/Button.js";
@@ -54,27 +54,19 @@ const pages = [
   { id: "runs", label: "执行记录", icon: Activity },
   { id: "usage", label: "Token 统计", icon: BarChart3 },
   { id: "memory", label: "记忆", icon: BookOpen },
-  { id: "knowledge", label: "资讯库", icon: Library },
   { id: "providers", label: "供应商与模型", icon: Plug },
   { id: "agents", label: "Agent 配置", icon: Bot },
-  { id: "tools", label: "工具与 MCP", icon: Wrench },
+  { id: "skills", label: "Skills", icon: Puzzle },
+  { id: "tools", label: "MCP 与工具", icon: Wrench },
   { id: "audit", label: "安全审计", icon: ShieldCheck },
   { id: "ops", label: "运维", icon: HardDrive },
   { id: "settings", label: "控制台设置", icon: Settings2 },
   { id: "identities", label: "用户与群管理", icon: Users },
 ] as const;
 type Page = (typeof pages)[number]["id"];
-const knowledgeSourcesRoute = "knowledge/sources";
-const consoleRoute = () => {
-  const hash = window.location.hash.slice(1);
-  return hash === "tools/info-feeds" ? knowledgeSourcesRoute : hash;
-};
+const consoleRoute = () => window.location.hash.slice(1);
 const pageId = (hash: string) =>
-  hash === knowledgeSourcesRoute
-    ? "knowledge"
-    : hash.startsWith("tools/") || hash.startsWith("settings/")
-      ? hash.split("/")[0]
-      : hash;
+  hash.startsWith("tools/") || hash.startsWith("settings/") ? hash.split("/")[0] : hash;
 const validPage = (value: string): Page =>
   pages.find((page) => page.id === pageId(value))?.id ?? "simulator";
 
@@ -237,10 +229,6 @@ function AuthenticatedConsole({
     window.addEventListener("hashchange", updatePage);
     return () => window.removeEventListener("hashchange", updatePage);
   }, [confirmDiscard, route]);
-  useEffect(() => {
-    if (route === knowledgeSourcesRoute && window.location.hash === "#tools/info-feeds")
-      window.history.replaceState(window.history.state, "", `#${knowledgeSourcesRoute}`);
-  }, [route]);
   useEffect(() => {
     if (!agentDirty) return;
     const beforeUnload = (event: BeforeUnloadEvent) => {
@@ -408,7 +396,7 @@ function AuthenticatedConsole({
         </header>
         <main
           id="main-content"
-          className={`page-container ${page === "simulator" ? "page-container--workbench" : page === "providers" || page === "knowledge" ? "page-container--wide" : ""}`}
+          className={`page-container ${page === "simulator" ? "page-container--workbench" : page === "providers" ? "page-container--wide" : ""}`}
           tabIndex={-1}
         >
           {page === "simulator" && (
@@ -417,19 +405,11 @@ function AuthenticatedConsole({
           {page === "runs" && <Runs api={api} />}
           {page === "usage" && <Usage api={api} />}
           {page === "memory" && <Memory api={api} />}
-          {page === "knowledge" && (
-            <Knowledge
-              api={api}
-              sourcesOpen={route === knowledgeSourcesRoute}
-              setSourcesOpen={(open) => {
-                window.location.hash = open ? knowledgeSourcesRoute : "knowledge";
-              }}
-            />
-          )}
           {page === "providers" && <Providers api={api} />}
           {page === "agents" && (
             <Agents api={api} onDirtyChange={setAgentDirty} confirmDiscard={confirmDiscard} />
           )}
+          {page === "skills" && <Skills api={api} />}
           {page === "tools" && <Tools api={api} section={route.split("/")[1] ?? ""} />}
           {page === "audit" && <Audit api={api} />}
           {page === "ops" && <Ops api={api} />}

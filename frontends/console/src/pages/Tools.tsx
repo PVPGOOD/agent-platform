@@ -23,6 +23,8 @@ import {
   type SearchMcpCheck,
 } from "@agent-platform/api-contracts";
 import { ActionFeedback, PageHeader, Section } from "../components/Layout.js";
+import { ExtensionUpdateBar } from "../components/ExtensionUpdateBar.js";
+import { McpUiViewHost } from "../components/mcp-ui/McpUiViewHost.js";
 import { Button } from "../components/ui/Button.js";
 import { Dialog } from "../components/ui/Dialog.js";
 import { Badge, LoadError, Skeleton } from "../components/ui/Feedback.js";
@@ -67,7 +69,7 @@ export function Tools({ api, section }: { api: ApiClient; section: string }) {
   const [resetOpen, setResetOpen] = useState(false);
   const resetAction = useAction();
   const data = resource.data;
-  const builtins = data?.builtins.filter(({ id }) => id !== "info-feeds") ?? [];
+  const builtins = data?.builtins ?? [];
   const navItems: Array<{
     id: string;
     label: string;
@@ -98,8 +100,8 @@ export function Tools({ api, section }: { api: ApiClient; section: string }) {
   return (
     <>
       <PageHeader
-        title="工具与 MCP"
-        description="查看已注册的工具，配置内置与外部 MCP 服务。"
+        title="MCP 与工具"
+        description="查看已注册的工具，配置内置与外部 MCP 服务，并独立更新 MCP 扩展目录。"
         action={
           <Button
             variant="ghost"
@@ -114,6 +116,14 @@ export function Tools({ api, section }: { api: ApiClient; section: string }) {
           </Button>
         }
       />
+      <div style={{ marginBottom: "var(--space-4)" }}>
+        <ExtensionUpdateBar
+          api={api}
+          pack="mcp"
+          title="MCP 扩展目录包（mcp-v*）"
+          onApplied={resource.refresh}
+        />
+      </div>
       {(resetAction.error || resetAction.success) && (
         <div style={{ marginBottom: "var(--space-4)" }}>
           <ActionFeedback error={resetAction.error} success={resetAction.success} />
@@ -718,284 +728,301 @@ export function BuiltinMcpPanel({
   };
 
   return (
-    <Section
-      title={view.title}
-      description={view.description}
-      action={
-        <div className="row">
-          {view.id === "sandbox" && (
-            <Button
-              disabled={dirty || !view.enabled}
-              title={dirty || !view.enabled ? "请先启用并保存配置" : "浏览文件与执行命令"}
-              onClick={() => setWorkspace(true)}
-            >
-              <Terminal size={16} />
-              打开工作区
-            </Button>
-          )}
-          {dirty && (
-            <Button variant="ghost" disabled={action.pending} onClick={resetLocalDraft}>
-              撤销
-            </Button>
-          )}
-          <Button
-            variant="primary"
-            disabled={!dirty || action.pending}
-            loading={action.pending}
-            onClick={() => void save()}
-          >
-            保存配置
-          </Button>
-        </div>
-      }
-    >
-      <div className="surface-body compact-stack">
-        {workspace && view.id === "sandbox" && (
-          <SandboxWorkspace
-            key={view.revision}
-            api={api}
-            revision={view.revision}
-            mode={values.useDocker ? "docker" : "host"}
-            close={() => setWorkspace(false)}
-          />
-        )}
-        <div className="mcp-status-bar">
-          <div className="mcp-status-meta">
-            <Checkbox
-              label={`启用 ${view.navLabel}`}
-              checked={enabled}
-              disabled={action.pending}
-              onChange={(event) => setEnabled(event.target.checked)}
-            />
-            {view.supportsCheck && (
-              <Badge
-                tone={
-                  view.status === "ok"
-                    ? "success"
-                    : view.status === "auth" || view.status === "limited"
-                      ? "warning"
-                      : "neutral"
-                }
+    <>
+      <Section
+        title={view.title}
+        description={view.description}
+        action={
+          <div className="row">
+            {view.id === "sandbox" && (
+              <Button
+                disabled={dirty || !view.enabled}
+                title={dirty || !view.enabled ? "请先启用并保存配置" : "浏览文件与执行命令"}
+                onClick={() => setWorkspace(true)}
               >
-                {statusText[view.status]}
-              </Badge>
+                <Terminal size={16} />
+                打开工作区
+              </Button>
             )}
-            {view.statusSummary && <span className="caption">{view.statusSummary}</span>}
-          </div>
-          {view.supportsCheck && (
-            <Button variant="ghost" disabled={action.pending} onClick={() => void check()}>
-              检查状态
+            {dirty && (
+              <Button variant="ghost" disabled={action.pending} onClick={resetLocalDraft}>
+                撤销
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              disabled={!dirty || action.pending}
+              loading={action.pending}
+              onClick={() => void save()}
+            >
+              保存配置
             </Button>
+          </div>
+        }
+      >
+        <div className="surface-body compact-stack">
+          {workspace && view.id === "sandbox" && (
+            <SandboxWorkspace
+              key={view.revision}
+              api={api}
+              revision={view.revision}
+              mode={values.useDocker ? "docker" : "host"}
+              close={() => setWorkspace(false)}
+            />
           )}
-        </div>
+          <div className="mcp-status-bar">
+            <div className="mcp-status-meta">
+              <Checkbox
+                label={`启用 ${view.navLabel}`}
+                checked={enabled}
+                disabled={action.pending}
+                onChange={(event) => setEnabled(event.target.checked)}
+              />
+              {view.supportsCheck && (
+                <Badge
+                  tone={
+                    view.status === "ok"
+                      ? "success"
+                      : view.status === "auth" || view.status === "limited"
+                        ? "warning"
+                        : "neutral"
+                  }
+                >
+                  {statusText[view.status]}
+                </Badge>
+              )}
+              {view.statusSummary && <span className="caption">{view.statusSummary}</span>}
+            </div>
+            {view.supportsCheck && (
+              <Button variant="ghost" disabled={action.pending} onClick={() => void check()}>
+                检查状态
+              </Button>
+            )}
+          </div>
 
-        {visibleFields.length > 0 && (
-          <div className="mcp-field-grid">
-            {visibleFields.map((field) => {
-              if (field.kind === "secret") {
-                const cleared = Boolean(clearedSecrets[field.key]);
-                return (
-                  <div className="compact-stack mcp-field-wide" key={field.key}>
-                    <PasswordField
+          {visibleFields.length > 0 && (
+            <div className="mcp-field-grid">
+              {visibleFields.map((field) => {
+                if (field.kind === "secret") {
+                  const cleared = Boolean(clearedSecrets[field.key]);
+                  return (
+                    <div className="compact-stack mcp-field-wide" key={field.key}>
+                      <PasswordField
+                        label={field.label}
+                        description={field.description}
+                        placeholder={field.placeholder}
+                        value={secrets[field.key] ?? ""}
+                        disabled={action.pending || cleared}
+                        onChange={(event) =>
+                          setSecrets((current) => ({ ...current, [field.key]: event.target.value }))
+                        }
+                      />
+                      {field.hasValue && (
+                        <>
+                          <RevealSecretControl
+                            load={() => api.revealBuiltinSecret(view.id, field.key)}
+                          />
+                          <Checkbox
+                            label={field.clearLabel ?? `清除已保存的 ${field.label}`}
+                            checked={cleared}
+                            disabled={action.pending}
+                            onChange={(event) => {
+                              const next = event.target.checked;
+                              setClearedSecrets((current) => ({ ...current, [field.key]: next }));
+                              if (next) setSecrets((current) => ({ ...current, [field.key]: "" }));
+                            }}
+                          />
+                        </>
+                      )}
+                    </div>
+                  );
+                }
+                if (field.kind === "boolean") {
+                  return (
+                    <div className="mcp-field-wide" key={field.key}>
+                      <Checkbox
+                        label={field.label}
+                        checked={Boolean(values[field.key])}
+                        disabled={action.pending}
+                        onChange={(event) =>
+                          setValues((current) => ({
+                            ...current,
+                            [field.key]: event.target.checked,
+                          }))
+                        }
+                      />
+                    </div>
+                  );
+                }
+                if (field.kind === "number") {
+                  return (
+                    <Input
+                      key={field.key}
+                      type="number"
                       label={field.label}
                       description={field.description}
-                      placeholder={field.placeholder}
-                      value={secrets[field.key] ?? ""}
-                      disabled={action.pending || cleared}
-                      onChange={(event) =>
-                        setSecrets((current) => ({ ...current, [field.key]: event.target.value }))
-                      }
-                    />
-                    {field.hasValue && (
-                      <>
-                        <RevealSecretControl
-                          load={() => api.revealBuiltinSecret(view.id, field.key)}
-                        />
-                        <Checkbox
-                          label={field.clearLabel ?? `清除已保存的 ${field.label}`}
-                          checked={cleared}
-                          disabled={action.pending}
-                          onChange={(event) => {
-                            const next = event.target.checked;
-                            setClearedSecrets((current) => ({ ...current, [field.key]: next }));
-                            if (next) setSecrets((current) => ({ ...current, [field.key]: "" }));
-                          }}
-                        />
-                      </>
-                    )}
-                  </div>
-                );
-              }
-              if (field.kind === "boolean") {
-                return (
-                  <div className="mcp-field-wide" key={field.key}>
-                    <Checkbox
-                      label={field.label}
-                      checked={Boolean(values[field.key])}
+                      min={field.min}
+                      max={field.max}
+                      value={String(values[field.key] ?? field.value)}
                       disabled={action.pending}
                       onChange={(event) =>
-                        setValues((current) => ({ ...current, [field.key]: event.target.checked }))
+                        setValues((current) => ({
+                          ...current,
+                          [field.key]: Number(event.target.value),
+                        }))
                       }
                     />
-                  </div>
-                );
-              }
-              if (field.kind === "number") {
+                  );
+                }
                 return (
                   <Input
                     key={field.key}
-                    type="number"
                     label={field.label}
                     description={field.description}
-                    min={field.min}
-                    max={field.max}
+                    placeholder={field.placeholder}
                     value={String(values[field.key] ?? field.value)}
                     disabled={action.pending}
                     onChange={(event) =>
-                      setValues((current) => ({
-                        ...current,
-                        [field.key]: Number(event.target.value),
-                      }))
+                      setValues((current) => ({ ...current, [field.key]: event.target.value }))
                     }
                   />
                 );
-              }
-              return (
-                <Input
-                  key={field.key}
-                  label={field.label}
-                  description={field.description}
-                  placeholder={field.placeholder}
-                  value={String(values[field.key] ?? field.value)}
-                  disabled={action.pending}
-                  onChange={(event) =>
-                    setValues((current) => ({ ...current, [field.key]: event.target.value }))
-                  }
-                />
-              );
-            })}
-          </div>
-        )}
-
-        {view.toolsets.length > 0 && (
-          <div className="toolset-section">
-            <div className="toolset-section-head">
-              <span className="caption numeric">
-                工具集（已启用 {toolsets.length}/{view.toolsets.length} 组 · {enabledToolCount}{" "}
-                个只读工具）
-              </span>
-              <div className="toolset-section-actions">
-                <Button
-                  variant="ghost"
-                  disabled={action.pending || toolsets.length === view.toolsets.length}
-                  onClick={() => setToolsets(view.toolsets.map((group) => group.id))}
-                >
-                  全选
-                </Button>
-                <Button
-                  variant="ghost"
-                  disabled={action.pending || toolsets.length === 0}
-                  onClick={() => setToolsets([])}
-                >
-                  全不选
-                </Button>
-                {groupedToolsetIds.length > 0 && (
-                  <Button variant="ghost" onClick={() => setAllGroupsExpanded(!allGroupsExpanded)}>
-                    {allGroupsExpanded ? "收起全部" : "展开全部"}
-                  </Button>
-                )}
-              </div>
-            </div>
-            <div className="toolset-list">
-              {view.toolsets.map((group) => {
-                const groupTools = view.tools.filter((tool) => tool.toolset === group.id);
-                const checked = toolsets.includes(group.id);
-                const open = Boolean(expandedGroups[group.id]);
-                return (
-                  <div
-                    className={`toolset-card${open ? " is-open" : ""}${checked ? "" : " is-disabled"}`}
-                    key={group.id}
-                  >
-                    <div className="toolset-card-bar">
-                      <div className="toolset-card-check">
-                        <Checkbox
-                          label={group.label}
-                          checked={checked}
-                          disabled={action.pending}
-                          onChange={(event) => toggleToolset(group.id, event.target.checked)}
-                        />
-                      </div>
-                      {groupTools.length > 0 && (
-                        <button
-                          type="button"
-                          className="toolset-card-toggle"
-                          aria-expanded={open}
-                          onClick={() => toggleGroupExpand(group.id)}
-                        >
-                          <span className="numeric">{groupTools.length} 个工具</span>
-                          {open ? (
-                            <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
-                          ) : (
-                            <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
-                          )}
-                        </button>
-                      )}
-                    </div>
-                    {open && groupTools.length > 0 && (
-                      <div className="toolset-card-body">
-                        <ul className="tool-card-grid">
-                          {groupTools.map((tool) => (
-                            <li className="tool-chip-card word-wrap" key={tool.name}>
-                              <code>{tool.name}</code>
-                              <p className="caption tool-chip-desc" title={tool.description}>
-                                {tool.description}
-                              </p>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                );
               })}
             </div>
-          </div>
-        )}
+          )}
 
-        {ungroupedTools.length > 0 && (
-          <div className="mcp-collapsible">
-            <button
-              type="button"
-              className="mcp-collapsible-head"
-              aria-expanded={toolsExpanded}
-              onClick={() => setToolsExpanded((open) => !open)}
-            >
-              <span className="numeric">内置工具（{ungroupedTools.length} 个）</span>
-              {toolsExpanded ? (
-                <ChevronDown size={15} strokeWidth={1.75} aria-hidden="true" />
-              ) : (
-                <ChevronRight size={15} strokeWidth={1.75} aria-hidden="true" />
-              )}
-            </button>
-            {toolsExpanded && (
-              <div className="mcp-collapsible-body">
-                <ul className="tool-card-grid">
-                  {ungroupedTools.map((tool) => (
-                    <li className="tool-chip-card word-wrap" key={tool.name}>
-                      <code>{tool.name}</code>
-                      <p className="caption tool-chip-desc" title={tool.description}>
-                        {tool.description}
-                      </p>
-                    </li>
-                  ))}
-                </ul>
+          {view.toolsets.length > 0 && (
+            <div className="toolset-section">
+              <div className="toolset-section-head">
+                <span className="caption numeric">
+                  工具集（已启用 {toolsets.length}/{view.toolsets.length} 组 · {enabledToolCount}{" "}
+                  个只读工具）
+                </span>
+                <div className="toolset-section-actions">
+                  <Button
+                    variant="ghost"
+                    disabled={action.pending || toolsets.length === view.toolsets.length}
+                    onClick={() => setToolsets(view.toolsets.map((group) => group.id))}
+                  >
+                    全选
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    disabled={action.pending || toolsets.length === 0}
+                    onClick={() => setToolsets([])}
+                  >
+                    全不选
+                  </Button>
+                  {groupedToolsetIds.length > 0 && (
+                    <Button
+                      variant="ghost"
+                      onClick={() => setAllGroupsExpanded(!allGroupsExpanded)}
+                    >
+                      {allGroupsExpanded ? "收起全部" : "展开全部"}
+                    </Button>
+                  )}
+                </div>
               </div>
-            )}
-          </div>
-        )}
+              <div className="toolset-list">
+                {view.toolsets.map((group) => {
+                  const groupTools = view.tools.filter((tool) => tool.toolset === group.id);
+                  const checked = toolsets.includes(group.id);
+                  const open = Boolean(expandedGroups[group.id]);
+                  return (
+                    <div
+                      className={`toolset-card${open ? " is-open" : ""}${checked ? "" : " is-disabled"}`}
+                      key={group.id}
+                    >
+                      <div className="toolset-card-bar">
+                        <div className="toolset-card-check">
+                          <Checkbox
+                            label={group.label}
+                            checked={checked}
+                            disabled={action.pending}
+                            onChange={(event) => toggleToolset(group.id, event.target.checked)}
+                          />
+                        </div>
+                        {groupTools.length > 0 && (
+                          <button
+                            type="button"
+                            className="toolset-card-toggle"
+                            aria-expanded={open}
+                            onClick={() => toggleGroupExpand(group.id)}
+                          >
+                            <span className="numeric">{groupTools.length} 个工具</span>
+                            {open ? (
+                              <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
+                            ) : (
+                              <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                      {open && groupTools.length > 0 && (
+                        <div className="toolset-card-body">
+                          <ul className="tool-card-grid">
+                            {groupTools.map((tool) => (
+                              <li className="tool-chip-card word-wrap" key={tool.name}>
+                                <code>{tool.name}</code>
+                                <p className="caption tool-chip-desc" title={tool.description}>
+                                  {tool.description}
+                                </p>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
-        <ActionFeedback error={action.error} success={action.success} />
-      </div>
-    </Section>
+          {ungroupedTools.length > 0 && (
+            <div className="mcp-collapsible">
+              <button
+                type="button"
+                className="mcp-collapsible-head"
+                aria-expanded={toolsExpanded}
+                onClick={() => setToolsExpanded((open) => !open)}
+              >
+                <span className="numeric">内置工具（{ungroupedTools.length} 个）</span>
+                {toolsExpanded ? (
+                  <ChevronDown size={15} strokeWidth={1.75} aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={15} strokeWidth={1.75} aria-hidden="true" />
+                )}
+              </button>
+              {toolsExpanded && (
+                <div className="mcp-collapsible-body">
+                  <ul className="tool-card-grid">
+                    {ungroupedTools.map((tool) => (
+                      <li className="tool-chip-card word-wrap" key={tool.name}>
+                        <code>{tool.name}</code>
+                        <p className="caption tool-chip-desc" title={tool.description}>
+                          {tool.description}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
+          <ActionFeedback error={action.error} success={action.success} />
+        </div>
+      </Section>
+      {view.enabled &&
+        view.uiViews?.map((uiView) => (
+          <McpUiViewHost
+            key={`${view.id}:${view.revision}:${uiView.id}`}
+            api={api}
+            mcpId={view.id}
+            viewId={uiView.id}
+          />
+        ))}
+    </>
   );
 }

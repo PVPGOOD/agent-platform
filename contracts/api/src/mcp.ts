@@ -210,45 +210,6 @@ export const mcpCatalogSchema = z.object({
 export type McpCatalog = z.infer<typeof mcpCatalogSchema>;
 export type McpReview = z.infer<typeof mcpReviewSchema>;
 
-export const infoFeedSourceViewSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  toolset: z.string(),
-  category: z.string(),
-  url: z.string(),
-  enabled: z.boolean(),
-  cachedCount: z.number().int().nullable(),
-  lastFetchedAt: z.string().nullable(),
-});
-export type InfoFeedSourceView = z.infer<typeof infoFeedSourceViewSchema>;
-
-export const infoFeedItemViewSchema = z.object({
-  id: z.string(),
-  source: z.string(),
-  sourceName: z.string(),
-  category: z.string(),
-  title: z.string(),
-  url: z.string(),
-  discussionUrl: z.string().optional(),
-  summary: z.string(),
-  author: z.string().optional(),
-  publishedAt: z.string().nullable(),
-  score: z.number().optional(),
-  comments: z.number().optional(),
-  tags: z.array(z.string()),
-});
-export type InfoFeedItemView = z.infer<typeof infoFeedItemViewSchema>;
-
-export const infoFeedsPreviewSchema = z.object({
-  enabled: z.boolean(),
-  retrievedAt: z.string(),
-  totalCollected: z.number().int(),
-  sourceStatus: z.record(z.string(), z.string()),
-  sources: z.array(infoFeedSourceViewSchema),
-  items: z.array(infoFeedItemViewSchema),
-});
-export type InfoFeedsPreview = z.infer<typeof infoFeedsPreviewSchema>;
-
 const workspaceBase = {
   revision: z.number().int().positive(),
   mode: z.enum(["host", "docker"]),
