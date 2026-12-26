@@ -6,10 +6,10 @@ import { formatLocalTime } from "../agents/context.js";
 import {
   compactConversationIfNeeded,
   compactConversationNow,
-  compactTaintedResearchTurns,
   resolveContextBudget,
   type ManualCompactResult,
-} from "../agents/memory.js";
+} from "../agents/compactor.js";
+import { compactTaintedResearchTurns } from "../agents/research-compactor.js";
 import type { MemoryBatchScheduler } from "./memory-scheduler.js";
 interface CompactionDeps {
   store: PlatformStore;
@@ -20,6 +20,12 @@ interface CompactionDeps {
   configure: (agent: AgentDefinition) => AgentDefinition;
   memoryScheduler: MemoryBatchScheduler;
   track: (job: Promise<void>) => void;
+  onCompacted?: (info: {
+    conversationKey: string;
+    manual: boolean;
+    compactedMessages?: number | undefined;
+    summaries?: number | undefined;
+  }) => void;
 }
 
 const SWITCH_COMPACT_ACTIVE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -126,6 +132,7 @@ export class CompactionScheduler {
           ))
         ) {
           this.deps.store.settings.audit("memory.compacted", { messageId: archived.id });
+          this.deps.onCompacted?.({ conversationKey: key, manual: false });
         }
       })
       .catch(() => {
@@ -367,6 +374,12 @@ export class CompactionScheduler {
         if (historyResult.compacted) {
           this.deps.store.settings.audit("memory.compacted", {
             messageId: archived.id,
+            manual: true,
+            compactedMessages: historyResult.compactedMessages,
+            summaries: historyResult.summaries.length,
+          });
+          this.deps.onCompacted?.({
+            conversationKey,
             manual: true,
             compactedMessages: historyResult.compactedMessages,
             summaries: historyResult.summaries.length,

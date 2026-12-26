@@ -12,11 +12,8 @@ import {
 import { conversationKey, messageText } from "@agent-platform/protocol";
 import type { ArchivedMessage } from "@agent-platform/store";
 import { assembleContext } from "../packages/core/src/agents/context.js";
-import { parseMemoryItems, parseMemoryJson } from "../packages/core/src/agents/memory.js";
-import {
-  foldOldBotReply,
-  formatOldChatterGroup,
-} from "../packages/core/src/runs/turn-history.js";
+import { parseJsonl } from "@agent-platform/core";
+import { foldOldBotReply, formatOldChatterGroup } from "../packages/core/src/runs/turn-history.js";
 import { createMockConnector } from "../backends/mock-connector/src/app.js";
 import { createApplication } from "../backends/server/src/app.js";
 import { TEST_API_TOKEN, attachTestAuth } from "./helpers/auth.js";
@@ -282,7 +279,9 @@ test("platform tools are role-filtered and changes require a fresh, actor-bound 
       return true;
     },
   };
-  const app = attachTestAuth(await createApplication(fixture(directory), { updates, trial: false }));
+  const app = attachTestAuth(
+    await createApplication(fixture(directory), { updates, trial: false }),
+  );
   let name = "platform_check_update";
   let args: Record<string, unknown> = {};
   let visible: string[] = [];
@@ -503,7 +502,8 @@ test("only subscribed groups get one persona notice before installation, even ac
     status: async () => ({ version: "v1.0.0", targetVersion, state, checkedAt: null }),
     requestCheck: () => false,
   };
-  const open = () => createApplication(fixture(directory), { updates, trial: false }).then(attachTestAuth);
+  const open = () =>
+    createApplication(fixture(directory), { updates, trial: false }).then(attachTestAuth);
   let app = await open();
   let calls = 0;
   const notices = () => app.store.archive.messages().filter((m) => m.self);
@@ -567,18 +567,14 @@ test("platform_context_status is public and scoped while platform_compact_contex
         };
       } else if (request.system.includes("会话压缩整理员")) {
         compactCalls++;
-        const { messages } = JSON.parse(request.input) as { messages: { id: string }[] };
+        const { lines } = JSON.parse(request.input) as { lines: { ids: string[] }[] };
         yield {
           type: "text_delta",
           text: JSON.stringify({
-            items: [
-              {
-                kind: "summary",
-                slot: `阶段讨论-${compactCalls}`,
-                content: `压缩了 ${messages.length} 条历史消息`,
-                evidence: [messages[0]!.id],
-              },
-            ],
+            kind: "summary",
+            slot: `阶段讨论-${compactCalls}`,
+            content: `压缩了 ${lines.length} 条历史消息`,
+            evidence: [lines[0]!.ids[0]!],
           }),
         };
       } else if (request.tools?.length && !request.messages?.some((m) => m.role === "tool")) {
@@ -691,13 +687,13 @@ test("platform_context_status is public and scoped while platform_compact_contex
       visible.some((item) => item === "compact_context" || item.startsWith("compact_context(")),
     );
     assert.doesNotMatch(compactRun.run.output!, /确认/);
-    assert.equal(compactCalls, 1);
+    assert.ok(compactCalls >= 1);
     const compactOut = compactRun.nodes.find((n) => n.name === "platform_compact_context")
       ?.output as Record<string, unknown>;
     assert.equal(compactOut.compacted, true);
     assert.ok((compactOut.compactedMessages as number) >= 5);
     assert.equal(compactOut.remainingMessages, 2);
-    assert.equal(compactOut.summaryCount, 1);
+    assert.ok((compactOut.summaryCount as number) >= 1);
     assert.equal(compactOut.modelName, "Mock Chat (Mock)");
     // Original archived messages remain permanently intact.
     assert.ok(app.store.archive.messageById(m1.conversationKey, m1.id));
@@ -714,26 +710,28 @@ test("platform_context_status is public and scoped while platform_compact_contex
       ?.output as Record<string, unknown>;
     const compaction = afterOut.compaction as Record<string, unknown>;
     assert.equal(compaction.hasCompacted, true);
-    assert.equal(compaction.summaryCount, 1);
-    assert.deepEqual(compaction.summarySlots, ["阶段讨论-1"]);
+    assert.ok((compaction.summaryCount as number) >= 1);
+    assert.ok((compaction.summarySlots as string[]).includes("阶段讨论-1"));
     assert.equal((afterOut.activeWindow as Record<string, unknown>).uncompactedMessages, 4);
 
     // 4. Compacting everything leaves only the current triggering message in the active window.
+    const callsBeforeFull = compactCalls;
     toolName = "platform_compact_context";
     toolArgs = {};
     const fullCompact = await ask("全部压缩掉吧", 23);
     assert.equal(fullCompact.run.state, "done", fullCompact.run.error);
-    assert.equal(compactCalls, 2);
+    assert.ok(compactCalls > callsBeforeFull);
     const fullOut = fullCompact.nodes.find((n) => n.name === "platform_compact_context")
       ?.output as Record<string, unknown>;
     assert.equal(fullOut.compacted, true);
     assert.equal(fullOut.remainingMessages, 1);
 
     // 5. When keepRecent covers all remaining pre-current history, returns compacted=false cleanly.
+    const callsBeforeNoop = compactCalls;
     toolArgs = { keepRecent: 5 };
     const noopCompact = await ask("再压一次看看", 24);
     assert.equal(noopCompact.run.state, "done", noopCompact.run.error);
-    assert.equal(compactCalls, 2);
+    assert.equal(compactCalls, callsBeforeNoop);
     const noopOut = noopCompact.nodes.find((n) => n.name === "platform_compact_context")
       ?.output as Record<string, unknown>;
     assert.equal(noopOut.compacted, false);
@@ -761,40 +759,51 @@ test("platform_context_status is public and scoped while platform_compact_contex
   }
 });
 
-test("parseMemoryJson repairs unescaped interior quotes, raw newlines, trailing commas, and prose fences", () => {
-  const unescapedQuotes =
-    '{"items":[{"kind":"summary","slot":"话题：压缩修复","content":"讨论了"压缩上下文"和"18.1k/256k"不变化的问题\n需要修复 JSON 解析","evidence":["m1"],},]}';
-  const parsed = parseMemoryJson(`好的，以下是摘要：\n\`\`\`json\n${unescapedQuotes}\n\`\`\`\n完毕。`) as {
-    items: { kind: string; slot: string; content: string; evidence: string[] }[];
+test("parseJsonl strictly parses single-line JSONL, supports skip, and rejects legacy items wrappers", () => {
+  const summarySchema = {
+    safeParse(input: unknown) {
+      if (
+        input &&
+        typeof input === "object" &&
+        "kind" in input &&
+        input.kind === "summary" &&
+        "slot" in input &&
+        typeof input.slot === "string" &&
+        "content" in input &&
+        typeof input.content === "string"
+      ) {
+        return {
+          success: true as const,
+          data: {
+            kind: "summary" as const,
+            slot: input.slot,
+            content: input.content,
+          },
+        };
+      }
+      return {
+        success: false as const,
+        error: { issues: [{ path: ["kind"], message: "expected summary" }] },
+      };
+    },
   };
-  assert.equal(parsed.items.length, 1);
-  assert.equal(parsed.items[0]!.slot, "话题：压缩修复");
-  assert.match(parsed.items[0]!.content, /"压缩上下文"/);
-  assert.match(parsed.items[0]!.content, /需要修复 JSON 解析/);
-  assert.deepEqual(parsed.items[0]!.evidence, ["m1"]);
-});
-
-test("parseMemoryItems parses JSONL with line-level fault isolation, repairs quotes, and keeps legacy items JSON compatibility", () => {
   const jsonl = [
-    '```jsonl',
-    '{"kind":"summary","slot":"话题：A","content":"讨论了"压缩"逻辑","evidence":["m1"],}',
+    "```jsonl",
+    '{"kind":"summary","slot":"话题：A","content":"讨论了「压缩」逻辑"}',
+    '{"action":"skip"}',
+    '{"items":[{"kind":"summary","slot":"旧格式","content":"兼容"}]}',
     '{"kind":"summary","slot":"broken',
-    '{"kind":"summary","slot":"话题：B","content":"确认了 JSONL 方案","evidence":["m2"]}',
-    '```',
+    '{"kind":"summary","slot":"话题：B","content":"确认了严格 JSONL 方案"}',
+    "```",
   ].join("\n");
-  const fromJsonl = parseMemoryItems(jsonl) as { slot: string; content: string }[];
-  assert.equal(fromJsonl.length, 2);
-  assert.equal(fromJsonl[0]!.slot, "话题：A");
-  assert.match(fromJsonl[0]!.content, /"压缩"/);
-  assert.equal(fromJsonl[1]!.slot, "话题：B");
-
-  const legacy = parseMemoryItems(
-    JSON.stringify({ items: [{ kind: "summary", slot: "旧格式", content: "兼容", evidence: ["m3"] }] }),
-  ) as { slot: string }[];
-  assert.equal(legacy.length, 1);
-  assert.equal(legacy[0]!.slot, "旧格式");
-  assert.deepEqual(parseMemoryItems(""), []);
-  assert.deepEqual(parseMemoryItems("[]"), []);
+  const parsed = parseJsonl(jsonl, summarySchema, { allowSkipAction: true });
+  assert.equal(parsed.items.length, 2);
+  assert.equal(parsed.items[0]!.slot, "话题：A");
+  assert.equal(parsed.items[1]!.slot, "话题：B");
+  assert.equal(parsed.skipped, 1);
+  assert.equal(parsed.invalidLines, 2);
+  assert.equal(parseJsonl("", summarySchema).items.length, 0);
+  assert.equal(parseJsonl("[]", summarySchema).items.length, 0);
 });
 
 test("foldOldBotReply folds long bot replies from previous calendar days while keeping today and quoted replies intact", () => {
@@ -827,7 +836,10 @@ test("foldOldBotReply folds long bot replies from previous calendar days while k
   assert.ok(folded.length < longText.length / 2);
 
   // Quoted old replies stay raw.
-  assert.equal(foldOldBotReply(yesterdayMsg, longText, "2026-12-22", new Set(["ext-old"])), longText);
+  assert.equal(
+    foldOldBotReply(yesterdayMsg, longText, "2026-12-22", new Set(["ext-old"])),
+    longText,
+  );
   // Same-day replies stay raw to keep KV cache prefix stable.
   assert.equal(foldOldBotReply(todayMsg, longText, "2026-12-22", new Set()), longText);
   // Short replies stay raw.

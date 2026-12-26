@@ -414,6 +414,14 @@ export interface ContextWindowSummary {
   hasCompacted: boolean;
   compactedThroughAt: string | null;
   activeSummaryCount: number;
+  sessionDigests?: {
+    topic: string;
+    summary: string;
+    startAt: string;
+    endAt: string;
+    messageCount: number;
+    speakers: string[];
+  }[];
 }
 
 export function assembleContext(
@@ -497,6 +505,51 @@ export function assembleContext(
       ageLabel: item.ageLabel,
       tags: item.tags,
     }));
+  // Dynamic multi-turn re-activation (A -> B -> D -> E -> ... in the trailing dynamic context):
+  // Score contextual memories against the entire active human turn sequence with recency decay
+  // (zero hardcoded 2-turn cutoff, zero prefix KV-Cache churn) so the model plans its reply
+  // dynamically based on whatever memories resonate with the evolving conversation.
+  const humanTurns = [
+    ...history
+      .filter((item) => !item.self && item.id !== current.id)
+      .map((item) => contextualMessageText(item.message, botUserId).toLowerCase()),
+    contextualMessageText(current.message, botUserId).toLowerCase(),
+  ].filter(Boolean);
+  const scoredHits = allScored
+    .filter((item) => item.scope === "speaker" && item.activation === "contextual")
+    .map((item) => {
+      const terms = [item.slot, ...item.tags]
+        .map((t) => t.trim().toLowerCase())
+        .filter((t) => t.length >= 2);
+      if (!terms.length) return null;
+      let score = 0;
+      const lastIdx = humanTurns.length - 1;
+      for (let i = lastIdx; i >= 0; i--) {
+        const text = humanTurns[i]!;
+        const hitCount = terms.reduce((sum, term) => sum + (text.includes(term) ? 1 : 0), 0);
+        if (hitCount > 0) {
+          // Recency decay across arbitrarily long chains (A->B->D->E->F->G)
+          const distance = lastIdx - i;
+          score += hitCount * 0.72 ** distance;
+        }
+      }
+      if (score <= 0) return null;
+      return {
+        item,
+        relevance: Math.round(Math.min(1, score * (0.6 + item.weight * 0.4)) * 100) / 100,
+      };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+    .sort((a, b) => b.relevance - a.relevance)
+    .slice(0, 4);
+  const activeMemoryHits = scoredHits.map(({ item, relevance }) => ({
+    slot: item.slot,
+    kind: item.kind,
+    content: item.content,
+    relevance,
+    ageLabel: item.ageLabel,
+    ...(item.tags.length ? { tags: item.tags } : {}),
+  }));
   const computedDecay =
     topicDecay ?? buildConversationDecay(current, history, memory, currentIso, botUserId);
 
@@ -543,6 +596,7 @@ export function assembleContext(
     ...(computedDecay ? { topicDecay: computedDecay } : {}),
     ...(activeMemory.length ? { memory: activeMemory } : {}),
     ...(memoryIndex.length ? { memoryIndex } : {}),
+    ...(activeMemoryHits.length ? { activeMemoryHits } : {}),
     ...(systemEvents?.length ? { systemEvents } : {}),
     ...(quoted.length
       ? {

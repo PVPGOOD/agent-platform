@@ -490,20 +490,16 @@ test("structured compact preserves speaker viewpoints and memory_recall re-reads
     },
     async *stream(request: ModelRequest) {
       if (request.purpose === "memory" || request.system.includes("会话压缩")) {
-        const parsed = JSON.parse(request.input) as { messages: Array<{ id: string }> };
-        const ids = parsed.messages.map((m) => m.id);
+        const parsed = JSON.parse(request.input) as { lines: Array<{ ids: string[] }> };
+        const ids = parsed.lines.flatMap((line) => line.ids);
         yield {
           type: "text_delta",
           text: JSON.stringify({
-            items: [
-              {
-                kind: "summary",
-                slot: "话题：缓存与存储选型",
-                content:
-                  "阿梨提议上 Redis 便于扩展；老陈主张单机先用 SQLite WAL 省运维；小周赞成 SQLite WAL 但提醒冷备方案未定。",
-                evidence: [ids[0]!, ids.at(-1)!],
-              },
-            ],
+            kind: "summary",
+            slot: "话题：缓存与存储选型",
+            content:
+              "阿梨提议上 Redis 便于扩展；老陈主张单机先用 SQLite WAL 省运维；小周赞成 SQLite WAL 但提醒冷备方案未定。",
+            evidence: [ids[0]!, ids.at(-1)!],
           }),
         };
       } else {
@@ -540,21 +536,24 @@ test("structured compact preserves speaker viewpoints and memory_recall re-reads
     assert.equal(result.compacted, true);
     assert.equal(result.compactedMessages, 3);
     assert.equal(result.summaries.length, 1);
-    // Deterministic span header preserves message count & speaker list.
-    assert.match(result.summaries[0]!.content, /3条/);
+    // Compact v2 stores pure semantic conclusions without duplicated timestamp headers.
+    assert.doesNotMatch(result.summaries[0]!.content, /^\[20\d{2}-/);
     assert.match(result.summaries[0]!.content, /阿梨/);
     assert.match(result.summaries[0]!.content, /老陈/);
 
-    // memory.search returns evidenceIds and archive.messagesBetween retrieves original compacted messages.
-    const hits = store.memory.search(m4.conversationKey, "mock:alice", "SQLite 备份", 10, true);
-    assert.equal(hits.length, 1);
-    assert.ok(hits[0]!.evidenceIds.includes(m1.id));
-    assert.ok(hits[0]!.evidenceIds.includes(m3.id));
+    // Compact v2 stores structured digests directly in `session_digests` (no memory_items dual-write).
+    const digests = store.memory.listDigests(m4.conversationKey, 6);
+    assert.equal(digests.length, 1);
+    assert.equal(digests[0]!.messageCount, 3);
+    assert.ok(digests[0]!.speakers.includes("阿梨"));
+    assert.ok(digests[0]!.speakers.includes("老陈"));
+    assert.ok(digests[0]!.evidenceIds.includes(m1.id));
+    assert.ok(digests[0]!.evidenceIds.includes(m3.id));
 
     const linked = store.archive.messagesBetween(
       m4.conversationKey,
-      hits[0]!.evidenceIds[0]!,
-      hits[0]!.evidenceIds.at(-1)!,
+      digests[0]!.evidenceIds[0]!,
+      digests[0]!.evidenceIds.at(-1)!,
       20,
     );
     assert.equal(linked.length, 3);
@@ -1186,17 +1185,13 @@ test("memory organizer handles short replies, 8h time gaps, multi-msg evidence, 
           yield {
             type: "text_delta",
             text: JSON.stringify({
-              items: [
-                {
-                  kind: "profile",
-                  slot: "技术栈",
-                  content: "主力语言 C#",
-                  horizon: "long",
-                  activation: "contextual",
-                  tags: ["C#", "编程"],
-                  evidence: [parsed.trigger],
-                },
-              ],
+              kind: "profile",
+              slot: "技术栈",
+              content: "主力语言 C#",
+              horizon: "long",
+              activation: "contextual",
+              tags: ["C#", "编程"],
+              evidence: [parsed.trigger],
             }),
           };
         } else if (current.text.includes("退烧好了")) {
@@ -1205,30 +1200,28 @@ test("memory organizer handles short replies, 8h time gaps, multi-msg evidence, 
           const prevUser = parsed.messages.find((m) => m.text.includes("低烧"));
           yield {
             type: "text_delta",
-            text: JSON.stringify({
-              items: [
-                {
-                  action: "retire",
-                  kind: "profile",
-                  slot: "近期：健康状况",
-                  content: "用户已退烧恢复",
-                  evidence: [parsed.trigger],
-                },
-                {
-                  kind: "preference",
-                  slot: "饮品与咖啡",
-                  content: "喜欢冰美式和冷萃",
-                  horizon: "long",
-                  activation: "contextual",
-                  tags: ["咖啡", "饮品"],
-                  evidence: prevUser?.id ? [prevUser.id, parsed.trigger] : [parsed.trigger],
-                  supersedes: ["旧咖啡槽"],
-                },
-              ],
-            }),
+            text: [
+              JSON.stringify({
+                action: "retire",
+                kind: "profile",
+                slot: "近期：健康状况",
+                content: "用户已退烧恢复",
+                evidence: [parsed.trigger],
+              }),
+              JSON.stringify({
+                kind: "preference",
+                slot: "饮品与咖啡",
+                content: "喜欢冰美式和冷萃",
+                horizon: "long",
+                activation: "contextual",
+                tags: ["咖啡", "饮品"],
+                evidence: prevUser?.id ? [prevUser.id, parsed.trigger] : [parsed.trigger],
+                supersedes: ["旧咖啡槽"],
+              }),
+            ].join("\n"),
           };
         } else {
-          yield { type: "text_delta", text: '{"items":[]}' };
+          yield { type: "text_delta", text: '{"action":"skip"}' };
         }
       } else {
         yield { type: "text_delta", text: "收到" };
@@ -1317,25 +1310,23 @@ test("Platform Users & Groups unify cross-group qq-official OpenIDs, roles, and 
         consolidationPrompt = request.input;
         yield {
           type: "text_delta",
-          text: JSON.stringify({
-            items: [
-              {
-                kind: "profile",
-                slot: "所在地",
-                content: "深圳（2026-12 最新）",
-                horizon: "long",
-                activation: "global",
-                tags: ["所在地", "城市"],
-                supersedes: ["所在地 (合并)"],
-              },
-              {
-                action: "retire",
-                kind: "profile",
-                slot: "近期：健康状况",
-                content: "14天前低烧已过期",
-              },
-            ],
-          }),
+          text: [
+            JSON.stringify({
+              kind: "profile",
+              slot: "所在地",
+              content: "深圳（2026-12 最新）",
+              horizon: "long",
+              activation: "global",
+              tags: ["所在地", "城市"],
+              supersedes: ["所在地 (合并)"],
+            }),
+            JSON.stringify({
+              action: "retire",
+              kind: "profile",
+              slot: "近期：健康状况",
+              content: "14天前低烧已过期",
+            }),
+          ].join("\n"),
         };
       } else {
         yield { type: "text_delta", text: "收到" };
@@ -1509,38 +1500,38 @@ test("organizeMemory anchors omitted/external evidence for speaker preferences w
         const parsed = JSON.parse(request.input) as { trigger: string };
         yield {
           type: "text_delta",
-          text: JSON.stringify({
-            items: [
-              {
-                kind: "preference",
-                slot: "沟通雷点",
-                content: "反感「喵」口癖和颜文字，要求主动屏蔽",
-                horizon: "long",
-                activation: "global",
-                tags: ["沟通雷点", "人设覆盖"],
-              },
-              {
-                kind: "preference",
-                slot: "外部ID引用",
-                content: "通过外部 messageId 也能被映射保存",
-                horizon: "long",
-                activation: "global",
-                evidence: ["ext-msg-101"],
-              },
-              {
-                kind: "preference",
-                slot: "伪造ID应被拒",
-                content: "不应该写入",
-                evidence: ["fabricated-id-999"],
-              },
-              {
-                kind: "consensus",
-                slot: "单人共识应被拒",
-                content: "单人不能形成群共识",
-                evidence: [parsed.trigger],
-              },
-            ],
-          }),
+          text: [
+            {
+              kind: "preference",
+              slot: "沟通雷点",
+              content: "反感「喵」口癖和颜文字，要求主动屏蔽",
+              horizon: "long",
+              activation: "global",
+              tags: ["沟通雷点", "人设覆盖"],
+            },
+            {
+              kind: "preference",
+              slot: "外部ID引用",
+              content: "通过外部 messageId 也能被映射保存",
+              horizon: "long",
+              activation: "global",
+              evidence: ["ext-msg-101"],
+            },
+            {
+              kind: "preference",
+              slot: "伪造ID应被拒",
+              content: "不应该写入",
+              evidence: ["fabricated-id-999"],
+            },
+            {
+              kind: "consensus",
+              slot: "单人共识应被拒",
+              content: "单人不能形成群共识",
+              evidence: [parsed.trigger],
+            },
+          ]
+            .map((entry) => JSON.stringify(entry))
+            .join("\n"),
         };
       } else {
         yield { type: "text_delta", text: "好的。" };
@@ -1606,19 +1597,19 @@ test("pending memory resumes and batches two speakers without mixing their evide
       const [first, second, third] = input.triggers;
       yield {
         type: "text_delta",
-        text: JSON.stringify({
-          items: [
-            { kind: "preference", slot: "饮品", content: "喜欢冰美式", evidence: [first] },
-            { kind: "preference", slot: "饮品", content: "喜欢乌龙茶", evidence: [second] },
-            { kind: "preference", slot: "饮品", content: "改喝拿铁", evidence: [third] },
-            {
-              kind: "preference",
-              slot: "串台",
-              content: "喜欢两种饮品",
-              evidence: [first, second],
-            },
-          ],
-        }),
+        text: [
+          { kind: "preference", slot: "饮品", content: "喜欢冰美式", evidence: [first] },
+          { kind: "preference", slot: "饮品", content: "喜欢乌龙茶", evidence: [second] },
+          { kind: "preference", slot: "饮品", content: "改喝拿铁", evidence: [third] },
+          {
+            kind: "preference",
+            slot: "串台",
+            content: "喜欢两种饮品",
+            evidence: [first, second],
+          },
+        ]
+          .map((entry) => JSON.stringify(entry))
+          .join("\n"),
       };
       yield { type: "end", reason: "stop" };
     },
@@ -1675,19 +1666,15 @@ test("memory batching defers under 15 messages, flushes before compaction, and r
       if (request.system.includes("会话压缩")) {
         compactCalls++;
         organizeSeenBeforeCompact = organizeCalls;
-        const parsed = JSON.parse(request.input) as { messages: Array<{ id: string }> };
+        const parsed = JSON.parse(request.input) as { lines: Array<{ ids: string[] }> };
         yield { type: "usage", input: 320, output: 80, cachedInput: 100 };
         yield {
           type: "text_delta",
           text: JSON.stringify({
-            items: [
-              {
-                kind: "summary",
-                slot: "话题：压缩前讨论",
-                content: "成员聊到了咖啡与日常。",
-                evidence: [parsed.messages[0]!.id, parsed.messages.at(-1)!.id],
-              },
-            ],
+            kind: "summary",
+            slot: "话题：压缩前讨论",
+            content: "成员聊到了咖啡与日常。",
+            evidence: [parsed.lines[0]!.ids[0]!, parsed.lines.at(-1)!.ids.at(-1)!],
           }),
         };
       } else {
@@ -1702,18 +1689,14 @@ test("memory batching defers under 15 messages, flushes before compaction, and r
         yield { type: "usage", input: 450, output: 90, cachedInput: 200 };
         yield {
           type: "text_delta",
-          text: JSON.stringify({
-            items: espressoTrigger
-              ? [
-                  {
-                    kind: "preference",
-                    slot: "咖啡偏好",
-                    content: "常喝浅烘耶加雪菲",
-                    evidence: [espressoTrigger],
-                  },
-                ]
-              : [],
-          }),
+          text: espressoTrigger
+            ? JSON.stringify({
+                kind: "preference",
+                slot: "咖啡偏好",
+                content: "常喝浅烘耶加雪菲",
+                evidence: [espressoTrigger],
+              })
+            : '{"action":"skip"}',
         };
       }
       yield { type: "end", reason: "stop" };

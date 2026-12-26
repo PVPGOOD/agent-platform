@@ -107,6 +107,11 @@ export interface ExtensionManagerOptions {
   vault?: CredentialVault;
   fetchImpl?: typeof fetch;
   isIdle?: () => boolean;
+  onPackUpdated?: (event: {
+    pack: ExtensionPack;
+    version: string;
+    previousVersion: string | null;
+  }) => void;
   /** Allow custom loopback HTTP origin during tests only. */
   allowLoopbackFetch?: boolean;
 }
@@ -1040,6 +1045,11 @@ export class ExtensionManager {
     }
 
     this.store.settings.audit("extensions.auto_updated", {
+      pack,
+      version: readyVersion,
+      previousVersion: status.previousVersion,
+    });
+    this.options.onPackUpdated?.({
       pack,
       version: readyVersion,
       previousVersion: status.previousVersion,

@@ -46,7 +46,30 @@ export {
   DEFAULT_CONTEXT_BUDGET_TOKENS,
   resolveContextBudget,
   type ManualCompactResult,
-} from "./agents/memory.js";
+} from "./agents/compactor.js";
+export {
+  formatJsonl,
+  parseJsonl,
+  type JsonlParseResult,
+  type JsonlSchema,
+} from "./agents/jsonl.js";
+export {
+  sanitizeAndMergeBursts,
+  sanitizeChatText,
+  segmentBySilence,
+  type ConversationSegment,
+  type SanitizeMessagesOptions,
+  type SanitizeTextOptions,
+  type SanitizedChatLine,
+} from "./agents/chat-sanitize.js";
+export { distillPlaybook, type PlaybookDistillResult } from "./agents/playbook-distiller.js";
+export {
+  SteeringChannel,
+  formatSteeringJsonl,
+  type SteeringEvent,
+  type SteeringEventInput,
+  type SteeringUrgency,
+} from "./runs/steering.js";
 export { loadConversationMedia, type LoadedConversationMedia } from "./agents/media.js";
 export { agentToolCatalog } from "./agents/tool-catalog.js";
 export {

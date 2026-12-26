@@ -66,6 +66,15 @@ export function MemoryPanel({
     undefined,
     { scope: api, key: `memory:${mode}:${targetId}:${includeRetired}` },
   );
+  const digests = useResource(
+    useCallback(
+      () => (mode === "conversation" ? api.sessionDigests(targetId, 12) : Promise.resolve([])),
+      [api, mode, targetId],
+    ),
+    undefined,
+    { scope: api, key: `digests:${mode}:${targetId}` },
+  );
+  const digestDelete = useAction();
   const [tab, setTab] = useState<MemoryTab>("all");
   const [horizonFilter, setHorizonFilter] = useState<HorizonFilter>("all");
   const [activationFilter, setActivationFilter] = useState<ActivationFilter>("all");
@@ -558,6 +567,64 @@ export function MemoryPanel({
           />
         )}
       </section>
+      {mode === "conversation" && (digests.data?.length ?? 0) > 0 && (
+        <section className="surface" aria-label="Compact v2 滚动摘要">
+          <div className="memory-toolbar">
+            <div className="inline-heading">
+              <h2>滚动话题摘要</h2>
+              <Badge tone="neutral">Compact v2</Badge>
+              <span className="caption numeric">{number(digests.data!.length)} 条</span>
+            </div>
+            <span className="caption">独立于长期记忆存储，纯噪音段已自动跳过</span>
+          </div>
+          <div className="memory-grid memory-grid--standalone">
+            {digests.data!.map((digest) => (
+              <article className="memory-card" key={digest.id}>
+                <div className="memory-row-head">
+                  <div className="inline-heading">
+                    <h3 className="word-wrap">{digest.topic}</h3>
+                  </div>
+                  <div className="memory-row-actions">
+                    <Button
+                      variant="ghost"
+                      shape="rounded"
+                      iconOnly
+                      className="workbench-directory-delete"
+                      aria-label={`删除滚动摘要：${digest.topic}`}
+                      title="删除滚动摘要"
+                      disabled={digestDelete.pending}
+                      onClick={() =>
+                        void digestDelete
+                          .execute(
+                            () => api.deleteSessionDigest(targetId, digest.id),
+                            `已删除滚动摘要「${digest.topic}」`,
+                          )
+                          .then((res) => {
+                            if (res.ok) digests.refresh();
+                          })
+                      }
+                    >
+                      <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+                <p className="memory-row-content word-wrap">{digest.summary}</p>
+                <div className="caption memory-row-meta word-wrap">
+                  <span className="numeric">{number(digest.messageCount)} 条</span>
+                  {digest.speakers.length > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{digest.speakers.slice(0, 6).join("、")}</span>
+                    </>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <span className="numeric">{digest.startAt.slice(5, 16)}</span>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
       {editor && (
         <MemoryEditorDialog
           api={api}

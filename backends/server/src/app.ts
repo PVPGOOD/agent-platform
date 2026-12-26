@@ -106,6 +106,7 @@ export async function createApplication(
     },
   });
   let inboundMediaRef: InboundMedia | undefined;
+  let broadcastsRef: SystemBroadcastService | undefined;
   const readGitHubToken = () =>
     extensionsRef?.pluginAdapter("github")?.revealSecret("github.token") ?? undefined;
   const sandbox = new SandboxMcpConfiguration(
@@ -235,6 +236,15 @@ export async function createApplication(
     builtinRegistry: builtinMcps,
     vault,
     isIdle: () => platform.isIdle(),
+    onPackUpdated: ({ pack, version, previousVersion }) => {
+      broadcastsRef?.notifyContext(
+        pack === "skills" ? "skills.changed" : "mcp.changed",
+        pack === "skills" ? "Skills 扩展已更新" : "MCP 扩展已更新",
+        `${pack} 扩展包已热更新：${previousVersion ?? "无"} → ${version}。`,
+        { scope: "all_groups" },
+        { pack, version, previousVersion },
+      );
+    },
   });
   extensionsRef = extensions;
   extensions.loadInstalledOverlays();
@@ -251,6 +261,7 @@ export async function createApplication(
     connector,
     deployment?.updates,
   );
+  broadcastsRef = broadcasts;
   const pricing = new ModelPricingCatalog(store);
   const controls = new PlatformControls(
     store,
@@ -290,6 +301,17 @@ export async function createApplication(
     (id, seg, signal) => inboundMedia.resolve(id, seg, signal),
     (archived, run) => controls.command(archived, run),
     (conversationKey) => broadcasts.contextEventsFor(conversationKey),
+    ({ conversationKey, manual, compactedMessages, summaries }) => {
+      broadcasts.notifyContext(
+        "context.compacted",
+        manual ? "会话已手动压缩" : "会话已自动压缩",
+        compactedMessages !== undefined
+          ? `已压缩 ${compactedMessages} 条旧消息并沉淀 ${summaries ?? 0} 条滚动摘要（原始归档保留可查）。`
+          : "早期消息已按静默段压缩为滚动摘要（纯噪音段自动跳过，原始归档保留可查）。",
+        { scope: "groups", conversationKeys: [conversationKey] },
+        { manual, compactedMessages, summaries },
+      );
+    },
   );
   platform.setIngestPausedCheck((connectorId, conversationKey) => {
     const paused = store.settings.get<{ conversations?: string[]; connectors?: string[] }>(

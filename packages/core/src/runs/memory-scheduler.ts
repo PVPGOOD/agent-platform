@@ -8,7 +8,7 @@ import {
   MEMORY_BATCH_MAX_WAIT_MS,
   MEMORY_BATCH_MESSAGES,
   MEMORY_BATCH_TOKENS,
-} from "../agents/memory.js";
+} from "../agents/memory-organizer.js";
 import type { MemoryService } from "../agents/memory-service.js";
 import type { AgentRunner } from "../agents/runner.js";
 

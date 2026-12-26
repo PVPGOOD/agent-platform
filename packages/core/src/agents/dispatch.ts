@@ -112,13 +112,7 @@ export function createDispatcher({
         gap: "该任务本轮已用完执行预算。直接用已有交接回答，缺口明确标注，不要重新派发。",
       };
     }
-    // A resumed inspection can switch from listing a directory to opening an archive.
-    const requestedPlan =
-      name === "coding" &&
-      requestedBudget?.plan === "inventory" &&
-      tasks.some((task) => /解压|解包|包内文件|\b(?:unpack|extract|unzip)\b/i.test(task))
-        ? "archive"
-        : requestedBudget?.plan;
+    const requestedPlan = requestedBudget?.plan;
     const codingPlan =
       requestedPlan === "archive" ||
       requestedPlan === "inventory" ||
@@ -202,8 +196,13 @@ export function createDispatcher({
         workerBudgets.set(sessionId, workerBudget);
         if (name === "research") researchSessions.add(sessionId);
       }
-      const control = new WorkerControl(sessionId, task, checkpoints, toolContext.signal, () =>
-        options.live?.progress(),
+      const control = new WorkerControl(
+        sessionId,
+        task,
+        checkpoints,
+        toolContext.signal,
+        () => options.live?.progress(),
+        (event) => options.live?.notifyWorkerMilestone(event),
       );
       return {
         sessionId,
@@ -387,11 +386,6 @@ export function createDispatcher({
         ...guides.map(
           (guide) => `已加载 ${guide.name}，直接按以下指南执行，无需重复读取：\n${guide.content}`,
         ),
-        ...(loadedSkillKeys.has("model-benchmark")
-          ? [
-              "优先同页同版的用户专项对照表，以具体测试名聚焦。交接完整表头、行、单位和档位，缺项标明。",
-            ]
-          : []),
         ...(name === "coding" && resumed
           ? [
               "复用 resumedCoding 中 git 的 cwd、HEAD 及 inspectedFiles，直接查尚缺的文件或 diff，不重扫已知仓库。",

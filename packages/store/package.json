@@ -18,6 +18,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@agent-platform/protocol": "workspace:*"
+    "@agent-platform/protocol": "workspace:*",
+    "graphology": "^0.26.0",
+    "sqlite-vec": "^0.1.9"
   }
 }

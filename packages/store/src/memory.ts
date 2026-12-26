@@ -1,5 +1,6 @@
 import { now } from "@agent-platform/protocol";
 import type { StoreDatabase } from "./database.js";
+import { MemoryGraphIndex, MemoryVectorIndex, fuseRrf } from "./memory-index.js";
 import type { ArchivedMessage } from "./records.js";
 import type { SettingsRepository } from "./settings.js";
 import type { UsersRepository } from "./users.js";
@@ -31,6 +32,21 @@ export interface MemorySubjectSummary {
   activeCount: number;
   retiredCount: number;
   latestAt: string | null;
+}
+
+export interface SessionDigestRecord {
+  id: string;
+  conversationKey: string;
+  startMessageId: string;
+  endMessageId: string;
+  startAt: string;
+  endAt: string;
+  messageCount: number;
+  speakers: string[];
+  topic: string;
+  summary: string;
+  evidenceIds: string[];
+  createdAt: string;
 }
 
 export interface MessageMemoryCaptureSummary {
@@ -191,11 +207,38 @@ const participantsQuery = `SELECT DISTINCT pu.id, pu.display_name AS name, pu.id
   WHERE gm.conversation_key = ?`;
 
 export class MemoryRepository {
+  readonly vectors: MemoryVectorIndex;
+  readonly graph: MemoryGraphIndex;
+
   constructor(
     private readonly db: StoreDatabase,
     private readonly settings: SettingsRepository,
     private readonly users: UsersRepository,
-  ) {}
+  ) {
+    this.vectors = new MemoryVectorIndex(db.sql, db.vecAvailable);
+    this.graph = new MemoryGraphIndex();
+    this.rebuildGraphIndex();
+  }
+
+  private rebuildGraphIndex(): void {
+    this.graph.clear();
+    const rows = this.db.sql
+      .prepare(
+        `SELECT m.id, m.subject, m.slot, m.tags
+         FROM memory_items m
+         JOIN memory_versions v ON v.item_id=m.id AND v.valid_to IS NULL
+         WHERE v.status='active'`,
+      )
+      .all() as { id: string; subject: string; slot: string; tags: string }[];
+    for (const row of rows) {
+      this.graph.upsert({
+        id: row.id,
+        subject: row.subject,
+        slot: row.slot,
+        tags: parseTags(row.tags),
+      });
+    }
+  }
 
   private resolveSubject(subject: string): string {
     if (subject === "group") return "group";
@@ -476,6 +519,7 @@ export class MemoryRepository {
       date?: string | undefined;
       startDate?: string | undefined;
       endDate?: string | undefined;
+      queryEmbedding?: readonly number[] | Float32Array | undefined;
     },
   ): (MemoryEntry & { evidenceIds: string[] })[] {
     const resolvedSubject = this.resolveSubject(actorSubject);
@@ -549,7 +593,22 @@ export class MemoryRepository {
     const terms = query?.trim()
       ? query.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6)
       : [];
+    // Accelerate >=3-char queries via SQLite trigram FTS5 while keeping 1-2 char CJK substring recall.
+    const ftsHitIds = new Set<string>();
+    const longTerms = terms.filter((term) => term.length >= 3);
+    if (longTerms.length > 0) {
+      const ftsQuery = longTerms.map((t) => `"${t.replace(/"/g, '""')}"`).join(" OR ");
+      try {
+        const rows = this.db.sql
+          .prepare("SELECT item_id AS id FROM memory_fts WHERE memory_fts MATCH ? LIMIT 200")
+          .all(ftsQuery) as { id: string }[];
+        for (const row of rows) ftsHitIds.add(row.id);
+      } catch {
+        // Ignore malformed FTS expressions and fall back to in-memory lexical matching.
+      }
+    }
     const matchesTerms = (item: MemoryEntry, mode: "and" | "or") => {
+      if (mode === "or" && ftsHitIds.has(item.id)) return true;
       const hay =
         `${item.slot} ${item.tags.join(" ")} ${item.content} ${item.kind} ${item.subjectName ?? ""}`.toLowerCase();
       return mode === "and"
@@ -559,6 +618,31 @@ export class MemoryRepository {
     let matched = terms.length ? filtered.filter((item) => matchesTerms(item, "and")) : filtered;
     if (matched.length === 0 && terms.length > 1) {
       matched = filtered.filter((item) => matchesTerms(item, "or"));
+    }
+    if (filters?.queryEmbedding && this.vectors.available) {
+      const allowedById = new Map(filtered.map((item) => [item.id, item]));
+      const vecHits = this.vectors
+        .search(filters.queryEmbedding, Math.max(limit * 3, 24))
+        .filter((hit) => allowedById.has(hit.itemId));
+      const lexicalIds = matched.map((item) => item.id);
+      const vectorIds = vecHits.map((hit) => hit.itemId);
+      const seedIds = [...new Set([...vectorIds.slice(0, 4), ...lexicalIds.slice(0, 4)])];
+      const graphIds = seedIds.length
+        ? this.graph
+            .expandNeighbors(seedIds, {
+              allowedIds: new Set(allowedById.keys()),
+              limit: Math.max(limit, 8),
+            })
+            .map((hit) => hit.itemId)
+        : [];
+      const fused = fuseRrf([lexicalIds, vectorIds, graphIds], {
+        weights: [1.0, 1.2, 0.45],
+      });
+      if (fused.length > 0) {
+        matched = fused
+          .map((entry) => allowedById.get(entry.id))
+          .filter((item): item is MemoryEntry => Boolean(item));
+      }
     }
     return matched.slice(0, limit).map((item) => ({
       ...item,
@@ -639,6 +723,7 @@ export class MemoryRepository {
         if (row.status === "disputed" || (group && row.source === "operator")) continue;
         const result = closeStmt.run(at, row.id);
         if (Number(result.changes) > 0) {
+          this.syncFts(row.id);
           retired++;
           this.settings.audit("memory.retire", {
             id: row.id,
@@ -657,32 +742,142 @@ export class MemoryRepository {
     return this.settings.get<string>(`memory.compactedThrough:${conversation}`);
   }
 
-  commitCompact(
+  /**
+   * Advances the compaction cursor for a pure-noise segment that Compact v2 chose to SKIP,
+   * without writing a useless summary row into the memory table.
+   */
+  advanceCompactedThrough(
+    conversation: string,
+    lastMessageId: string,
+    previous: string | undefined,
+  ): boolean {
+    return this.db.transaction(() => {
+      if (this.compactedThrough(conversation) !== previous) return false;
+      this.settings.set(`memory.compactedThrough:${conversation}`, lastMessageId);
+      this.settings.audit("memory.compact_skipped", { conversation, through: lastMessageId });
+      return true;
+    });
+  }
+
+  /**
+   * Persists Compact v2 rolling topic digests into `session_digests` (physically separated
+   * from long-term `memory_items`), advancing the compaction cursor atomically.
+   */
+  commitDigests(
     first: ArchivedMessage,
     last: ArchivedMessage,
     previous: string | undefined,
-    summaries: { slot: string; content: string; evidence?: readonly string[] }[],
+    digests: readonly {
+      topic: string;
+      summary: string;
+      speakers: readonly string[];
+      messageCount: number;
+      evidence?: readonly string[];
+    }[],
   ): boolean {
     return this.db.transaction(() => {
       if (this.compactedThrough(last.conversationKey) !== previous) return false;
-      let wrote = false;
-      for (const { slot, content, evidence: extraEvidence } of summaries) {
-        const evidence = [
-          ...new Set([first.id, ...(extraEvidence ?? []), last.id].filter(Boolean)),
+      if (!digests.length) return false;
+      const insert = this.db.sql.prepare(
+        `INSERT INTO session_digests
+         (id, conversation_key, start_message_id, end_message_id, start_at, end_at, message_count, speakers, topic, summary, evidence_ids, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      );
+      const createdAt = now();
+      for (const digest of digests) {
+        const evidenceIds = [
+          ...new Set([first.id, ...(digest.evidence ?? []), last.id].filter(Boolean)),
         ];
-        if (
-          this.captureVersion(last, "summary", slot, content, evidence, true, {
-            horizon: "short",
-            activation: "global",
-            scopeMode: "conversation",
-            tags: ["话题摘要"],
-          })
-        )
-          wrote = true;
+        insert.run(
+          crypto.randomUUID(),
+          last.conversationKey,
+          first.id,
+          last.id,
+          first.message.sentAt,
+          last.message.sentAt,
+          Math.max(1, Math.floor(digest.messageCount)),
+          JSON.stringify(digest.speakers),
+          digest.topic.trim().slice(0, 48),
+          digest.summary.trim().slice(0, 200),
+          JSON.stringify(evidenceIds),
+          createdAt,
+        );
       }
-      if (wrote) this.settings.set(`memory.compactedThrough:${last.conversationKey}`, last.id);
-      return wrote;
+      this.settings.set(`memory.compactedThrough:${last.conversationKey}`, last.id);
+      return true;
     });
+  }
+
+  listDigests(conversation: string, limit = 6): SessionDigestRecord[] {
+    const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+    const rows = this.db.sql
+      .prepare(
+        `SELECT id, conversation_key AS conversationKey, start_message_id AS startMessageId,
+                end_message_id AS endMessageId, start_at AS startAt, end_at AS endAt,
+                message_count AS messageCount, speakers, topic, summary,
+                evidence_ids AS evidenceIds, created_at AS createdAt
+         FROM session_digests
+         WHERE conversation_key=?
+         ORDER BY end_at DESC, rowid DESC
+         LIMIT ?`,
+      )
+      .all(conversation, safeLimit) as {
+      id: string;
+      conversationKey: string;
+      startMessageId: string;
+      endMessageId: string;
+      startAt: string;
+      endAt: string;
+      messageCount: number;
+      speakers: string;
+      topic: string;
+      summary: string;
+      evidenceIds: string;
+      createdAt: string;
+    }[];
+    const parseArray = (raw: string): string[] => {
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed)
+          ? parsed.filter((v): v is string => typeof v === "string")
+          : [];
+      } catch {
+        return [];
+      }
+    };
+    return rows.map((row) => ({
+      ...row,
+      speakers: parseArray(row.speakers),
+      evidenceIds: parseArray(row.evidenceIds),
+    }));
+  }
+
+  removeDigest(conversation: string, digestId: string): boolean {
+    const res = this.db.sql
+      .prepare("DELETE FROM session_digests WHERE conversation_key=? AND id=?")
+      .run(conversation, digestId);
+    return Number(res.changes) > 0;
+  }
+
+  private syncFts(itemId: string): void {
+    this.db.sql.prepare("DELETE FROM memory_fts WHERE item_id=?").run(itemId);
+    const row = this.db.sql
+      .prepare(
+        `SELECT m.subject, m.slot, m.tags, v.content
+         FROM memory_items m
+         JOIN memory_versions v ON v.item_id=m.id AND v.valid_to IS NULL
+         WHERE m.id=? AND v.status='active'`,
+      )
+      .get(itemId) as { subject: string; slot: string; tags: string; content: string } | undefined;
+    if (!row) {
+      this.graph.remove(itemId);
+      return;
+    }
+    const tags = parseTags(row.tags);
+    this.db.sql
+      .prepare("INSERT INTO memory_fts (item_id, slot, tags, content) VALUES (?,?,?,?)")
+      .run(itemId, row.slot, tags.join(" "), row.content);
+    this.graph.upsert({ id: itemId, subject: row.subject, slot: row.slot, tags });
   }
 
   private updateMeta(id: string, meta: MemoryMeta): void {
@@ -698,6 +893,7 @@ export class MemoryRepository {
         CURRENT_META_VERSION,
         id,
       );
+    this.syncFts(id);
   }
 
   private captureVersion(
@@ -970,6 +1166,9 @@ export class MemoryRepository {
         .prepare("DELETE FROM memory_items WHERE conversation_key=? AND id=?")
         .run(conversation, id);
       if (result.changes === 0) return false;
+      this.db.sql.prepare("DELETE FROM memory_fts WHERE item_id=?").run(id);
+      this.vectors.remove(id);
+      this.graph.remove(id);
       this.settings.audit("memory.delete", { conversation, id });
       return true;
     });
@@ -982,9 +1181,16 @@ export class MemoryRepository {
       const stmt = this.db.sql.prepare(
         "DELETE FROM memory_items WHERE conversation_key=? AND id=?",
       );
+      const delFts = this.db.sql.prepare("DELETE FROM memory_fts WHERE item_id=?");
       let deleted = 0;
       for (const id of unique) {
-        deleted += Number(stmt.run(conversation, id).changes);
+        const changes = Number(stmt.run(conversation, id).changes);
+        if (changes > 0) {
+          delFts.run(id);
+          this.vectors.remove(id);
+          this.graph.remove(id);
+        }
+        deleted += changes;
       }
       if (deleted > 0) {
         this.settings.audit("memory.batch_delete", { conversation, count: deleted });
@@ -995,9 +1201,21 @@ export class MemoryRepository {
 
   removeAll(conversation: string): number {
     return this.db.transaction(() => {
+      const ids = (
+        this.db.sql
+          .prepare("SELECT id FROM memory_items WHERE conversation_key=?")
+          .all(conversation) as { id: string }[]
+      ).map((r) => r.id);
+      const delFts = this.db.sql.prepare("DELETE FROM memory_fts WHERE item_id=?");
+      for (const id of ids) {
+        delFts.run(id);
+        this.vectors.remove(id);
+        this.graph.remove(id);
+      }
       const result = this.db.sql
         .prepare("DELETE FROM memory_items WHERE conversation_key=?")
         .run(conversation);
+      this.db.sql.prepare("DELETE FROM session_digests WHERE conversation_key=?").run(conversation);
       this.db.sql
         .prepare("DELETE FROM settings WHERE key=?")
         .run(`memory.compactedThrough:${conversation}`);
@@ -1051,6 +1269,7 @@ export class MemoryRepository {
     this.db.sql
       .prepare("INSERT INTO memory_versions VALUES (?,?,?,?,?,?,?,NULL)")
       .run(id, revision + 1, content, status, source, evidenceId, at);
+    this.syncFts(id);
     this.settings.audit("memory.write", { id, revision: revision + 1, status, source, evidenceId });
   }
 }

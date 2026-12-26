@@ -280,11 +280,7 @@ export function contextStatus(rt: ControlRuntime, ctx: ToolContext) {
           Math.round((Date.parse(stats.newestSentAt) - Date.parse(stats.previousSentAt)) / 60_000),
         )
       : null;
-  const summaries = rt.store.memory
-    .list(ctx.conversationId)
-    .filter(
-      (item) => item.status === "active" && item.subject === "group" && item.kind === "summary",
-    );
+  const digests = rt.store.memory.listDigests(ctx.conversationId, 12);
   const availableModelIds = new Set(rt.models().map((model) => model.id));
   const memoryBinding = rt.config.agents().find(({ id }) => id === memoryAgent.id)?.binding;
   const memoryModelBound = Boolean(memoryBinding?.models.some((id) => availableModelIds.has(id)));
@@ -322,8 +318,8 @@ export function contextStatus(rt: ControlRuntime, ctx: ToolContext) {
       compactedThroughAt: compactedThroughMsg
         ? formatLocalTime(compactedThroughMsg.message.sentAt)
         : null,
-      summaryCount: summaries.length,
-      summarySlots: summaries.slice(0, 6).map((item) => item.slot),
+      summaryCount: digests.length,
+      summarySlots: digests.slice(0, 6).map((item) => item.topic),
       memoryModelBound,
       canCompact: Boolean(rt.contextControl) && (memoryModelBound || mainModelBound),
       inProgress: rt.contextControl?.isCompacting(ctx.conversationId) ?? false,
@@ -354,11 +350,7 @@ export async function compactContext(
     ctx.signal,
     input,
   );
-  const summaryCount = rt.store.memory
-    .list(ctx.conversationId)
-    .filter(
-      (item) => item.status === "active" && item.subject === "group" && item.kind === "summary",
-    ).length;
+  const summaryCount = rt.store.memory.listDigests(ctx.conversationId, 50).length;
   const modelName = rt.modelLabel(modelId);
   return {
     ...result,

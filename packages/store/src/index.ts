@@ -35,7 +35,16 @@ export type {
   MemoryMeta,
   MemoryScopeMode,
   MemorySubjectSummary,
+  SessionDigestRecord,
 } from "./memory.js";
+export {
+  MemoryGraphIndex,
+  MemoryVectorIndex,
+  fuseRrf,
+  type GraphNeighbor,
+  type MemoryGraphNodeInput,
+  type VectorHit,
+} from "./memory-index.js";
 export type {
   BindAccountResult,
   PlatformUserAccount,

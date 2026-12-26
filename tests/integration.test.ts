@@ -419,7 +419,14 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     assert.ok(dynamicContext.availableTools?.platform?.includes("context_status"));
     assert.deepEqual(
       (await call("GET", "/agents")).json().map((item: { id: string }) => item.id),
-      ["chat.main", "research.agent", "coding.specialist", "system.guard", "system.router", "system.memory"],
+      [
+        "chat.main",
+        "research.agent",
+        "coding.specialist",
+        "system.guard",
+        "system.router",
+        "system.memory",
+      ],
     );
     const guard = (await call("GET", "/agents"))
       .json()
@@ -564,31 +571,43 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     );
     const messagesInArchive = instance.store.archive.messages(key);
     const lastIncoming = messagesInArchive.findLast((message) => !message.self)!;
-    const summaryContent = "摘要".repeat(600);
+    const summaryContent = "摘要".repeat(70);
     assert.equal(
-      instance.store.memory.commitCompact(lastIncoming, lastIncoming, undefined, [
-        { slot: "历史讨论", content: summaryContent },
+      instance.store.memory.commitDigests(lastIncoming, lastIncoming, undefined, [
+        {
+          topic: "历史讨论",
+          summary: summaryContent,
+          speakers: ["alice"],
+          messageCount: 1,
+        },
       ]),
       true,
     );
-    const memories = await call("GET", memoryPath);
-    assert.equal(memories.statusCode, 200);
-    const summary = memories.json().find((item: { kind: string }) => item.kind === "summary");
-    assert.equal(summary.content, summaryContent);
-    const summaryPath = `${memoryPath}/${summary.id}`;
-    const editedContent = `修订${summaryContent.slice(2)}`;
-    const revision = await call("PATCH", summaryPath, {
-      revision: summary.revision,
+    const digestsRes = await call("GET", `/conversations/${encodeURIComponent(key)}/digests`);
+    assert.equal(digestsRes.statusCode, 200);
+    assert.equal(digestsRes.json().length, 1);
+    assert.equal(digestsRes.json()[0].topic, "历史讨论");
+    assert.equal(digestsRes.json()[0].summary, summaryContent);
+    const delDigest = await call(
+      "DELETE",
+      `/conversations/${encodeURIComponent(key)}/digests/${encodeURIComponent(digestsRes.json()[0].id)}`,
+    );
+    assert.equal(delDigest.statusCode, 200);
+
+    const consensusPath = `${memoryPath}/${consensus.json().id}`;
+    const editedContent = "使用 pnpm workspace";
+    const revision = await call("PATCH", consensusPath, {
+      revision: consensus.json().revision,
       content: editedContent,
       status: "active",
     });
     assert.equal(revision.statusCode, 200);
     assert.equal(revision.json().content, editedContent);
-    const history = await call("GET", summaryPath);
+    const history = await call("GET", consensusPath);
     assert.equal(history.statusCode, 200);
     assert.deepEqual(
       history.json().map((version: { content: string }) => version.content),
-      [editedContent, summaryContent],
+      [editedContent, groupMemory.content],
     );
     const mockAck = instance.store.archive.ack(connectorId);
     const sample = messagesInArchive[0]!.message;

@@ -8,6 +8,8 @@ export const systemEventKindSchema = z.enum([
   "identity.merge_undone",
   "workspace.changed",
   "mcp.changed",
+  "skills.changed",
+  "context.compacted",
 ]);
 
 export const broadcastDeliveryModeSchema = z.enum([
