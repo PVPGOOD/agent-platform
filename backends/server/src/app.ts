@@ -46,7 +46,8 @@ export async function createApplication(
   assertApiAccessConfig(config.host, config.apiToken);
   if (Object.keys(config.mcpEndpoints ?? {}).length && !config.apiToken.trim())
     throw new Error("MCP_ENDPOINTS requires an API_TOKEN for tool approval");
-  const app = Fastify({ bodyLimit: 65_536, logger: false, requestTimeout: 30_000 });
+  // Match client XHR upload timeout (180s) so large gzipped data imports do not abort with HTTP 408.
+  const app = Fastify({ bodyLimit: 65_536, logger: false, requestTimeout: 180_000 });
   app.addHook("preParsing", async (request, _reply, payload) => {
     const pathname = (request.url.split("?")[0] ?? request.url).toLowerCase();
     const encoding = request.headers["content-encoding"];

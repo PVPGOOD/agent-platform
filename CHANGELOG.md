@@ -2,6 +2,14 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.17.2] - 未发布
+
+### 修复与优化
+
+- **修复跨实例合并导入产生同名孤儿用户**：`DataLifecycleRepository.importDomainData()` 在 `merge` 模式下按 `user_accounts.account_id` 自动将跨实例不同 UUID 的重复 `platform_users` 归并至本地主用户，同步重写 `user_accounts.platform_user_id`、`user_merge_history`、`memory_items.subject` 与 `subagent_sessions.actor_id`；`memory_items` 命中同槽位冲突时保留本地条目（避免级联删除本地版本与证据）。多对一歧义映射不自动猜测并给出警告。
+- **修复大包导入 `HTTP 408` 并缓存 SQLite 预编译语句**：将 Fastify `requestTimeout` 从 `30s` 对齐至客户端上传超时 `180s`，并在 `importDomainData()` 内按表与列组合缓存 `prepare()`，显著降低大批量导入耗时。
+- **稳定更新器测试**：为 `tests/updates.test.ts` 的 `same-tag` 取消/暂停状态等待补齐 `10s` 超时，避免 CI 负载抖动。
+
 ## [v0.17.1] - 2026-12-26
 
 ### 修复与优化
