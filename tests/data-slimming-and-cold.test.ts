@@ -311,5 +311,29 @@ test("data overview, breakdown redaction, optimize route, and audit pruning work
       "data.optimize.audit",
       "provider.updated",
     ]);
+
+    // Protected table clear must fail closed.
+    assert.throws(() => store.data.clearTable("settings", { dryRun: false }));
+    assert.throws(() => store.data.clearTable("messages", { dryRun: false }));
+
+    // Individual reclaimable table clear works with dry-run and apply.
+    const msg = store.archive.ingest("mock", event(1))!;
+    assert.ok(msg);
+    const clearDry = (await handlers.get("POST /data/tables/clear")!({
+      body: { table: "events", dryRun: true, createBackup: false },
+    })) as { dryRun: boolean; affectedRecords: number };
+    assert.equal(clearDry.dryRun, true);
+    assert.equal(clearDry.affectedRecords, 1);
+
+    const clearApplied = (await handlers.get("POST /data/tables/clear")!({
+      body: { table: "events", dryRun: false, createBackup: false },
+    })) as { dryRun: boolean; affectedRecords: number };
+    assert.equal(clearApplied.dryRun, false);
+    assert.equal(clearApplied.affectedRecords, 1);
+    assert.equal(
+      store.data.status({ bypassCache: true }).domains.find((d) => d.domain === "chat")?.tables
+        .events,
+      0,
+    );
   });
 });

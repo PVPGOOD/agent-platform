@@ -13,6 +13,8 @@ import {
   dataResetRequestSchema,
   dataResetResultSchema,
   dataStatusSchema,
+  dataTableClearRequestSchema,
+  dataTableClearResultSchema,
   type DataDomain,
 } from "@agent-platform/api-contracts";
 import { DATA_DOMAIN_SPECS, sha256Json } from "@agent-platform/store";
@@ -582,5 +584,39 @@ export function registerDataRoutes({ route, id, deps: { store, vault } }: RouteC
       };
     },
     dataOptimizeRequestSchema,
+  );
+
+  route(
+    "POST",
+    "/data/tables/clear",
+    dataTableClearResultSchema,
+    (request) => {
+      const input = dataTableClearRequestSchema.parse(request.body);
+      const dryRun = input.dryRun !== false;
+      const res = store.data.clearTable(input.table, {
+        dryRun,
+        createBackup: input.createBackup,
+      });
+      if (!dryRun) {
+        store.data.recordAudit("data.table.cleared", {
+          table: input.table,
+          deleted: res.affectedRecords,
+          estimatedBytes: res.estimatedBytes,
+          backupId: res.backup?.id ?? null,
+        });
+      }
+      return {
+        table: input.table,
+        dryRun,
+        affectedRecords: res.affectedRecords,
+        estimatedBytes: res.estimatedBytes,
+        warnings: res.warnings,
+        backup: res.backup,
+        summary: dryRun
+          ? `预计清空表 ${input.table} 中的 ${res.affectedRecords.toLocaleString("zh-CN")} 条记录（约 ${(res.estimatedBytes / 1048576).toFixed(2)} MiB）。`
+          : `已清空表 ${input.table}，共删除 ${res.affectedRecords.toLocaleString("zh-CN")} 条记录（可配合 VACUUM 回收文件空间）。`,
+      };
+    },
+    dataTableClearRequestSchema,
   );
 }

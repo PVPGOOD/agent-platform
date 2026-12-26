@@ -59,12 +59,15 @@ import {
   dataResetRequestSchema,
   dataResetResultSchema,
   dataStatusSchema,
+  dataTableClearRequestSchema,
+  dataTableClearResultSchema,
   type DataBackupCreate,
   type DataExportRequest,
   type DataImportRequest,
   type DataOptimizeRequest,
   type DataResetApply,
   type DataResetRequest,
+  type DataTableClearRequest,
 } from "./data.js";
 import {
   providerViewSchema,
@@ -786,6 +789,14 @@ export class ApiClient {
       dataOptimizeResultSchema,
       "POST",
       dataOptimizeRequestSchema.parse(input),
+    );
+  }
+  clearTableData(input: DataTableClearRequest) {
+    return this.request(
+      "/data/tables/clear",
+      dataTableClearResultSchema,
+      "POST",
+      dataTableClearRequestSchema.parse(input),
     );
   }
   revealProviderKey(id: string) {
