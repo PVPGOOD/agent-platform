@@ -52,6 +52,9 @@ function seedLegacyV10Database(path: string): void {
   }
 }
 
+const LATEST_VERSION = SCHEMA_MIGRATIONS.at(-1)!.version;
+const LATEST_NAME = SCHEMA_MIGRATIONS.at(-1)!.name;
+
 test("fresh database bootstraps baseline and records versioned migrations idempotently", async () => {
   const directory = await temporaryDirectory("migrate-fresh");
   const path = join(directory, "platform.sqlite");
@@ -59,12 +62,12 @@ test("fresh database bootstraps baseline and records versioned migrations idempo
     const store = new PlatformStore(path, { appVersion: "0.16.5" });
     try {
       const status = store.migrationStatus;
-      assert.equal(status.currentVersion, 11);
-      assert.equal(status.maxSupportedVersion, 11);
-      assert.equal(status.appliedCount, 11);
+      assert.equal(status.currentVersion, LATEST_VERSION);
+      assert.equal(status.maxSupportedVersion, LATEST_VERSION);
+      assert.equal(status.appliedCount, LATEST_VERSION);
       assert.equal(status.baselineBootstrapped, true);
       assert.equal(status.preMigrateBackupPath, null);
-      assert.equal(status.applied.at(-1)?.name, "011_migration_meta");
+      assert.equal(status.applied.at(-1)?.name, LATEST_NAME);
       assert.equal(status.applied.at(-1)?.appVersion, "0.16.5");
     } finally {
       store.close();
@@ -73,8 +76,8 @@ test("fresh database bootstraps baseline and records versioned migrations idempo
     // Reopening is a no-op and produces no extra backups.
     const reopened = new PlatformStore(path, { appVersion: "0.16.5" });
     try {
-      assert.equal(reopened.migrationStatus.currentVersion, 11);
-      assert.equal(reopened.migrationStatus.appliedCount, 11);
+      assert.equal(reopened.migrationStatus.currentVersion, LATEST_VERSION);
+      assert.equal(reopened.migrationStatus.appliedCount, LATEST_VERSION);
       assert.equal(reopened.migrationStatus.baselineBootstrapped, false);
       assert.equal(reopened.migrationStatus.preMigrateBackupPath, null);
     } finally {
@@ -94,12 +97,12 @@ test("legacy production-like v10 database adopts baseline, preserves extra table
     const store = new PlatformStore(path, { appVersion: "0.17.0" });
     try {
       const status = store.migrationStatus;
-      assert.equal(status.currentVersion, 11);
-      assert.equal(status.appliedCount, 11);
+      assert.equal(status.currentVersion, LATEST_VERSION);
+      assert.equal(status.appliedCount, LATEST_VERSION);
       assert.equal(status.baselineBootstrapped, true);
       assert.ok(status.preMigrateBackupPath, "expected pre-migrate backup path");
       assert.ok(existsSync(status.preMigrateBackupPath!), "expected pre-migrate backup on disk");
-      assert.ok(status.preMigrateBackupPath!.includes("pre-migrate-v10-to-v11"));
+      assert.ok(status.preMigrateBackupPath!.includes(`pre-migrate-v10-to-v${LATEST_VERSION}`));
       const msg = store.archive.ingest("mock", event(1));
       assert.ok(msg);
     } finally {
@@ -111,7 +114,10 @@ test("legacy production-like v10 database adopts baseline, preserves extra table
     try {
       assert.equal(raw.prepare("SELECT count(*) AS n FROM observed_identities").get()?.n, 1);
       assert.equal(raw.prepare("SELECT count(*) AS n FROM identities").get()?.n, 1);
-      assert.equal(raw.prepare("SELECT count(*) AS n FROM schema_migrations").get()?.n, 11);
+      assert.equal(
+        raw.prepare("SELECT count(*) AS n FROM schema_migrations").get()?.n,
+        LATEST_VERSION,
+      );
       assert.equal(raw.prepare("SELECT count(*) AS n FROM messages").get()?.n, 1);
     } finally {
       raw.close();
@@ -182,22 +188,23 @@ test("failing migration rolls back atomically, leaves pre-migrate snapshot, and 
     initial.settings.set("keep.me", { ok: true });
     initial.close();
 
-    const failingV12: SchemaMigration = {
-      version: 12,
-      name: "012_failing_test",
+    const nextVer = LATEST_VERSION + 1;
+    const failingNext: SchemaMigration = {
+      version: nextVer,
+      name: `${nextVer}_failing_test`,
       up(ctx) {
         ctx.exec("CREATE TABLE partial_should_rollback (id TEXT PRIMARY KEY)");
         ctx.exec("INSERT INTO partial_should_rollback VALUES ('x')");
-        throw new Error("boom during v12");
+        throw new Error(`boom during v${nextVer}`);
       },
     };
 
     assert.throws(
       () =>
         new PlatformStore(path, {
-          migrations: [...SCHEMA_MIGRATIONS, failingV12],
+          migrations: [...SCHEMA_MIGRATIONS, failingNext],
         }),
-      /pre-migrate-v11-to-v12/,
+      new RegExp(`pre-migrate-v${LATEST_VERSION}-to-v${nextVer}`),
     );
 
     const raw = new DatabaseSync(path, { readOnly: true });
@@ -208,14 +215,22 @@ test("failing migration rolls back atomically, leaves pre-migrate snapshot, and 
           .get()?.n,
         0,
       );
-      assert.equal(raw.prepare("SELECT max(version) AS v FROM schema_migrations").get()?.v, 11);
-      assert.equal(raw.prepare("SELECT max(version) AS v FROM schema_version").get()?.v, 11);
+      assert.equal(
+        raw.prepare("SELECT max(version) AS v FROM schema_migrations").get()?.v,
+        LATEST_VERSION,
+      );
+      assert.equal(
+        raw.prepare("SELECT max(version) AS v FROM schema_version").get()?.v,
+        LATEST_VERSION,
+      );
     } finally {
       raw.close();
     }
 
     const backups = readdirSync(join(directory, "backups"));
-    assert.ok(backups.some((name) => name.includes("pre-migrate-v11-to-v12")));
+    assert.ok(
+      backups.some((name) => name.includes(`pre-migrate-v${LATEST_VERSION}-to-v${nextVer}`)),
+    );
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -225,27 +240,28 @@ test("custom addColumnIfMissing migration and verify hook succeed cleanly", asyn
   const directory = await temporaryDirectory("migrate-add-col");
   const path = join(directory, "platform.sqlite");
   try {
-    const v12: SchemaMigration = {
-      version: 12,
-      name: "012_add_day_key_test",
+    const nextVer = LATEST_VERSION + 1;
+    const customMigration: SchemaMigration = {
+      version: nextVer,
+      name: `${nextVer}_add_extra_col_test`,
       up(ctx) {
-        assert.equal(ctx.addColumnIfMissing("messages", "day_key", "TEXT"), true);
-        assert.equal(ctx.addColumnIfMissing("messages", "day_key", "TEXT"), false);
-        ctx.exec("CREATE INDEX IF NOT EXISTS idx_messages_day_key ON messages(day_key)");
+        assert.equal(ctx.addColumnIfMissing("messages", "extra_tag", "TEXT"), true);
+        assert.equal(ctx.addColumnIfMissing("messages", "extra_tag", "TEXT"), false);
+        ctx.exec("CREATE INDEX IF NOT EXISTS idx_messages_extra_tag ON messages(extra_tag)");
       },
       verify(sql) {
         const cols = sql.prepare("PRAGMA table_info(messages)").all() as Array<{ name: string }>;
-        assert.ok(cols.some((c) => c.name === "day_key"));
+        assert.ok(cols.some((c) => c.name === "extra_tag"));
       },
     };
 
     const store = new PlatformStore(path, {
-      migrations: [...SCHEMA_MIGRATIONS, v12],
+      migrations: [...SCHEMA_MIGRATIONS, customMigration],
       skipBackup: true,
     });
     try {
-      assert.equal(store.migrationStatus.currentVersion, 12);
-      assert.equal(store.migrationStatus.appliedCount, 12);
+      assert.equal(store.migrationStatus.currentVersion, nextVer);
+      assert.equal(store.migrationStatus.appliedCount, nextVer);
     } finally {
       store.close();
     }
@@ -357,8 +373,8 @@ test("restoreBackup restores a legacy v10 snapshot cleanly while keeping schema_
       const restored = store.data.restoreBackup("snapshot-20261201T000000Z-legacy.sqlite");
       assert.equal(restored.restoredId, "snapshot-20261201T000000Z-legacy.sqlite");
       assert.deepEqual(store.settings.get("app.marker"), { version: "old" });
-      assert.equal(store.migrationStatus.currentVersion, 11);
-      assert.equal(store.migrationStatus.appliedCount, 11);
+      assert.equal(store.migrationStatus.currentVersion, LATEST_VERSION);
+      assert.equal(store.migrationStatus.appliedCount, LATEST_VERSION);
     } finally {
       store.close();
     }

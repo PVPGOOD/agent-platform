@@ -15,6 +15,8 @@ import { DataLifecycleRepository } from "./data-lifecycle.js";
 import { AuthRepository } from "./auth.js";
 import { AuditRepository } from "./audit.js";
 import { WebhookRepository } from "./webhooks.js";
+import { ColdChatArchive } from "./cold-chat.js";
+import { BUILTIN_DATA_MIGRATION_JOBS } from "./data-jobs.js";
 import { DataMigrationRunner, type StoreMigrationOptions } from "./migrate/index.js";
 import type { DeliveryRecord, RunRecord } from "./records.js";
 
@@ -37,12 +39,14 @@ export class PlatformStore {
   readonly audit: AuditRepository;
   readonly webhooks: WebhookRepository;
   readonly dataMigrations: DataMigrationRunner;
+  readonly coldChat: ColdChatArchive;
   constructor(path: string, options?: Omit<StoreMigrationOptions, "dbPath">) {
     this.database = new StoreDatabase(path, options);
     this.settings = new SettingsRepository(this.database);
     this.users = new UsersRepository(this.database, this.settings);
     this.groups = new GroupsRepository(this.database, this.settings);
-    this.archive = new ArchiveRepository(this.database, this.users, this.groups);
+    this.coldChat = new ColdChatArchive(this.database, path);
+    this.archive = new ArchiveRepository(this.database, this.users, this.groups, this.coldChat);
     this.runs = new RunRepository(this.database, this.users);
     this.deliveries = new DeliveryRepository(this.database);
     this.executions = new ExecutionRepository(this.database);
@@ -51,11 +55,14 @@ export class PlatformStore {
     this.usage = new UsageRepository(this.database);
     this.subagents = new SubagentRepository(this.database);
     this.knowledge = new KnowledgeRepository(this.database);
-    this.data = new DataLifecycleRepository(this.database, path);
+    this.data = new DataLifecycleRepository(this.database, path, this.coldChat);
     this.auth = new AuthRepository(this.database);
     this.audit = new AuditRepository(this.database);
     this.webhooks = new WebhookRepository(this.database);
     this.dataMigrations = new DataMigrationRunner(this.database);
+    for (const job of BUILTIN_DATA_MIGRATION_JOBS) {
+      this.dataMigrations.register(job);
+    }
   }
   get migrationStatus() {
     return this.database.migrationStatus;

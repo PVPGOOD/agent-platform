@@ -6,6 +6,7 @@ export const dataDomainSchema = z.enum([
   "memory",
   "knowledge",
   "identities",
+  "audit",
   "config",
 ]);
 export type DataDomain = z.infer<typeof dataDomainSchema>;
@@ -16,11 +17,59 @@ export const dataDomainStatusSchema = z.strictObject({
   protected: z.boolean(),
   version: z.number().int().min(1),
   records: z.number().int().min(0),
+  bytes: z.number().int().min(0).optional(),
   tables: z.record(z.string(), z.number().int().min(0)),
+  tableBytes: z.record(z.string(), z.number().int().min(0)).optional(),
   files: z.number().int().min(0).optional(),
   fileBytes: z.number().int().min(0).optional(),
 });
 export type DataDomainStatus = z.infer<typeof dataDomainStatusSchema>;
+
+export const dataRecommendationSchema = z.strictObject({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  severity: z.enum(["info", "warning", "high"]),
+  domain: dataDomainSchema,
+  estimatedReclaimBytes: z.number().int().min(0),
+  reason: z.string().min(1),
+  action: z.enum([
+    "compact_executions",
+    "prune_audit",
+    "archive_chat",
+    "clean_inbound_events",
+    "vacuum",
+  ]),
+});
+export type DataRecommendation = z.infer<typeof dataRecommendationSchema>;
+
+export const dataColdArchiveSummarySchema = z.strictObject({
+  chunks: z.number().int().min(0),
+  totalRows: z.number().int().min(0),
+  rawBytes: z.number().int().min(0),
+  compressedBytes: z.number().int().min(0),
+  oldestDay: z.string().nullable(),
+  newestDay: z.string().nullable(),
+  compressionRatio: z.number().nullable(),
+});
+export type DataColdArchiveSummary = z.infer<typeof dataColdArchiveSummarySchema>;
+
+export const dataFilesBreakdownSchema = z.strictObject({
+  researchBytes: z.number().int().min(0),
+  researchFiles: z.number().int().min(0),
+  workspaceBytes: z.number().int().min(0),
+  coldBytes: z.number().int().min(0),
+  backupsBytes: z.number().int().min(0),
+});
+export type DataFilesBreakdown = z.infer<typeof dataFilesBreakdownSchema>;
+
+export const dataMigrationStatusItemSchema = z.strictObject({
+  id: z.string().min(1),
+  status: z.enum(["pending", "running", "paused", "done", "failed"]),
+  processedRows: z.number().int().min(0),
+  totalRows: z.number().int().min(0),
+  lastError: z.string().nullable(),
+});
+export type DataMigrationStatusItem = z.infer<typeof dataMigrationStatusItemSchema>;
 
 export const dataBackupInfoSchema = z.strictObject({
   id: z.string().min(1),
@@ -34,6 +83,13 @@ export type DataBackupInfo = z.infer<typeof dataBackupInfoSchema>;
 export const dataStatusSchema = z.strictObject({
   schemaVersion: z.number().int().min(0),
   databaseBytes: z.number().int().min(0),
+  walBytes: z.number().int().min(0).optional(),
+  freelistBytes: z.number().int().min(0).optional(),
+  totalPayloadBytes: z.number().int().min(0).optional(),
+  filesBreakdown: dataFilesBreakdownSchema.optional(),
+  coldArchive: dataColdArchiveSummarySchema.optional(),
+  recommendations: z.array(dataRecommendationSchema).optional(),
+  dataMigrations: z.array(dataMigrationStatusItemSchema).optional(),
   domains: z.array(dataDomainStatusSchema),
   backups: z.array(dataBackupInfoSchema),
 });
@@ -57,13 +113,13 @@ export const dataBackupRestoreResultSchema = z.strictObject({
 export type DataBackupRestoreResult = z.infer<typeof dataBackupRestoreResultSchema>;
 
 export const dataResetRequestSchema = z.strictObject({
-  domains: z.array(dataDomainSchema).min(1).max(6),
+  domains: z.array(dataDomainSchema).min(1).max(7),
   preserveKnowledgeAnswers: z.boolean().optional(),
 });
 export type DataResetRequest = z.infer<typeof dataResetRequestSchema>;
 
 export const dataResetApplySchema = z.strictObject({
-  domains: z.array(dataDomainSchema).min(1).max(6),
+  domains: z.array(dataDomainSchema).min(1).max(7),
   createBackup: z.boolean().default(true),
   confirmProtected: z.boolean().default(false),
 });
@@ -90,8 +146,21 @@ export const dataResetResultSchema = z.strictObject({
 export type DataResetResult = z.infer<typeof dataResetResultSchema>;
 
 export const dataExportRequestSchema = z.strictObject({
-  domains: z.array(dataDomainSchema).min(1).max(6).default(["config", "identities", "memory", "knowledge"]),
+  domains: z
+    .array(dataDomainSchema)
+    .min(1)
+    .max(7)
+    .default(["config", "identities", "memory", "knowledge"]),
   includeSecrets: z.boolean().default(false),
+  startDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  endDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  includeCold: z.boolean().default(false),
 });
 export type DataExportRequest = z.infer<typeof dataExportRequestSchema>;
 
@@ -116,7 +185,7 @@ export type DataImportMode = z.infer<typeof dataImportModeSchema>;
 
 export const dataImportRequestSchema = z.strictObject({
   bundle: dataExportBundleSchema,
-  domains: z.array(dataDomainSchema).min(1).max(6).optional(),
+  domains: z.array(dataDomainSchema).min(1).max(7).optional(),
   mode: dataImportModeSchema.default("merge"),
   createBackup: z.boolean().default(true),
   confirmProtected: z.boolean().default(false),
@@ -132,3 +201,32 @@ export const dataImportResultSchema = z.strictObject({
   warnings: z.array(z.string()),
 });
 export type DataImportResult = z.infer<typeof dataImportResultSchema>;
+
+export const dataOptimizeRequestSchema = z.strictObject({
+  action: z.enum([
+    "compact_executions",
+    "prune_audit",
+    "archive_chat",
+    "clean_inbound_events",
+    "vacuum",
+  ]),
+  olderThanDays: z.number().int().min(0).max(3650).optional(),
+  beforeDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  executionMode: z.enum(["drop_llm_request", "slim_tool_output", "prune_all"]).optional(),
+  auditKinds: z.array(z.string().min(1).max(64)).max(32).optional(),
+  dryRun: z.boolean().default(true),
+});
+export type DataOptimizeRequest = z.infer<typeof dataOptimizeRequestSchema>;
+
+export const dataOptimizeResultSchema = z.strictObject({
+  action: dataOptimizeRequestSchema.shape.action,
+  dryRun: z.boolean(),
+  affectedRecords: z.number().int().min(0),
+  estimatedReclaimBytes: z.number().int().min(0),
+  reclaimedBytes: z.number().int().min(0),
+  summary: z.string(),
+});
+export type DataOptimizeResult = z.infer<typeof dataOptimizeResultSchema>;

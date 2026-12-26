@@ -192,7 +192,8 @@ export class AuditRepository {
       .all(since) as Array<{ duration_ms: number }>;
     const p95DurationMs =
       durations.length > 0
-        ? durations[Math.min(durations.length - 1, Math.floor(durations.length * 0.95))]!.duration_ms
+        ? durations[Math.min(durations.length - 1, Math.floor(durations.length * 0.95))]!
+            .duration_ms
         : 0;
 
     const topRoutes = this.db.sql
@@ -418,10 +419,107 @@ export class AuditRepository {
     }));
   }
 
-  pruneOlderThan(days: number): void {
+  pruneOlderThan(days: number): { deletedRequests: number; deletedSecurityEvents: number } {
     const cutoff = new Date(Date.now() - Math.max(1, days) * 24 * 3600_000).toISOString();
-    this.db.sql.prepare("DELETE FROM audit_api_requests WHERE ts < ?").run(cutoff);
-    this.db.sql.prepare("DELETE FROM security_events WHERE ts < ?").run(cutoff);
+    const deletedRequests = Number(
+      this.db.sql.prepare("DELETE FROM audit_api_requests WHERE ts < ?").run(cutoff).changes,
+    );
+    const deletedSecurityEvents = Number(
+      this.db.sql.prepare("DELETE FROM security_events WHERE ts < ?").run(cutoff).changes,
+    );
+    return { deletedRequests, deletedSecurityEvents };
+  }
+
+  auditEventsBreakdown(): Array<{
+    kind: string;
+    count: number;
+    bytes: number;
+    oldestAt: string | null;
+    newestAt: string | null;
+  }> {
+    const rows = this.db.sql
+      .prepare(
+        `SELECT kind, count(*) AS cnt, coalesce(sum(octet_length(data)), 0) AS bytes,
+                min(at) AS oldestAt, max(at) AS newestAt
+         FROM audit_events
+         GROUP BY kind
+         ORDER BY bytes DESC`,
+      )
+      .all() as Array<{
+      kind: string;
+      cnt: number;
+      bytes: number;
+      oldestAt: string | null;
+      newestAt: string | null;
+    }>;
+    return rows.map((row) => ({
+      kind: String(row.kind),
+      count: Number(row.cnt),
+      bytes: Number(row.bytes),
+      oldestAt: row.oldestAt ? String(row.oldestAt) : null,
+      newestAt: row.newestAt ? String(row.newestAt) : null,
+    }));
+  }
+
+  pruneAuditEvents(options: {
+    olderThanDays: number;
+    kinds?: readonly string[];
+    dryRun?: boolean;
+  }): { matched: number; deleted: number; estimatedBytes: number; cutoffIso: string } {
+    const olderThanDays = Math.max(0, Math.floor(options.olderThanDays));
+    const cutoffIso = new Date(Date.now() - olderThanDays * 24 * 3600_000).toISOString();
+    const defaultNoisyKinds = [
+      "memory.organized",
+      "memory.organize_failed",
+      "memory.compact_failed",
+      "memory.write",
+      "tool.call",
+    ];
+    const targetKinds = options.kinds?.length ? [...options.kinds] : defaultNoisyKinds;
+    const placeholders = targetKinds.map(() => "?").join(",");
+    const stats = this.db.sql
+      .prepare(
+        `SELECT count(*) AS cnt, coalesce(sum(octet_length(data)), 0) AS bytes
+         FROM audit_events WHERE at < ? AND kind IN (${placeholders})`,
+      )
+      .get(cutoffIso, ...targetKinds) as { cnt: number; bytes: number };
+    const matched = Number(stats.cnt ?? 0);
+    const estimatedBytes = Number(stats.bytes ?? 0);
+    if (options.dryRun) {
+      return { matched, deleted: 0, estimatedBytes, cutoffIso };
+    }
+    const deleted = Number(
+      this.db.sql
+        .prepare(`DELETE FROM audit_events WHERE at < ? AND kind IN (${placeholders})`)
+        .run(cutoffIso, ...targetKinds).changes,
+    );
+    return { matched, deleted, estimatedBytes, cutoffIso };
+  }
+
+  pruneApiRequests(options: { olderThanDays: number; dryRun?: boolean }): {
+    matched: number;
+    deleted: number;
+    estimatedBytes: number;
+    cutoffIso: string;
+  } {
+    const olderThanDays = Math.max(0, Math.floor(options.olderThanDays));
+    const cutoffIso = new Date(Date.now() - olderThanDays * 24 * 3600_000).toISOString();
+    const stats = this.db.sql
+      .prepare(
+        `SELECT count(*) AS cnt,
+                coalesce(sum(octet_length(path) + octet_length(route) + octet_length(user_agent) + 64), 0) AS bytes
+         FROM audit_api_requests WHERE ts < ?`,
+      )
+      .get(cutoffIso) as { cnt: number; bytes: number };
+    const matched = Number(stats.cnt ?? 0);
+    const estimatedBytes = Number(stats.bytes ?? 0);
+    if (options.dryRun) {
+      return { matched, deleted: 0, estimatedBytes, cutoffIso };
+    }
+    const deleted = Number(
+      this.db.sql.prepare("DELETE FROM audit_api_requests WHERE ts < ?").run(cutoffIso).changes,
+    );
+    return { matched, deleted, estimatedBytes, cutoffIso };
   }
 }
 

@@ -52,11 +52,36 @@ export {
   type DataBackupInfo,
   type DataDomain,
   type DataDomainStatus,
+  type DataFilesBreakdown,
+  type DataMigrationStatusItem,
+  type DataRecommendation,
   type DataResetPreview,
   type DataResetResult,
   type DataStatus,
   type RawDomainExport,
 } from "./data-lifecycle.js";
+export {
+  ColdChatArchive,
+  toLocalDayKey,
+  type ColdArchiveChunkInfo,
+  type ColdArchivePreview,
+  type ColdArchiveResult,
+  type ColdArchiveSummary,
+  type ColdMessageStub,
+} from "./cold-chat.js";
+export {
+  slimExecutionNodeForStorage,
+  stripBase64FromPayload,
+  type ExecutionBreakdown,
+  type ExecutionCompactMode,
+  type ExecutionCompactResult,
+} from "./executions.js";
+export {
+  BUILTIN_DATA_MIGRATION_JOBS,
+  backfillMessagesDayIndexJob,
+  backfillUsageDecoupleJob,
+  compactExecutionNodesJob,
+} from "./data-jobs.js";
 export {
   BASELINE_SCHEMA_VERSION,
   DataMigrationRunner,

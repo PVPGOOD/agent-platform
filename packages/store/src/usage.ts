@@ -30,6 +30,7 @@ export interface LlmUsageEvent {
 export interface NewLlmUsageEvent {
   id?: string | undefined;
   executionNodeId?: string | null | undefined;
+  agentExecutionId?: string | null | undefined;
   runId?: string | null | undefined;
   conversationKey?: string | null | undefined;
   connectorId?: string | null | undefined;
@@ -45,6 +46,8 @@ export interface NewLlmUsageEvent {
   startedAt: string;
   ttftMs?: number | null | undefined;
   durationMs?: number | null | undefined;
+  hasThinking?: boolean | undefined;
+  ttftIncludesThinking?: boolean | undefined;
   input?: number | null | undefined;
   output?: number | null | undefined;
   cachedInput?: number | null | undefined;
@@ -64,18 +67,22 @@ export class UsageRepository {
     this.db.sql
       .prepare(
         `INSERT INTO llm_usage_events (
-           id, execution_node_id, run_id, conversation_key, connector_id, platform,
+           id, execution_node_id, agent_execution_id, run_id, conversation_key, connector_id, platform,
            agent_id, purpose, source, provider_id, model_id, remote_model_id,
            state, simulated, started_at, ttft_ms, duration_ms,
+           has_thinking, ttft_includes_thinking,
            input_tokens, output_tokens, cached_input_tokens, estimated
-         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(execution_node_id) DO UPDATE SET
+           agent_execution_id = coalesce(excluded.agent_execution_id, llm_usage_events.agent_execution_id),
            state = excluded.state,
            provider_id = coalesce(excluded.provider_id, llm_usage_events.provider_id),
            model_id = coalesce(excluded.model_id, llm_usage_events.model_id),
            remote_model_id = coalesce(excluded.remote_model_id, llm_usage_events.remote_model_id),
            ttft_ms = coalesce(excluded.ttft_ms, llm_usage_events.ttft_ms),
            duration_ms = coalesce(excluded.duration_ms, llm_usage_events.duration_ms),
+           has_thinking = CASE WHEN excluded.has_thinking = 1 THEN 1 ELSE llm_usage_events.has_thinking END,
+           ttft_includes_thinking = excluded.ttft_includes_thinking,
            input_tokens = coalesce(excluded.input_tokens, llm_usage_events.input_tokens),
            output_tokens = coalesce(excluded.output_tokens, llm_usage_events.output_tokens),
            cached_input_tokens = coalesce(excluded.cached_input_tokens, llm_usage_events.cached_input_tokens),
@@ -84,6 +91,7 @@ export class UsageRepository {
       .run(
         id,
         executionNodeId,
+        event.agentExecutionId ?? null,
         event.runId ?? null,
         event.conversationKey ?? null,
         event.connectorId ?? null,
@@ -99,6 +107,8 @@ export class UsageRepository {
         event.startedAt,
         toNullableInt(event.ttftMs),
         toNullableInt(event.durationMs),
+        event.hasThinking ? 1 : 0,
+        event.ttftIncludesThinking === false ? 0 : 1,
         toNullableInt(event.input),
         toNullableInt(event.output),
         toNullableInt(event.cachedInput),
@@ -113,7 +123,7 @@ export class UsageRepository {
       .prepare(
         `SELECT e.id,
                 e.execution_node_id AS executionNodeId,
-                json_extract(n.data, '$.parentId') AS agentExecutionId,
+                coalesce(e.agent_execution_id, json_extract(n.data, '$.parentId')) AS agentExecutionId,
                 e.run_id AS runId,
                 e.conversation_key AS conversationKey,
                 e.connector_id AS connectorId,
@@ -130,12 +140,14 @@ export class UsageRepository {
                 e.ttft_ms AS ttftMs,
                 e.duration_ms AS durationMs,
                 CASE
+                  WHEN e.has_thinking = 1 THEN 1
                   WHEN n.id IS NOT NULL THEN length(coalesce(json_extract(n.data, '$.output.thinking'), '')) > 0
                   ELSE 0
                 END AS hasThinking,
                 CASE
+                  WHEN e.agent_execution_id IS NOT NULL THEN e.ttft_includes_thinking
                   WHEN n.id IS NOT NULL THEN coalesce(json_extract(n.data, '$.ttftIncludesThinking'), 0)
-                  ELSE 1
+                  ELSE e.ttft_includes_thinking
                 END AS ttftIncludesThinking,
                 e.input_tokens AS input,
                 e.output_tokens AS output,
