@@ -15,6 +15,7 @@ import { DataLifecycleRepository } from "./data-lifecycle.js";
 import { AuthRepository } from "./auth.js";
 import { AuditRepository } from "./audit.js";
 import { WebhookRepository } from "./webhooks.js";
+import { DataMigrationRunner, type StoreMigrationOptions } from "./migrate/index.js";
 import type { DeliveryRecord, RunRecord } from "./records.js";
 
 export class PlatformStore {
@@ -35,8 +36,9 @@ export class PlatformStore {
   readonly auth: AuthRepository;
   readonly audit: AuditRepository;
   readonly webhooks: WebhookRepository;
-  constructor(path: string) {
-    this.database = new StoreDatabase(path);
+  readonly dataMigrations: DataMigrationRunner;
+  constructor(path: string, options?: Omit<StoreMigrationOptions, "dbPath">) {
+    this.database = new StoreDatabase(path, options);
     this.settings = new SettingsRepository(this.database);
     this.users = new UsersRepository(this.database, this.settings);
     this.groups = new GroupsRepository(this.database, this.settings);
@@ -53,6 +55,10 @@ export class PlatformStore {
     this.auth = new AuthRepository(this.database);
     this.audit = new AuditRepository(this.database);
     this.webhooks = new WebhookRepository(this.database);
+    this.dataMigrations = new DataMigrationRunner(this.database);
+  }
+  get migrationStatus() {
+    return this.database.migrationStatus;
   }
   commitOutput(
     run: RunRecord,
