@@ -259,7 +259,7 @@ export function ExtensionUpdateBar({
             label="扩展仓库（owner/repo）"
             value={repoDraft}
             onChange={(e) => setRepoDraft(e.target.value)}
-            placeholder="例如 PVPGOOD/agent-platform-extensions"
+            placeholder="默认 PVPGOOD/agent-platform-extensions"
           />
           <Input
             label="Ed25519 公钥（可选，SPKI DER Base64）"
@@ -268,7 +268,7 @@ export function ExtensionUpdateBar({
             placeholder="留空则仅校验 SHA-256"
           />
           <Checkbox
-            label="开启后台定期检查（不影响运行中会话，需确认后应用）"
+            label="开启后台静默自动更新（空闲时自动验签应用，异常自动回滚）"
             checked={autoCheckDraft}
             onChange={(e) => setAutoCheckDraft(e.target.checked)}
           />

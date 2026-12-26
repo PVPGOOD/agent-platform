@@ -18,6 +18,10 @@ export interface SkillDefinition {
   /** Optional agent ID allowlist (e.g. ["chat.main", "research.agent"]). Empty/omitted means all agents. */
   agents?: readonly string[];
   references?: readonly string[];
+  /** Optional declared helper scripts under scripts/ (metadata only; never auto-executed by host). */
+  scripts?: readonly string[];
+  /** Optional static templates/resources under assets/. */
+  assets?: readonly string[];
   scenePages?: readonly string[];
   /** Origin layer for diagnostics and extension UI. */
   source?: SkillSource;
@@ -75,10 +79,19 @@ function parseListField(raw?: string): string[] {
     .filter(Boolean);
 }
 
-function parseFrontmatter(raw: string): { meta: Record<string, string>; body: string } {
+const ONDEMAND_SKILL_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const SYSTEM_SKILL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const MAX_DESCRIPTION_CHARS = 1024;
+const ALLOWED_SKILL_SUBDIRS = new Set(["references", "scripts", "assets"]);
+
+function parseFrontmatter(raw: string): {
+  hasFrontmatter: boolean;
+  meta: Record<string, string>;
+  body: string;
+} {
   const normalized = raw.replace(/\r\n/g, "\n").replace(/^\uFEFF/, "");
   const match = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n([\s\S]*))?$/.exec(normalized);
-  if (!match) return { meta: {}, body: normalized.trim() };
+  if (!match) return { hasFrontmatter: false, meta: {}, body: normalized.trim() };
   const meta: Record<string, string> = {};
   let activeListKey: string | null = null;
   for (const line of match[1]!.split("\n")) {
@@ -102,17 +115,28 @@ function parseFrontmatter(raw: string): { meta: Record<string, string>; body: st
       activeListKey = value === "" ? key : null;
     }
   }
-  return { meta, body: (match[2] ?? "").trim() };
+  return { hasFrontmatter: true, meta, body: (match[2] ?? "").trim() };
 }
 
-function listReferenceFiles(skillDir: string): string[] {
-  const refDir = path.join(skillDir, "references");
-  if (!fs.existsSync(refDir)) return [];
+function listSubdirFiles(skillDir: string, subdir: string, ext?: string): string[] {
+  const targetDir = path.join(skillDir, subdir);
+  if (!fs.existsSync(targetDir)) return [];
   return fs
-    .readdirSync(refDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+    .readdirSync(targetDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && (!ext || entry.name.endsWith(ext)))
     .map((entry) => entry.name)
     .sort();
+}
+
+function findDeadReferenceLinks(body: string, availableRefs: readonly string[]): string[] {
+  const set = new Set(availableRefs);
+  const dead = new Set<string>();
+  const matches = body.match(/references\/([A-Za-z0-9_.-]+\.md)/g) ?? [];
+  for (const rel of matches) {
+    const file = rel.slice("references/".length);
+    if (!set.has(file)) dead.add(rel);
+  }
+  return [...dead];
 }
 
 function scanSkillsDirectory(
@@ -122,9 +146,11 @@ function scanSkillsDirectory(
 ): {
   skills: SkillDefinition[];
   skillDirs: Map<string, string>;
+  errors: string[];
 } {
   const loaded: SkillDefinition[] = [];
   const skillDirs = new Map<string, string>();
+  const errors: string[] = [];
   const allowSystem = options?.allowSystem ?? source === "bundled";
   const rejectSymlinks = options?.rejectSymlinks ?? source !== "bundled";
 
@@ -135,32 +161,90 @@ function scanSkillsDirectory(
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
+      const rel = path.relative(rootDir, full).replace(/\\/g, "/");
       if (entry.isSymbolicLink()) {
-        if (rejectSymlinks)
-          throw new Error(`Symlink not allowed in skills directory: ${entry.name}`);
+        if (rejectSymlinks) {
+          errors.push(`${rel}: symlinks are not allowed`);
+        }
         continue;
       }
       if (entry.isDirectory()) {
         const skillFile = path.join(full, "SKILL.md");
         if (fs.existsSync(skillFile)) {
           if (rejectSymlinks && fs.lstatSync(skillFile).isSymbolicLink()) {
-            throw new Error(`Symlink not allowed: ${skillFile}`);
+            errors.push(`${rel}/SKILL.md: symlinks are not allowed`);
+            continue;
           }
           const raw = fs.readFileSync(skillFile, "utf8");
-          const { meta, body } = parseFrontmatter(raw);
-          if (!body) continue;
-          const name = meta.name || entry.name;
+          const { hasFrontmatter, meta, body } = parseFrontmatter(raw);
+          if (!hasFrontmatter) {
+            errors.push(`${rel}/SKILL.md: missing YAML frontmatter`);
+            continue;
+          }
+          if (!body) {
+            errors.push(`${rel}/SKILL.md: empty body`);
+            continue;
+          }
           const kind = meta.kind === "system" ? "system" : "ondemand";
           if (kind === "system" && !allowSystem) {
-            throw new Error(
-              `Protected kind=system skill "${name}" cannot be loaded from ${source}`,
+            errors.push(
+              `${rel}/SKILL.md: protected kind=system skill cannot be loaded from ${source}`,
             );
+            continue;
+          }
+          const name = meta.name?.trim() ?? "";
+          if (!name) {
+            errors.push(`${rel}/SKILL.md: missing required frontmatter field "name"`);
+            continue;
+          }
+          const namePattern = kind === "system" ? SYSTEM_SKILL_NAME_RE : ONDEMAND_SKILL_NAME_RE;
+          if (!namePattern.test(name)) {
+            errors.push(`${rel}/SKILL.md: invalid skill name "${name}"`);
+            continue;
+          }
+          if (name !== entry.name) {
+            errors.push(
+              `${rel}/SKILL.md: frontmatter name "${name}" must match directory name "${entry.name}"`,
+            );
+            continue;
+          }
+          const description = meta.description?.trim() ?? "";
+          if (!description) {
+            errors.push(`${rel}/SKILL.md: missing required frontmatter field "description"`);
+            continue;
+          }
+          if (description.length > MAX_DESCRIPTION_CHARS) {
+            errors.push(`${rel}/SKILL.md: description exceeds ${MAX_DESCRIPTION_CHARS} characters`);
+            continue;
+          }
+          let badSubdir = false;
+          for (const child of fs.readdirSync(full, { withFileTypes: true })) {
+            if (child.name === "SKILL.md") continue;
+            if (child.isSymbolicLink() && rejectSymlinks) {
+              errors.push(`${rel}/${child.name}: symlinks are not allowed`);
+              badSubdir = true;
+              continue;
+            }
+            if (child.isDirectory() && !ALLOWED_SKILL_SUBDIRS.has(child.name)) {
+              errors.push(
+                `${rel}/${child.name}: unsupported skill subdirectory (allowed: references, scripts, assets)`,
+              );
+              badSubdir = true;
+            }
+          }
+          if (badSubdir) continue;
+
+          const pages = listSubdirFiles(full, "references", ".md");
+          const scripts = listSubdirFiles(full, "scripts");
+          const assets = listSubdirFiles(full, "assets");
+          const deadLinks = findDeadReferenceLinks(body, pages);
+          if (deadLinks.length) {
+            errors.push(`${rel}/SKILL.md: dead reference link(s): ${deadLinks.join(", ")}`);
+            continue;
           }
           const category = meta.category?.trim() || undefined;
-          const title = meta.title || name;
-          const whenToUse = meta.description || meta.whenToUse || "";
+          const title = meta.title?.trim() || name;
           const agents = parseListField(meta.agents);
-          const pages = listReferenceFiles(full);
           const exposed = parseListField(meta.publicReferences);
           const references =
             kind === "system" ? pages.filter((file) => exposed.includes(file)) : pages;
@@ -175,11 +259,13 @@ function scanSkillsDirectory(
             kind,
             ...(category ? { category } : {}),
             title,
-            whenToUse,
+            whenToUse: description,
             content: body,
             ...(meta.resumeHint ? { resumeHint: meta.resumeHint } : {}),
             ...(agents.length ? { agents } : {}),
             ...(references.length ? { references } : {}),
+            ...(scripts.length ? { scripts } : {}),
+            ...(assets.length ? { assets } : {}),
             source,
             ...(folder ? { folder } : {}),
           });
@@ -187,32 +273,9 @@ function scanSkillsDirectory(
         } else {
           scanDir(full);
         }
-      } else if (entry.isFile() && entry.name.endsWith(".md") && entry.name !== "SKILL.md") {
-        const raw = fs.readFileSync(full, "utf8");
-        const { meta, body } = parseFrontmatter(raw);
-        if (!body) continue;
-        const name = meta.name || path.basename(entry.name, ".md");
-        const kind = meta.kind === "system" ? "system" : "ondemand";
-        if (kind === "system" && !allowSystem) {
-          throw new Error(`Protected kind=system skill "${name}" cannot be loaded from ${source}`);
-        }
-        const category = meta.category?.trim() || undefined;
-        const title = meta.title || name;
-        const whenToUse = meta.description || meta.whenToUse || "";
-        const agents = parseListField(meta.agents);
-        const relDir = path.relative(rootDir, dir).replace(/\\/g, "/");
-        const folder = relDir.split("/").filter(Boolean).at(-1) || undefined;
-        loaded.push({
-          name,
-          kind,
-          ...(category ? { category } : {}),
-          title,
-          whenToUse,
-          content: body,
-          ...(agents.length ? { agents } : {}),
-          source,
-          ...(folder ? { folder } : {}),
-        });
+      } else if (entry.isFile() && entry.name.endsWith(".md")) {
+        // Strict contract: flat .md skills are not registered; every skill must be <name>/SKILL.md.
+        errors.push(`${rel}: flat .md skill is not allowed; move to <name>/SKILL.md`);
       }
     }
   };
@@ -221,7 +284,7 @@ function scanSkillsDirectory(
   if (new Set(loaded.map((s) => s.name)).size !== loaded.length) {
     throw new Error(`Duplicate skill name in ${source} skills directory`);
   }
-  return { skills: loaded, skillDirs };
+  return { skills: loaded, skillDirs, errors };
 }
 
 export function validateSkillsDirectory(dir: string): {
@@ -231,14 +294,12 @@ export function validateSkillsDirectory(dir: string): {
   if (!fs.existsSync(dir)) {
     throw new Error(`Skills directory does not exist: ${dir}`);
   }
-  const { skills } = scanSkillsDirectory(dir, "pack", {
+  const { skills, errors } = scanSkillsDirectory(dir, "pack", {
     allowSystem: true,
     rejectSymlinks: true,
   });
-  for (const skill of skills) {
-    if (!skill.whenToUse.trim()) {
-      throw new Error(`Skill "${skill.name}" is missing description/whenToUse in frontmatter`);
-    }
+  if (errors.length) {
+    throw new Error(`Invalid skills directory:\n- ${errors.join("\n- ")}`);
   }
   return { count: skills.length, names: skills.map((s) => s.name).sort() };
 }
@@ -281,6 +342,11 @@ function applySkillsSnapshot(): SkillsOverlayInfo {
       allowSystem: true,
       rejectSymlinks: true,
     });
+    if (scanned.errors.length) {
+      for (const err of scanned.errors) {
+        console.warn(`[skills] Skipped non-conforming skill (${source}): ${err}`);
+      }
+    }
     for (const skill of scanned.skills) {
       byName.set(skill.name, skill);
       const d = scanned.skillDirs.get(skill.name);
