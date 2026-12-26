@@ -13,10 +13,21 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-platform
+    env:
+      EXTENSIONS_SKILLS_DIR: ${{ github.workspace }}/agent-platform-extensions/skills
+      EXTENSIONS_MCP_CATALOG: ${{ github.workspace }}/agent-platform-extensions/mcp/catalog.json
     steps:
       - uses: actions/checkout@v4
         with:
+          path: agent-platform
           fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: PVPGOOD/agent-platform-extensions
+          path: agent-platform-extensions
       - name: Require a stable tag on main
         env:
           VERSION: ${{ github.ref_name }}
@@ -29,6 +40,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: pnpm
+          cache-dependency-path: agent-platform/pnpm-lock.yaml
       - run: corepack pnpm install --frozen-lockfile
       - run: corepack pnpm check
 
