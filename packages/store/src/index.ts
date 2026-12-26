@@ -76,22 +76,17 @@ export {
   type ExecutionCompactMode,
   type ExecutionCompactResult,
 } from "./executions.js";
+export { BUILTIN_DATA_MIGRATION_JOBS, compactExecutionNodesJob } from "./data-jobs.js";
 export {
-  BUILTIN_DATA_MIGRATION_JOBS,
-  backfillMessagesDayIndexJob,
-  backfillUsageDecoupleJob,
-  compactExecutionNodesJob,
-} from "./data-jobs.js";
-export {
-  BASELINE_SCHEMA_VERSION,
   DataMigrationRunner,
-  LEGACY_MIN_SUPPORTED_VERSION,
   SCHEMA_MIGRATIONS,
   SchemaMigrator,
   computeChecksum,
   computeMigrationChecksum,
   createMigrationContext,
+  prunePreMigrateBackups,
   type AppliedMigration,
+  type DataCleanupReport,
   type DataMigrationBatchContext,
   type DataMigrationBatchResult,
   type DataMigrationDryRun,
@@ -100,6 +95,7 @@ export {
   type DataMigrationStatus,
   type MigrationContext,
   type SchemaMigration,
+  type SchemaMigrationPlan,
   type SchemaMigrationStatus,
   type StoreMigrationOptions,
 } from "./migrate/index.js";

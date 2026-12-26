@@ -48,7 +48,7 @@ test("current stores persist membership without rebuilding it from messages on r
   }
 });
 
-test("pre-ledger databases are rejected before writing new schema markers", async () => {
+test("legacy databases without schema_migrations are rejected before writing new schema markers", async () => {
   const directory = await temporaryDirectory("store-old");
   const path = join(directory, "platform.sqlite");
   const db = new DatabaseSync(path);
@@ -56,7 +56,7 @@ test("pre-ledger databases are rejected before writing new schema markers", asyn
     db.exec(
       "CREATE TABLE schema_version(version INTEGER PRIMARY KEY); INSERT INTO schema_version VALUES(6)",
     );
-    assert.throws(() => new PlatformStore(path), /v0\.13\.0/);
+    assert.throws(() => new PlatformStore(path), /v0\.17\.1/);
     assert.equal(db.prepare("SELECT max(version) AS v FROM schema_version").get()?.v, 6);
   } finally {
     db.close();
