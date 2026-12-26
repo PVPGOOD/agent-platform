@@ -1,31 +1,44 @@
-export const officialMcpServers = {
-  avalonia: {
-    url: "https://docs-mcp.avaloniaui.net/mcp",
-    docsOrigin: "https://docs.avaloniaui.net",
-    fixedArguments: { context: "general Avalonia documentation lookup" },
-    tools: {
-      search_avalonia_docs: {
-        description: "搜索 Avalonia 官方指南、教程和 API 文档。只传公开技术关键词。",
-        fingerprint: "cfcfa4cabd233f853793e5b664ddea1d61df5e43a8a5ff08e5704f0a04b647d3",
-        required: ["query", "context"],
-        properties: {
-          query: { type: "string", minLength: 1 },
-          max_results: { type: "number", minimum: 1, maximum: 20 },
-          context: { type: "string" },
-        },
-      },
-      lookup_avalonia_api: {
-        description: "按类名、属性或方法查找 Avalonia API；未命中时改查官方文档。",
-        fingerprint: "e62d62f1f6761bd27da5667ce4f7cda72b3ff422c3dd8428b335734d0872dbc9",
-        required: ["type_name", "context"],
-        properties: {
-          type_name: { type: "string", minLength: 1 },
-          context: { type: "string" },
-        },
-      },
-    },
-  },
-} satisfies Record<string, OfficialMcpServer>;
+import { readFileSync } from "node:fs";
+import { z } from "zod";
+
+const httpsUrlSchema = z
+  .url()
+  .max(512)
+  .refine((raw) => {
+    const url = new URL(raw);
+    return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
+  }, "Official MCP URL must be HTTPS without credentials, query, or hash");
+
+const officialMcpToolSchema = z.strictObject({
+  description: z.string().min(1).max(1024),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  required: z.array(z.string().min(1).max(48)).max(16),
+  properties: z.record(z.string().min(1).max(48), z.record(z.string(), z.unknown())),
+});
+
+export const officialMcpServerSchema = z
+  .strictObject({
+    url: httpsUrlSchema,
+    docsOrigin: httpsUrlSchema,
+    fixedArguments: z.record(
+      z.string().min(1).max(48),
+      z.union([z.string(), z.number(), z.boolean()]),
+    ),
+    tools: z.record(z.string().min(1).max(64), officialMcpToolSchema),
+  })
+  .refine((server) =>
+    Object.values(server.tools).every((tool) =>
+      tool.required.every((field) => Object.hasOwn(tool.properties, field)),
+    ),
+  );
+
+export const officialMcpCatalogSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  servers: z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/), officialMcpServerSchema),
+});
+
+/** Default bundled official presets (empty: canonical presets live in agent-platform-extensions/mcp/catalog.json). */
+export const officialMcpServers: Record<string, OfficialMcpServer> = {};
 
 export interface OfficialMcpServer {
   url: string;
@@ -42,6 +55,16 @@ export interface OfficialMcpServer {
       }
     >
   >;
+}
+
+export function parseOfficialMcpCatalog(raw: unknown): Record<string, OfficialMcpServer> {
+  const parsed = officialMcpCatalogSchema.parse(raw);
+  return parsed.servers;
+}
+
+export function loadOfficialMcpCatalogFile(filePath: string): Record<string, OfficialMcpServer> {
+  const text = readFileSync(filePath, "utf8");
+  return parseOfficialMcpCatalog(JSON.parse(text));
 }
 
 export function officialMcpEvidence(
