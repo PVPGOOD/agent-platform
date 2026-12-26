@@ -43,6 +43,21 @@ export interface SchemaMigrationStatus {
   preMigrateBackupPath: string | null;
 }
 
+export interface SchemaMigrationPlan {
+  currentVersion: number;
+  maxSupportedVersion: number;
+  applied: AppliedMigration[];
+  pending: Array<{ version: number; name: string }>;
+  checksumMismatches: Array<{ version: number; name: string }>;
+}
+
+export interface DataCleanupReport {
+  prunedJobs: string[];
+  prunedBackups: string[];
+  foreignKeyViolations: number;
+  integrityOk: boolean;
+}
+
 export interface StoreMigrationOptions {
   /** Database file path or ":memory:". */
   dbPath?: string;

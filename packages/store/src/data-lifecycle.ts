@@ -5,6 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { now } from "@agent-platform/protocol";
 import type { ColdChatArchive, ColdArchiveSummary } from "./cold-chat.js";
 import type { StoreDatabase } from "./database.js";
+import { prunePreMigrateBackups } from "./migrate/runner.js";
+import type { DataCleanupReport } from "./migrate/types.js";
 
 export type DataDomain =
   "chat" | "usage" | "memory" | "knowledge" | "identities" | "audit" | "config";
@@ -361,9 +363,47 @@ export class DataLifecycleRepository {
   }
 
   schemaVersion(): number {
-    const row = this.db.sql.prepare("SELECT max(version) AS version FROM schema_version").get() as
-      { version?: number } | undefined;
+    if (!this.tableExists("schema_migrations")) return 0;
+    const row = this.db.sql
+      .prepare("SELECT max(version) AS version FROM schema_migrations")
+      .get() as { version?: number } | undefined;
     return Number(row?.version ?? 0);
+  }
+
+  /**
+   * Unified maintenance cleanup for migration metadata and snapshots plus integrity checks.
+   */
+  cleanupMigrationsAndHealth(options?: {
+    keepPreMigrateBackups?: number;
+    registeredJobIds?: readonly string[];
+  }): DataCleanupReport {
+    const prunedJobs: string[] = [];
+    if (this.tableExists("data_migrations")) {
+      const keep = new Set(options?.registeredJobIds ?? []);
+      const rows = this.db.sql
+        .prepare("SELECT id FROM data_migrations WHERE status = 'done' ORDER BY id ASC")
+        .all() as Array<{ id: string }>;
+      const toDelete = rows.map((row) => String(row.id)).filter((id) => !keep.has(id));
+      if (toDelete.length > 0) {
+        const del = this.db.sql.prepare("DELETE FROM data_migrations WHERE id = ?");
+        this.db.transaction(() => {
+          for (const id of toDelete) del.run(id);
+        });
+        prunedJobs.push(...toDelete);
+      }
+    }
+    const prunedBackups = this.backupDir
+      ? prunePreMigrateBackups(this.backupDir, options?.keepPreMigrateBackups ?? 3)
+      : [];
+    const fkViolations = this.db.sql.prepare("PRAGMA foreign_key_check").all();
+    const quick = this.db.sql.prepare("PRAGMA quick_check").get() as
+      { quick_check?: string } | undefined;
+    return {
+      prunedJobs,
+      prunedBackups,
+      foreignKeyViolations: fkViolations.length,
+      integrityOk: quick?.quick_check === "ok",
+    };
   }
 
   private countTable(table: string): number {
@@ -826,7 +866,7 @@ export class DataLifecycleRepository {
     const probe = new DatabaseSync(sourcePath, { readOnly: true });
     try {
       const tableCheck = probe
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'")
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_migrations'")
         .get();
       if (!tableCheck) throw new Error("Backup file is not a valid agent-platform database");
     } finally {
@@ -1099,6 +1139,7 @@ export class DataLifecycleRepository {
       mode?: "merge" | "replace";
       createBackup?: boolean;
       confirmProtected?: boolean;
+      sourceSchemaVersion?: number;
       transformRow?: (
         domain: DataDomain,
         table: string,
@@ -1121,6 +1162,12 @@ export class DataLifecycleRepository {
     const byDomain: Record<string, number> = {};
     let importedRecords = 0;
     const warnings = [...(options?.extraWarnings ?? [])];
+    const currentSchema = this.schemaVersion();
+    if (options?.sourceSchemaVersion && options.sourceSchemaVersion !== currentSchema) {
+      warnings.push(
+        `来源备份包来自 schema v${options.sourceSchemaVersion}，已按当前 v${currentSchema} 表结构对齐导入。`,
+      );
+    }
 
     // SQLite ignores PRAGMA foreign_keys changes inside an active transaction, so toggle outside BEGIN/COMMIT.
     this.db.sql.exec("PRAGMA foreign_keys=OFF");

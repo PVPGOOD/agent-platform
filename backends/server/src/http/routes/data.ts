@@ -381,6 +381,7 @@ export function registerDataRoutes({ route, id, deps: { store, vault } }: RouteC
           mode,
           createBackup,
           confirmProtected,
+          sourceSchemaVersion: bundle.schemaVersion,
           extraWarnings: warnings,
           transformRow: (domain, table, row) => {
             if (domain !== "config" || table !== "settings" || typeof row.key !== "string") {

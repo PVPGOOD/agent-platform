@@ -1,23 +1,20 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, statfsSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statfsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { now } from "@agent-platform/protocol";
-import {
-  BASELINE_ENTRIES,
-  BASELINE_SCHEMA_VERSION,
-  BASELINE_SQL_SCRIPTS,
-  LEGACY_MIN_SUPPORTED_VERSION,
-} from "./baseline.js";
 import type {
   AppliedMigration,
   MigrationContext,
   SchemaMigration,
+  SchemaMigrationPlan,
   SchemaMigrationStatus,
   StoreMigrationOptions,
 } from "./types.js";
 
 const DEFAULT_MIN_FREE_BYTES = 50 * 1024 * 1024;
+const PRE_MIGRATE_BACKUP_RE = /^snapshot-.*-pre-migrate-v\d+-to-v\d+(?:-\d+)?\.sqlite$/;
+const LEGACY_TABLES = ["schema_version", "settings", "messages", "runs", "platform_users"];
 
 function escapeSqlString(value: string): string {
   return value.replaceAll("'", "''");
@@ -69,23 +66,31 @@ export function createMigrationContext(sql: DatabaseSync): MigrationContext {
   };
 }
 
-function readLegacyMaxVersion(sql: DatabaseSync): number {
-  const hasTable = Boolean(
-    sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'").get(),
-  );
-  if (!hasTable) return 0;
-  const row = sql.prepare("SELECT max(version) AS version FROM schema_version").get() as
-    { version?: number | null } | undefined;
-  return Number(row?.version ?? 0);
-}
-
-function readAppliedMigrations(sql: DatabaseSync): AppliedMigration[] {
-  const hasTable = Boolean(
+function hasMetaTable(sql: DatabaseSync): boolean {
+  return Boolean(
     sql
       .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'")
       .get(),
   );
-  if (!hasTable) return [];
+}
+
+function hasLegacyTables(sql: DatabaseSync): boolean {
+  for (const name of LEGACY_TABLES) {
+    if (sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasLegacySchemaVersionTable(sql: DatabaseSync): boolean {
+  return Boolean(
+    sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'").get(),
+  );
+}
+
+function readAppliedMigrations(sql: DatabaseSync): AppliedMigration[] {
+  if (!hasMetaTable(sql)) return [];
   const rows = sql
     .prepare(
       `SELECT version, name, checksum, applied_at AS appliedAt, duration_ms AS durationMs, app_version AS appVersion
@@ -114,9 +119,9 @@ function validateMigrationList(migrations: readonly SchemaMigration[]): SchemaMi
   const seenVersions = new Set<number>();
   const seenNames = new Set<string>();
   for (const migration of sorted) {
-    if (!Number.isInteger(migration.version) || migration.version <= BASELINE_SCHEMA_VERSION) {
+    if (!Number.isInteger(migration.version) || migration.version < 1) {
       throw new Error(
-        `Invalid migration version ${migration.version} (${migration.name}): must be an integer > ${BASELINE_SCHEMA_VERSION}`,
+        `Invalid migration version ${migration.version} (${migration.name}): must be an integer >= 1`,
       );
     }
     if (seenVersions.has(migration.version)) {
@@ -179,11 +184,10 @@ function createPreMigrateBackup(
   }
   const probe = new DatabaseSync(target, { readOnly: true });
   try {
-    const tableCheck = probe
-      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'")
-      .get();
-    if (!tableCheck) {
-      throw new Error(`Pre-migrate backup verification failed (missing schema_version): ${target}`);
+    if (!hasMetaTable(probe)) {
+      throw new Error(
+        `Pre-migrate backup verification failed (missing schema_migrations): ${target}`,
+      );
     }
   } finally {
     probe.close();
@@ -191,22 +195,25 @@ function createPreMigrateBackup(
   return target;
 }
 
-function recordBaselineRows(sql: DatabaseSync, appVersion: string): void {
-  const insert = sql.prepare(
-    `INSERT OR IGNORE INTO schema_migrations (version, name, checksum, applied_at, duration_ms, app_version)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-  );
-  const at = now();
-  for (const entry of BASELINE_ENTRIES) {
-    insert.run(
-      entry.version,
-      entry.name,
-      computeChecksum(`${entry.version}:${entry.name}:${entry.sql}`),
-      at,
-      0,
-      appVersion,
-    );
+/**
+ * Deletes older `*-pre-migrate-*.sqlite` snapshots, keeping the newest `keepCount` files.
+ */
+export function prunePreMigrateBackups(backupDir: string, keepCount = 3): string[] {
+  if (!existsSync(backupDir)) return [];
+  const keep = Math.max(0, Math.floor(keepCount));
+  const files = readdirSync(backupDir)
+    .filter((name) => PRE_MIGRATE_BACKUP_RE.test(name))
+    .map((name) => {
+      const fullPath = join(backupDir, name);
+      return { name, fullPath, mtimeMs: statSync(fullPath).mtimeMs };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+  const removed: string[] = [];
+  for (const file of files.slice(keep)) {
+    rmSync(file.fullPath, { force: true });
+    removed.push(file.name);
   }
+  return removed;
 }
 
 function runInTransaction(sql: DatabaseSync, operation: () => void): void {
@@ -231,39 +238,89 @@ function assertForeignKeysClean(sql: DatabaseSync, migrationName: string): void 
   }
 }
 
+function assertNotLegacyCutoverDatabase(sql: DatabaseSync): void {
+  const legacyMarker = hasLegacySchemaVersionTable(sql);
+  const metaExists = hasMetaTable(sql);
+  if (legacyMarker || (!metaExists && hasLegacyTables(sql))) {
+    throw new Error(
+      [
+        "检测到旧版数据库结构（存在遗留表或 schema_version，尚未切换至统一 v1 基线），已拒绝启动以防数据损坏。",
+        "过渡步骤：",
+        "1. 先使用 v0.17.1 启动并导出全量 .json.gz 备份包（勾选「包含密钥与凭据」）；",
+        "2. 停止服务，将旧 platform.sqlite（及 -wal/-shm）移至备份位置，保留同一份 master.key；",
+        "3. 启动当前版本自动初始化干净的 v1 基线库；",
+        "4. 在控制台导入备份包（兼容旧基线 schemaVersion，按列对齐导入）。",
+      ].join("\n"),
+    );
+  }
+}
+
 export class SchemaMigrator {
   private readonly migrations: readonly SchemaMigration[];
   private readonly maxSupportedVersion: number;
 
   constructor(migrations: readonly SchemaMigration[]) {
     this.migrations = validateMigrationList(migrations);
-    this.maxSupportedVersion = this.migrations.at(-1)?.version ?? BASELINE_SCHEMA_VERSION;
+    this.maxSupportedVersion = this.migrations.at(-1)?.version ?? 0;
+  }
+
+  /**
+   * Read-only preview of applied vs. pending migrations without mutating the database.
+   */
+  plan(sql: DatabaseSync): SchemaMigrationPlan {
+    const applied = readAppliedMigrations(sql);
+    const appliedByVersion = new Map(applied.map((row) => [row.version, row]));
+    const currentVersion = applied.at(-1)?.version ?? 0;
+    const pending = this.migrations
+      .filter((m) => !appliedByVersion.has(m.version))
+      .map((m) => ({ version: m.version, name: m.name }));
+    const checksumMismatches = this.migrations
+      .filter((m) => {
+        const existing = appliedByVersion.get(m.version);
+        return existing !== undefined && existing.checksum !== computeMigrationChecksum(m);
+      })
+      .map((m) => ({ version: m.version, name: m.name }));
+    return {
+      currentVersion,
+      maxSupportedVersion: this.maxSupportedVersion,
+      applied,
+      pending,
+      checksumMismatches,
+    };
+  }
+
+  /**
+   * Read-only status snapshot of recorded migrations.
+   */
+  status(sql: DatabaseSync): SchemaMigrationStatus {
+    const applied = readAppliedMigrations(sql);
+    return {
+      currentVersion: applied.at(-1)?.version ?? 0,
+      maxSupportedVersion: this.maxSupportedVersion,
+      appliedCount: applied.length,
+      applied,
+      baselineBootstrapped: false,
+      preMigrateBackupPath: null,
+    };
   }
 
   run(sql: DatabaseSync, options: StoreMigrationOptions = {}): SchemaMigrationStatus {
     const appVersion = options.appVersion ?? "";
     const verifyChecksums = options.verifyChecksums !== false;
-    const legacyMax = readLegacyMaxVersion(sql);
-    const hasLegacySchemaTable = Boolean(
-      sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'").get(),
-    );
 
-    // 1. Reject pre-ledger databases BEFORE modifying anything (preserves v0.13.0 upgrade gate).
-    if (hasLegacySchemaTable && legacyMax < LEGACY_MIN_SUPPORTED_VERSION) {
-      throw new Error("数据库版本过旧，请先使用 v0.13.0 完成升级并核对数据");
-    }
+    // 1. Refuse pre-reset legacy databases before touching anything (updater auto-rolls back cleanly).
+    assertNotLegacyCutoverDatabase(sql);
 
     // 2. Forward-compatibility guard: refuse to open newer databases with older binaries.
     const existingApplied = readAppliedMigrations(sql);
-    const appliedMax = existingApplied.at(-1)?.version ?? 0;
-    const currentVersion = Math.max(legacyMax, appliedMax);
+    const currentVersion = existingApplied.at(-1)?.version ?? 0;
     if (currentVersion > this.maxSupportedVersion) {
       throw new Error(
         `数据库版本（v${currentVersion}）高于当前程序支持上限（v${this.maxSupportedVersion}），已拒绝启动以防数据损坏`,
       );
     }
 
-    // 3. Verify checksums for already-applied migrations >= 11.
+    // 3. Verify checksums for all already-applied migrations.
     const appliedByVersion = new Map(existingApplied.map((row) => [row.version, row]));
     if (verifyChecksums) {
       for (const migration of this.migrations) {
@@ -280,8 +337,7 @@ export class SchemaMigrator {
 
     // 4. Identify pending versioned migrations.
     const pending = this.migrations.filter((m) => !appliedByVersion.has(m.version));
-    const needsFreshBaseline = !hasLegacySchemaTable;
-    const needsBaselineAdoption = existingApplied.length === 0;
+    const isFreshDatabase = currentVersion === 0 && existingApplied.length === 0;
 
     // 5. Create an online VACUUM INTO backup before applying migrations to an existing file DB.
     let preMigrateBackupPath: string | null = null;
@@ -297,19 +353,8 @@ export class SchemaMigrator {
       );
     }
 
-    // 6. Initialize baseline schema for brand-new empty DBs (frozen 001..010).
-    let baselineBootstrapped = false;
-    if (needsFreshBaseline) {
-      runInTransaction(sql, () => {
-        for (const script of BASELINE_SQL_SCRIPTS) sql.exec(script);
-      });
-      baselineBootstrapped = true;
-    }
-
-    // 7. Apply each pending migration inside its own transaction + verify() + FK integrity check.
+    // 6. Apply each pending migration inside its own transaction + verify() + FK integrity check.
     const ctx = createMigrationContext(sql);
-    const hasMetaTable = () => ctx.hasTable("schema_migrations");
-    let baselineRowsRecorded = !needsBaselineAdoption;
     for (const migration of pending) {
       const started = performance.now();
       const checksum = computeMigrationChecksum(migration);
@@ -319,22 +364,18 @@ export class SchemaMigrator {
         runInTransaction(sql, () => {
           migration.up(ctx);
           migration.verify?.(sql);
-          if (hasMetaTable()) {
-            // Adopt frozen 001..010 baseline rows once schema_migrations is created.
-            if (!baselineRowsRecorded) {
-              recordBaselineRows(sql, appVersion);
-              baselineRowsRecorded = true;
-              baselineBootstrapped = true;
-            }
-            const durationMs = Math.max(0, Math.round(performance.now() - started));
-            sql
-              .prepare(
-                `INSERT INTO schema_migrations (version, name, checksum, applied_at, duration_ms, app_version)
-                 VALUES (?, ?, ?, ?, ?, ?)`,
-              )
-              .run(migration.version, migration.name, checksum, now(), durationMs, appVersion);
+          if (!hasMetaTable(sql)) {
+            throw new Error(
+              `Migration v${migration.version} (${migration.name}) did not initialize schema_migrations`,
+            );
           }
-          sql.prepare("INSERT OR IGNORE INTO schema_version VALUES (?)").run(migration.version);
+          const durationMs = Math.max(0, Math.round(performance.now() - started));
+          sql
+            .prepare(
+              `INSERT INTO schema_migrations (version, name, checksum, applied_at, duration_ms, app_version)
+               VALUES (?, ?, ?, ?, ?, ?)`,
+            )
+            .run(migration.version, migration.name, checksum, now(), durationMs, appVersion);
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -353,22 +394,13 @@ export class SchemaMigrator {
       }
     }
 
-    // If a legacy DB already has schema_migrations created outside pending list, still record baseline once.
-    if (!baselineRowsRecorded && hasMetaTable() && readAppliedMigrations(sql).length === 0) {
-      runInTransaction(sql, () => {
-        recordBaselineRows(sql, appVersion);
-      });
-      baselineBootstrapped = true;
-    }
-
     const applied = readAppliedMigrations(sql);
-    const finalVersion = Math.max(readLegacyMaxVersion(sql), applied.at(-1)?.version ?? 0);
     return {
-      currentVersion: finalVersion,
+      currentVersion: applied.at(-1)?.version ?? 0,
       maxSupportedVersion: this.maxSupportedVersion,
       appliedCount: applied.length,
       applied,
-      baselineBootstrapped,
+      baselineBootstrapped: isFreshDatabase && pending.length > 0,
       preMigrateBackupPath,
     };
   }

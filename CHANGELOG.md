@@ -10,6 +10,13 @@
 - **修复大包导入 `HTTP 408` 并缓存 SQLite 预编译语句**：将 Fastify `requestTimeout` 从 `30s` 对齐至客户端上传超时 `180s`，并在 `importDomainData()` 内按表与列组合缓存 `prepare()`，显著降低大批量导入耗时。
 - **稳定更新器测试**：为 `tests/updates.test.ts` 的 `same-tag` 取消/暂停状态等待补齐 `10s` 超时，避免 CI 负载抖动。
 
+### 移除
+
+- **收束迁移框架并移除历史遗留包袱（Breaking）**：
+  - 将 `001..013` 迁移与 `baseline.ts` 折叠为单一干净的 `001-initial.ts`（`version: 1`），以 `schema_migrations` 为唯一事实源，移除 `schema_version` 双写与旧 `v3`/`v5` 收养补丁；打开旧库时拒绝启动并给出过渡步骤（配合更新器自动回滚）。
+  - `SchemaMigrator` 新增只读 `plan()`、`status()` 与 `prunePreMigrateBackups()`；`DataMigrationRunner` 新增 `pruneFinished()`；`DataLifecycleRepository` 新增统一清理自检入口 `cleanupMigrationsAndHealth()`，并在导入旧 `schemaVersion` 备份包时给出列对齐提示。
+  - 移除一次性历史数据回填任务 `backfill.usage_decouple_v1`、`backfill.messages_day_index_v1`（保留可复用 `compact.execution_nodes_v1`），以及 `plugin-adapter.ts` 的 `migrateLegacyState()`。
+
 ## [v0.17.1] - 2026-12-26
 
 ### 修复与优化

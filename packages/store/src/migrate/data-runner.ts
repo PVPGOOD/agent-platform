@@ -97,6 +97,24 @@ export class DataMigrationRunner {
     return this.get(id);
   }
 
+  /**
+   * Removes finished (`done`) data migration records that are no longer registered
+   * (or all finished records outside `keepIds`).
+   */
+  pruneFinished(options?: { keepIds?: readonly string[] }): string[] {
+    const keep = new Set<string>(options?.keepIds ?? this.jobs.keys());
+    const rows = this.db.sql
+      .prepare("SELECT id FROM data_migrations WHERE status = 'done' ORDER BY id ASC")
+      .all() as Array<{ id: string }>;
+    const toDelete = rows.map((row) => String(row.id)).filter((id) => !keep.has(id));
+    if (!toDelete.length) return [];
+    const del = this.db.sql.prepare("DELETE FROM data_migrations WHERE id = ?");
+    this.db.transaction(() => {
+      for (const id of toDelete) del.run(id);
+    });
+    return toDelete;
+  }
+
   runBatch(id: string): { record: DataMigrationRecord; processed: number; done: boolean } {
     const job = this.requireJob(id);
     const current = this.get(id);
