@@ -1120,6 +1120,7 @@ export class DataLifecycleRepository {
     const backup = shouldBackup ? this.createBackup("pre-import") : null;
     const byDomain: Record<string, number> = {};
     let importedRecords = 0;
+    const warnings = [...(options?.extraWarnings ?? [])];
 
     // SQLite ignores PRAGMA foreign_keys changes inside an active transaction, so toggle outside BEGIN/COMMIT.
     this.db.sql.exec("PRAGMA foreign_keys=OFF");
@@ -1140,6 +1141,60 @@ export class DataLifecycleRepository {
             }
           }
         }
+
+        // Cross-instance merge guard: reconcile incoming platform_users UUIDs against existing local accounts
+        // so identical external accounts never leave orphaned duplicate users behind.
+        const userIdMap = new Map<string, string>();
+        if (mode === "merge" && domains.includes("identities")) {
+          const incomingAccounts = domainData.identities?.user_accounts;
+          if (Array.isArray(incomingAccounts) && incomingAccounts.length > 0) {
+            const localUserByAccount = new Map<string, string>();
+            const localAccts = this.db.sql
+              .prepare("SELECT account_id, platform_user_id FROM user_accounts")
+              .all() as Array<{ account_id: string; platform_user_id: string }>;
+            for (const row of localAccts) {
+              localUserByAccount.set(row.account_id, row.platform_user_id);
+            }
+            const candidates = new Map<string, Set<string>>();
+            for (const row of incomingAccounts) {
+              const acctId = typeof row.account_id === "string" ? row.account_id : null;
+              const incomingUid =
+                typeof row.platform_user_id === "string" ? row.platform_user_id : null;
+              if (!acctId || !incomingUid) continue;
+              const localUid = localUserByAccount.get(acctId);
+              if (!localUid || localUid === incomingUid) continue;
+              let set = candidates.get(incomingUid);
+              if (!set) {
+                set = new Set<string>();
+                candidates.set(incomingUid, set);
+              }
+              set.add(localUid);
+            }
+            let ambiguousCount = 0;
+            for (const [incomingUid, localSet] of candidates) {
+              if (localSet.size === 1) {
+                userIdMap.set(incomingUid, [...localSet][0]!);
+              } else {
+                ambiguousCount += 1;
+              }
+            }
+            if (userIdMap.size > 0) {
+              warnings.push(
+                `已按 account_id 将 ${userIdMap.size} 个跨实例重复用户自动归并至本地主用户。`,
+              );
+            }
+            if (ambiguousCount > 0) {
+              warnings.push(
+                `有 ${ambiguousCount} 个导入用户关联了多个不同的本地用户账号，未自动合并，请在「用户与群管理」中核对。`,
+              );
+            }
+          }
+        }
+
+        const memoryItemIdMap = new Map<string, string>();
+        let findMemorySlotStmt: ReturnType<typeof this.db.sql.prepare> | null = null;
+        const stmtCache = new Map<string, ReturnType<typeof this.db.sql.prepare>>();
+
         for (const domain of domains) {
           const spec = SPEC_BY_DOMAIN.get(domain)!;
           const tables = domainData[domain] ?? {};
@@ -1156,13 +1211,103 @@ export class DataLifecycleRepository {
             );
             for (const rawRow of rows) {
               if (table === "settings" && rawRow.key === DOMAIN_VERSIONS_KEY) continue;
-              const row = options?.transformRow
+              const transformed = options?.transformRow
                 ? options.transformRow(domain, table, rawRow)
                 : rawRow;
+              let row = transformed;
+              let insertOrIgnore = false;
+
+              if (userIdMap.size > 0) {
+                if (
+                  table === "platform_users" &&
+                  typeof row.id === "string" &&
+                  userIdMap.has(row.id)
+                ) {
+                  // Keep existing canonical local user row instead of creating a duplicate UUID row.
+                  continue;
+                }
+                if (
+                  table === "user_accounts" &&
+                  typeof row.platform_user_id === "string" &&
+                  userIdMap.has(row.platform_user_id)
+                ) {
+                  row = { ...row, platform_user_id: userIdMap.get(row.platform_user_id)! };
+                } else if (table === "user_merge_history") {
+                  const nextSource =
+                    typeof row.source_user_id === "string" && userIdMap.has(row.source_user_id)
+                      ? userIdMap.get(row.source_user_id)!
+                      : row.source_user_id;
+                  const nextTarget =
+                    typeof row.target_user_id === "string" && userIdMap.has(row.target_user_id)
+                      ? userIdMap.get(row.target_user_id)!
+                      : row.target_user_id;
+                  if (nextSource !== row.source_user_id || nextTarget !== row.target_user_id) {
+                    row = { ...row, source_user_id: nextSource, target_user_id: nextTarget };
+                  }
+                } else if (
+                  table === "memory_items" &&
+                  typeof row.subject === "string" &&
+                  userIdMap.has(row.subject)
+                ) {
+                  row = { ...row, subject: userIdMap.get(row.subject)! };
+                } else if (
+                  table === "subagent_sessions" &&
+                  typeof row.actor_id === "string" &&
+                  userIdMap.has(row.actor_id)
+                ) {
+                  row = { ...row, actor_id: userIdMap.get(row.actor_id)! };
+                }
+              }
+
+              if (
+                mode === "merge" &&
+                table === "memory_items" &&
+                typeof row.id === "string" &&
+                typeof row.conversation_key === "string" &&
+                typeof row.subject === "string" &&
+                typeof row.kind === "string" &&
+                typeof row.slot === "string"
+              ) {
+                if (!findMemorySlotStmt) {
+                  findMemorySlotStmt = this.db.sql.prepare(
+                    "SELECT id FROM memory_items WHERE conversation_key = ? AND subject = ? AND kind = ? AND slot = ?",
+                  );
+                }
+                const existing = findMemorySlotStmt.get(
+                  row.conversation_key,
+                  row.subject,
+                  row.kind,
+                  row.slot,
+                ) as { id?: string } | undefined;
+                if (existing?.id && existing.id !== row.id) {
+                  // Preserve existing local memory slot instead of cascade-deleting its versions/evidence.
+                  memoryItemIdMap.set(row.id, existing.id);
+                  continue;
+                }
+              }
+
+              if (
+                (table === "memory_versions" || table === "memory_evidence") &&
+                typeof row.item_id === "string" &&
+                memoryItemIdMap.has(row.item_id)
+              ) {
+                row = { ...row, item_id: memoryItemIdMap.get(row.item_id)! };
+                insertOrIgnore = true;
+              }
+
               const cols = Object.keys(row).filter((col) => liveCols.has(col));
               if (!cols.length) continue;
               const colSql = cols.map((c) => `"${c}"`).join(", ");
-              const placeholders = cols.map(() => "?").join(", ");
+              const cacheKey = `${insertOrIgnore ? "IGN" : "REP"}:${table}:${colSql}`;
+              let stmt = stmtCache.get(cacheKey);
+              if (!stmt) {
+                const placeholders = cols.map(() => "?").join(", ");
+                const verb = insertOrIgnore ? "INSERT OR IGNORE" : "INSERT OR REPLACE";
+                stmt = this.db.sql.prepare(
+                  `${verb} INTO "${table}" (${colSql}) VALUES (${placeholders})`,
+                );
+                stmtCache.set(cacheKey, stmt);
+              }
               const values = cols.map((col) => {
                 const v = row[col];
                 if (v === undefined) return null;
@@ -1170,9 +1315,7 @@ export class DataLifecycleRepository {
                 if (typeof v === "boolean") return v ? 1 : 0;
                 return JSON.stringify(v);
               });
-              this.db.sql
-                .prepare(`INSERT OR REPLACE INTO "${table}" (${colSql}) VALUES (${placeholders})`)
-                .run(...values);
+              stmt.run(...values);
               domainCount += 1;
             }
           }
@@ -1192,7 +1335,7 @@ export class DataLifecycleRepository {
       importedRecords,
       byDomain,
       backup,
-      warnings: options?.extraWarnings ?? [],
+      warnings,
     };
   }
 

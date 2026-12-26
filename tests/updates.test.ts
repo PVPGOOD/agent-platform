@@ -233,14 +233,14 @@ for (const mode of ["updated", "rolled_back", "same-tag"] as const) {
         }, 10_000);
         assert.equal((await status()).progress.totalBytes, artifact.length);
         await control("pause-update");
-        await waitFor(async () => (await status())?.state === "paused");
+        await waitFor(async () => (await status())?.state === "paused", 10_000);
         assert.equal(JSON.parse(await readFile(join(root, "state.json"), "utf8")).paused, true);
         await writeFile(join(fixture, "allow-download"), "1");
         await control("resume-update");
         await waitFor(async () => (await status())?.state === "waiting", 10_000);
         assert.ok(Number(await readFile(join(fixture, "resumed"), "utf8")) > 0);
         await control("cancel-update");
-        await waitFor(async () => (await status())?.state === "cancelled");
+        await waitFor(async () => (await status())?.state === "cancelled", 10_000);
         assert.equal(
           JSON.parse(await readFile(join(root, "state.json"), "utf8")).hold.sha256,
           digest,

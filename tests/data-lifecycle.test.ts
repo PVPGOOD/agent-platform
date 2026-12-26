@@ -423,3 +423,174 @@ test("importDomainData toggles foreign_keys outside transaction so chunked memor
     rmSync(dstDir, { recursive: true, force: true });
   }
 });
+
+test("importDomainData reconciles cross-instance duplicate users by account_id without orphaning memories", () => {
+  const localDir = mkdtempSync(join(tmpdir(), "ap-merge-local-"));
+  const srcDir = mkdtempSync(join(tmpdir(), "ap-merge-src-"));
+  const localPath = join(localDir, "platform.sqlite");
+  const srcPath = join(srcDir, "platform.sqlite");
+  const localStore = new PlatformStore(localPath);
+  const srcStore = new PlatformStore(srcPath);
+  try {
+    const localUser = localStore.users.create({ displayName: "Bob", role: "member" });
+    if (localUser === "duplicate_name") throw new Error("unexpected duplicate");
+    const localRaw = (localStore as unknown as { database: { sql: DatabaseSync } }).database.sql;
+    localRaw
+      .prepare(
+        "INSERT INTO user_accounts (account_id, platform_user_id, platform, external_user_id, nickname, last_seen_at) VALUES (?,?,?,?,?,?)",
+      )
+      .run(
+        '["qq-official","999"]',
+        localUser.id,
+        "qq-official",
+        "999",
+        "Bob",
+        "2026-12-25T00:00:00.000Z",
+      );
+    localRaw
+      .prepare(
+        "INSERT INTO memory_items (id, conversation_key, subject, kind, slot, horizon, activation, scope_mode, tags, meta_version) VALUES (?,?,?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        "mem-local-1",
+        "conv:1",
+        localUser.id,
+        "profile",
+        "shared-slot",
+        "long",
+        "global",
+        "global",
+        "[]",
+        0,
+      );
+    localRaw
+      .prepare(
+        "INSERT INTO memory_versions (item_id, revision, content, status, source, evidence_id, valid_from, valid_to) VALUES (?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        "mem-local-1",
+        1,
+        "local memory content",
+        "active",
+        "self",
+        null,
+        "2026-12-25T00:00:00.000Z",
+        null,
+      );
+
+    const srcUser = srcStore.users.create({ displayName: "Bob", role: "member" });
+    if (srcUser === "duplicate_name") throw new Error("unexpected duplicate");
+    const srcRaw = (srcStore as unknown as { database: { sql: DatabaseSync } }).database.sql;
+    srcRaw
+      .prepare(
+        "INSERT INTO user_accounts (account_id, platform_user_id, platform, external_user_id, nickname, last_seen_at) VALUES (?,?,?,?,?,?)",
+      )
+      .run(
+        '["qq-official","999"]',
+        srcUser.id,
+        "qq-official",
+        "999",
+        "Bob",
+        "2026-12-26T00:00:00.000Z",
+      );
+    srcRaw
+      .prepare(
+        "INSERT INTO memory_items (id, conversation_key, subject, kind, slot, horizon, activation, scope_mode, tags, meta_version) VALUES (?,?,?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        "mem-src-conflict",
+        "conv:1",
+        srcUser.id,
+        "profile",
+        "shared-slot",
+        "long",
+        "global",
+        "global",
+        "[]",
+        0,
+      );
+    srcRaw
+      .prepare(
+        "INSERT INTO memory_versions (item_id, revision, content, status, source, evidence_id, valid_from, valid_to) VALUES (?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        "mem-src-conflict",
+        1,
+        "incoming conflicting content",
+        "active",
+        "self",
+        null,
+        "2026-12-26T00:00:00.000Z",
+        null,
+      );
+    srcRaw
+      .prepare(
+        "INSERT INTO memory_items (id, conversation_key, subject, kind, slot, horizon, activation, scope_mode, tags, meta_version) VALUES (?,?,?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        "mem-src-extra",
+        "conv:1",
+        srcUser.id,
+        "profile",
+        "extra-slot",
+        "long",
+        "global",
+        "global",
+        "[]",
+        0,
+      );
+    srcRaw
+      .prepare(
+        "INSERT INTO memory_versions (item_id, revision, content, status, source, evidence_id, valid_from, valid_to) VALUES (?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        "mem-src-extra",
+        1,
+        "incoming unique content",
+        "active",
+        "self",
+        null,
+        "2026-12-26T00:00:00.000Z",
+        null,
+      );
+
+    const exported = srcStore.data.exportDomainData(["identities", "memory"]);
+    const res = localStore.data.importDomainData(["identities", "memory"], exported.domains, {
+      mode: "merge",
+      createBackup: false,
+      confirmProtected: true,
+    });
+
+    assert.ok(res.warnings.some((w) => w.includes("自动归并")));
+    const raw = (localStore as unknown as { database: { sql: DatabaseSync } }).database.sql;
+    const users = raw.prepare("SELECT id FROM platform_users").all() as Array<{ id: string }>;
+    assert.equal(users.length, 1);
+    assert.equal(users[0]!.id, localUser.id);
+
+    const accts = raw.prepare("SELECT platform_user_id FROM user_accounts").all() as Array<{
+      platform_user_id: string;
+    }>;
+    assert.equal(accts.length, 1);
+    assert.equal(accts[0]!.platform_user_id, localUser.id);
+
+    const items = raw
+      .prepare("SELECT id, subject, slot FROM memory_items ORDER BY slot ASC")
+      .all() as Array<{ id: string; subject: string; slot: string }>;
+    assert.equal(items.length, 2);
+    assert.equal(items[0]!.subject, localUser.id);
+    assert.equal(items[0]!.slot, "extra-slot");
+    assert.equal(items[1]!.subject, localUser.id);
+    assert.equal(items[1]!.slot, "shared-slot");
+
+    const localSharedVersion = raw
+      .prepare("SELECT content FROM memory_versions WHERE item_id = ? AND valid_to IS NULL")
+      .get(items[1]!.id) as { content: string };
+    assert.equal(localSharedVersion.content, "local memory content");
+    assert.equal(raw.prepare("PRAGMA foreign_key_check").all().length, 0);
+  } finally {
+    localStore.close();
+    srcStore.close();
+    rmSync(localDir, { recursive: true, force: true });
+    rmSync(srcDir, { recursive: true, force: true });
+  }
+});
