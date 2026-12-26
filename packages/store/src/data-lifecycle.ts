@@ -681,6 +681,88 @@ export class DataLifecycleRepository {
     return { beforeBytes, afterBytes, reclaimedBytes: Math.max(0, beforeBytes - afterBytes) };
   }
 
+  clearTable(
+    table: string,
+    options?: { dryRun?: boolean; createBackup?: boolean },
+  ): {
+    table: string;
+    dryRun: boolean;
+    affectedRecords: number;
+    estimatedBytes: number;
+    warnings: string[];
+    backup: DataBackupInfo | null;
+  } {
+    const CLEARABLE_TABLES = new Set([
+      "execution_nodes",
+      "events",
+      "audit_events",
+      "audit_api_requests",
+      "security_events",
+      "llm_usage_events",
+      "knowledge_articles",
+      "knowledge_feed_status",
+      "knowledge_answers",
+      "research_records",
+      "research_tainted_turns",
+      "subagent_sessions",
+      "deliveries",
+      "memory_evidence",
+    ]);
+    if (!CLEARABLE_TABLES.has(table)) {
+      throw new Error(`Table is protected or cannot be cleared individually: ${table}`);
+    }
+    const stats = this.tableStats(table);
+    const warnings: string[] = [];
+    if (table === "execution_nodes") {
+      warnings.push("清空前会自动回填 llm_usage_events 统计列，不影响 Token 与速率统计。");
+    } else if (table === "memory_evidence") {
+      warnings.push("将解除记忆与原话消息的证据关联，记忆本体与版本历史仍会保留。");
+    } else if (table === "events") {
+      warnings.push("仅删除入站原始帧记录，connectors.ack 水位不受影响。");
+    } else if (table === "audit_events") {
+      warnings.push("历史消息的「记忆抓取状态」徽标若未归档冷盘可能会变成未记录。");
+    } else if (table === "research_records") {
+      warnings.push(
+        "仅清空 SQLite 研究索引表，如需删除 .data/research/ 本地文件请使用「数据与备份 → 按需清理」。",
+      );
+    }
+    const dryRun = options?.dryRun !== false;
+    if (dryRun) {
+      return {
+        table,
+        dryRun: true,
+        affectedRecords: stats.count,
+        estimatedBytes: stats.bytes,
+        warnings,
+        backup: null,
+      };
+    }
+    const shouldBackup = options?.createBackup === true && this.backupDir !== null;
+    const backup = shouldBackup ? this.createBackup(`pre-clear-${table}`) : null;
+    let deleted = 0;
+    this.db.transaction(() => {
+      if (table === "execution_nodes" && this.tableExists("llm_usage_events")) {
+        this.db.sql.exec(`
+          UPDATE llm_usage_events
+          SET agent_execution_id = coalesce(agent_execution_id, (SELECT json_extract(n.data, '$.parentId') FROM execution_nodes n WHERE n.id = llm_usage_events.execution_node_id)),
+              has_thinking = CASE WHEN has_thinking = 1 THEN 1 ELSE coalesce((SELECT length(coalesce(json_extract(n.data, '$.output.thinking'), '')) > 0 FROM execution_nodes n WHERE n.id = llm_usage_events.execution_node_id), 0) END,
+              ttft_includes_thinking = coalesce((SELECT coalesce(json_extract(n.data, '$.ttftIncludesThinking'), 1) FROM execution_nodes n WHERE n.id = llm_usage_events.execution_node_id), ttft_includes_thinking)
+          WHERE execution_node_id IS NOT NULL
+        `);
+      }
+      deleted = Number(this.db.sql.prepare(`DELETE FROM "${table}"`).run().changes);
+    });
+    this.invalidateStatusCache();
+    return {
+      table,
+      dryRun: false,
+      affectedRecords: deleted,
+      estimatedBytes: stats.bytes,
+      warnings,
+      backup,
+    };
+  }
+
   listBackups(): DataBackupInfo[] {
     if (!this.backupDir || !existsSync(this.backupDir)) return [];
     const entries = readdirSync(this.backupDir, { withFileTypes: true })

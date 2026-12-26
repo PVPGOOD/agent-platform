@@ -2,6 +2,19 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.16.6] - 2026-12-25
+
+### 新增
+
+- **版本化迁移框架与可续跑数据任务（PR #101）**：新增 `SchemaMigrator`（冻结 `001..010` 基线、兼容 `v3`/缺失 `v5` 与历史遗留表、`< 7` 与高版本拒启、Checksum 校验、磁盘预检、迁移前 `VACUUM INTO` 快照、`verify()` 与外键检查）及 `DataMigrationRunner`（分批游标断点续跑），`restoreBackup()` 后自动对齐 schema。
+- **执行记录瘦身、聊天冷盘与磁盘观测（PR #103）**：新增 `012`/`013` 迁移，解耦 `llm_usage_events` 与 `execution_nodes`；写时剥离 `dataBase64` 并支持按时间瘦身/清理；新增按天 `.jsonl.br` 无损聊天冷盘与透明读回（保留主键存根不断外键）及按日期导出；新增 `POST /api/v1/data/optimize` 与 7 个 Agent 数据观测/建议/确认制管理工具。
+- **控制台「运维」导航与单表安全清空**：左侧新增「运维」页面（`#ops`），展示主库/WAL/空闲页/沙箱工作区/快照/研究资料/冷盘真实占用、分域分表占比、清理建议及快捷运维操作；新增白名单 `POST /api/v1/data/tables/clear` 支持预览并清空单个可回收表（含可选自动快照与统计列回填）。
+
+### 修复与优化
+
+- **过滤高频轮询审计噪音**：`audit_api_requests` 跳过 `GET /api/v1/health`、`/api/v1/data/status`、`/api/v1/updates` 的 `2xx`/`3xx` 记录；拆出独立 `audit` 数据域并为 `data/status` 增加 15s 缓存。
+- **优化「数据与备份」默认勾选与排序**：默认勾选高价值迁移项（配置与密钥、身份、记忆、聊天记录）与「导出包含密钥与凭据」，低价值项（用量、资讯库、审计）默认折叠保留，并实时汇总已选中记录数与预计大小。
+
 ## [v0.16.5] - 2026-12-25
 
 ### 修复与优化

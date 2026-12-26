@@ -230,3 +230,39 @@ export const dataOptimizeResultSchema = z.strictObject({
   summary: z.string(),
 });
 export type DataOptimizeResult = z.infer<typeof dataOptimizeResultSchema>;
+
+export const clearableTableSchema = z.enum([
+  "execution_nodes",
+  "events",
+  "audit_events",
+  "audit_api_requests",
+  "security_events",
+  "llm_usage_events",
+  "knowledge_articles",
+  "knowledge_feed_status",
+  "knowledge_answers",
+  "research_records",
+  "research_tainted_turns",
+  "subagent_sessions",
+  "deliveries",
+  "memory_evidence",
+]);
+export type ClearableTable = z.infer<typeof clearableTableSchema>;
+
+export const dataTableClearRequestSchema = z.strictObject({
+  table: clearableTableSchema,
+  dryRun: z.boolean().default(true),
+  createBackup: z.boolean().default(false),
+});
+export type DataTableClearRequest = z.infer<typeof dataTableClearRequestSchema>;
+
+export const dataTableClearResultSchema = z.strictObject({
+  table: clearableTableSchema,
+  dryRun: z.boolean(),
+  affectedRecords: z.number().int().min(0),
+  estimatedBytes: z.number().int().min(0),
+  warnings: z.array(z.string()),
+  backup: dataBackupInfoSchema.nullable(),
+  summary: z.string(),
+});
+export type DataTableClearResult = z.infer<typeof dataTableClearResultSchema>;

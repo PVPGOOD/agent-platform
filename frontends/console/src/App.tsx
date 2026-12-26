@@ -11,6 +11,7 @@ import {
   BarChart3,
   Bot,
   BookOpen,
+  HardDrive,
   Library,
   LogOut,
   MessageSquare,
@@ -33,6 +34,7 @@ import { Memory } from "./pages/Memory.js";
 import { Knowledge } from "./pages/Knowledge.js";
 import { Tools } from "./pages/Tools.js";
 import { Audit } from "./pages/Audit.js";
+import { Ops } from "./pages/Ops.js";
 import { Login } from "./pages/Login.js";
 import { BuildInfo, consoleBuild } from "./components/BuildInfo.js";
 import { Button } from "./components/ui/Button.js";
@@ -57,6 +59,7 @@ const pages = [
   { id: "agents", label: "Agent 配置", icon: Bot },
   { id: "tools", label: "工具与 MCP", icon: Wrench },
   { id: "audit", label: "安全审计", icon: ShieldCheck },
+  { id: "ops", label: "运维", icon: HardDrive },
   { id: "settings", label: "控制台设置", icon: Settings2 },
   { id: "identities", label: "用户与群管理", icon: Users },
 ] as const;
@@ -98,14 +101,13 @@ export function App() {
   const [checkNonce, setCheckNonce] = useState(0);
 
   const handleUnauthorized = useCallback(() => {
-    setSession((prev) => (prev ? { ...prev, authenticated: false, authMethod: null, user: null } : prev));
+    setSession((prev) =>
+      prev ? { ...prev, authenticated: false, authMethod: null, user: null } : prev,
+    );
     setAuthError("登录状态已过期，请重新登录。");
   }, []);
 
-  const api = useMemo(
-    () => new ApiClient("/api/v1", "", handleUnauthorized),
-    [handleUnauthorized],
-  );
+  const api = useMemo(() => new ApiClient("/api/v1", "", handleUnauthorized), [handleUnauthorized]);
 
   useEffect(() => {
     let active = true;
@@ -430,6 +432,7 @@ function AuthenticatedConsole({
           )}
           {page === "tools" && <Tools api={api} section={route.split("/")[1] ?? ""} />}
           {page === "audit" && <Audit api={api} />}
+          {page === "ops" && <Ops api={api} />}
           {page === "settings" && (
             <ConsoleSettings
               api={api}
@@ -617,16 +620,19 @@ function ChangePasswordSettings({ api }: { api: ApiClient }) {
       }, "");
       return;
     }
-    void action.execute(async () => {
-      await api.changePassword({
-        currentPassword,
-        newPassword,
-        revokeOtherSessions,
-      });
-      setCurrentPassword("");
-      setNewPassword("");
-      setConfirmPassword("");
-    }, revokeOtherSessions ? "密码已修改，其他会话已失效。" : "密码已修改。");
+    void action.execute(
+      async () => {
+        await api.changePassword({
+          currentPassword,
+          newPassword,
+          revokeOtherSessions,
+        });
+        setCurrentPassword("");
+        setNewPassword("");
+        setConfirmPassword("");
+      },
+      revokeOtherSessions ? "密码已修改，其他会话已失效。" : "密码已修改。",
+    );
   };
 
   return (

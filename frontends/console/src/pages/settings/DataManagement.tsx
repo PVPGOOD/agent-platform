@@ -6,11 +6,18 @@ import {
   type DataDomain,
   type DataExportBundle,
   type DataImportMode,
-  type DataOptimizeResult,
-  type DataRecommendation,
   type DataResetPreview,
 } from "@agent-platform/api-contracts";
-import { Download, HardDriveDownload, RotateCcw, ShieldAlert, Trash2, Upload } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Download,
+  HardDriveDownload,
+  RotateCcw,
+  ShieldAlert,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { Button } from "../../components/ui/Button.js";
 import { Dialog } from "../../components/ui/Dialog.js";
 import { Input } from "../../components/ui/Fields.js";
@@ -36,7 +43,10 @@ function downloadJson(fileName: string, payload: unknown): void {
   URL.revokeObjectURL(url);
 }
 
-const DEFAULT_SELECTED: readonly DataDomain[] = ["config", "identities", "memory", "knowledge"];
+const HIGH_VALUE_DOMAINS: readonly DataDomain[] = ["config", "identities", "memory", "chat"];
+const LOW_VALUE_DOMAINS: readonly DataDomain[] = ["usage", "knowledge", "audit"];
+const DEFAULT_SELECTED: readonly DataDomain[] = HIGH_VALUE_DOMAINS;
+const DOMAIN_ORDER: readonly DataDomain[] = [...HIGH_VALUE_DOMAINS, ...LOW_VALUE_DOMAINS];
 
 export function DataManagement({ api }: { api: ApiClient }) {
   const status = useResource(
@@ -44,20 +54,16 @@ export function DataManagement({ api }: { api: ApiClient }) {
     10000,
   );
   const [selected, setSelected] = useState<DataDomain[]>([...DEFAULT_SELECTED]);
+  const [showLowValue, setShowLowValue] = useState(false);
   const [backupLabel, setBackupLabel] = useState("");
   const [preview, setPreview] = useState<DataResetPreview | null>(null);
   const [autoBackup, setAutoBackup] = useState(true);
   const [confirmProtected, setConfirmProtected] = useState(false);
-  const [includeSecrets, setIncludeSecrets] = useState(false);
+  const [includeSecrets, setIncludeSecrets] = useState(true);
   const [exportStartDate, setExportStartDate] = useState("");
   const [exportEndDate, setExportEndDate] = useState("");
   const [exportIncludeCold, setExportIncludeCold] = useState(true);
   const [restoreTarget, setRestoreTarget] = useState<DataBackupInfo | null>(null);
-  const [optimizeDraft, setOptimizeDraft] = useState<{
-    rec: DataRecommendation;
-    preview: DataOptimizeResult;
-  } | null>(null);
-  const optimizeAction = useAction();
   const [importDraft, setImportDraft] = useState<{
     fileName: string;
     bundle: DataExportBundle;
@@ -101,28 +107,6 @@ export function DataManagement({ api }: { api: ApiClient }) {
         ? `已导出 ${selected.length} 个数据域（包含密钥与凭据，请妥善保管）。`
         : `已导出 ${selected.length} 个数据域（密钥已脱敏）。`,
     );
-  };
-
-  const handlePreviewOptimize = async (rec: DataRecommendation) => {
-    optimizeAction.reset();
-    const res = await optimizeAction.execute(
-      () => api.optimizeData({ action: rec.action, dryRun: true }),
-      "",
-    );
-    if (res.ok) setOptimizeDraft({ rec, preview: res.value });
-  };
-
-  const handleApplyOptimize = async () => {
-    if (!optimizeDraft) return;
-    const { rec } = optimizeDraft;
-    const res = await optimizeAction.execute(
-      () => api.optimizeData({ action: rec.action, dryRun: false }),
-      `${rec.title} 已完成。`,
-    );
-    if (res.ok) {
-      setOptimizeDraft(null);
-      status.refresh();
-    }
   };
 
   const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -252,128 +236,88 @@ export function DataManagement({ api }: { api: ApiClient }) {
   };
 
   const totalPayloadBytes = data?.totalPayloadBytes ?? 0;
-  const files = data?.filesBreakdown;
-  const cold = data?.coldArchive;
-  const recommendations = data?.recommendations ?? [];
-  const dataMigrations = data?.dataMigrations ?? [];
+  const orderIndex = new Map(DOMAIN_ORDER.map((domain, idx) => [domain, idx]));
+  const orderedDomains = [...domains].sort(
+    (a, b) => (orderIndex.get(a.domain) ?? 99) - (orderIndex.get(b.domain) ?? 99),
+  );
+  const highValueList = orderedDomains.filter((d) => HIGH_VALUE_DOMAINS.includes(d.domain));
+  const lowValueList = orderedDomains.filter((d) => !HIGH_VALUE_DOMAINS.includes(d.domain));
+  const selectedDomains = orderedDomains.filter((d) => selectedSet.has(d.domain));
+  const selectedRecords = selectedDomains.reduce((sum, d) => sum + d.records, 0);
+  const selectedBytes = selectedDomains.reduce((sum, d) => sum + (d.bytes ?? 0), 0);
+  const lowValueBytes = lowValueList.reduce((sum, d) => sum + (d.bytes ?? 0), 0);
+  const lowValueSelectedCount = lowValueList.filter((d) => selectedSet.has(d.domain)).length;
+
+  const renderDomainRow = (item: (typeof domains)[number]) => {
+    const checked = selectedSet.has(item.domain);
+    const bytes = item.bytes ?? 0;
+    const share = totalPayloadBytes > 0 ? Math.min(100, (bytes / totalPayloadBytes) * 100) : 0;
+    const topTables = Object.entries(item.tableBytes ?? {})
+      .filter(([, b]) => b > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3);
+    return (
+      <li
+        key={item.domain}
+        className={`data-domain-row ${checked ? "data-domain-row--selected" : ""}`}
+      >
+        <label className="data-domain-check">
+          <input type="checkbox" checked={checked} onChange={() => toggleDomain(item.domain)} />
+          <span className="data-domain-meta" style={{ flex: 1 }}>
+            <span className="data-domain-header">
+              <span className="data-domain-title">
+                <span>{item.label}</span>
+                <span className="data-tag numeric">v{item.version}</span>
+                {item.protected && <span className="data-tag data-tag--protected">受保护</span>}
+              </span>
+              <span className="data-domain-size numeric">
+                {formatBytes(bytes)}
+                {totalPayloadBytes > 0 ? `（${share.toFixed(1)}%）` : ""}
+              </span>
+            </span>
+            <div className="data-bar-track" aria-hidden="true">
+              <div className="data-bar-fill" style={{ width: `${share}%` }} />
+            </div>
+            <span className="caption numeric">
+              {item.records.toLocaleString("zh-CN")} 条记录
+              {topTables.length > 0
+                ? ` · ${topTables.map(([t, b]) => `${t} ${formatBytes(b)}`).join(" / ")}`
+                : ""}
+              {item.files !== undefined
+                ? ` · ${item.files} 个本地文件（${formatBytes(item.fileBytes ?? 0)}）`
+                : ""}
+            </span>
+          </span>
+        </label>
+      </li>
+    );
+  };
 
   return (
     <div className="stack">
-      {data && (
-        <Section
-          title="磁盘占用与冷盘概况"
-          description={`Schema v${data.schemaVersion} · 逻辑负载 ${formatBytes(totalPayloadBytes)} · 统计每 15 秒自动缓存防轮询放大`}
-        >
-          <div className="surface-body compact-stack">
-            <div className="data-disk-grid">
-              <div className="data-disk-card">
-                <span className="caption">主库文件</span>
-                <span className="data-disk-value numeric">{formatBytes(data.databaseBytes)}</span>
-                <span className="caption numeric">
-                  WAL {formatBytes(data.walBytes ?? 0)} · 空闲页{" "}
-                  {formatBytes(data.freelistBytes ?? 0)}
-                </span>
-              </div>
-              <div className="data-disk-card">
-                <span className="caption">冷盘聊天归档</span>
-                <span className="data-disk-value numeric">
-                  {formatBytes(cold?.compressedBytes ?? files?.coldBytes ?? 0)}
-                </span>
-                <span className="caption numeric">
-                  {cold && cold.chunks > 0
-                    ? `${cold.chunks} 天 · ${cold.totalRows.toLocaleString("zh-CN")} 条${cold.compressionRatio ? ` · ${cold.compressionRatio}×` : ""}`
-                    : "暂无冷盘分片"}
-                </span>
-              </div>
-              <div className="data-disk-card">
-                <span className="caption">研究资料目录</span>
-                <span className="data-disk-value numeric">
-                  {formatBytes(files?.researchBytes ?? 0)}
-                </span>
-                <span className="caption numeric">
-                  {(files?.researchFiles ?? 0).toLocaleString("zh-CN")} 个本地文件
-                </span>
-              </div>
-              <div className="data-disk-card">
-                <span className="caption">沙箱工作区</span>
-                <span className="data-disk-value numeric">
-                  {formatBytes(files?.workspaceBytes ?? 0)}
-                </span>
-                <span className="caption numeric">
-                  快照 {formatBytes(files?.backupsBytes ?? 0)}
-                </span>
-              </div>
-            </div>
-
-            {dataMigrations.length > 0 && (
-              <p className="caption numeric">
-                后台迁移任务：
-                {dataMigrations
-                  .map((m) => `${m.id}（${m.status} ${m.processedRows}/${m.totalRows}）`)
-                  .join(" · ")}
-              </p>
-            )}
-          </div>
-        </Section>
-      )}
-
-      {recommendations.length > 0 && (
-        <Section
-          title="建议清理与瘦身"
-          description="基于真实表体积自动生成；执行前会展示影响范围并要求二次确认，不删聊天与记忆本体。"
-        >
-          <div className="surface-body compact-stack">
-            <ul className="data-rec-list" aria-label="清理建议列表">
-              {recommendations.map((rec) => (
-                <li key={rec.id} className="data-rec-row">
-                  <div className="data-rec-meta">
-                    <span className="data-domain-title">
-                      <span>{rec.title}</span>
-                      <span
-                        className={`data-tag ${
-                          rec.severity === "high"
-                            ? "data-tag--high"
-                            : rec.severity === "warning"
-                              ? "data-tag--warning"
-                              : ""
-                        }`}
-                      >
-                        约释放 {formatBytes(rec.estimatedReclaimBytes)}
-                      </span>
-                    </span>
-                    <span className="caption">{rec.reason}</span>
-                  </div>
-                  <Button
-                    disabled={optimizeAction.pending}
-                    onClick={() => void handlePreviewOptimize(rec)}
-                  >
-                    预览
-                  </Button>
-                </li>
-              ))}
-            </ul>
-            <ActionFeedback error={optimizeAction.error} success={optimizeAction.success} />
-          </div>
-        </Section>
-      )}
-
       <Section
         title="数据域、导出与按需清理"
         description={
           data
-            ? `数据库 Schema v${data.schemaVersion} · 主库体积 ${formatBytes(data.databaseBytes)} · 导出默认脱敏所有 API Key / Token / 密文`
-            : "统一查看各数据域规模，按需导出脱敏数据包或清理指定数据。"
+            ? `数据库 Schema v${data.schemaVersion} · 主库体积 ${formatBytes(data.databaseBytes)} · 默认勾选高价值迁移项（配置/密钥、身份、记忆、聊天记录）`
+            : "统一查看各数据域规模，按需导出数据包或清理指定数据。"
         }
       >
         <div className="surface-body compact-stack">
           <div className="data-toolbar">
-            <Button onClick={() => setSelected(["config", "identities", "memory"])}>
-              仅选配置与记忆
-            </Button>
-            <Button onClick={() => setSelected(["chat", "usage", "knowledge", "audit"])}>
-              仅选可清理缓存
+            <Button onClick={() => setSelected([...DEFAULT_SELECTED])}>高价值迁移</Button>
+            <Button
+              onClick={() => {
+                setShowLowValue(true);
+                setSelected([...LOW_VALUE_DOMAINS]);
+              }}
+            >
+              低价值/可清理项
             </Button>
             <Button onClick={() => setSelected([])}>清空选择</Button>
+            <a href="#ops" className="ui-button ui-button--ghost">
+              前往「运维」查看磁盘占比
+            </a>
           </div>
 
           {status.loading && !data ? (
@@ -381,59 +325,48 @@ export function DataManagement({ api }: { api: ApiClient }) {
           ) : status.error ? (
             <ActionFeedback error={status.error} success={null} />
           ) : (
-            <ul className="data-domain-list" aria-label="数据域列表">
-              {domains.map((item) => {
-                const checked = selectedSet.has(item.domain);
-                const bytes = item.bytes ?? 0;
-                const share =
-                  totalPayloadBytes > 0 ? Math.min(100, (bytes / totalPayloadBytes) * 100) : 0;
-                const topTables = Object.entries(item.tableBytes ?? {})
-                  .filter(([, b]) => b > 0)
-                  .sort((a, b) => b[1] - a[1])
-                  .slice(0, 3);
-                return (
-                  <li
-                    key={item.domain}
-                    className={`data-domain-row ${checked ? "data-domain-row--selected" : ""}`}
+            <div className="compact-stack">
+              <ul className="data-domain-list" aria-label="高价值数据域">
+                {highValueList.map(renderDomainRow)}
+              </ul>
+
+              {lowValueList.length > 0 && (
+                <div className="data-collapsible">
+                  <button
+                    type="button"
+                    className="data-collapsible-toggle"
+                    aria-expanded={showLowValue}
+                    onClick={() => setShowLowValue((prev) => !prev)}
                   >
-                    <label className="data-domain-check">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleDomain(item.domain)}
-                      />
-                      <span className="data-domain-meta" style={{ flex: 1 }}>
-                        <span className="data-domain-header">
-                          <span className="data-domain-title">
-                            <span>{item.label}</span>
-                            <span className="data-tag numeric">v{item.version}</span>
-                            {item.protected && (
-                              <span className="data-tag data-tag--protected">受保护</span>
-                            )}
-                          </span>
-                          <span className="data-domain-size numeric">
-                            {formatBytes(bytes)}
-                            {totalPayloadBytes > 0 ? `（${share.toFixed(1)}%）` : ""}
-                          </span>
-                        </span>
-                        <div className="data-bar-track" aria-hidden="true">
-                          <div className="data-bar-fill" style={{ width: `${share}%` }} />
-                        </div>
-                        <span className="caption numeric">
-                          {item.records.toLocaleString("zh-CN")} 条记录
-                          {topTables.length > 0
-                            ? ` · ${topTables.map(([t, b]) => `${t} ${formatBytes(b)}`).join(" / ")}`
-                            : ""}
-                          {item.files !== undefined
-                            ? ` · ${item.files} 个本地文件（${formatBytes(item.fileBytes ?? 0)}）`
-                            : ""}
-                        </span>
-                      </span>
-                    </label>
-                  </li>
-                );
-              })}
-            </ul>
+                    {showLowValue ? (
+                      <ChevronDown size={15} strokeWidth={1.75} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={15} strokeWidth={1.75} aria-hidden="true" />
+                    )}
+                    <span>
+                      低价值 / 可选数据域（{lowValueList.length} 项 ·{" "}
+                      <span className="numeric">{formatBytes(lowValueBytes)}</span>
+                      {lowValueSelectedCount > 0 ? ` · 已选 ${lowValueSelectedCount} 项` : ""}）
+                    </span>
+                  </button>
+                  {showLowValue && (
+                    <ul
+                      className="data-domain-list"
+                      aria-label="低价值数据域"
+                      style={{ borderTopLeftRadius: 0, borderTopRightRadius: 0, borderTop: 0 }}
+                    >
+                      {lowValueList.map(renderDomainRow)}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              <div className="data-selection-summary numeric">
+                已选 <strong>{selected.length}</strong> 项 ·{" "}
+                <strong>{selectedRecords.toLocaleString("zh-CN")}</strong> 条记录 · 预计大小约{" "}
+                <strong>{formatBytes(selectedBytes)}</strong>
+              </div>
+            </div>
           )}
 
           <div className="data-date-row">
@@ -757,35 +690,6 @@ export function DataManagement({ api }: { api: ApiClient }) {
             确认恢复
           </Button>
         </div>
-      </Dialog>
-
-      <Dialog
-        open={optimizeDraft !== null}
-        title={optimizeDraft?.rec.title ?? "确认执行优化"}
-        description={optimizeDraft?.preview.summary ?? ""}
-        onClose={() => setOptimizeDraft(null)}
-      >
-        {optimizeDraft && (
-          <div className="compact-stack">
-            <p className="caption numeric">
-              涉及记录：{optimizeDraft.preview.affectedRecords.toLocaleString("zh-CN")} 条 ·
-              预计释放：
-              {formatBytes(optimizeDraft.preview.estimatedReclaimBytes)}
-            </p>
-            <div className="form-actions">
-              <Button data-dialog-initial-focus onClick={() => setOptimizeDraft(null)}>
-                取消
-              </Button>
-              <Button
-                variant="primary"
-                loading={optimizeAction.pending}
-                onClick={() => void handleApplyOptimize()}
-              >
-                确认执行
-              </Button>
-            </div>
-          </div>
-        )}
       </Dialog>
     </div>
   );
