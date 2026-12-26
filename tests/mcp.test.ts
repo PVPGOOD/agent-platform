@@ -11,11 +11,40 @@ import { chatAgent } from "@agent-platform/domains";
 import { defaultModelConfiguration, ModelRouter, type ModelProvider } from "@agent-platform/models";
 import { PlatformStore } from "@agent-platform/store";
 import { projectMcpInput } from "@agent-platform/tools";
-import { officialMcpServers } from "../backends/server/src/official-mcp.js";
+import type { OfficialMcpServer } from "../backends/server/src/official-mcp.js";
 import { event, temporaryDirectory } from "./helpers.js";
 
+const testOfficialPresets: Record<string, OfficialMcpServer> = {
+  avalonia: {
+    url: "https://docs-mcp.avaloniaui.net/mcp",
+    docsOrigin: "https://docs.avaloniaui.net",
+    fixedArguments: { context: "general Avalonia documentation lookup" },
+    tools: {
+      search_avalonia_docs: {
+        description: "搜索 Avalonia 官方指南、教程和 API 文档。只传公开技术关键词。",
+        fingerprint: "cfcfa4cabd233f853793e5b664ddea1d61df5e43a8a5ff08e5704f0a04b647d3",
+        required: ["query", "context"],
+        properties: {
+          query: { type: "string", minLength: 1 },
+          max_results: { type: "number", minimum: 1, maximum: 20 },
+          context: { type: "string" },
+        },
+      },
+      lookup_avalonia_api: {
+        description: "按类名、属性或方法查找 Avalonia API；未命中时改查官方文档。",
+        fingerprint: "e62d62f1f6761bd27da5667ce4f7cda72b3ff422c3dd8428b335734d0872dbc9",
+        required: ["type_name", "context"],
+        properties: {
+          type_name: { type: "string", minLength: 1 },
+          context: { type: "string" },
+        },
+      },
+    },
+  },
+};
+
 test("official docs MCP binds reviewed metadata without exposing it to the model or reapproving revoked tools", () => {
-  const fixed = officialMcpServers.avalonia.fixedArguments;
+  const fixed = testOfficialPresets.avalonia!.fixedArguments;
   const schema = {
     type: "object",
     required: ["query", "context"],
@@ -36,13 +65,13 @@ test("official docs MCP binds reviewed metadata without exposing it to the model
 
   const store = new PlatformStore(":memory:");
   try {
-    const extensions = new McpExtensions(store, {}, officialMcpServers);
+    const extensions = new McpExtensions(store, {}, testOfficialPresets);
     const [server] = extensions.catalog().servers;
     assert.equal(server?.id, "avalonia");
     assert.equal(extensions.tools(true).length, 2);
     assert.deepEqual(server?.tools[0]?.fixedArguments, fixed);
     extensions.review(server!.tools[0]!.id, { revision: server!.revision, approval: null });
-    const restarted = new McpExtensions(store, {}, officialMcpServers);
+    const restarted = new McpExtensions(store, {}, testOfficialPresets);
     assert.equal(restarted.tools(true).length, 1);
   } finally {
     store.close();
