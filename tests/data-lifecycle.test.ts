@@ -368,3 +368,58 @@ test("data routes: sanitized export redacts secrets and computes valid checksums
     assert.equal(dstVault.decrypt(reencrypted.encryptedToken), "ghp_portable_test_token");
   });
 });
+
+test("importDomainData toggles foreign_keys outside transaction so chunked memory-before-chat succeeds", async () => {
+  const srcDir = mkdtempSync(join(tmpdir(), "ap-fk-src-"));
+  const dstDir = mkdtempSync(join(tmpdir(), "ap-fk-dst-"));
+  const srcPath = join(srcDir, "platform.sqlite");
+  const dstPath = join(dstDir, "platform.sqlite");
+  const srcStore = new PlatformStore(srcPath);
+  const dstStore = new PlatformStore(dstPath);
+  try {
+    seedAllDomains(srcDir, srcPath, srcStore);
+    const exported = srcStore.data.exportDomainData(["config", "identities", "memory", "chat"]);
+
+    // Import memory BEFORE chat (reproducing chunked large-bundle import)
+    const memRes = dstStore.data.importDomainData(["memory"], exported.domains, {
+      mode: "merge",
+      createBackup: false,
+    });
+    assert.ok(memRes.importedRecords > 0);
+
+    // Import remaining domains; FK integrity must be completely clean afterwards
+    dstStore.data.importDomainData(["config", "identities", "chat"], exported.domains, {
+      mode: "merge",
+      createBackup: false,
+      confirmProtected: true,
+    });
+
+    // Ensure foreign_keys was re-enabled after import and no dangling references remain
+    const db = new DatabaseSync(dstPath);
+    try {
+      const violations = db.prepare("PRAGMA foreign_key_check").all();
+      assert.equal(violations.length, 0);
+    } finally {
+      db.close();
+    }
+    const rawStore = dstStore as unknown as { database: { sql: DatabaseSync } };
+    const fkAfter = rawStore.database.sql.prepare("PRAGMA foreign_keys").get() as {
+      foreign_keys: number;
+    };
+    assert.equal(fkAfter.foreign_keys, 1);
+
+    // Verify restoreBackup also succeeds with foreign_keys restored
+    const backup = dstStore.data.createBackup("pre-restore-test");
+    const restored = dstStore.data.restoreBackup(backup.id);
+    assert.equal(restored.restoredId, backup.fileName);
+    const fkAfterRestore = rawStore.database.sql.prepare("PRAGMA foreign_keys").get() as {
+      foreign_keys: number;
+    };
+    assert.equal(fkAfterRestore.foreign_keys, 1);
+  } finally {
+    srcStore.close();
+    dstStore.close();
+    rmSync(srcDir, { recursive: true, force: true });
+    rmSync(dstDir, { recursive: true, force: true });
+  }
+});

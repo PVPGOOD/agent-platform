@@ -871,9 +871,10 @@ export class DataLifecycleRepository {
             .all() as Array<{ name: string }>
         ).map((row) => row.name),
       );
-      this.db.transaction(() => {
-        this.db.sql.exec("PRAGMA foreign_keys=OFF");
-        try {
+      // SQLite ignores PRAGMA foreign_keys changes inside an active transaction, so toggle outside BEGIN/COMMIT.
+      this.db.sql.exec("PRAGMA foreign_keys=OFF");
+      try {
+        this.db.transaction(() => {
           for (const table of deleteOrder) {
             this.db.sql.exec(`DELETE FROM main.${table}`);
           }
@@ -898,10 +899,10 @@ export class DataLifecycleRepository {
               `INSERT INTO main.${table} (${cols}) SELECT ${cols} FROM restore_src.${table}`,
             );
           }
-        } finally {
-          this.db.sql.exec("PRAGMA foreign_keys=ON");
-        }
-      });
+        });
+      } finally {
+        this.db.sql.exec("PRAGMA foreign_keys=ON");
+      }
     } finally {
       this.db.sql.exec("DETACH DATABASE restore_src");
     }
@@ -1120,9 +1121,10 @@ export class DataLifecycleRepository {
     const byDomain: Record<string, number> = {};
     let importedRecords = 0;
 
-    this.db.transaction(() => {
-      this.db.sql.exec("PRAGMA foreign_keys=OFF");
-      try {
+    // SQLite ignores PRAGMA foreign_keys changes inside an active transaction, so toggle outside BEGIN/COMMIT.
+    this.db.sql.exec("PRAGMA foreign_keys=OFF");
+    try {
+      this.db.transaction(() => {
         if (mode === "replace") {
           const deletedTables = new Set<string>();
           for (const domain of domains) {
@@ -1177,10 +1179,10 @@ export class DataLifecycleRepository {
           byDomain[domain] = domainCount;
           importedRecords += domainCount;
         }
-      } finally {
-        this.db.sql.exec("PRAGMA foreign_keys=ON");
-      }
-    });
+      });
+    } finally {
+      this.db.sql.exec("PRAGMA foreign_keys=ON");
+    }
 
     this.ensureDomainVersions();
     this.invalidateStatusCache();

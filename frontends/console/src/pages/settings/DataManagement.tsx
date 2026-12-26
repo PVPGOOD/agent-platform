@@ -32,6 +32,7 @@ import {
   DEFAULT_SELECTED,
   DOMAIN_ORDER,
   HIGH_VALUE_DOMAINS,
+  IMPORT_DOMAIN_ORDER,
   LOW_VALUE_DOMAINS,
   estimateBundleBytes,
   formatBytes,
@@ -209,11 +210,14 @@ export function DataManagement({ api }: { api: ApiClient }) {
     if (!importDraft || !importDraft.selected.length) return;
     const target = importDraft;
     setImportDraft(null);
-    const totalRawBytes = estimateBundleBytes(target.bundle, target.selected);
+    const orderedSelected = IMPORT_DOMAIN_ORDER.filter((domain) =>
+      target.selected.includes(domain),
+    );
+    const totalRawBytes = estimateBundleBytes(target.bundle, orderedSelected);
     const batches: DataDomain[][] =
-      target.selected.length > 1 && totalRawBytes > CHUNK_DOMAIN_THRESHOLD_BYTES
-        ? target.selected.map((domain) => [domain])
-        : [target.selected];
+      orderedSelected.length > 1 && totalRawBytes > CHUNK_DOMAIN_THRESHOLD_BYTES
+        ? orderedSelected.map((domain) => [domain])
+        : [orderedSelected];
 
     const aggregate: DataImportResult = {
       domains: [],
