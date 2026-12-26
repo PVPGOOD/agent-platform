@@ -15,6 +15,11 @@ import {
 } from "@agent-platform/domains";
 import { PlatformStore } from "@agent-platform/store";
 import { McpExtensions } from "../backends/server/src/mcp.js";
+import { AgentMcp } from "../backends/server/src/agent-mcp.js";
+import { BuiltinMcpRegistry, type BuiltinMcpPlugin } from "../backends/server/src/builtin-mcp.js";
+import { SearchMcpConfiguration } from "../backends/server/src/search-mcp.js";
+import { CredentialVault } from "../backends/server/src/credentials.js";
+import { readConfig } from "../backends/server/src/config.js";
 import { parseOfficialMcpCatalog } from "../backends/server/src/official-mcp.js";
 import {
   ExtensionManager,
@@ -81,6 +86,68 @@ test("skills overlay applies pack > bundled and local > pack, including system s
       // Previous valid overlay remains active.
       assert.equal(getSkillsOverlayInfo().localCount, 1);
       assert.ok(ONDEMAND_SKILLS.some((s) => s.name === "ext-demo-skill"));
+    } finally {
+      configureSkillsOverlay({ packDir: null, localDir: null });
+    }
+  }));
+
+test("strict skills contract rejects flat .md, invalid frontmatter, name mismatch, and dead reference links", () =>
+  withTempDir((dir) => {
+    const strictDir = join(dir, "strict");
+    // Valid directory skill with optional references/, scripts/, assets/.
+    const validDir = makeSkill(
+      strictDir,
+      "chat",
+      "strict-ok",
+      "See references/guide.md for details.",
+    );
+    mkdirSync(join(validDir, "references"), { recursive: true });
+    mkdirSync(join(validDir, "scripts"), { recursive: true });
+    mkdirSync(join(validDir, "assets"), { recursive: true });
+    writeFileSync(join(validDir, "references", "guide.md"), "# Guide\n", "utf8");
+    writeFileSync(join(validDir, "scripts", "check.mjs"), "export {};\n", "utf8");
+    writeFileSync(join(validDir, "assets", "template.txt"), "hello\n", "utf8");
+
+    // 1. Flat .md skill must not be registered.
+    mkdirSync(join(strictDir, "ondemand", "chat"), { recursive: true });
+    writeFileSync(
+      join(strictDir, "ondemand", "chat", "flat-skill.md"),
+      "---\nname: flat-skill\ndescription: flat\n---\n\nbody\n",
+      "utf8",
+    );
+    // 2. Missing frontmatter must not be registered.
+    const noFm = join(strictDir, "ondemand", "chat", "no-fm");
+    mkdirSync(noFm, { recursive: true });
+    writeFileSync(join(noFm, "SKILL.md"), "# No frontmatter\n", "utf8");
+    // 3. Name mismatch must not be registered.
+    const mismatch = join(strictDir, "ondemand", "chat", "dir-name");
+    mkdirSync(mismatch, { recursive: true });
+    writeFileSync(
+      join(mismatch, "SKILL.md"),
+      "---\nname: other-name\ndescription: mismatch\n---\n\nbody\n",
+      "utf8",
+    );
+    // 4. Dead reference link must not be registered.
+    makeSkill(strictDir, "chat", "dead-ref", "Read references/missing.md");
+
+    try {
+      assert.throws(() => validateSkillsDirectory(strictDir));
+      configureSkillsOverlay({ packDir: strictDir, localDir: null });
+      const registered = readSkills([
+        "strict-ok",
+        "flat-skill",
+        "no-fm",
+        "dir-name",
+        "other-name",
+        "dead-ref",
+      ]);
+      assert.deepEqual(
+        registered.skills.map((s) => s.name),
+        ["strict-ok"],
+      );
+      assert.deepEqual(registered.skills[0]?.references, ["guide.md"]);
+      assert.deepEqual(registered.skills[0]?.scripts, ["check.mjs"]);
+      assert.deepEqual(registered.skills[0]?.assets, ["template.txt"]);
     } finally {
       configureSkillsOverlay({ packDir: null, localDir: null });
     }
@@ -284,6 +351,265 @@ test("ExtensionManager verifies Ed25519 signature, checks by tag prefix, applies
       if (prevBase === undefined) delete process.env.EXTENSIONS_TEST_API_BASE;
       else process.env.EXTENSIONS_TEST_API_BASE = prevBase;
       configureSkillsOverlay({ packDir: null, localDir: null });
+      store.close();
+    }
+  }));
+
+test("default extension config targets PVPGOOD/agent-platform-extensions with silent updates enabled", () => {
+  const prevRepo = process.env.EXTENSIONS_REPO;
+  const prevAuto = process.env.EXTENSIONS_AUTO_CHECK;
+  delete process.env.EXTENSIONS_REPO;
+  delete process.env.EXTENSIONS_AUTO_CHECK;
+  try {
+    const cfg = readConfig();
+    assert.equal(cfg.extensionsRepo, "PVPGOOD/agent-platform-extensions");
+    assert.equal(cfg.extensionsAutoCheck, true);
+  } finally {
+    if (prevRepo === undefined) delete process.env.EXTENSIONS_REPO;
+    else process.env.EXTENSIONS_REPO = prevRepo;
+    if (prevAuto === undefined) delete process.env.EXTENSIONS_AUTO_CHECK;
+    else process.env.EXTENSIONS_AUTO_CHECK = prevAuto;
+  }
+});
+
+test("ExtensionManager autoUpdatePack waits for idle, applies silently, busts ESM cache, and rolls back broken MCP plugins", async () =>
+  withTempDir(async (dir) => {
+    const repo = "PVPGOOD/agent-platform-extensions";
+    const buildMcpArchive = (version: string, pluginSource: string) => {
+      const stage = join(dir, `stage-${version}`);
+      mkdirSync(join(stage, "mcp", "plugins", "demo"), { recursive: true });
+      writeFileSync(
+        join(stage, "mcp", "catalog.json"),
+        JSON.stringify({ schemaVersion: 1, servers: {} }),
+        "utf8",
+      );
+      writeFileSync(join(stage, "mcp", "plugins", "demo", "index.mjs"), pluginSource, "utf8");
+      writeFileSync(join(stage, "VERSION"), `${version}\n`, "utf8");
+      writeFileSync(join(stage, "PACK"), "mcp\n", "utf8");
+      const archivePath = join(dir, `mcp-${version}.tar.gz`);
+      execFileSync("tar", ["-czf", archivePath, "mcp", "VERSION", "PACK"], {
+        cwd: stage,
+        windowsHide: true,
+      });
+      const buf = readFileSync(archivePath);
+      const sha256 = createHash("sha256").update(buf).digest("hex");
+      const manifest = {
+        pack: "mcp" as const,
+        repository: repo,
+        version,
+        schemaVersion: 1 as const,
+        minPlatformVersion: "0.16.0",
+        maxPlatformVersion: null,
+        commit: "2".repeat(40),
+        builtAt: "2026-12-26T00:00:00Z",
+        asset: { file: `mcp-${version}.tar.gz`, sha256, size: buf.byteLength },
+      };
+      return { buf, manifestText: JSON.stringify(manifest) };
+    };
+
+    const goodV1 = buildMcpArchive(
+      "v0.1.0",
+      `export const manifest = { schemaVersion: 1, id: "demo", name: "demo-v1", description: "v1", category: "research", secretSlots: [], tools: [] }; export async function call() { return { text: "v1" }; }\n`,
+    );
+    const goodV2 = buildMcpArchive(
+      "v0.2.0",
+      `export const manifest = { schemaVersion: 1, id: "demo", name: "demo-v2", description: "v2", category: "research", secretSlots: [], tools: [] }; export async function call() { return { text: "v2" }; }\n`,
+    );
+    const badV3 = buildMcpArchive("v0.3.0", `export const broken = true;\n`);
+
+    let activeVersion = "v0.1.0";
+    const archives = new Map([
+      ["v0.1.0", goodV1],
+      ["v0.2.0", goodV2],
+      ["v0.3.0", badV3],
+    ]);
+    let idle = false;
+    const store = new PlatformStore(":memory:");
+    const mcp = new McpExtensions(store, {});
+    const manager = new ExtensionManager(store, mcp, {
+      dataDir: dir,
+      platformVersion: "0.16.6",
+      defaultRepo: repo,
+      defaultAutoCheck: true,
+      isIdle: () => idle,
+      allowLoopbackFetch: true,
+      fetchImpl: async (url) => {
+        const href = String(url);
+        if (href.includes("/releases?")) {
+          return new Response(
+            JSON.stringify([
+              {
+                tag_name: `mcp-${activeVersion}`,
+                draft: false,
+                prerelease: false,
+                published_at: "2026-12-26T00:00:00Z",
+                assets: [
+                  {
+                    name: `mcp-${activeVersion}.tar.gz`,
+                    browser_download_url: `http://127.0.0.1/mcp-${activeVersion}.tar.gz`,
+                  },
+                  {
+                    name: "mcp-latest.json",
+                    browser_download_url: `http://127.0.0.1/mcp-latest.json`,
+                  },
+                ],
+              },
+            ]),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        const current = archives.get(activeVersion)!;
+        if (href.endsWith("mcp-latest.json")) {
+          return new Response(current.manifestText, { status: 200 });
+        }
+        if (href.endsWith(`mcp-${activeVersion}.tar.gz`)) {
+          return new Response(current.buf, { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    const prevBase = process.env.EXTENSIONS_TEST_API_BASE;
+    process.env.EXTENSIONS_TEST_API_BASE = "http://127.0.0.1";
+    try {
+      // While busy, v0.1.0 is downloaded & staged but not applied yet.
+      const r1 = await manager.autoUpdatePack("mcp");
+      assert.equal(r1.waitingForIdle, true);
+      assert.equal(r1.updated, false);
+      assert.equal(manager.overview().packs.mcp.stagedVersion, "v0.1.0");
+
+      // Once idle, v0.1.0 applies cleanly.
+      idle = true;
+      const r2 = await manager.autoUpdatePack("mcp");
+      assert.equal(r2.updated, true);
+      assert.equal(r2.version, "v0.1.0");
+      assert.equal(manager.loadedPlugins()[0]?.manifest.name, "demo-v1");
+
+      // v0.2.0 replaces v0.1.0 at the same path and ESM cache busting loads demo-v2.
+      activeVersion = "v0.2.0";
+      const r3 = await manager.autoUpdatePack("mcp");
+      assert.equal(r3.updated, true);
+      assert.equal(manager.loadedPlugins()[0]?.manifest.name, "demo-v2");
+
+      // Broken v0.3.0 fails plugin health check and auto-rolls back to v0.2.0.
+      activeVersion = "v0.3.0";
+      const r4 = await manager.autoUpdatePack("mcp");
+      assert.equal(r4.rolledBack, true);
+      assert.equal(manager.overview().packs.mcp.currentVersion, "v0.2.0");
+      assert.equal(manager.loadedPlugins()[0]?.manifest.name, "demo-v2");
+
+      // Blocked broken version is not silently retried.
+      const r5 = await manager.autoUpdatePack("mcp");
+      assert.equal(r5.updated, false);
+      assert.equal(r5.rolledBack, false);
+    } finally {
+      if (prevBase === undefined) delete process.env.EXTENSIONS_TEST_API_BASE;
+      else process.env.EXTENSIONS_TEST_API_BASE = prevBase;
+      store.close();
+    }
+  }));
+
+test("AgentMcp autoServers framework auto-assigns current and future tools while respecting per-tool exclusions", () =>
+  withTempDir((dir) => {
+    const store = new PlatformStore(":memory:");
+    const vault = new CredentialVault(join(dir, "master.key"));
+    const mcp = new McpExtensions(store, {});
+    const search = new SearchMcpConfiguration(store, vault);
+    let toolNames = ["ops_status", "ops_list"];
+    const makeEntry = (name: string) => {
+      const contract = {
+        name,
+        description: name,
+        requiredRole: "admin" as const,
+        risk: "read" as const,
+        sideEffects: false,
+        idempotent: true,
+        scope: "conversation" as const,
+        timeoutMs: 10_000,
+        category: "external" as const,
+        serverId: "ops",
+        remoteName: name.slice(4),
+      };
+      return {
+        assigned: true as const,
+        contract,
+        inputSchema: { type: "object", properties: {} },
+        bind: () => ({
+          contract,
+          inputSchema: { type: "object", properties: {} },
+          parseInput: (x: unknown) => x,
+          handler: async () => "ok",
+        }),
+      };
+    };
+    const plugin: BuiltinMcpPlugin = {
+      id: "ops",
+      defaultAssignAgents: ["chat.main"],
+      builtinView: () => ({
+        id: "ops",
+        title: "Ops",
+        navLabel: "Ops",
+        icon: "wrench",
+        description: "ops",
+        revision: 1,
+        enabled: true,
+        supportsCheck: false,
+        status: "ok",
+        statusSummary: null,
+        checkedAt: null,
+        fields: [],
+        toolsets: [],
+        tools: toolNames.map((name) => ({ name, description: name })),
+      }),
+      patchBuiltin: () => plugin.builtinView(),
+      tools: () => toolNames.map(makeEntry),
+    };
+    const builtins = new BuiltinMcpRegistry().register(plugin);
+    const agentMcp = new AgentMcp(store, mcp, search, builtins);
+
+    try {
+      // Simulate a legacy custom snapshot containing only 1 older tool.
+      store.settings.set("agent-mcp:chat.main", {
+        revision: 1,
+        custom: true,
+        toolIds: ["ops_status"],
+      });
+
+      // Both current tools are auto-assigned immediately.
+      assert.deepEqual(agentMcp.view("chat.main").autoServers, ["ops"]);
+      assert.deepEqual(agentMcp.view("chat.main").toolIds.sort(), ["ops_list", "ops_status"]);
+
+      // A newly added tool on the plugin is automatically picked up without saving.
+      toolNames = ["ops_status", "ops_list", "ops_new_audit"];
+      assert.deepEqual(agentMcp.view("chat.main").toolIds.sort(), [
+        "ops_list",
+        "ops_new_audit",
+        "ops_status",
+      ]);
+      assert.equal(agentMcp.tools("chat.main").length, 3);
+
+      // Explicitly unchecking ops_list excludes only ops_list; future tools still auto-assign.
+      const before = agentMcp.view("chat.main");
+      agentMcp.save("chat.main", {
+        revision: before.revision,
+        toolIds: ["ops_status", "ops_new_audit"],
+        autoServers: ["ops"],
+      });
+      toolNames = ["ops_status", "ops_list", "ops_new_audit", "ops_future_v2"];
+      assert.deepEqual(agentMcp.view("chat.main").toolIds.sort(), [
+        "ops_future_v2",
+        "ops_new_audit",
+        "ops_status",
+      ]);
+
+      // Explicitly clearing autoServers disables auto-assignment for this agent.
+      const v2 = agentMcp.view("chat.main");
+      agentMcp.save("chat.main", {
+        revision: v2.revision,
+        toolIds: ["ops_status"],
+        autoServers: [],
+      });
+      assert.deepEqual(agentMcp.view("chat.main").toolIds, ["ops_status"]);
+    } finally {
       store.close();
     }
   }));

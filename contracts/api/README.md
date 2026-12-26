@@ -55,6 +55,8 @@ OpenRouter 连接可在创建、修改和查看时使用 `openRouter`，包含 `
 
 `GET /api/v1/tools` 返回主 Agent 的工具目录，`requiredRole` 表示最低平台角色。实际每轮按发言人权限和工具组裁剪。平台管理工具只在主 Agent 中提供，群内确认不通过 HTTP 接收。
 
+Agent MCP 分配接口（`GET /api/v1/agents/{id}/mcp` / `PUT /api/v1/agents/{id}/mcp`）：`toolIds` 上限为 `256`；支持可选 `autoServers`，按插件清单的 `defaultAssignAgents` 动态同步对应服务当前及新增工具，并保留逐项取消勾选（服务端以 `excludedToolIds` 持久化）。
+
 `system.guard` 使用同一 Agent 模型配置接口，支持 `guardEnabled`。
 
 Agent 绑定的 `budget.softTotalTokens` 为可选的累计 Token 软预算；旧配置未提供此值时沿用 Agent 默认值。进入收尾时仍保留工具定义。

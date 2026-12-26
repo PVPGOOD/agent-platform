@@ -80,7 +80,9 @@ export class LazyToolRuntime {
     const grouped: Record<string, string[]> = {};
     for (const { annotation } of this.visibleLazy(role, allowedTools)) {
       const list = (grouped[annotation.group] ??= []);
-      const paramEntries = Object.entries(annotation.params);
+      const paramEntries = Object.entries(annotation.params).sort(
+        ([, a], [, b]) => Number(Boolean(b.required)) - Number(Boolean(a.required)),
+      );
       if (!paramEntries.length) {
         list.push(annotation.method);
       } else {
@@ -94,11 +96,45 @@ export class LazyToolRuntime {
 
   resolveName(toolRef: string, role: Role, allowedTools: readonly string[]): string | null {
     const found = this.hub.resolve(toolRef);
-    if (!found || !found.annotation.lazy) return null;
-    if (!allowedTools.includes(found.annotation.name)) return null;
-    // Return canonical name even when role < requiredRole so ToolRegistry emits exact permission_denied.
-    void role;
-    return found.annotation.name;
+    if (found && found.annotation.lazy && allowedTools.includes(found.annotation.name)) {
+      // Return canonical name even when role < requiredRole so ToolRegistry emits exact permission_denied.
+      void role;
+      return found.annotation.name;
+    }
+    // Generic fallback: if the bare remote/method name is unambiguous across allowed lazy tools, resolve it.
+    const needle = toolRef.trim().toLowerCase();
+    if (!needle || needle.includes(".") || needle.includes("/")) return null;
+    const allowed = new Set(allowedTools);
+    const exact = this.hub
+      .lazyRecords()
+      .filter(
+        ({ entry, annotation }) =>
+          allowed.has(annotation.name) &&
+          (annotation.method.toLowerCase() === needle ||
+            entry.contract.remoteName?.toLowerCase() === needle),
+      );
+    return exact.length === 1 ? exact[0]!.annotation.name : null;
+  }
+
+  suggestNames(toolRef: string, role: Role, allowedTools: readonly string[], limit = 3): string[] {
+    const needle = toolRef.trim().toLowerCase();
+    if (!needle) return [];
+    const tokens = needle.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+    return this.visibleLazy(role, allowedTools)
+      .map(({ annotation }) => {
+        const hay =
+          `${annotation.name} ${annotation.scriptCall} ${annotation.method}`.toLowerCase();
+        let score = 0;
+        if (hay.includes(needle)) score += 10;
+        for (const tok of tokens) {
+          if (hay.includes(tok)) score += 2;
+        }
+        return { call: annotation.scriptCall, score };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map((x) => x.call);
   }
 
   discover(

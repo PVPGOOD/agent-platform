@@ -305,6 +305,9 @@ function AgentMcpEditor({
             <Badge tone={data.usesDefault ? "success" : "neutral"}>
               {data.usesDefault ? "跟随默认" : "已自定义"}
             </Badge>
+            {(data.autoServers?.length ?? 0) > 0 && (
+              <Badge tone="neutral">自动同步：{data.autoServers!.join(", ")}</Badge>
+            )}
             <Button variant="ghost" onClick={() => setPanelOpen((value) => !value)}>
               {panelOpen ? (
                 <ChevronDown size={15} strokeWidth={1.75} aria-hidden="true" />
@@ -318,7 +321,12 @@ function AgentMcpEditor({
                 disabled={!dirty || action.pending}
                 onClick={async () => {
                   const result = await action.execute(
-                    () => api.saveAgentMcp(id, { revision: data.revision, toolIds: selected }),
+                    () =>
+                      api.saveAgentMcp(id, {
+                        revision: data.revision,
+                        toolIds: selected,
+                        ...(data.autoServers ? { autoServers: data.autoServers } : {}),
+                      }),
                     "MCP 工具选择已保存",
                   );
                   if (result.ok) {
@@ -335,114 +343,115 @@ function AgentMcpEditor({
       }
     >
       {panelOpen && (
-      <div className="surface-body compact-stack">
-        {resource.error && <LoadError message={resource.error} retry={resource.refresh} />}
-        {!data && resource.loading && <Skeleton rows={3} />}
-        {data && grouped.length > 0 && (
-          <div className="toolset-section">
-            <div className="toolset-section-head">
-              <span className="caption numeric">
-                已选 {selected.length}/{choices.length} 个工具 · {grouped.length} 组服务
-              </span>
-              <div className="toolset-section-actions">
-                <Button
-                  variant="ghost"
-                  onClick={() =>
-                    setExpandedServers(
-                      Object.fromEntries(grouped.map((group) => [group.server, !allExpanded])),
-                    )
-                  }
-                >
-                  {allExpanded ? "收起全部" : "展开全部"}
-                </Button>
+        <div className="surface-body compact-stack">
+          {resource.error && <LoadError message={resource.error} retry={resource.refresh} />}
+          {!data && resource.loading && <Skeleton rows={3} />}
+          {data && grouped.length > 0 && (
+            <div className="toolset-section">
+              <div className="toolset-section-head">
+                <span className="caption numeric">
+                  已选 {selected.length}/{choices.length} 个工具 · {grouped.length} 组服务
+                </span>
+                <div className="toolset-section-actions">
+                  <Button
+                    variant="ghost"
+                    onClick={() =>
+                      setExpandedServers(
+                        Object.fromEntries(grouped.map((group) => [group.server, !allExpanded])),
+                      )
+                    }
+                  >
+                    {allExpanded ? "收起全部" : "展开全部"}
+                  </Button>
+                </div>
+              </div>
+              <div className="toolset-list">
+                {grouped.map((group) => {
+                  const selectedInGroup = group.tools.filter((tool) =>
+                    selected.includes(tool.id),
+                  ).length;
+                  const availableInGroup = group.tools.filter((tool) => tool.available).length;
+                  const open = Boolean(expandedServers[group.server]);
+                  const groupChecked =
+                    availableInGroup > 0
+                      ? group.tools
+                          .filter((tool) => tool.available)
+                          .every((tool) => selected.includes(tool.id))
+                      : selectedInGroup > 0;
+                  return (
+                    <div
+                      className={`toolset-card${open ? " is-open" : ""}${availableInGroup === 0 && selectedInGroup === 0 ? " is-disabled" : ""}`}
+                      key={group.server}
+                    >
+                      <div className="toolset-card-bar">
+                        <div className="toolset-card-check">
+                          <Checkbox
+                            label={`${group.server}${availableInGroup === 0 ? "（服务未启用）" : ""}`}
+                            checked={groupChecked}
+                            disabled={
+                              action.pending || (availableInGroup === 0 && selectedInGroup === 0)
+                            }
+                            onChange={(event) => toggleGroup(group.tools, event.target.checked)}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="toolset-card-toggle"
+                          aria-expanded={open}
+                          onClick={() =>
+                            setExpandedServers((current) => ({
+                              ...current,
+                              [group.server]: !current[group.server],
+                            }))
+                          }
+                        >
+                          <span className="numeric">
+                            {selectedInGroup}/{group.tools.length}
+                          </span>
+                          {open ? (
+                            <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
+                          ) : (
+                            <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
+                      {open && (
+                        <div className="toolset-card-body">
+                          <div className="agent-mcp-check-grid">
+                            {group.tools.map((tool) => (
+                              <div
+                                className="agent-mcp-check-item"
+                                data-unavailable={!tool.available || undefined}
+                                key={tool.id}
+                              >
+                                <Checkbox
+                                  label={`${tool.name}${tool.available ? "" : "（不可用）"}`}
+                                  checked={selected.includes(tool.id)}
+                                  disabled={
+                                    action.pending ||
+                                    (!tool.available && !selected.includes(tool.id))
+                                  }
+                                  onChange={(event) =>
+                                    setDraft(
+                                      event.target.checked
+                                        ? [...selected, tool.id]
+                                        : selected.filter((value) => value !== tool.id),
+                                    )
+                                  }
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
-            <div className="toolset-list">
-              {grouped.map((group) => {
-                const selectedInGroup = group.tools.filter((tool) =>
-                  selected.includes(tool.id),
-                ).length;
-                const availableInGroup = group.tools.filter((tool) => tool.available).length;
-                const open = Boolean(expandedServers[group.server]);
-                const groupChecked =
-                  availableInGroup > 0
-                    ? group.tools
-                        .filter((tool) => tool.available)
-                        .every((tool) => selected.includes(tool.id))
-                    : selectedInGroup > 0;
-                return (
-                  <div
-                    className={`toolset-card${open ? " is-open" : ""}${availableInGroup === 0 && selectedInGroup === 0 ? " is-disabled" : ""}`}
-                    key={group.server}
-                  >
-                    <div className="toolset-card-bar">
-                      <div className="toolset-card-check">
-                        <Checkbox
-                          label={`${group.server}${availableInGroup === 0 ? "（服务未启用）" : ""}`}
-                          checked={groupChecked}
-                          disabled={
-                            action.pending || (availableInGroup === 0 && selectedInGroup === 0)
-                          }
-                          onChange={(event) => toggleGroup(group.tools, event.target.checked)}
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        className="toolset-card-toggle"
-                        aria-expanded={open}
-                        onClick={() =>
-                          setExpandedServers((current) => ({
-                            ...current,
-                            [group.server]: !current[group.server],
-                          }))
-                        }
-                      >
-                        <span className="numeric">
-                          {selectedInGroup}/{group.tools.length}
-                        </span>
-                        {open ? (
-                          <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
-                        ) : (
-                          <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
-                        )}
-                      </button>
-                    </div>
-                    {open && (
-                      <div className="toolset-card-body">
-                        <div className="agent-mcp-check-grid">
-                          {group.tools.map((tool) => (
-                            <div
-                              className="agent-mcp-check-item"
-                              data-unavailable={!tool.available || undefined}
-                              key={tool.id}
-                            >
-                              <Checkbox
-                                label={`${tool.name}${tool.available ? "" : "（不可用）"}`}
-                                checked={selected.includes(tool.id)}
-                                disabled={
-                                  action.pending || (!tool.available && !selected.includes(tool.id))
-                                }
-                                onChange={(event) =>
-                                  setDraft(
-                                    event.target.checked
-                                      ? [...selected, tool.id]
-                                      : selected.filter((value) => value !== tool.id),
-                                  )
-                                }
-                              />
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-        <ActionFeedback error={action.error} success={action.success} />
-      </div>
+          )}
+          <ActionFeedback error={action.error} success={action.success} />
+        </div>
       )}
     </Section>
   );

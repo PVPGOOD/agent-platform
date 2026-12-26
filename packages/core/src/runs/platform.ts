@@ -347,8 +347,10 @@ export class AgentPlatform {
       const mainCatalog = recoveryReply
         ? []
         : this.tools(configured.id).filter(
-            ({ contract }) =>
-              configured.allowedTools.includes(contract.name) || contract.category === "platform",
+            ({ contract, assigned }) =>
+              configured.allowedTools.includes(contract.name) ||
+              contract.category === "platform" ||
+              (Boolean(assigned) && contract.category === "external"),
           );
       const historyWindow = this.compaction.window(archived);
       const guardEnabled = this.guardEnabled();
@@ -357,8 +359,12 @@ export class AgentPlatform {
         "guard.policy",
         guardEnabled ? "模型审核已启用" : "模型审核已关闭；代码校验仍生效",
       );
-      const platformTools = mainCatalog
-        .filter((entry) => entry.contract.category === "platform")
+      const lazyMainTools = mainCatalog
+        .filter(
+          (entry) =>
+            entry.contract.category === "platform" ||
+            (Boolean(entry.assigned) && entry.contract.category === "external"),
+        )
         .map((entry) => entry.contract.name);
       const extraInstruction = recoveryReply
         ? "连接刚恢复。用自己平时的口吻，简短告诉最后呼叫你的人你刚上线；有必要时顺带接一下当前话题。整条回复最多两句。离线消息仅作背景，不追问、不补做旧任务、不声称记下了什么，也不猜测掉线原因或时长。"
@@ -374,7 +380,7 @@ export class AgentPlatform {
           : {}),
         allowedTools: recoveryReply
           ? []
-          : [...new Set([...configured.allowedTools, ...platformTools])],
+          : [...new Set([...configured.allowedTools, ...lazyMainTools])],
       };
       const segmentConfig = configured.responseSegment?.enabled
         ? configured.responseSegment
