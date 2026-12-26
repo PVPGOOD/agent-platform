@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { mcpUiViewMetaSchema } from "./mcp-ui.js";
 
 export const searchProviders = ["exa", "tavily"] as const;
 const keyChange = z
@@ -121,6 +122,7 @@ export const builtinMcpViewSchema = z.object({
   fields: z.array(builtinMcpFieldSchema),
   toolsets: z.array(builtinMcpToolsetSchema),
   tools: z.array(builtinMcpToolSchema),
+  uiViews: z.array(mcpUiViewMetaSchema).optional(),
 });
 
 export const builtinMcpPatchSchema = z
@@ -133,6 +135,7 @@ export const builtinMcpPatchSchema = z
       .optional(),
     values: z.record(z.string(), z.union([z.string(), z.boolean(), z.number()])).optional(),
     secrets: z.record(z.string(), z.string().trim().min(1).max(512).nullable()).optional(),
+    secretList: z.record(z.string(), z.array(z.string().trim().min(1).max(512))).optional(),
   })
   .strict();
 
