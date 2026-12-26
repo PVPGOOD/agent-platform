@@ -70,6 +70,14 @@ import {
   type DataTableClearRequest,
 } from "./data.js";
 import {
+  extensionSettingsPatchSchema,
+  extensionsOverviewSchema,
+  extensionPackStatusSchema,
+  skillsCatalogSchema,
+  type ExtensionPack,
+  type ExtensionSettingsPatch,
+} from "./extensions.js";
+import {
   providerViewSchema,
   providerTestResultSchema,
   openRouterUpstreamsSchema,
@@ -127,6 +135,7 @@ import {
   type SearchMcpPatch,
   type SearchMcpCheck,
 } from "./mcp.js";
+import { mcpUiRequestSchema, mcpUiResponseSchema, type McpUiRequest } from "./mcp-ui.js";
 import {
   systemBroadcastRecordSchema,
   systemContextEventSchema,
@@ -1042,5 +1051,50 @@ export class ApiClient {
       "PUT",
       ingestStatePatchSchema.parse(input),
     );
+  }
+  mcpUiView(id: string, viewId: string, input?: Partial<McpUiRequest>) {
+    return this.request(
+      `/mcp/builtins/${encodeURIComponent(id)}/ui/${encodeURIComponent(viewId)}`,
+      mcpUiResponseSchema,
+      "POST",
+      mcpUiRequestSchema.parse(input ?? {}),
+    );
+  }
+  mcpAction(id: string, actionId: string, payload?: unknown) {
+    return this.request(
+      `/mcp/builtins/${encodeURIComponent(id)}/action/${encodeURIComponent(actionId)}`,
+      z.object({ ok: z.literal(true), data: z.unknown() }),
+      "POST",
+      payload ?? {},
+    );
+  }
+  extensionsStatus() {
+    return this.request("/extensions", extensionsOverviewSchema);
+  }
+  patchExtensionsSettings(input: ExtensionSettingsPatch) {
+    return this.request(
+      "/extensions/settings",
+      extensionsOverviewSchema,
+      "PATCH",
+      extensionSettingsPatchSchema.parse(input),
+    );
+  }
+  checkExtension(pack: ExtensionPack) {
+    return this.request(`/extensions/${pack}/check`, extensionPackStatusSchema, "POST");
+  }
+  downloadExtension(pack: ExtensionPack) {
+    return this.request(`/extensions/${pack}/download`, extensionPackStatusSchema, "POST");
+  }
+  applyExtension(pack: ExtensionPack) {
+    return this.request(`/extensions/${pack}/apply`, extensionPackStatusSchema, "POST");
+  }
+  rollbackExtension(pack: ExtensionPack) {
+    return this.request(`/extensions/${pack}/rollback`, extensionPackStatusSchema, "POST");
+  }
+  checkExtensionHealth(pack: ExtensionPack) {
+    return this.request(`/extensions/${pack}/health`, extensionPackStatusSchema, "POST");
+  }
+  skillsCatalog() {
+    return this.request("/skills", skillsCatalogSchema);
   }
 }
