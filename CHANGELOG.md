@@ -2,6 +2,21 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
+## [v0.18.1] - 2026-12-27
+
+### 新增
+
+- **Memory v2 控制台分类视图**：重构 `MemoryPanel` 为独立子组件（`MemoryFilterBar`、`SessionDigestsSection`、`MemoryCard`），移除旧版 `群短记忆` 标签，改为 `全部 / 核心常驻 / 按需索引 / 短期动态 / 群共识与背景 / 滚动摘要` 分层切换，并自动聚合归纳类型（`kind`）与高频 `#tag` 主题筛选，卡片展示 `核心/索引/短期` 层级及 `已更新 v{revision}` 修订标记。
+- **执行链路决策与 Subagent 历程视图**：拆分 `ExecutionInspector` 为 `trace-helpers.tsx`、`TraceTimeline.tsx` 与 `SubagentJourneyStrip.tsx`；每个 LLM 轮次直接标注决策类型（`直接回复` / `调用 N 个工具` / `派发 Subagent` / `续接 Subagent` / `推理中` / `决策失败`）及目标工具名，链路顶部新增 Subagent 历程总览条（阶段耗时分布条、任务摘要、用量与缓存命中率）。
+- **Windows 开发热更新脚本**：新增 `backends/server/scripts/dev-watch.mjs`（启动预扫描 + `fs.watch` + `mtimeMs` 过滤与 250ms 防抖），替换在 Windows 上触发虚假变更重启循环的 `node --watch-path`。
+
+### 修复与优化
+
+- **接入 Memory v2 读路径防火墙并强化主动纠错更新**：在 `MemoryService` 的 `buildPromptView`、`buildSubagentCard`、`recallForTool` 及新增 `domainHints()` 中接入 `canReadMemory` / `extractDomainHints`；更新整理规则明确对照 `existing` 主动纠错/覆盖旧结论，允许全类型（含群记忆）与 `profile ↔ preference` 跨类型 `supersedes` 退役，并增加正文分词相关度排序。
+- **修复插件 `encryptedSecrets` 跨机迁移漏重加密**：`backends/server/src/http/routes/data.ts` 的 `transformVaultFields` 补齐 `encryptedSecrets` 字典重加密支持，同步更新 `tests/data-lifecycle.test.ts` 至 `mcp-plugin:github:config`。
+- **拆分长文件与清理文档**：拆分 `data-lifecycle.ts`（`data-lifecycle-types.ts`、`data-lifecycle-transfer.ts`）与 `extensions/manager.ts`（`types.ts`、`remote.ts`）；清理无引用的 `callInfoFeedsMcp`、`legacyPhase` 与临时目录前缀；同步更新 `.env.example`（补充 `EXTENSIONS_AUTO_CHECK=0`）、`AGENTS.md`、`README.md`、`docs/00-总览.md` 与 `docs/15-项目结构与技术栈.md`。
+- **控制台视觉收束（Moshiro + Material 3）**：浅色主题切为冷灰中性色板并统一 M3 圆角阶梯（`8px` / `12px` / `999px`）；侧边栏按 `核心 / 智能体与扩展 / 安全与运维 / 系统` 分组并使用浮白胶囊激活态与精简底部栏；统一拍平 6 个页面的二级子导航，按钮改为胶囊圆角；供应商与模型左侧列表改为微圆角卡片导航并修复 `Anthropic / Claude` 截断、`myopenrouter` 断词换行及「安全审计」`安全事件` 错位。
+
 ## [v0.18.0] - 2026-12-26
 
 ### 新增
