@@ -90,9 +90,9 @@
   --space-16: 64px;
 
   --radius-compact: 8px;
-  --radius-control: 10px;
+  --radius-control: 8px;
   --radius-panel: 12px;
-  --radius-surface: 16px;
+  --radius-surface: 12px;
   --radius-pill: 999px;
 
   --control-height-sm: 36px;

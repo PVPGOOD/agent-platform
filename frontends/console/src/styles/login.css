@@ -116,7 +116,8 @@
 .audit-kpi strong {
   font-family: var(--font-display);
   font-size: var(--text-2xl);
-  font-weight: 600;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   line-height: 1.25;
   color: var(--foreground);
 }
@@ -139,12 +140,12 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
-  border-radius: var(--radius-compact);
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   cursor: pointer;
 }
 
@@ -156,19 +157,20 @@
 
 .audit-tabs button.is-active,
 .audit-seg button.is-active {
-  background: var(--surface-muted);
+  background: var(--surface);
   color: var(--foreground);
-  border-color: var(--border);
+  border-color: var(--border-subtle);
   font-weight: 500;
+  box-shadow: 0 1px 2px color-mix(in oklab, var(--paper-900) 4%, transparent);
 }
 
 .audit-seg {
   display: inline-flex;
   gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--border);
-  background: var(--surface);
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-muted);
 }
 
 .audit-grid {

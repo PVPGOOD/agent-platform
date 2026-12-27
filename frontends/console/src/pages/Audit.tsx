@@ -107,12 +107,8 @@ export function Audit({ api }: { api: ApiClient }) {
         </div>
         <div className="surface audit-kpi">
           <span className="audit-kpi-label">登录与爆破事件</span>
-          <strong>
-            {s ? `${s.loginSuccessCount} / ${s.loginFailureCount}` : "—"}
-          </strong>
-          <span className="audit-kpi-sub">
-            爆破告警: {s?.bruteForceCount ?? 0}
-          </span>
+          <strong>{s ? `${s.loginSuccessCount} / ${s.loginFailureCount}` : "—"}</strong>
+          <span className="audit-kpi-sub">爆破告警: {s?.bruteForceCount ?? 0}</span>
         </div>
       </div>
 
@@ -133,8 +129,12 @@ export function Audit({ api }: { api: ApiClient }) {
               aria-current={tab === item.id ? "page" : undefined}
               onClick={() => setTab(item.id)}
             >
-              {item.id === "security" && <ShieldAlert size={14} strokeWidth={1.75} aria-hidden="true" />}
-              {item.label}
+              <span className="model-group-brand">
+                {item.id === "security" && (
+                  <ShieldAlert size={14} strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span>{item.label}</span>
+              </span>
             </button>
           ))}
         </nav>
@@ -230,7 +230,10 @@ export function Audit({ api }: { api: ApiClient }) {
 
           {tab === "clients" && (
             <div className="compact-stack">
-              <Section title="来源 IP 请求统计" description="按请求次数排序，便于识别高频或异常来源。">
+              <Section
+                title="来源 IP 请求统计"
+                description="按请求次数排序，便于识别高频或异常来源。"
+              >
                 <div className="audit-table-wrap">
                   <table className="audit-table">
                     <thead>
@@ -304,132 +307,135 @@ export function Audit({ api }: { api: ApiClient }) {
             </div>
           )}
 
-      {tab === "requests" && (
-        <Section title="最近 API 请求明细" description="最多展示最新 100 条请求记录。">
-          <div className="audit-filters">
-            <div className="audit-seg">
-              {(["all", "2xx", "401", "4xx", "5xx"] as const).map((g) => (
-                <button
-                  key={g}
-                  type="button"
-                  className={statusGroup === g ? "is-active" : ""}
-                  onClick={() => setStatusGroup(g)}
-                >
-                  {g === "all" ? "全部" : g === "401" ? "401/403" : g}
-                </button>
-              ))}
-            </div>
-            <div style={{ minWidth: 240 }}>
-              <Input
-                label=""
-                aria-label="筛选路径、IP 或账号"
-                placeholder="筛选路径、IP 或账号…"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
-          </div>
-          <div className="audit-table-wrap">
-            <table className="audit-table">
-              <thead>
-                <tr>
-                  <th>时间</th>
-                  <th>方法</th>
-                  <th>路径</th>
-                  <th>状态</th>
-                  <th>耗时</th>
-                  <th>来源 IP</th>
-                  <th>身份</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(requests.data ?? []).map((row) => (
-                  <tr key={row.id}>
-                    <td className="audit-mono">{new Date(row.ts).toLocaleString()}</td>
-                    <td>
-                      <span className="audit-badge">{row.method}</span>
-                    </td>
-                    <td className="audit-mono">{row.path}</td>
-                    <td>
-                      <span
-                        className={`audit-badge ${
-                          row.statusCode >= 500
-                            ? "audit-badge--danger"
-                            : row.statusCode >= 400
-                              ? "audit-badge--warning"
-                              : "audit-badge--ok"
-                        }`}
-                      >
-                        {row.statusCode}
-                      </span>
-                    </td>
-                    <td>{row.durationMs} ms</td>
-                    <td className="audit-mono">{row.ip || "—"}</td>
-                    <td>{row.actor || row.authMethod}</td>
-                  </tr>
-                ))}
-                {!requests.data?.length && (
-                  <tr>
-                    <td colSpan={7} className="audit-empty">
-                      暂无请求记录
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </Section>
-      )}
+          {tab === "requests" && (
+            <Section title="最近 API 请求明细" description="最多展示最新 100 条请求记录。">
+              <div className="audit-filters">
+                <div className="audit-seg">
+                  {(["all", "2xx", "401", "4xx", "5xx"] as const).map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      className={statusGroup === g ? "is-active" : ""}
+                      onClick={() => setStatusGroup(g)}
+                    >
+                      {g === "all" ? "全部" : g === "401" ? "401/403" : g}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ minWidth: 240 }}>
+                  <Input
+                    label=""
+                    aria-label="筛选路径、IP 或账号"
+                    placeholder="筛选路径、IP 或账号…"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="audit-table-wrap">
+                <table className="audit-table">
+                  <thead>
+                    <tr>
+                      <th>时间</th>
+                      <th>方法</th>
+                      <th>路径</th>
+                      <th>状态</th>
+                      <th>耗时</th>
+                      <th>来源 IP</th>
+                      <th>身份</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(requests.data ?? []).map((row) => (
+                      <tr key={row.id}>
+                        <td className="audit-mono">{new Date(row.ts).toLocaleString()}</td>
+                        <td>
+                          <span className="audit-badge">{row.method}</span>
+                        </td>
+                        <td className="audit-mono">{row.path}</td>
+                        <td>
+                          <span
+                            className={`audit-badge ${
+                              row.statusCode >= 500
+                                ? "audit-badge--danger"
+                                : row.statusCode >= 400
+                                  ? "audit-badge--warning"
+                                  : "audit-badge--ok"
+                            }`}
+                          >
+                            {row.statusCode}
+                          </span>
+                        </td>
+                        <td>{row.durationMs} ms</td>
+                        <td className="audit-mono">{row.ip || "—"}</td>
+                        <td>{row.actor || row.authMethod}</td>
+                      </tr>
+                    ))}
+                    {!requests.data?.length && (
+                      <tr>
+                        <td colSpan={7} className="audit-empty">
+                          暂无请求记录
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </Section>
+          )}
 
-      {tab === "security" && (
-        <Section title="安全与登录事件" description="记录初始化、登录成功/失败、爆破告警与未授权访问。">
-          <div className="audit-table-wrap">
-            <table className="audit-table">
-              <thead>
-                <tr>
-                  <th>时间</th>
-                  <th>类型</th>
-                  <th>级别</th>
-                  <th>账号</th>
-                  <th>来源 IP</th>
-                  <th>详情</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(security.data ?? []).map((ev) => (
-                  <tr key={ev.id}>
-                    <td className="audit-mono">{new Date(ev.ts).toLocaleString()}</td>
-                    <td>{EVENT_LABELS[ev.eventType] ?? ev.eventType}</td>
-                    <td>
-                      <span
-                        className={`audit-badge ${
-                          ev.severity === "critical"
-                            ? "audit-badge--danger"
-                            : ev.severity === "warning"
-                              ? "audit-badge--warning"
-                              : "audit-badge--ok"
-                        }`}
-                      >
-                        {ev.severity}
-                      </span>
-                    </td>
-                    <td className="audit-mono">{ev.actor || "—"}</td>
-                    <td className="audit-mono">{ev.ip || "—"}</td>
-                    <td>{ev.detail}</td>
-                  </tr>
-                ))}
-                {!security.data?.length && (
-                  <tr>
-                    <td colSpan={6} className="audit-empty">
-                      暂无安全事件
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </Section>
-      )}
+          {tab === "security" && (
+            <Section
+              title="安全与登录事件"
+              description="记录初始化、登录成功/失败、爆破告警与未授权访问。"
+            >
+              <div className="audit-table-wrap">
+                <table className="audit-table">
+                  <thead>
+                    <tr>
+                      <th>时间</th>
+                      <th>类型</th>
+                      <th>级别</th>
+                      <th>账号</th>
+                      <th>来源 IP</th>
+                      <th>详情</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(security.data ?? []).map((ev) => (
+                      <tr key={ev.id}>
+                        <td className="audit-mono">{new Date(ev.ts).toLocaleString()}</td>
+                        <td>{EVENT_LABELS[ev.eventType] ?? ev.eventType}</td>
+                        <td>
+                          <span
+                            className={`audit-badge ${
+                              ev.severity === "critical"
+                                ? "audit-badge--danger"
+                                : ev.severity === "warning"
+                                  ? "audit-badge--warning"
+                                  : "audit-badge--ok"
+                            }`}
+                          >
+                            {ev.severity}
+                          </span>
+                        </td>
+                        <td className="audit-mono">{ev.actor || "—"}</td>
+                        <td className="audit-mono">{ev.ip || "—"}</td>
+                        <td>{ev.detail}</td>
+                      </tr>
+                    ))}
+                    {!security.data?.length && (
+                      <tr>
+                        <td colSpan={6} className="audit-empty">
+                          暂无安全事件
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </Section>
+          )}
         </div>
       </div>
     </>

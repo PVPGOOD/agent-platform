@@ -121,6 +121,7 @@
 }
 .catalog-search > .ui-input {
   padding-inline-start: calc(var(--space-3) * 2 + 1rem);
+  border-radius: var(--radius-pill);
 }
 .catalog-actions > .ui-button {
   flex: none;
@@ -243,7 +244,7 @@
 }
 .model-catalog-layout {
   display: grid;
-  grid-template-columns: 12rem minmax(0, 1fr);
+  grid-template-columns: 14rem minmax(0, 1fr);
   border-top: 1px solid var(--border-subtle);
 }
 .model-catalog-nav {

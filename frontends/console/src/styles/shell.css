@@ -350,7 +350,7 @@
   padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-pill);
   border: 1px solid transparent;
-  white-space: normal;
+  white-space: nowrap;
 }
 .model-group-brand {
   display: inline-flex;
