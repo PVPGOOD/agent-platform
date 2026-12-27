@@ -33,6 +33,7 @@ export const MEMORY_DOMAIN_RULES: readonly MemoryRuleSection[] = [
       "- 优先复用输入 `existingSlots` 中已有的规范槽位名，避免同一主题裂变成多个近义重复槽位；补充细节时保持精炼。",
       '- 短期动态（当下失眠/感冒发烧/行程/心情）设 `scope="user"`、`kind="profile"`、`horizon="short"`、`activation="global"`，一旦结束或被否定立即输出 `action="retire"`。',
       "- 发现近义重复槽位时合并到规范槽位，并用 `supersedes` 列出被退役的旧槽位名。",
+      '- **主动纠错与更新结论**：每批必须对照 `existing` 逐条检查新消息是否修正、推翻、替换、过期或解决了已有结论（即使新消息未重复槽位名，例如「其实不是 A，是 B」「已经换掉了」「现在不这样了」）。一旦发现旧结论不再准确，**必须**用同一规范槽位 `upsert` 最新结论（覆盖旧版本）或用 `action="retire"` 退役；若换了更规范的新槽位或跨 `profile`/`preference` 分类，务必在 `supersedes` 列出旧槽位名。',
     ],
   },
   {
