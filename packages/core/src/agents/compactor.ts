@@ -6,7 +6,11 @@ import {
   type AgentDefinition,
 } from "@agent-platform/domains";
 import type { ArchivedMessage, PlatformStore } from "@agent-platform/store";
-import { sanitizeAndMergeBursts, segmentBySilence } from "./chat-sanitize.js";
+import {
+  isPlaceholderOnlyText,
+  sanitizeAndMergeBursts,
+  segmentBySilence,
+} from "./chat-sanitize.js";
 import { formatLocalTime } from "./context.js";
 import { parseJsonl } from "./jsonl.js";
 import type { AgentRunner } from "./runner.js";
@@ -86,8 +90,8 @@ async function summarizeCompactSegment(
     assistantMaxChars: 180,
   });
 
-  // 0-Token fast skip when the entire segment was empty media/stickers/probes.
-  if (!sanitizedLines.length) {
+  // 0-Token fast skip when the entire segment was empty media/stickers/placeholders/probes.
+  if (!sanitizedLines.length || sanitizedLines.every((line) => isPlaceholderOnlyText(line.text))) {
     return { skipped: true, summaries: [], modelId: "sanitizer-skip" };
   }
 

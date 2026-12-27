@@ -34,6 +34,7 @@ const memoryKindSchema = z.enum([
 
 const organizerItemSchema = z.object({
   action: z.enum(["upsert", "retire"]).optional().default("upsert"),
+  scope: z.enum(["user", "member", "group"]).optional(),
   kind: memoryKindSchema,
   slot: z
     .string()
@@ -285,6 +286,14 @@ export async function organizeMemory(
   for (const item of items) {
     // Summaries belong exclusively to compact flows.
     if (item.kind === "summary") continue;
+    // Reconcile explicit scope with kind so personal facts never silently fall into `group`.
+    const declaredUserScope = item.scope === "user" || item.scope === "member";
+    const declaredGroupScope = item.scope === "group";
+    if (declaredGroupScope && (item.kind === "profile" || item.kind === "preference")) continue;
+    const effectiveKind = declaredUserScope && item.kind === "background" ? "profile" : item.kind;
+    if (declaredUserScope && (effectiveKind === "consensus" || effectiveKind === "decision")) {
+      continue;
+    }
     const cleanSlot = normalizeMemorySlot(item.slot, knownNameList);
     if (!cleanSlot) continue;
 
@@ -303,7 +312,7 @@ export async function organizeMemory(
       ),
     ];
     if (mappedIds.some((id) => !evidence.has(id))) continue;
-    const multiParty = item.kind === "consensus" || item.kind === "decision";
+    const multiParty = effectiveKind === "consensus" || effectiveKind === "decision";
     const anchor =
       batch.findLast(({ id }) => mappedIds.includes(id)) ??
       (batch.length === 1 && !multiParty ? current : undefined);
@@ -312,14 +321,23 @@ export async function organizeMemory(
     const rawIds = mappedIds.includes(anchor.id) ? mappedIds : [...mappedIds, anchor.id];
     if (multiParty) {
       if (new Set(rawIds.map((id) => evidence.get(id))).size < 2) continue;
-    } else if (item.kind !== "background") {
+    } else if (effectiveKind !== "background") {
       if (!speaker || rawIds.some((id) => evidence.get(id) !== speaker)) continue;
     }
-    const subject = item.kind === "profile" || item.kind === "preference" ? speaker : "group";
-    const key = JSON.stringify([subject, item.kind, cleanSlot.toLowerCase()]);
+    const subject =
+      effectiveKind === "profile" || effectiveKind === "preference" ? speaker : "group";
+    const normalizedItem = effectiveKind === item.kind ? item : { ...item, kind: effectiveKind };
+    const key = JSON.stringify([subject, effectiveKind, cleanSlot.toLowerCase()]);
     const order = batchOrder.get(anchor.id)!;
     if (order > (updates.get(key)?.order ?? -1)) {
-      updates.set(key, { item, slot: cleanSlot, content: cleanContent, anchor, rawIds, order });
+      updates.set(key, {
+        item: normalizedItem,
+        slot: cleanSlot,
+        content: cleanContent,
+        anchor,
+        rawIds,
+        order,
+      });
     }
   }
 

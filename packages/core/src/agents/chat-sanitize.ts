@@ -5,7 +5,16 @@ const MEDIA_HASH_RE =
   /\b[0-9a-fA-F]{24,}\.(jpg|jpeg|png|webp|gif|bmp|amr|mp3|wav|ogg|m4a|silk|mp4|mov|webm|mkv|zip|pdf|txt)\b/g;
 const TRACKING_URL_RE = /https?:\/\/[^\s<>)\]]+/gi;
 const RAW_PROBE_LINE_RE =
-  /(?:exitCode\s*[:=]\s*\d+|^\s*(?:traceroute|nexttrace|mtr|ping)\b|^\s*\d{1,2}\s+\*|\b(?:stdout|stderr)\s*[:=]|Traceback \(most recent call last\)|^\s*at\s+\S+\s+\([^)]+:\d+:\d+\))/i;
+  /(?:exitCode\s*[:=]\s*\d+|"exit_code"\s*:\s*\d+|"timed_out"\s*:|^\s*(?:traceroute|nexttrace|mtr|ping)\b|^\s*\d{1,2}\s+\*|\b(?:stdout|stderr)\s*[:=]|Traceback \(most recent call last\)|^\s*at\s+\S+\s+\([^)]+:\d+:\d+\))/i;
+const MINIAPP_CARD_RE =
+  /\[卡片消息\]\s*(?:(?:小程序|\r?\n|\/)\s*)*(?:摘要:\s*([^\r\n/]+))?(?:\s*(?:\r?\n|\/)\s*(?:preview|source|source_logo|url|qqdocurl):\s*(?:https?:\/\/\S+|[^\r\n/]+))*/gi;
+const PLACEHOLDER_ONLY_RE =
+  /^(?:\[(?:图片|表情|语音|视频|文件|抖音分享|B站分享|网易云分享|卡片消息)\](?:\s*\/\s*|\s+)*)+$/;
+
+export function isPlaceholderOnlyText(text: string): boolean {
+  const cleaned = text.trim();
+  return !cleaned || PLACEHOLDER_ONLY_RE.test(cleaned);
+}
 
 const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "gif", "bmp"]);
 const AUDIO_EXTS = new Set(["amr", "mp3", "wav", "ogg", "m4a", "silk"]);
@@ -53,6 +62,9 @@ export function sanitizeChatText(raw: string, options?: SanitizeTextOptions): st
 
   let text = raw.replace(MEDIA_HASH_RE, (_m, ext: string) => placeholderForExt(ext));
   text = text.replace(TRACKING_URL_RE, simplifyUrl);
+  text = text.replace(MINIAPP_CARD_RE, (_m, title?: string) =>
+    title?.trim() ? `[卡片: ${title.trim().slice(0, 60)}]` : "[卡片消息]",
+  );
 
   if (compact) {
     const lines = text
