@@ -339,11 +339,13 @@ export class AgentRunner {
             const request = createCachedModelRequest({
               modelId: model.remoteModelId ?? model.modelId,
               purpose: agent.purpose,
-              system: agent.instruction,
+              system: agent.instruction.trim() || "You are a helpful assistant.",
               input: input.input,
               context: input.context,
               messages: effectiveMessages,
-              maxOutputTokens: agent.budget.maxOutputTokens,
+              maxOutputTokens: lengthRetried
+                ? Math.min(agent.budget.maxOutputTokens * 2, 16_384)
+                : agent.budget.maxOutputTokens,
               cacheScopeKey,
               activeUserIndex,
               volatileTail: [input.volatileTail, execution?.answerGuidance?.()]
@@ -355,11 +357,9 @@ export class AgentRunner {
                 ? { toolChoice: "required" as const }
                 : {}),
               ...(agent.temperature === undefined ? {} : { temperature: agent.temperature }),
-              ...(lengthRetried && execution && execution.depth > 0
-                ? { reasoningEffort: "none" as const }
-                : agent.reasoningEffort === undefined
-                  ? {}
-                  : { reasoningEffort: agent.reasoningEffort }),
+              ...(agent.reasoningEffort === undefined
+                ? {}
+                : { reasoningEffort: agent.reasoningEffort }),
             });
             const cacheFrame = compilePromptCacheFrame(request);
             trace(
