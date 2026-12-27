@@ -3,16 +3,16 @@
  * Components consume tier 2 only.
  */
 :root {
-  /* ---------- tier 1: light neutrals (paper) ---------- */
+  /* ---------- tier 1: light neutrals (crisp cool slate-neutral, non-creamy) ---------- */
   --paper-0: #ffffff;
-  --paper-50: #fafaf8;
-  --paper-100: #f4f3f0;
-  --paper-150: #edebe7;
-  --paper-250: #e2dfda;
-  --paper-500: #8c8980;
-  --paper-600: #6d6960;
-  --paper-700: #5b574f;
-  --paper-900: #302e29;
+  --paper-50: #f7f8fa;
+  --paper-100: #f2f3f5;
+  --paper-150: #e9ebee;
+  --paper-250: #dcdfe4;
+  --paper-500: #868b94;
+  --paper-600: #666b75;
+  --paper-700: #4a4f59;
+  --paper-900: #16181d;
 
   /* ---------- tier 1: dark neutrals (soft matte charcoal / M3 & Arc UI) ---------- */
   --ink-950: #0d0d0f;
@@ -90,9 +90,9 @@
   --space-16: 64px;
 
   --radius-compact: 8px;
-  --radius-control: 14px;
-  --radius-panel: 16px;
-  --radius-surface: 24px;
+  --radius-control: 10px;
+  --radius-panel: 12px;
+  --radius-surface: 16px;
   --radius-pill: 999px;
 
   --control-height-sm: 36px;
@@ -112,11 +112,13 @@
 
   /* ---------- tier 2: light theme ---------- */
   --background: var(--paper-50);
+  --sidebar-bg: var(--paper-100);
+  --nav-active-bg: var(--paper-0);
   --surface: var(--paper-0);
   --surface-raised: var(--paper-0);
-  --surface-muted: var(--paper-100);
+  --surface-muted: var(--paper-50);
   --surface-hover: var(--paper-150);
-  --nav-selection: var(--accent-subtle);
+  --nav-selection: var(--nav-active-bg);
   --foreground: var(--paper-900);
   --text-secondary: var(--paper-700);
   --text-muted: var(--paper-600);
@@ -153,6 +155,8 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
   --background: var(--ink-950);
+  --sidebar-bg: var(--ink-900);
+  --nav-active-bg: var(--ink-800);
   --surface: var(--ink-850);
   --surface-raised: var(--ink-800);
   --surface-muted: var(--ink-900);
@@ -190,7 +194,7 @@
 :root[data-accent="neutral"] {
   --accent: var(--paper-900);
   --accent-strong: var(--paper-900);
-  --accent-subtle: var(--paper-150);
+  --accent-subtle: var(--paper-100);
   --accent-foreground: var(--paper-0);
 }
 :root[data-theme="dark"][data-accent="neutral"] {
