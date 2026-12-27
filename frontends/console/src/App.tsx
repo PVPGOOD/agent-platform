@@ -11,11 +11,12 @@ import {
   BarChart3,
   Bot,
   BookOpen,
+  ChevronLeft,
+  ChevronRight,
   HardDrive,
   LogOut,
   MessageSquare,
   Moon,
-  PanelLeft,
   Plug,
   Puzzle,
   Settings2,
@@ -36,7 +37,7 @@ import { Audit } from "./pages/Audit.js";
 import { Ops } from "./pages/Ops.js";
 import { Skills } from "./pages/Skills.js";
 import { Login } from "./pages/Login.js";
-import { BuildInfo, consoleBuild } from "./components/BuildInfo.js";
+import { consoleBuild } from "./components/BuildInfo.js";
 import { Button } from "./components/ui/Button.js";
 import { Dialog } from "./components/ui/Dialog.js";
 import { Checkbox, RadioGroup, Input, PasswordField } from "./components/ui/Fields.js";
@@ -60,8 +61,14 @@ const pages = [
   { id: "tools", label: "MCP 与工具", icon: Wrench },
   { id: "audit", label: "安全审计", icon: ShieldCheck },
   { id: "ops", label: "运维", icon: HardDrive },
-  { id: "settings", label: "控制台设置", icon: Settings2 },
   { id: "identities", label: "用户与群管理", icon: Users },
+  { id: "settings", label: "控制台设置", icon: Settings2 },
+] as const;
+const navGroups = [
+  { label: "核心", items: pages.slice(0, 4) },
+  { label: "智能体与扩展", items: pages.slice(4, 8) },
+  { label: "安全与运维", items: pages.slice(8, 10) },
+  { label: "系统", items: pages.slice(10, 12) },
 ] as const;
 type Page = (typeof pages)[number]["id"];
 const consoleRoute = () => window.location.hash.slice(1);
@@ -305,64 +312,91 @@ function AuthenticatedConsole({
             title={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
             onClick={toggleSidebar}
           >
-            <PanelLeft size={18} strokeWidth={1.75} aria-hidden="true" />
+            {sidebarCollapsed ? (
+              <ChevronRight size={16} strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <ChevronLeft size={16} strokeWidth={1.75} aria-hidden="true" />
+            )}
           </Button>
         </div>
         <nav className="app-nav" aria-label="主要导航">
-          {pages.map(({ id, label, icon: Icon }) => (
-            <a
-              key={id}
-              href={`#${id}`}
-              title={sidebarCollapsed ? label : undefined}
-              aria-label={sidebarCollapsed ? label : undefined}
-              aria-current={page === id ? "page" : undefined}
-              onClick={(event) => {
-                if (
-                  !agentDirty ||
-                  page === id ||
-                  event.ctrlKey ||
-                  event.metaKey ||
-                  event.shiftKey ||
-                  event.altKey
-                )
-                  return;
-                event.preventDefault();
-                confirmDiscard(() => {
-                  window.location.hash = id;
-                  setRoute(id);
-                });
-              }}
-            >
-              <Icon size={17} strokeWidth={1.75} aria-hidden="true" />
-              {!sidebarCollapsed && <span>{label}</span>}
-            </a>
+          {navGroups.map((group) => (
+            <div className="app-nav-group" key={group.label}>
+              <div className="app-nav-label">{group.label}</div>
+              {group.items.map(({ id, label, icon: Icon }) => (
+                <a
+                  key={id}
+                  href={`#${id}`}
+                  title={sidebarCollapsed ? label : undefined}
+                  aria-label={sidebarCollapsed ? label : undefined}
+                  aria-current={page === id ? "page" : undefined}
+                  onClick={(event) => {
+                    if (
+                      !agentDirty ||
+                      page === id ||
+                      event.ctrlKey ||
+                      event.metaKey ||
+                      event.shiftKey ||
+                      event.altKey
+                    )
+                      return;
+                    event.preventDefault();
+                    confirmDiscard(() => {
+                      window.location.hash = id;
+                      setRoute(id);
+                    });
+                  }}
+                >
+                  <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
+                  {!sidebarCollapsed && <span>{label}</span>}
+                </a>
+              ))}
+            </div>
           ))}
         </nav>
         <div className="sidebar-footer">
-          <Button
-            variant="ghost"
-            iconOnly
-            aria-label={theme === "light" ? "切换深色主题" : "切换浅色主题"}
-            title={theme === "light" ? "切换深色主题" : "切换浅色主题"}
-            onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+          <div
+            className="sidebar-user"
+            title={
+              session.user
+                ? `${session.user.name || session.user.email}\n版本 ${consoleBuild.version}${consoleBuild.commit ? ` · ${consoleBuild.commit.slice(0, 7)}` : ""}`
+                : undefined
+            }
           >
-            {theme === "light" ? (
-              <Moon size={16} strokeWidth={1.75} aria-hidden="true" />
-            ) : (
-              <Sun size={16} strokeWidth={1.75} aria-hidden="true" />
+            <span className="sidebar-avatar" aria-hidden="true">
+              {(session.user?.name || session.user?.email || "U").slice(0, 1)}
+            </span>
+            {!sidebarCollapsed && (
+              <span className="sidebar-user-name">
+                {session.user?.name || session.user?.email?.split("@")[0] || "管理员"}
+              </span>
             )}
-          </Button>
-          <Button
-            variant="ghost"
-            iconOnly
-            aria-label="退出登录"
-            title={session.user ? `退出登录 (${session.user.email})` : "退出登录"}
-            onClick={() => void onLogout()}
-          >
-            <LogOut size={16} strokeWidth={1.75} aria-hidden="true" />
-          </Button>
+          </div>
+          <div className="sidebar-footer-actions">
+            <Button
+              variant="ghost"
+              iconOnly
+              aria-label={theme === "light" ? "切换深色主题" : "切换浅色主题"}
+              title={theme === "light" ? "切换深色主题" : "切换浅色主题"}
+              onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+            >
+              {theme === "light" ? (
+                <Moon size={15} strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <Sun size={15} strokeWidth={1.75} aria-hidden="true" />
+              )}
+            </Button>
+            <Button
+              variant="ghost"
+              iconOnly
+              aria-label="退出登录"
+              title={session.user ? `退出登录 (${session.user.email})` : "退出登录"}
+              onClick={() => void onLogout()}
+            >
+              <LogOut size={15} strokeWidth={1.75} aria-hidden="true" />
+            </Button>
+          </div>
         </div>
-        {!sidebarCollapsed && <BuildInfo server={serverBuild} />}
       </aside>
       <div className="app-body">
         <header className="topbar">

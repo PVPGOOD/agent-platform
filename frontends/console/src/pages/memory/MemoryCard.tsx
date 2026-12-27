@@ -4,12 +4,12 @@ import { Button } from "../../components/ui/Button.js";
 import { Badge } from "../../components/ui/Feedback.js";
 import { dateTime } from "../../lib/format.js";
 import {
-  activationLabels,
   heatLabels,
-  horizonLabels,
   kinds,
   scopeModeLabels,
   tierOf,
+  v2TierLabels,
+  v2TierOf,
 } from "./memory-helpers.js";
 
 export function MemoryCard({
@@ -36,7 +36,9 @@ export function MemoryCard({
   onDelete: (item: MemoryView) => void;
 }) {
   const tier = tierOf(item);
+  const v2Tier = v2TierOf(item);
   const retired = Boolean(item.validTo);
+  const updated = item.revision > 1;
 
   return (
     <article
@@ -56,7 +58,16 @@ export function MemoryCard({
             />
           )}
           <h3 className="word-wrap">{item.slot}</h3>
-          {item.horizon === "short" && <Badge tone="warning">{horizonLabels[item.horizon]}</Badge>}
+          <Badge
+            tone={v2Tier === "ephemeral" ? "warning" : v2Tier === "core" ? "accent" : "neutral"}
+          >
+            {v2TierLabels[v2Tier]}
+          </Badge>
+          {updated && (
+            <span title="此条结论经历过纠错或更新，点击编辑可查看历史版本">
+              <Badge tone="success">已更新 v{item.revision}</Badge>
+            </span>
+          )}
           {item.subject !== "group" && item.scopeMode === "conversation" && (
             <Badge tone="neutral">{scopeModeLabels[item.scopeMode]}</Badge>
           )}
@@ -119,13 +130,9 @@ export function MemoryCard({
             {heatLabels[item.heat]} {Math.round(item.weight * 100)}%
           </span>
         )}
-        <span className="numeric">{item.ageLabel}</span>
-        <span aria-hidden="true">·</span>
         <span>{kinds[item.kind]}</span>
         <span aria-hidden="true">·</span>
-        <span>{activationLabels[item.activation]}</span>
-        <span aria-hidden="true">·</span>
-        <span className="numeric">v{item.revision}</span>
+        <span className="numeric">{item.ageLabel}</span>
         {mode === "user" && item.conversationName && (
           <>
             <span aria-hidden="true">·</span>
@@ -135,7 +142,7 @@ export function MemoryCard({
         {mode === "conversation" && !hideSubject && (
           <>
             <span aria-hidden="true">·</span>
-            <span>{item.subjectName ?? (tier === "member" ? item.subject : "当前会话")}</span>
+            <span>{item.subjectName ?? (tier === "member" ? item.subject : "群")}</span>
           </>
         )}
         <span aria-hidden="true">·</span>

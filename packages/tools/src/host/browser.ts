@@ -84,7 +84,7 @@ export async function renderPageWithBrowser(
   }
   const timeoutMs = Math.min(Math.max(options.timeoutMs ?? 20_000, 5_000), 60_000);
   const proxy = process.env.HTTPS_PROXY || process.env.HTTP_PROXY;
-  const profileDir = await mkdtemp(join(tmpdir(), "agent-platform-browser-"));
+  const profileDir = await mkdtemp(join(tmpdir(), "headless-browser-"));
   const args = [
     "--headless",
     `--user-data-dir=${profileDir}`,

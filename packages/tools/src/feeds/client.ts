@@ -1,23 +1,12 @@
 import { lookup } from "node:dns/promises";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { z } from "zod";
 import { assertSafePublicUrl } from "../web/fetch.js";
 import {
   BUILTIN_INFO_FEEDS,
-  infoDigestDescription,
   infoDigestInput,
-  infoDigestName,
-  infoSearchDescription,
   infoSearchInput,
-  infoSearchName,
-  wikiLookupDescription,
   wikiLookupInput,
-  wikiLookupName,
   type InfoFeedPreset,
-  type InfoFeedToolName,
   type InfoFeedsDeps,
   type InfoFeedsOptions,
   type InfoItem,
@@ -839,78 +828,5 @@ export class InfoFeedsClient {
       query: input.query,
       message: "维基百科未找到匹配词条，可改用 info_search 或 web_search 查询。",
     };
-  }
-}
-
-export async function callInfoFeedsMcp(
-  client: InfoFeedsClient,
-  options: InfoFeedsOptions,
-  name: InfoFeedToolName,
-  rawArgs: unknown,
-  signal?: AbortSignal,
-): Promise<unknown> {
-  const server = new McpServer({ name: "builtin-info-feeds", version: "1.0.0" });
-  server.registerTool(
-    infoDigestName,
-    { description: infoDigestDescription, inputSchema: infoDigestInput },
-    async (args) => {
-      const full = await client.digest(args, options, signal);
-      const statuses = Object.values(full.sourceStatus);
-      const compact = {
-        untrusted: true,
-        retrievedAt: full.retrievedAt,
-        category: full.category,
-        timeRange: full.timeRange,
-        totalCollected: full.totalCollected,
-        sourcesChecked: statuses.length,
-        sourcesOk: statuses.filter((s) => !s.startsWith("error:")).length,
-        items: full.items.map((item) => ({
-          id: item.id,
-          source: item.sourceName,
-          title: item.title,
-          url: item.url,
-          ...(item.discussionUrl ? { discussionUrl: item.discussionUrl } : {}),
-          ...(item.summary ? { summary: item.summary.slice(0, 140) } : {}),
-          publishedAt: item.publishedAt,
-          ...(item.score !== undefined ? { score: item.score } : {}),
-          ...(item.comments !== undefined ? { comments: item.comments } : {}),
-        })),
-      };
-      return { content: [{ type: "text", text: JSON.stringify(compact) }] };
-    },
-  );
-  server.registerTool(
-    infoSearchName,
-    { description: infoSearchDescription, inputSchema: infoSearchInput },
-    async (args) => ({
-      content: [{ type: "text", text: JSON.stringify(await client.search(args, options, signal)) }],
-    }),
-  );
-  server.registerTool(
-    wikiLookupName,
-    { description: wikiLookupDescription, inputSchema: wikiLookupInput },
-    async (args) => ({
-      content: [{ type: "text", text: JSON.stringify(await client.wikiLookup(args, signal)) }],
-    }),
-  );
-
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const mcpClient = new Client({ name: "mcp-client", version: "1.0.0" });
-  await server.connect(serverTransport);
-  await mcpClient.connect(clientTransport);
-  try {
-    const result = await mcpClient.callTool(
-      { name, arguments: (rawArgs ?? {}) as Record<string, unknown> },
-      CallToolResultSchema,
-      signal ? { signal } : undefined,
-    );
-    const text = (result.content as { type: string; text?: string }[])
-      .filter((item) => item.type === "text" && typeof item.text === "string")
-      .map((item) => item.text!)
-      .join("\n");
-    if (result.isError) throw new Error(text || "资讯引擎 MCP 调用失败");
-    return JSON.parse(text);
-  } finally {
-    await Promise.allSettled([mcpClient.close(), server.close()]);
   }
 }

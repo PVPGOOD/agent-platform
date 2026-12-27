@@ -197,10 +197,20 @@ export async function organizeMemory(
       .filter((entry) => "speaker" in entry && entry.speaker === speaker)
       .map(({ text }) => text.toLowerCase())
       .join("\n");
-    const related = (entry: { slot: string; tags: readonly string[] }) =>
-      [entry.slot, ...entry.tags].some(
-        (term) => term.length >= 2 && speakerText.includes(term.toLowerCase()),
-      );
+    const speakerWords = speakerText
+      .split(/[\s，。！？、,.!?;:；：()（）"']+/g)
+      .filter((w) => w.length >= 2);
+    const related = (entry: { slot: string; tags: readonly string[]; content: string }) => {
+      if (
+        [entry.slot, ...entry.tags].some(
+          (term) => term.length >= 2 && speakerText.includes(term.toLowerCase()),
+        )
+      ) {
+        return true;
+      }
+      const lowerContent = entry.content.toLowerCase();
+      return speakerWords.some((word) => lowerContent.includes(word));
+    };
     const entries = store.memory
       .existingForOrganizer(message)
       .sort((a, b) => Number(related(b)) - Number(related(a)));
@@ -356,11 +366,19 @@ export async function organizeMemory(
       ...(item.tags ? { tags: item.tags } : {}),
     });
     if (saved) recordAccepted(anchor.id);
-    if ((item.kind === "profile" || item.kind === "preference") && item.supersedes?.length) {
+    if (item.supersedes?.length) {
+      const retireKinds =
+        item.kind === "profile" || item.kind === "preference"
+          ? ([item.kind, item.kind === "profile" ? "preference" : "profile"] as const)
+          : ([item.kind] as const);
       for (const oldSlot of item.supersedes) {
-        if (oldSlot.toLowerCase() === slot.toLowerCase()) continue;
-        if (store.memory.retire(anchor, item.kind, oldSlot, `合并至 ${slot}`) && !saved) {
-          recordAccepted(anchor.id);
+        const cleanOld = normalizeMemorySlot(oldSlot, knownNameList);
+        if (!cleanOld) continue;
+        for (const rKind of retireKinds) {
+          if (rKind === item.kind && cleanOld.toLowerCase() === slot.toLowerCase()) continue;
+          if (store.memory.retire(anchor, rKind, cleanOld, `更新/合并至 ${slot}`) && !saved) {
+            recordAccepted(anchor.id);
+          }
         }
       }
     }

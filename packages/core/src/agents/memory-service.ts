@@ -1,7 +1,15 @@
 import { z } from "zod";
 import type { TextEmbedder } from "@agent-platform/models";
 import { messageText, now } from "@agent-platform/protocol";
-import { CONSOLIDATE_USER_MEMORY_INSTRUCTION, type AgentDefinition } from "@agent-platform/domains";
+import {
+  CONSOLIDATE_USER_MEMORY_INSTRUCTION,
+  canReadMemory,
+  extractDomainHints,
+  type AgentDefinition,
+  type DomainHint,
+  type MemoryHintEntry,
+  type MemoryViewer,
+} from "@agent-platform/domains";
 import type { ArchivedMessage, MemoryEntry, PlatformStore } from "@agent-platform/store";
 import type { MemoryRecallInput, MemorySaveInput } from "@agent-platform/tools";
 import { extractSubagentMemoryCard, formatLocalTime, type MemoryIndexEntry } from "./context.js";
@@ -68,16 +76,71 @@ export interface UserConsolidationResult {
   usedModel: boolean;
 }
 
+const SENSITIVE_TAG_RE = /^(?:sensitive|private|私密|隐私)$/i;
+
+function toAccessEntry(entry: MemoryEntry, sourceIsPrivate: boolean): MemoryHintEntry {
+  const isGroup = entry.subject === "group";
+  const sensitive = entry.tags.some((tag) => SENSITIVE_TAG_RE.test(tag.trim()));
+  const scope = isGroup
+    ? "group"
+    : sourceIsPrivate && entry.scopeMode === "conversation"
+      ? "private"
+      : "user";
+  const tier =
+    entry.horizon === "short" ? "ephemeral" : entry.activation === "global" ? "core" : "index";
+  const status = entry.validTo ? "retired" : entry.status === "disputed" ? "disputed" : "active";
+  return {
+    ownerKind: isGroup ? "group" : "user",
+    ownerId: isGroup ? entry.conversationId : entry.subject,
+    scope,
+    tier,
+    sensitive: sensitive || scope === "private",
+    sourceConversationKey: entry.conversationId,
+    status,
+    topic: entry.tags[0] ?? entry.kind,
+    slot: entry.slot,
+    aliases: [],
+    tags: entry.tags,
+  };
+}
+
 /**
  * Single consolidated Memory facade for the platform:
- * owns time-weight scoring, progressive L1/memoryIndex views, task-scoped subagent cards,
- * tool recall/save handlers, background organization, and post-merge user consolidation.
+ * owns time-weight scoring, Memory v2 read firewall (`canReadMemory` / `extractDomainHints`),
+ * progressive L1/memoryIndex views, task-scoped subagent cards, tool recall/save handlers,
+ * background organization, and post-merge user consolidation.
  */
 export class MemoryService {
   constructor(
     private readonly store: PlatformStore,
     private readonly embedder?: TextEmbedder,
   ) {}
+
+  private filterReadable<T extends MemoryEntry>(
+    entries: readonly T[],
+    viewer: MemoryViewer,
+    sourceIsPrivate: boolean,
+  ): T[] {
+    const nowMs = Date.now();
+    return entries.filter((entry) => {
+      const entryIsPrivate =
+        entry.subject !== "group" &&
+        entry.scopeMode === "conversation" &&
+        (sourceIsPrivate || entry.tags.some((tag) => SENSITIVE_TAG_RE.test(tag.trim())));
+      return canReadMemory(toAccessEntry(entry, entryIsPrivate), viewer, nowMs);
+    });
+  }
+
+  domainHints(current: ArchivedMessage, maxHints = 4): DomainHint[] {
+    const userId = this.store.users.resolveMessageUserId(current);
+    const isPrivate = current.message.conversation.kind === "private";
+    const entries = this.store.memory
+      .recall(current)
+      .map((entry) =>
+        toAccessEntry(entry, isPrivate && entry.conversationId === current.conversationKey),
+      );
+    return extractDomainHints(entries, userId, maxHints);
+  }
 
   async indexEmbedding(itemId: string, text: string, signal: AbortSignal): Promise<boolean> {
     if (!this.embedder || !this.store.memory.vectors.available) return false;
@@ -128,7 +191,14 @@ export class MemoryService {
     history: readonly ArchivedMessage[],
     nowIso = now(),
   ): { memory: ScoredMemoryItem[]; memoryIndex: MemoryIndexEntry[] } {
-    const recalled = this.store.memory.recall(current);
+    const isPrivate = current.message.conversation.kind === "private";
+    const viewer: MemoryViewer = {
+      kind: "chat",
+      userId: this.store.users.resolveMessageUserId(current),
+      conversationKey: current.conversationKey,
+      isPrivate,
+    };
+    const recalled = this.filterReadable(this.store.memory.recall(current), viewer, isPrivate);
     const allScored = recalled.length
       ? scoreAndSortMemory(recalled, nowIso, history).filter(
           (item) => !(item.horizon === "short" && item.weight < EPISODIC_L1_MIN_WEIGHT),
@@ -157,7 +227,15 @@ export class MemoryService {
     tasks: readonly string[],
     nowIso = now(),
   ) {
-    return extractSubagentMemoryCard(this.store.memory.recall(current), template, tasks, nowIso);
+    const isPrivate = current.message.conversation.kind === "private";
+    const viewer: MemoryViewer = {
+      kind: "subagent",
+      userId: this.store.users.resolveMessageUserId(current),
+      conversationKey: current.conversationKey,
+      isPrivate,
+    };
+    const recalled = this.filterReadable(this.store.memory.recall(current), viewer, isPrivate);
+    return extractSubagentMemoryCard(recalled, template, tasks, nowIso);
   }
 
   saveForTool(archived: ArchivedMessage, input: MemorySaveInput) {
@@ -193,21 +271,32 @@ export class MemoryService {
       this.embedder && this.store.memory.vectors.available && input.query?.trim()
         ? ((await this.embedder(input.query, signal ?? AbortSignal.timeout(8_000))) ?? undefined)
         : undefined;
-    const rawMemories = this.store.memory.search(
-      archived.conversationKey,
-      actorId,
-      input.query,
-      limit,
-      excludePrivateOther,
-      {
-        slots: input.slots,
-        kind: input.kind,
-        speaker: input.speaker,
-        date: input.date,
-        startDate: input.startDate,
-        endDate: input.endDate,
-        ...(queryEmbedding ? { queryEmbedding } : {}),
-      },
+    const isPrivate = archived.message.conversation.kind === "private";
+    const viewer: MemoryViewer = {
+      kind: "chat",
+      userId: this.store.users.resolveUserId(actorId) ?? actorId,
+      conversationKey: archived.conversationKey,
+      isPrivate,
+    };
+    const rawMemories = this.filterReadable(
+      this.store.memory.search(
+        archived.conversationKey,
+        actorId,
+        input.query,
+        limit,
+        excludePrivateOther,
+        {
+          slots: input.slots,
+          kind: input.kind,
+          speaker: input.speaker,
+          date: input.date,
+          startDate: input.startDate,
+          endDate: input.endDate,
+          ...(queryEmbedding ? { queryEmbedding } : {}),
+        },
+      ),
+      viewer,
+      isPrivate,
     );
     const nowIso = now();
     // Expose only minimal semantic fields to the model — strip internal UUIDs,

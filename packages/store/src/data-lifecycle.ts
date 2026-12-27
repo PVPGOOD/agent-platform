@@ -3,271 +3,52 @@ import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { now } from "@agent-platform/protocol";
-import type { ColdChatArchive, ColdArchiveSummary } from "./cold-chat.js";
+import type { ColdArchiveSummary, ColdChatArchive } from "./cold-chat.js";
 import type { StoreDatabase } from "./database.js";
 import { prunePreMigrateBackups } from "./migrate/runner.js";
 import type { DataCleanupReport } from "./migrate/types.js";
+import {
+  DATA_DOMAIN_SPECS,
+  DOMAIN_VERSIONS_KEY,
+  SAFE_BACKUP_ID,
+  SPEC_BY_DOMAIN,
+  backupStamp,
+  dirStats,
+  escapeSqlString,
+  parseBackupLabel,
+  sha256Json,
+  uniqueDomains,
+  type DataBackupInfo,
+  type DataDomain,
+  type DataDomainStatus,
+  type DataFilesBreakdown,
+  type DataImportResult,
+  type DataMigrationStatusItem,
+  type DataRecommendation,
+  type DataResetPreview,
+  type DataResetResult,
+  type DataStatus,
+  type DomainSpec,
+  type RawDomainExport,
+} from "./data-lifecycle-types.js";
+import { applyImportTransaction } from "./data-lifecycle-transfer.js";
 
-export type DataDomain =
-  "chat" | "usage" | "memory" | "knowledge" | "identities" | "audit" | "config";
-
-export interface DomainSpec {
-  domain: DataDomain;
-  label: string;
-  protected: boolean;
-  version: number;
-  tables: readonly string[];
-  deleteOrder: readonly string[];
-}
-
-export const DATA_DOMAIN_SPECS: readonly DomainSpec[] = [
-  {
-    domain: "chat",
-    label: "聊天与执行记录",
-    protected: false,
-    version: 1,
-    tables: [
-      "messages",
-      "runs",
-      "deliveries",
-      "execution_nodes",
-      "subagent_sessions",
-      "events",
-      "tickets",
-    ],
-    deleteOrder: [
-      "execution_nodes",
-      "subagent_sessions",
-      "knowledge_answers",
-      "memory_evidence",
-      "runs",
-      "deliveries",
-      "messages",
-      "tickets",
-      "events",
-    ],
-  },
-  {
-    domain: "usage",
-    label: "模型用量明细",
-    protected: false,
-    version: 1,
-    tables: ["llm_usage_events"],
-    deleteOrder: ["llm_usage_events"],
-  },
-  {
-    domain: "memory",
-    label: "记忆与版本",
-    protected: false,
-    version: 1,
-    tables: ["memory_items", "memory_versions", "memory_evidence", "session_digests"],
-    deleteOrder: ["memory_evidence", "memory_versions", "memory_items", "session_digests"],
-  },
-  {
-    domain: "knowledge",
-    label: "资讯库与研究资料",
-    protected: false,
-    version: 1,
-    tables: [
-      "knowledge_feed_status",
-      "knowledge_articles",
-      "knowledge_answers",
-      "research_records",
-      "research_tainted_turns",
-    ],
-    deleteOrder: [
-      "knowledge_answers",
-      "knowledge_articles",
-      "knowledge_feed_status",
-      "research_tainted_turns",
-      "research_records",
-    ],
-  },
-  {
-    domain: "identities",
-    label: "用户、账号与群组",
-    protected: true,
-    version: 1,
-    tables: [
-      "platform_users",
-      "user_accounts",
-      "platform_groups",
-      "group_members",
-      "user_merge_history",
-    ],
-    deleteOrder: [
-      "group_members",
-      "platform_groups",
-      "user_accounts",
-      "user_merge_history",
-      "platform_users",
-    ],
-  },
-  {
-    domain: "audit",
-    label: "审计与接口请求日志",
-    protected: false,
-    version: 1,
-    tables: ["audit_events", "audit_api_requests", "security_events"],
-    deleteOrder: ["audit_events", "audit_api_requests", "security_events"],
-  },
-  {
-    domain: "config",
-    label: "服务端配置（供应商/模型/MCP）",
-    protected: true,
-    version: 1,
-    tables: ["settings"],
-    deleteOrder: ["settings"],
-  },
-];
-
-const SPEC_BY_DOMAIN = new Map<DataDomain, DomainSpec>(
-  DATA_DOMAIN_SPECS.map((spec) => [spec.domain, spec]),
-);
-
-const DOMAIN_VERSIONS_KEY = "domain_versions";
-const SAFE_BACKUP_ID = /^[a-zA-Z0-9._-]+\.sqlite$/;
-
-export interface DataBackupInfo {
-  id: string;
-  fileName: string;
-  bytes: number;
-  createdAt: string;
-  label?: string;
-}
-
-export interface DataDomainStatus {
-  domain: DataDomain;
-  label: string;
-  protected: boolean;
-  version: number;
-  records: number;
-  bytes: number;
-  tables: Record<string, number>;
-  tableBytes: Record<string, number>;
-  files?: number;
-  fileBytes?: number;
-}
-
-export interface DataRecommendation {
-  id: string;
-  title: string;
-  severity: "info" | "warning" | "high";
-  domain: DataDomain;
-  estimatedReclaimBytes: number;
-  reason: string;
-  action: "compact_executions" | "prune_audit" | "archive_chat" | "clean_inbound_events" | "vacuum";
-}
-
-export interface DataFilesBreakdown {
-  researchBytes: number;
-  researchFiles: number;
-  workspaceBytes: number;
-  coldBytes: number;
-  backupsBytes: number;
-}
-
-export interface DataMigrationStatusItem {
-  id: string;
-  status: "pending" | "running" | "paused" | "done" | "failed";
-  processedRows: number;
-  totalRows: number;
-  lastError: string | null;
-}
-
-export interface DataStatus {
-  schemaVersion: number;
-  databaseBytes: number;
-  walBytes: number;
-  freelistBytes: number;
-  totalPayloadBytes: number;
-  filesBreakdown: DataFilesBreakdown;
-  coldArchive: ColdArchiveSummary;
-  recommendations: DataRecommendation[];
-  dataMigrations: DataMigrationStatusItem[];
-  domains: DataDomainStatus[];
-  backups: DataBackupInfo[];
-}
-
-export interface DataResetPreview {
-  domains: DataDomain[];
-  estimatedRecords: number;
-  byDomain: Record<string, number>;
-  estimatedFileBytes: number;
-  warnings: string[];
-  requiresProtectedConfirm: boolean;
-}
-
-export interface DataResetResult {
-  domains: DataDomain[];
-  deletedRecords: number;
-  byDomain: Record<string, number>;
-  deletedFiles: number;
-  backup: DataBackupInfo | null;
-  warnings: string[];
-}
-
-export interface RawDomainExport {
-  schemaVersion: number;
-  domainVersions: Record<string, number>;
-  domains: Record<string, Record<string, Array<Record<string, unknown>>>>;
-}
-
-export interface DataImportResult {
-  domains: DataDomain[];
-  mode: "merge" | "replace";
-  importedRecords: number;
-  byDomain: Record<string, number>;
-  backup: DataBackupInfo | null;
-  warnings: string[];
-}
-
-function uniqueDomains(domains: readonly DataDomain[]): DataDomain[] {
-  const seen = new Set<DataDomain>();
-  const out: DataDomain[] = [];
-  for (const domain of domains) {
-    if (!seen.has(domain) && SPEC_BY_DOMAIN.has(domain)) {
-      seen.add(domain);
-      out.push(domain);
-    }
-  }
-  return out;
-}
-
-function dirStats(dir: string): { files: number; bytes: number } {
-  if (!existsSync(dir)) return { files: 0, bytes: 0 };
-  let files = 0;
-  let bytes = 0;
-  const walk = (current: string) => {
-    for (const entry of readdirSync(current, { withFileTypes: true })) {
-      const full = join(current, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile()) {
-        files += 1;
-        bytes += statSync(full).size;
-      }
-    }
-  };
-  walk(dir);
-  return { files, bytes };
-}
-
-export function sha256Json(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
-
-function parseBackupLabel(fileName: string): string | undefined {
-  const match = /^snapshot-\d{8}T\d{6}Z(?:-(.+))?\.sqlite$/.exec(fileName);
-  return match?.[1];
-}
-
-function backupStamp(): string {
-  return new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
-}
-
-function escapeSqlString(value: string): string {
-  return value.replaceAll("'", "''");
-}
+export {
+  DATA_DOMAIN_SPECS,
+  sha256Json,
+  type DataBackupInfo,
+  type DataDomain,
+  type DataDomainStatus,
+  type DataFilesBreakdown,
+  type DataImportResult,
+  type DataMigrationStatusItem,
+  type DataRecommendation,
+  type DataResetPreview,
+  type DataResetResult,
+  type DataStatus,
+  type DomainSpec,
+  type RawDomainExport,
+};
 
 export class DataLifecycleRepository {
   private readonly backupDir: string | null;
@@ -1161,8 +942,8 @@ export class DataLifecycleRepository {
     }
     const shouldBackup = options?.createBackup !== false && this.backupDir !== null;
     const backup = shouldBackup ? this.createBackup("pre-import") : null;
-    const byDomain: Record<string, number> = {};
     let importedRecords = 0;
+    let byDomain: Record<string, number> = {};
     const warnings = [...(options?.extraWarnings ?? [])];
     const currentSchema = this.schemaVersion();
     if (options?.sourceSchemaVersion && options.sourceSchemaVersion !== currentSchema) {
@@ -1175,202 +956,16 @@ export class DataLifecycleRepository {
     this.db.sql.exec("PRAGMA foreign_keys=OFF");
     try {
       this.db.transaction(() => {
-        if (mode === "replace") {
-          const deletedTables = new Set<string>();
-          for (const domain of domains) {
-            const spec = SPEC_BY_DOMAIN.get(domain)!;
-            for (const table of spec.deleteOrder) {
-              if (deletedTables.has(table)) continue;
-              deletedTables.add(table);
-              if (table === "settings") {
-                this.db.sql.prepare("DELETE FROM settings WHERE key <> ?").run(DOMAIN_VERSIONS_KEY);
-              } else {
-                this.db.sql.prepare(`DELETE FROM ${table}`).run();
-              }
-            }
-          }
-        }
-
-        // Cross-instance merge guard: reconcile incoming platform_users UUIDs against existing local accounts
-        // so identical external accounts never leave orphaned duplicate users behind.
-        const userIdMap = new Map<string, string>();
-        if (mode === "merge" && domains.includes("identities")) {
-          const incomingAccounts = domainData.identities?.user_accounts;
-          if (Array.isArray(incomingAccounts) && incomingAccounts.length > 0) {
-            const localUserByAccount = new Map<string, string>();
-            const localAccts = this.db.sql
-              .prepare("SELECT account_id, platform_user_id FROM user_accounts")
-              .all() as Array<{ account_id: string; platform_user_id: string }>;
-            for (const row of localAccts) {
-              localUserByAccount.set(row.account_id, row.platform_user_id);
-            }
-            const candidates = new Map<string, Set<string>>();
-            for (const row of incomingAccounts) {
-              const acctId = typeof row.account_id === "string" ? row.account_id : null;
-              const incomingUid =
-                typeof row.platform_user_id === "string" ? row.platform_user_id : null;
-              if (!acctId || !incomingUid) continue;
-              const localUid = localUserByAccount.get(acctId);
-              if (!localUid || localUid === incomingUid) continue;
-              let set = candidates.get(incomingUid);
-              if (!set) {
-                set = new Set<string>();
-                candidates.set(incomingUid, set);
-              }
-              set.add(localUid);
-            }
-            let ambiguousCount = 0;
-            for (const [incomingUid, localSet] of candidates) {
-              if (localSet.size === 1) {
-                userIdMap.set(incomingUid, [...localSet][0]!);
-              } else {
-                ambiguousCount += 1;
-              }
-            }
-            if (userIdMap.size > 0) {
-              warnings.push(
-                `已按 account_id 将 ${userIdMap.size} 个跨实例重复用户自动归并至本地主用户。`,
-              );
-            }
-            if (ambiguousCount > 0) {
-              warnings.push(
-                `有 ${ambiguousCount} 个导入用户关联了多个不同的本地用户账号，未自动合并，请在「用户与群管理」中核对。`,
-              );
-            }
-          }
-        }
-
-        const memoryItemIdMap = new Map<string, string>();
-        let findMemorySlotStmt: ReturnType<typeof this.db.sql.prepare> | null = null;
-        const stmtCache = new Map<string, ReturnType<typeof this.db.sql.prepare>>();
-
-        for (const domain of domains) {
-          const spec = SPEC_BY_DOMAIN.get(domain)!;
-          const tables = domainData[domain] ?? {};
-          let domainCount = 0;
-          for (const table of spec.tables) {
-            const rows = tables[table];
-            if (!Array.isArray(rows) || rows.length === 0) continue;
-            const liveCols = new Set(
-              (
-                this.db.sql.prepare(`PRAGMA main.table_info(${table})`).all() as Array<{
-                  name: string;
-                }>
-              ).map((c) => c.name),
-            );
-            for (const rawRow of rows) {
-              if (table === "settings" && rawRow.key === DOMAIN_VERSIONS_KEY) continue;
-              const transformed = options?.transformRow
-                ? options.transformRow(domain, table, rawRow)
-                : rawRow;
-              let row = transformed;
-              let insertOrIgnore = false;
-
-              if (userIdMap.size > 0) {
-                if (
-                  table === "platform_users" &&
-                  typeof row.id === "string" &&
-                  userIdMap.has(row.id)
-                ) {
-                  // Keep existing canonical local user row instead of creating a duplicate UUID row.
-                  continue;
-                }
-                if (
-                  table === "user_accounts" &&
-                  typeof row.platform_user_id === "string" &&
-                  userIdMap.has(row.platform_user_id)
-                ) {
-                  row = { ...row, platform_user_id: userIdMap.get(row.platform_user_id)! };
-                } else if (table === "user_merge_history") {
-                  const nextSource =
-                    typeof row.source_user_id === "string" && userIdMap.has(row.source_user_id)
-                      ? userIdMap.get(row.source_user_id)!
-                      : row.source_user_id;
-                  const nextTarget =
-                    typeof row.target_user_id === "string" && userIdMap.has(row.target_user_id)
-                      ? userIdMap.get(row.target_user_id)!
-                      : row.target_user_id;
-                  if (nextSource !== row.source_user_id || nextTarget !== row.target_user_id) {
-                    row = { ...row, source_user_id: nextSource, target_user_id: nextTarget };
-                  }
-                } else if (
-                  table === "memory_items" &&
-                  typeof row.subject === "string" &&
-                  userIdMap.has(row.subject)
-                ) {
-                  row = { ...row, subject: userIdMap.get(row.subject)! };
-                } else if (
-                  table === "subagent_sessions" &&
-                  typeof row.actor_id === "string" &&
-                  userIdMap.has(row.actor_id)
-                ) {
-                  row = { ...row, actor_id: userIdMap.get(row.actor_id)! };
-                }
-              }
-
-              if (
-                mode === "merge" &&
-                table === "memory_items" &&
-                typeof row.id === "string" &&
-                typeof row.conversation_key === "string" &&
-                typeof row.subject === "string" &&
-                typeof row.kind === "string" &&
-                typeof row.slot === "string"
-              ) {
-                if (!findMemorySlotStmt) {
-                  findMemorySlotStmt = this.db.sql.prepare(
-                    "SELECT id FROM memory_items WHERE conversation_key = ? AND subject = ? AND kind = ? AND slot = ?",
-                  );
-                }
-                const existing = findMemorySlotStmt.get(
-                  row.conversation_key,
-                  row.subject,
-                  row.kind,
-                  row.slot,
-                ) as { id?: string } | undefined;
-                if (existing?.id && existing.id !== row.id) {
-                  // Preserve existing local memory slot instead of cascade-deleting its versions/evidence.
-                  memoryItemIdMap.set(row.id, existing.id);
-                  continue;
-                }
-              }
-
-              if (
-                (table === "memory_versions" || table === "memory_evidence") &&
-                typeof row.item_id === "string" &&
-                memoryItemIdMap.has(row.item_id)
-              ) {
-                row = { ...row, item_id: memoryItemIdMap.get(row.item_id)! };
-                insertOrIgnore = true;
-              }
-
-              const cols = Object.keys(row).filter((col) => liveCols.has(col));
-              if (!cols.length) continue;
-              const colSql = cols.map((c) => `"${c}"`).join(", ");
-              const cacheKey = `${insertOrIgnore ? "IGN" : "REP"}:${table}:${colSql}`;
-              let stmt = stmtCache.get(cacheKey);
-              if (!stmt) {
-                const placeholders = cols.map(() => "?").join(", ");
-                const verb = insertOrIgnore ? "INSERT OR IGNORE" : "INSERT OR REPLACE";
-                stmt = this.db.sql.prepare(
-                  `${verb} INTO "${table}" (${colSql}) VALUES (${placeholders})`,
-                );
-                stmtCache.set(cacheKey, stmt);
-              }
-              const values = cols.map((col) => {
-                const v = row[col];
-                if (v === undefined) return null;
-                if (v === null || typeof v === "string" || typeof v === "number") return v;
-                if (typeof v === "boolean") return v ? 1 : 0;
-                return JSON.stringify(v);
-              });
-              stmt.run(...values);
-              domainCount += 1;
-            }
-          }
-          byDomain[domain] = domainCount;
-          importedRecords += domainCount;
-        }
+        const applied = applyImportTransaction(
+          this.db.sql,
+          domains,
+          domainData,
+          mode,
+          options?.transformRow,
+        );
+        byDomain = applied.byDomain;
+        importedRecords = applied.importedRecords;
+        warnings.push(...applied.warnings);
       });
     } finally {
       this.db.sql.exec("PRAGMA foreign_keys=ON");

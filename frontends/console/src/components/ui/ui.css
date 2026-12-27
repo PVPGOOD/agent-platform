@@ -6,7 +6,7 @@
   min-height: var(--control-height-md);
   padding: var(--space-2) var(--space-4);
   border: 1px solid transparent;
-  border-radius: var(--radius-compact);
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--foreground);
   font-size: var(--text-sm);
@@ -18,7 +18,7 @@
   transform: scale(0.98);
 }
 .ui-button--rounded {
-  border-radius: var(--radius-compact);
+  border-radius: var(--radius-control);
 }
 .ui-button--primary {
   background: var(--accent);
@@ -38,6 +38,7 @@
 .ui-button--icon {
   padding: var(--space-2);
   width: var(--control-height-md);
+  border-radius: var(--radius-pill);
   flex-shrink: 0;
 }
 .ui-button:disabled {

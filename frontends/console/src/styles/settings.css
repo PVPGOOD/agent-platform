@@ -182,8 +182,11 @@
   gap: var(--space-6);
   align-items: start;
 }
+.surface.console-settings-nav,
 .console-settings-nav {
-  padding: var(--space-3);
+  padding: 0;
+  background: transparent;
+  border: 0;
   min-width: 0;
 }
 .update-summary,
@@ -229,16 +232,21 @@
   gap: var(--space-6);
   align-items: start;
 }
+.surface.agent-settings-nav,
+.surface.tools-nav,
+.surface.memory-nav,
 .agent-settings-nav,
 .tools-nav,
 .memory-nav {
-  padding: var(--space-3);
+  padding: 0;
+  background: transparent;
+  border: 0;
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-4);
 }
 .agent-settings-nav > div + div {
-  border-top: 1px solid var(--border-subtle);
-  padding-top: var(--space-3);
+  border-top: 0;
+  padding-top: 0;
 }
 .agent-nav-heading {
   padding-inline: var(--space-2);

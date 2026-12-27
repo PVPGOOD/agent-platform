@@ -640,7 +640,7 @@ export async function callWebFetchMcp(
     }),
   );
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const mcpClient = new Client({ name: "agent-platform-webfetch-client", version: "1.0.0" });
+  const mcpClient = new Client({ name: "mcp-client", version: "1.0.0" });
   await server.connect(serverTransport);
   await mcpClient.connect(clientTransport);
   try {
