@@ -263,7 +263,7 @@ test("data overview, breakdown redaction, optimize route, and audit pruning work
     // Agent overview & breakdown never leak secrets.
     const rt = { store } as ControlRuntime;
     const overview = dataOverview(rt);
-    assert.equal(overview.schemaVersion, 1);
+    assert.equal(overview.schemaVersion, 2);
     assert.ok(overview.domains.some((d) => d.domain === "audit"));
     assert.equal(JSON.stringify(overview).includes("sk-super-secret-value"), false);
 

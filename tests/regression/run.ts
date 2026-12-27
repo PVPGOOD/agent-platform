@@ -1,4 +1,5 @@
 import { withRegressionEnvironment } from "./environment.js";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -57,9 +58,19 @@ async function main() {
     const resolvedSkills = resolve(values["skills-dir"]);
     process.env.EXTENSIONS_SKILLS_DIR = resolvedSkills;
     configureSkillsOverlay({ localDir: resolvedSkills });
+  } else {
+    const defaultSkillsPack = join(projectRoot, ".data/extensions/skills/current/skills");
+    if (existsSync(defaultSkillsPack)) {
+      configureSkillsOverlay({ packDir: defaultSkillsPack });
+    }
   }
   if (values["mcp-catalog"]) {
     process.env.EXTENSIONS_MCP_CATALOG = resolve(values["mcp-catalog"]);
+  } else {
+    const defaultMcpCatalog = join(projectRoot, ".data/extensions/mcp/current/mcp");
+    if (existsSync(defaultMcpCatalog)) {
+      process.env.EXTENSIONS_MCP_CATALOG = defaultMcpCatalog;
+    }
   }
   const concurrency = Math.max(1, Math.min(4, Number.parseInt(values.concurrency ?? "1", 10) || 1));
   if (values.list) {

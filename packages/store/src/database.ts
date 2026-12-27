@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import * as sqliteVec from "sqlite-vec";
 import {
   SCHEMA_MIGRATIONS,
   SchemaMigrator,
@@ -11,14 +12,23 @@ import {
 export class StoreDatabase {
   readonly sql: DatabaseSync;
   readonly path: string;
+  readonly vecAvailable: boolean;
   migrationStatus: SchemaMigrationStatus;
 
   constructor(path: string, options: Omit<StoreMigrationOptions, "dbPath"> = {}) {
     this.path = path;
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
-    this.sql = new DatabaseSync(path);
+    this.sql = new DatabaseSync(path, { allowExtension: true });
     try {
       this.sql.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
+      let loaded = false;
+      try {
+        sqliteVec.load(this.sql);
+        loaded = true;
+      } catch {
+        loaded = false;
+      }
+      this.vecAvailable = loaded;
       this.migrationStatus = this.runMigrations(options);
     } catch (error) {
       this.sql.close();

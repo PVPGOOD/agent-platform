@@ -10,7 +10,7 @@ import {
   type SystemEventContextItem,
 } from "../agents/context.js";
 import { loadConversationMedia } from "../agents/media.js";
-import { AUTO_COMPACT_RATIO } from "../agents/memory.js";
+import { AUTO_COMPACT_RATIO } from "../agents/compactor.js";
 import type { CompactionScheduler } from "./compaction-scheduler.js";
 
 export const OLD_BOT_REPLY_FOLD_CHARS = 400;
@@ -197,9 +197,8 @@ export async function prepareTurnHistory({
     }
   }
   flushOldChatter();
-  const activeSummaryCount = recalledMemory.filter(
-    (item) => item.subject === "group" && item.kind === "summary",
-  ).length;
+  const sessionDigests = store.memory.listDigests(archived.conversationKey, 6);
+  const activeSummaryCount = sessionDigests.length;
   const pollutedResearchTurns = store.research.listTaintedTurns(
     archived.conversationKey,
     true,
@@ -216,6 +215,18 @@ export async function prepareTurnHistory({
       ? formatLocalTime(compactedThroughMsg.message.sentAt)
       : null,
     activeSummaryCount,
+    ...(sessionDigests.length
+      ? {
+          sessionDigests: sessionDigests.map((d) => ({
+            topic: d.topic,
+            summary: d.summary,
+            startAt: formatLocalTime(d.startAt),
+            endAt: formatLocalTime(d.endAt),
+            messageCount: d.messageCount,
+            speakers: d.speakers,
+          })),
+        }
+      : {}),
   };
   const fullContext = assembleContext(
     archived,

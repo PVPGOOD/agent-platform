@@ -60,8 +60,8 @@ export const DATA_DOMAIN_SPECS: readonly DomainSpec[] = [
     label: "记忆与版本",
     protected: false,
     version: 1,
-    tables: ["memory_items", "memory_versions", "memory_evidence"],
-    deleteOrder: ["memory_evidence", "memory_versions", "memory_items"],
+    tables: ["memory_items", "memory_versions", "memory_evidence", "session_digests"],
+    deleteOrder: ["memory_evidence", "memory_versions", "memory_items", "session_digests"],
   },
   {
     domain: "knowledge",
@@ -747,6 +747,7 @@ export class DataLifecycleRepository {
       "subagent_sessions",
       "deliveries",
       "memory_evidence",
+      "session_digests",
     ]);
     if (!CLEARABLE_TABLES.has(table)) {
       throw new Error(`Table is protected or cannot be cleared individually: ${table}`);
@@ -894,6 +895,7 @@ export class DataLifecycleRepository {
       "memory_items",
       "memory_versions",
       "memory_evidence",
+      "session_digests",
       "knowledge_feed_status",
       "knowledge_articles",
       "knowledge_answers",

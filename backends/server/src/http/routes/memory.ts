@@ -10,6 +10,7 @@ import {
   memorySubjectSummarySchema,
   memoryVersionSchema,
   memoryViewSchema,
+  sessionDigestViewSchema,
 } from "@agent-platform/api-contracts";
 import { messageText } from "@agent-platform/protocol";
 import { HttpError } from "../../errors.js";
@@ -48,6 +49,21 @@ export function registerMemoryRoutes(ctx: RouteContext): void {
   route("GET", "/conversations/:id/memory", z.array(memoryViewSchema), (request) =>
     platform.memory.enrichViews(store.memory.list(id(request), includeRetiredQuery(request))),
   );
+  route("GET", "/conversations/:id/digests", z.array(sessionDigestViewSchema), (request) => {
+    const limitRaw = z
+      .object({ limit: z.coerce.number().int().min(1).max(50).optional() })
+      .parse(request.query).limit;
+    return store.memory.listDigests(id(request), limitRaw ?? 12);
+  });
+  route("DELETE", "/conversations/:id/digests/:digestId", memoryDeleteResultSchema, (request) => {
+    const digestId = z
+      .object({ digestId: z.string().min(1).max(128) })
+      .parse(request.params).digestId;
+    if (!store.memory.removeDigest(id(request), digestId)) {
+      throw new HttpError(404, "NOT_FOUND", "找不到滚动摘要");
+    }
+    return { deleted: true };
+  });
   route(
     "GET",
     "/conversations/:id/memory/participants",

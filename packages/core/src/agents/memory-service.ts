@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { TextEmbedder } from "@agent-platform/models";
 import { messageText, now } from "@agent-platform/protocol";
 import { CONSOLIDATE_USER_MEMORY_INSTRUCTION, type AgentDefinition } from "@agent-platform/domains";
 import type { ArchivedMessage, MemoryEntry, PlatformStore } from "@agent-platform/store";
@@ -11,7 +12,8 @@ import {
   type HeatTier,
   type ScoredMemoryItem,
 } from "./decay.js";
-import { organizeMemory, parseMemoryItems } from "./memory.js";
+import { parseJsonl } from "./jsonl.js";
+import { organizeMemory } from "./memory-organizer.js";
 import type { AgentRunner } from "./runner.js";
 
 const consolidationItemSchema = z.object({
@@ -72,7 +74,17 @@ export interface UserConsolidationResult {
  * tool recall/save handlers, background organization, and post-merge user consolidation.
  */
 export class MemoryService {
-  constructor(private readonly store: PlatformStore) {}
+  constructor(
+    private readonly store: PlatformStore,
+    private readonly embedder?: TextEmbedder,
+  ) {}
+
+  async indexEmbedding(itemId: string, text: string, signal: AbortSignal): Promise<boolean> {
+    if (!this.embedder || !this.store.memory.vectors.available) return false;
+    const vector = await this.embedder(text, signal);
+    if (!vector) return false;
+    return this.store.memory.vectors.upsert(itemId, vector);
+  }
 
   scoreEntry(entry: MemoryEntry, nowIso = now()): ScoredMemoryViewMetrics {
     if (entry.validTo) {
@@ -169,9 +181,18 @@ export class MemoryService {
     };
   }
 
-  recallForTool(archived: ArchivedMessage, actorId: string, input: MemoryRecallInput) {
+  async recallForTool(
+    archived: ArchivedMessage,
+    actorId: string,
+    input: MemoryRecallInput,
+    signal?: AbortSignal,
+  ) {
     const limit = input.limit ?? 10;
     const excludePrivateOther = archived.message.conversation.kind !== "private";
+    const queryEmbedding =
+      this.embedder && this.store.memory.vectors.available && input.query?.trim()
+        ? ((await this.embedder(input.query, signal ?? AbortSignal.timeout(8_000))) ?? undefined)
+        : undefined;
     const rawMemories = this.store.memory.search(
       archived.conversationKey,
       actorId,
@@ -185,6 +206,7 @@ export class MemoryService {
         date: input.date,
         startDate: input.startDate,
         endDate: input.endDate,
+        ...(queryEmbedding ? { queryEmbedding } : {}),
       },
     );
     const nowIso = now();
@@ -210,6 +232,24 @@ export class MemoryService {
     if (input.includeArchive === false) {
       return { memories };
     }
+    const digests = this.store.memory
+      .listDigests(archived.conversationKey, limit)
+      .filter((digest) => {
+        const q = input.query?.trim().toLowerCase();
+        if (!q) return true;
+        const terms = q.split(/\s+/).filter(Boolean);
+        const hay = `${digest.topic} ${digest.summary} ${digest.speakers.join(" ")}`.toLowerCase();
+        return terms.some((term) => hay.includes(term));
+      })
+      .map((digest) => ({
+        topic: digest.topic,
+        summary: digest.summary,
+        startAt: formatLocalTime(digest.startAt),
+        endAt: formatLocalTime(digest.endAt),
+        messageCount: digest.messageCount,
+        speakers: digest.speakers,
+        evidenceIds: digest.evidenceIds,
+      }));
     const rawArchive = this.store.archive.queryMessages(archived.conversationKey, {
       limit,
       order: "latest",
@@ -222,6 +262,19 @@ export class MemoryService {
     const archive = rawArchive.map(formatArchiveItem);
 
     const linkedMap = new Map<string, ArchivedMessage>();
+    for (const digest of digests.slice(0, 3)) {
+      if (digest.evidenceIds.length >= 2) {
+        for (const msg of this.store.archive.messagesBetween(
+          archived.conversationKey,
+          digest.evidenceIds[0]!,
+          digest.evidenceIds.at(-1)!,
+          16,
+        )) {
+          linkedMap.set(msg.id, msg);
+        }
+      }
+      if (linkedMap.size >= 24) break;
+    }
     for (const mem of rawMemories.slice(0, 4)) {
       if (mem.conversationId !== archived.conversationKey) continue;
       const ids = mem.evidenceIds.length ? mem.evidenceIds : mem.evidenceId ? [mem.evidenceId] : [];
@@ -248,6 +301,7 @@ export class MemoryService {
       .map(formatArchiveItem);
     return {
       memories,
+      ...(digests.length ? { digests: digests.map(({ evidenceIds: _, ...rest }) => rest) } : {}),
       ...(archive.length ? { archive } : {}),
       ...(linkedArchive.length ? { linkedArchive } : {}),
     };
@@ -359,15 +413,11 @@ export class MemoryService {
       () => {},
     );
     signal.throwIfAborted();
-    const rawItems = parseMemoryItems(output.output);
-    if (!rawItems.length) {
-      return { consolidated: false, updated: 0, retired: 0, usedModel: true };
-    }
-    const parsedActions: z.infer<typeof consolidationItemSchema>[] = [];
-    for (const item of rawItems.slice(0, 24)) {
-      const parsed = consolidationItemSchema.safeParse(item);
-      if (parsed.success) parsedActions.push(parsed.data);
-    }
+    const parsed = parseJsonl(output.output, consolidationItemSchema, {
+      maxItems: 24,
+      allowSkipAction: true,
+    });
+    const parsedActions = parsed.items;
     if (!parsedActions.length) {
       return { consolidated: false, updated: 0, retired: 0, usedModel: true };
     }

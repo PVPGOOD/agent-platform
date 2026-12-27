@@ -56,23 +56,9 @@ export function MemoryCard({
             />
           )}
           <h3 className="word-wrap">{item.slot}</h3>
-          <Badge tone="neutral">{kinds[item.kind]}</Badge>
-          <Badge
-            tone={
-              item.horizon === "short"
-                ? "warning"
-                : item.horizon === "medium"
-                  ? "accent"
-                  : "neutral"
-            }
-          >
-            {horizonLabels[item.horizon]}
-          </Badge>
-          <Badge tone="neutral">{activationLabels[item.activation]}</Badge>
-          {item.subject !== "group" && (
-            <Badge tone={item.scopeMode === "global" ? "accent" : "neutral"}>
-              {scopeModeLabels[item.scopeMode]}
-            </Badge>
+          {item.horizon === "short" && <Badge tone="warning">{horizonLabels[item.horizon]}</Badge>}
+          {item.subject !== "group" && item.scopeMode === "conversation" && (
+            <Badge tone="neutral">{scopeModeLabels[item.scopeMode]}</Badge>
           )}
           {item.status === "disputed" && <Badge tone="warning">有争议</Badge>}
           {retired && <Badge tone="neutral">已退役</Badge>}
@@ -134,6 +120,10 @@ export function MemoryCard({
           </span>
         )}
         <span className="numeric">{item.ageLabel}</span>
+        <span aria-hidden="true">·</span>
+        <span>{kinds[item.kind]}</span>
+        <span aria-hidden="true">·</span>
+        <span>{activationLabels[item.activation]}</span>
         <span aria-hidden="true">·</span>
         <span className="numeric">v{item.revision}</span>
         {mode === "user" && item.conversationName && (

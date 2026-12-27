@@ -104,6 +104,7 @@ import {
   memorySubjectSummarySchema,
   memoryVersionSchema,
   memoryViewSchema,
+  sessionDigestViewSchema,
   type MemoryCreate,
   type MemoryPatch,
 } from "./memory.js";
@@ -504,6 +505,19 @@ export class ApiClient {
     return this.request(
       `/conversations/${encodeURIComponent(conversation)}/memory${query}`,
       z.array(memoryViewSchema),
+    );
+  }
+  sessionDigests(conversation: string, limit = 12) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversation)}/digests?limit=${encodeURIComponent(String(limit))}`,
+      z.array(sessionDigestViewSchema),
+    );
+  }
+  deleteSessionDigest(conversation: string, digestId: string) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversation)}/digests/${encodeURIComponent(digestId)}`,
+      memoryDeleteResultSchema,
+      "DELETE",
     );
   }
   memorySubjects() {

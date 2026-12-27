@@ -301,24 +301,35 @@ test("self-reported memory survives the history window and stays scoped to the s
     new MockProvider(0, (request) => {
       if (request.purpose === "memory") {
         assert.equal(request.tools, undefined);
-        if (request.system.includes("压缩整理员")) return '{"items":[]}';
+        if (request.system.includes("压缩整理员")) return '{"action":"skip"}';
         organizerCalls++;
         const { triggers, messages } = JSON.parse(request.input) as {
           triggers: string[];
-          messages: { id?: string; text: string }[];
+          messages: { id?: string; mergedIds?: string[]; text: string }[];
         };
-        return JSON.stringify({
-          items: [
-            { kind: "profile", slot: "伪造", content: "不应生效", evidence: ["bad-id"] },
-            ...triggers.flatMap((id) => {
-              const text = messages.find((message) => message.id === id)?.text;
-              const match = fixtures.find(([input]) => input === text);
-              return match
-                ? [{ kind: match[1], slot: match[2], content: match[3], evidence: [id] }]
-                : [];
-            }),
-          ],
-        });
+        const textById = new Map<string, string>();
+        for (const line of messages) {
+          const ids = line.mergedIds ?? (line.id ? [line.id] : []);
+          const parts = line.text.split(" / ");
+          if (ids.length === parts.length) {
+            ids.forEach((id, i) => textById.set(id, parts[i]!));
+          } else if (line.id) {
+            textById.set(line.id, line.text);
+          }
+        }
+        const out = [
+          { kind: "profile", slot: "伪造", content: "不应生效", evidence: ["bad-id"] },
+          ...triggers.flatMap((id) => {
+            const text = textById.get(id);
+            const match = fixtures.find(([input]) => input === text);
+            return match
+              ? [{ kind: match[1], slot: match[2], content: match[3], evidence: [id] }]
+              : [];
+          }),
+        ];
+        return out.length
+          ? out.map((item) => JSON.stringify(item)).join("\n")
+          : '{"action":"skip"}';
       }
       requests.push(request);
       return "已收到";
@@ -423,18 +434,19 @@ test("256k context keeps >40 turns without idle/30-turn compaction and compacts 
   };
   const provider = new MockProvider(0, (request) => {
     if (request.purpose === "memory") {
-      if (!request.system.includes("压缩整理员")) return '{"items":[]}';
-      const { messages } = JSON.parse(request.input) as { messages: { id: string }[] };
-      if (++attempts === 1) return "invalid JSON";
+      if (!request.system.includes("压缩整理员")) return '{"action":"skip"}';
+      const parsed = JSON.parse(request.input) as {
+        lines?: { ids: string[] }[];
+        messages?: { id: string }[];
+      };
+      const firstId = parsed.lines?.[0]?.ids?.[0] ?? parsed.messages?.[0]?.id ?? "";
+      const count = parsed.lines?.length ?? parsed.messages?.length ?? 0;
+      if (++attempts <= 2) return "invalid JSON";
       return JSON.stringify({
-        items: [
-          {
-            kind: "summary",
-            slot: "长上下文压缩",
-            content: `压缩了 ${messages.length} 条旧对话`,
-            evidence: [messages[0]!.id],
-          },
-        ],
+        kind: "summary",
+        slot: "长上下文压缩",
+        content: `压缩了 ${count} 条旧对话`,
+        evidence: firstId ? [firstId] : [],
       });
     }
     requests.push(request);
@@ -489,12 +501,12 @@ test("256k context keeps >40 turns without idle/30-turn compaction and compacts 
     }
     platform.receive("mock", event(49, "继续聊", true));
     await platform.idle();
-    assert.equal(attempts, 1);
+    assert.equal(attempts, 2);
     assert.equal(store.memory.compactedThrough(first.conversationKey), undefined);
 
     platform.receive("mock", event(50, "再聊一句", true));
     await platform.idle();
-    assert.equal(attempts, 2);
+    assert.equal(attempts, 3);
     assert.ok(store.memory.compactedThrough(first.conversationKey));
     assert.ok(store.archive.messageById(first.conversationKey, first.id));
 
@@ -532,7 +544,9 @@ test("the organizer can only create group memory with evidence from distinct par
               },
             ]
           : [];
-      return JSON.stringify({ items });
+      return items.length
+        ? items.map((item) => JSON.stringify(item)).join("\n")
+        : '{"action":"skip"}';
     }),
     true,
   );
@@ -819,7 +833,10 @@ test("persona reference pages are recorded in guideReads and deduplicated across
     const firstRun = store.runs.list()[0]!;
     assert.equal(firstRun.state, "done", firstRun.error ?? JSON.stringify(firstRun));
     assert.ok(firstRun.guideReads?.names.length === 1);
-    assert.match(firstRun.guideReads!.names[0]!, /^system_persona_core\/motherly-care\.md@[a-f0-9]{8}$/);
+    assert.match(
+      firstRun.guideReads!.names[0]!,
+      /^system_persona_core\/motherly-care\.md@[a-f0-9]{8}$/,
+    );
 
     platform.receive("mock", event(2, "妈妈"));
     await platform.idle();
@@ -854,7 +871,9 @@ test("compactForModelSwitch uses the previous router model and skips tiny conver
       yield {
         type: "text_delta",
         text: JSON.stringify({
-          items: [{ kind: "summary", slot: "历史摘要", content: "已完成旧会话摘要压缩" }],
+          kind: "summary",
+          slot: "历史摘要",
+          content: "已完成旧会话摘要压缩",
         }),
       } as const;
       yield { type: "end", reason: "stop" } as const;

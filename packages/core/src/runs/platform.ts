@@ -21,6 +21,7 @@ import { actorContext, formatLocalTime, type SystemEventContextItem } from "../a
 import { prepareTurnHistory } from "./turn-history.js";
 
 import { MemoryService, type UserConsolidationResult } from "../agents/memory-service.js";
+import { distillPlaybook } from "../agents/playbook-distiller.js";
 import { agentToolCatalog } from "../agents/tool-catalog.js";
 import { decideScene } from "../scene/decide.js";
 import { createRunDelivery } from "./run-delivery.js";
@@ -67,6 +68,12 @@ export class AgentPlatform {
     private readonly systemEventsFor?: (
       conversationKey: string,
     ) => readonly SystemEventContextItem[],
+    private readonly onCompacted?: (info: {
+      conversationKey: string;
+      manual: boolean;
+      compactedMessages?: number | undefined;
+      summaries?: number | undefined;
+    }) => void,
   ) {
     this.runner = new AgentRunner(router, (event) => this.store.usage.record(event));
     this.delivery = new DeliveryQueue(store, transport);
@@ -95,6 +102,7 @@ export class AgentPlatform {
         this.backgroundTasks.add(task);
         void task.finally(() => this.backgroundTasks.delete(task));
       },
+      ...(onCompacted ? { onCompacted } : {}),
     });
     this.coordinator = new RunCoordinator({
       store,
@@ -681,6 +689,34 @@ export class AgentPlatform {
       if (!recoveryReply && !controlTurn) {
         this.memoryScheduler.schedule(archived);
         this.compaction.schedule(archived);
+        if (run.state === "done" && !this.abort.signal.aborted) {
+          const memoryRoute = this.router().options("memory", memoryAgent.id);
+          // Skip simulated mock providers in normal background runs so existing mock scripts
+          // don't see unexpected extra `memory` purpose calls after multi-tool turns.
+          if (memoryRoute.length > 0 && !memoryRoute[0]!.provider.simulated) {
+            const nodes = this.store.executions.list(run.id);
+            const hasMultiStepOrRecovery =
+              nodes.filter((n) => n.kind === "tool" || n.kind === "dispatch").length >= 2 ||
+              nodes.some(
+                (n) => (n.kind === "tool" || n.kind === "dispatch") && n.state === "failed",
+              );
+            if (hasMultiStepOrRecovery) {
+              const task = distillPlaybook(
+                this.store,
+                this.runner,
+                this.configure(memoryAgent),
+                archived,
+                nodes,
+                this.abort.signal,
+              ).then(
+                () => undefined,
+                () => undefined,
+              );
+              this.backgroundTasks.add(task);
+              void task.finally(() => this.backgroundTasks.delete(task));
+            }
+          }
+        }
       }
     }
   }

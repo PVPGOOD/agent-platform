@@ -95,6 +95,21 @@ export const memoryPatchSchema = z.object({
   ...optionalMetaFields,
 });
 
+export const sessionDigestViewSchema = z.object({
+  id: z.string(),
+  conversationKey: z.string(),
+  startMessageId: z.string(),
+  endMessageId: z.string(),
+  startAt: z.string(),
+  endAt: z.string(),
+  messageCount: z.number().int().nonnegative(),
+  speakers: z.array(z.string()),
+  topic: z.string(),
+  summary: z.string(),
+  evidenceIds: z.array(z.string()),
+  createdAt: z.string(),
+});
+
 export const memoryDeleteResultSchema = z.object({ deleted: z.literal(true) });
 export const memoryBatchDeleteSchema = z.strictObject({
   ids: z.array(z.string().min(1)).min(1).max(500),
@@ -107,6 +122,7 @@ export type MemoryHorizonView = z.infer<typeof memoryHorizonSchema>;
 export type MemoryActivationView = z.infer<typeof memoryActivationSchema>;
 export type MemoryScopeModeView = z.infer<typeof memoryScopeModeSchema>;
 export type MemoryView = z.infer<typeof memoryViewSchema>;
+export type SessionDigestView = z.infer<typeof sessionDigestViewSchema>;
 export type MemorySubjectSummaryView = z.infer<typeof memorySubjectSummarySchema>;
 export type MemoryCreate = z.infer<typeof memoryCreateSchema>;
 export type MemoryPatch = z.infer<typeof memoryPatchSchema>;

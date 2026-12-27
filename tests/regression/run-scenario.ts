@@ -319,7 +319,14 @@ export async function runScenario(
       for (const convKey of scenarioConversationKeys) platform.discardPendingMemory(convKey);
       await platform.idle({ flushMemory: false });
     }
-    const outboundRaw = store.usage.list().filter((call) => !existingUsageIds.has(call.id));
+    const outboundRaw = store.usage
+      .list()
+      .filter(
+        (call) =>
+          !existingUsageIds.has(call.id) &&
+          call.conversationKey !== null &&
+          scenarioConversationKeys.has(call.conversationKey),
+      );
     const outboundModelCalls = outboundRaw.map((call) => ({
       agentId: call.agentId,
       runId: call.runId,

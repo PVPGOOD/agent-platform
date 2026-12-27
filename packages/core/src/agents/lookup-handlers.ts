@@ -76,7 +76,11 @@ export function lookupHandlers(
         throw new Error("无法再记录任务阶段，请汇总已有证据");
       if (!notes.includes(finding)) {
         notes.push(finding);
-        options.live?.progress();
+        if (options.control) {
+          options.control.milestone(finding, handoff ? "interrupt" : "info");
+        } else {
+          options.live?.progress();
+        }
       }
       return handoff ? new ToolReply("brief", finding) : { saved: true, count: notes.length };
     },
