@@ -940,7 +940,7 @@ export class SystemBroadcastService {
     return { decision, broadcast };
   }
 
-  // ── Supervisor update lifecycle hooks (replaces legacy UpdateNotices) ──
+  // ── Supervisor update lifecycle hooks ──
 
   async readyForUpdate(): Promise<boolean> {
     if (!this.updates) return true;
@@ -1023,8 +1023,8 @@ export class SystemBroadcastService {
   }
 
   private updateDedupKey(group: PlatformGroupRecord, version: string, phase: UpdatePhase): string {
-    const legacyPhase = phase === "before_install" ? "before" : "returned";
-    return `update-notice:${JSON.stringify([group.connectorId, group.platform, group.externalGroupId, version])}:${legacyPhase}`;
+    const noticePhase = phase === "before_install" ? "before" : "returned";
+    return `update-notice:${JSON.stringify([group.connectorId, group.platform, group.externalGroupId, version])}:${noticePhase}`;
   }
 
   private async dispatchUpdateLifecycleNotice(

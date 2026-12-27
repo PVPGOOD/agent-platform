@@ -306,10 +306,12 @@ test("data routes: sanitized export redacts secrets and computes valid checksums
     // Cross-machine 1-click migration: export with source vault -> plaintext -> import re-encrypted with target vault
     const srcVault = new CredentialVault(join(dir, "src-master.key"));
     const dstVault = new CredentialVault(join(dir, "dst-master.key"));
-    store.settings.set("builtin-github:configuration", {
+    store.settings.set("mcp-plugin:github:config", {
       revision: 1,
       enabled: true,
-      encryptedToken: srcVault.encrypt("ghp_portable_test_token"),
+      encryptedSecrets: {
+        "github.token": srcVault.encrypt("ghp_portable_test_token"),
+      },
     });
     const srcHandlers = new Map<
       string,
@@ -362,10 +364,13 @@ test("data routes: sanitized export redacts secrets and computes valid checksums
         confirmProtected: true,
       },
     });
-    const reencrypted = store.settings.get<{ encryptedToken: string }>(
-      "builtin-github:configuration",
+    const reencrypted = store.settings.get<{ encryptedSecrets: Record<string, string> }>(
+      "mcp-plugin:github:config",
     )!;
-    assert.equal(dstVault.decrypt(reencrypted.encryptedToken), "ghp_portable_test_token");
+    assert.equal(
+      dstVault.decrypt(reencrypted.encryptedSecrets["github.token"]!),
+      "ghp_portable_test_token",
+    );
   });
 });
 

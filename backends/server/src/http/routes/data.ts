@@ -26,6 +26,7 @@ const VALID_DOMAINS = new Set<string>(DATA_DOMAIN_SPECS.map((spec) => spec.domai
 const SECRET_KEY_PATTERN =
   /(secret|token|api[-_]?key|password|encrypted|authorization|credential|bearer|private[-_]?key)/i;
 const VAULT_FIELD_KEYS = new Set(["encryptedKey", "encryptedToken", "encrypted"]);
+const VAULT_MAP_KEYS = new Set(["encryptedSecrets"]);
 const REDACTED_MARKER = "[REDACTED]";
 
 function transformVaultFields(
@@ -39,6 +40,27 @@ function transformVaultFields(
     } catch {
       return value;
     }
+  }
+  if (
+    parentKey &&
+    VAULT_MAP_KEYS.has(parentKey) &&
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  ) {
+    const out: Record<string, unknown> = {};
+    for (const [slot, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof entry === "string" && entry) {
+        try {
+          out[slot] = transform(entry);
+        } catch {
+          out[slot] = entry;
+        }
+      } else {
+        out[slot] = entry;
+      }
+    }
+    return out;
   }
   if (Array.isArray(value)) {
     return value.map((item) => transformVaultFields(item, transform));
