@@ -261,9 +261,9 @@ test("web-fetch extension plugin auto-registers in BuiltinMcpRegistry and persis
 
   try {
     const initial = registry.list().find((item) => item.id === "web-fetch")!;
-    assert.equal(initial.enabled, false);
+    assert.equal(initial.enabled, true);
     assert.equal(initial.tools[0]?.name, "web_fetch");
-    assert.equal(registry.tools().length, 0);
+    assert.equal(registry.tools().length, 2);
 
     const updated = registry.patch("web-fetch", {
       revision: initial.revision,
