@@ -1,18 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import type { ApiClient, MemoryView } from "@agent-platform/api-contracts";
-import {
-  ArrowUpDown,
-  BookOpen,
-  CheckSquare,
-  ChevronDown,
-  Clock,
-  Globe,
-  Plus,
-  Search,
-  Sparkles,
-  Trash2,
-  User,
-} from "lucide-react";
+import { BookOpen, CheckSquare, Plus, Search, Sparkles, Trash2, User } from "lucide-react";
 import { ActionFeedback } from "../../components/Layout.js";
 import { Button } from "../../components/ui/Button.js";
 import { Dialog } from "../../components/ui/Dialog.js";
@@ -21,21 +9,19 @@ import { useAction } from "../../hooks/useAction.js";
 import { useResource } from "../../hooks/useResource.js";
 import { number } from "../../lib/format.js";
 import {
-  activationLabels,
-  horizonLabels,
+  collectTopicCounts,
   kinds,
-  tabLabels,
-  tierOf,
-  type ActivationFilter,
-  type HorizonFilter,
+  v2TierOf,
   type MemoryConversationOption,
   type MemoryEditorTarget,
-  type MemoryTab,
   type MemoryTier,
+  type MemoryV2Layer,
   type SortMode,
 } from "./memory-helpers.js";
 import { MemoryCard } from "./MemoryCard.js";
 import { MemoryEditorDialog } from "./MemoryEditorDialog.js";
+import { MemoryFilterBar } from "./MemoryFilterBar.js";
+import { SessionDigestsSection } from "./SessionDigestsSection.js";
 
 export function MemoryPanel({
   api,
@@ -68,19 +54,17 @@ export function MemoryPanel({
   );
   const digests = useResource(
     useCallback(
-      () => (mode === "conversation" ? api.sessionDigests(targetId, 12) : Promise.resolve([])),
+      () => (mode === "conversation" ? api.sessionDigests(targetId, 24) : Promise.resolve([])),
       [api, mode, targetId],
     ),
     undefined,
     { scope: api, key: `digests:${mode}:${targetId}` },
   );
-  const digestDelete = useAction();
-  const [tab, setTab] = useState<MemoryTab>("all");
-  const [horizonFilter, setHorizonFilter] = useState<HorizonFilter>("all");
-  const [activationFilter, setActivationFilter] = useState<ActivationFilter>("all");
+
+  const [layer, setLayer] = useState<MemoryV2Layer>("all");
+  const [kindFilter, setKindFilter] = useState<MemoryView["kind"] | "all">("all");
+  const [tagFilter, setTagFilter] = useState("");
   const [sortMode, setSortMode] = useState<SortMode>("weight");
-  const [selectedMember, setSelectedMember] = useState<string>("all");
-  const [collapsedMembers, setCollapsedMembers] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -91,28 +75,47 @@ export function MemoryPanel({
   const deletion = useAction();
   const restoration = useAction();
   const consolidation = useAction();
+  const digestDelete = useAction();
 
   const all = resource.data ?? [];
+  const digestList = digests.data ?? [];
 
-  const counts: Record<MemoryTab, number> = {
-    all: all.length,
-    member: all.filter((item) => tierOf(item) === "member").length,
-    group_short: all.filter((item) => tierOf(item) === "group_short").length,
-    group_long: all.filter((item) => tierOf(item) === "group_long").length,
-  };
-  const horizonCounts: Record<HorizonFilter, number> = {
-    all: all.length,
-    short: all.filter((item) => item.horizon === "short").length,
-    medium: all.filter((item) => item.horizon === "medium").length,
-    long: all.filter((item) => item.horizon === "long").length,
-  };
+  const layerCounts: Record<MemoryV2Layer, number> = useMemo(
+    () => ({
+      all: all.length,
+      core: all.filter((item) => v2TierOf(item) === "core").length,
+      index: all.filter((item) => v2TierOf(item) === "index").length,
+      ephemeral: all.filter((item) => v2TierOf(item) === "ephemeral").length,
+      group: all.filter((item) => item.subject === "group").length,
+      digests: digestList.length,
+    }),
+    [all, digestList.length],
+  );
+
+  const layerScoped = useMemo(() => {
+    if (layer === "all" || layer === "digests") return all;
+    if (layer === "group") return all.filter((item) => item.subject === "group");
+    return all.filter((item) => v2TierOf(item) === layer);
+  }, [all, layer]);
+
+  const kindCounts = useMemo(() => {
+    const map = new Map<MemoryView["kind"], number>();
+    for (const item of layerScoped) {
+      map.set(item.kind, (map.get(item.kind) ?? 0) + 1);
+    }
+    return [...map.entries()]
+      .map(([kind, count]) => ({ kind, count }))
+      .sort((a, b) => b.count - a.count);
+  }, [layerScoped]);
+
+  const topTags = useMemo(() => collectTopicCounts(layerScoped, 10), [layerScoped]);
+  const updatedCount = useMemo(() => all.filter((item) => item.revision > 1).length, [all]);
 
   const term = query.trim().toLowerCase();
   const visible = useMemo(() => {
-    const filtered = all.filter((item) => {
-      if (mode === "conversation" && tab !== "all" && tierOf(item) !== tab) return false;
-      if (horizonFilter !== "all" && item.horizon !== horizonFilter) return false;
-      if (activationFilter !== "all" && item.activation !== activationFilter) return false;
+    const filtered = layerScoped.filter((item) => {
+      if (kindFilter !== "all" && item.kind !== kindFilter) return false;
+      if (tagFilter && !item.tags.some((t) => t === tagFilter)) return false;
       if (!term) return true;
       return `${item.slot} ${item.content} ${item.tags.join(" ")} ${item.subjectName ?? ""} ${item.conversationName ?? ""} ${kinds[item.kind]}`
         .toLowerCase()
@@ -125,7 +128,7 @@ export function MemoryPanel({
       if (sortMode === "weight" && b.weight !== a.weight) return b.weight - a.weight;
       return b.validFrom.localeCompare(a.validFrom);
     });
-  }, [all, mode, tab, horizonFilter, activationFilter, term, sortMode]);
+  }, [layerScoped, kindFilter, tagFilter, term, sortMode]);
 
   const allIdSet = new Set(all.map((item) => item.id));
   const validSelectedIds = selectedIds.filter((itemId) => allIdSet.has(itemId));
@@ -146,7 +149,9 @@ export function MemoryPanel({
     setNotice("");
     setEditor(next);
   };
-  const createTier: MemoryTier = mode === "user" ? "member" : tab === "all" ? "member" : tab;
+
+  const createTier: MemoryTier =
+    mode === "user" ? "member" : layer === "group" ? "group_long" : "member";
 
   async function confirmDelete() {
     if (!deleteTarget) return;
@@ -215,91 +220,36 @@ export function MemoryPanel({
     onMutated();
   }
 
-  const renderCard = (item: MemoryView, hideSubject = false) => (
-    <MemoryCard
-      key={item.id}
-      item={item}
-      mode={mode}
-      hideSubject={hideSubject}
-      selecting={selecting}
-      checked={selectedIdSet.has(item.id)}
-      restoring={restoration.pending}
-      onToggleSelect={toggleSelectId}
-      onRestore={(target) => void handleRestore(target)}
-      onEdit={(target) => openEditor(target)}
-      onDelete={(target) => {
-        deletion.reset();
-        setDeleteTarget(target);
-      }}
-    />
-  );
-
-  const memberGroups = new Map<string, { subject: string; label: string; items: MemoryView[] }>();
-  if (mode === "conversation" && tab === "member") {
-    for (const item of visible) {
-      const existing = memberGroups.get(item.subject);
-      if (existing) existing.items.push(item);
-      else
-        memberGroups.set(item.subject, {
-          subject: item.subject,
-          label: item.subjectName ?? item.subject,
-          items: [item],
-        });
-    }
-  }
-  const allMemberGroups = [...memberGroups.values()];
-  const activeMemberFilter =
-    selectedMember !== "all" && memberGroups.has(selectedMember) ? selectedMember : "all";
-  const visibleMemberGroups =
-    activeMemberFilter === "all"
-      ? allMemberGroups
-      : allMemberGroups.filter((group) => group.subject === activeMemberFilter);
-  const toggleMemberCollapse = (subject: string) =>
-    setCollapsedMembers((prev) => ({ ...prev, [subject]: !prev[subject] }));
-
   return (
     <>
-      <ActionFeedback error={restoration.error || consolidation.error} success={notice || null} />
+      <ActionFeedback
+        error={restoration.error || consolidation.error || digestDelete.error}
+        success={notice || null}
+      />
       {resource.error && <LoadError message={resource.error} retry={resource.refresh} />}
-      <section className="surface" aria-label="记忆列表">
+      <section className="surface" aria-label="Memory v2 记忆工作区">
         <div className="memory-toolbar">
-          {mode === "conversation" ? (
-            <div className="memory-tabs" role="tablist" aria-label="记忆分类">
-              {(["all", "member", "group_short", "group_long"] as const).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  className="memory-tab"
-                  aria-selected={tab === key}
-                  onClick={() => setTab(key)}
-                >
-                  <span>{tabLabels[key]}</span>
-                  <span className="caption numeric">{number(counts[key])}</span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="inline-heading">
-              <User size={16} strokeWidth={1.75} aria-hidden="true" />
-              <h2 className="word-wrap">{targetName}</h2>
-              <Badge tone="neutral">跨会话用户视图</Badge>
-              <span className="caption numeric">{number(all.length)} 条</span>
-            </div>
-          )}
+          <div className="inline-heading">
+            {mode === "user" && <User size={16} strokeWidth={1.75} aria-hidden="true" />}
+            <h2 className="word-wrap">{targetName}</h2>
+            <Badge tone="neutral">{mode === "user" ? "用户记忆 · v2" : "会话记忆 · v2"}</Badge>
+            <span className="caption numeric">{number(all.length)} 条</span>
+          </div>
           <div className="memory-toolbar-actions">
-            <div className="memory-search">
-              <Search size={14} strokeWidth={1.75} aria-hidden="true" />
-              <input
-                type="search"
-                className="ui-input"
-                aria-label="搜索记忆"
-                placeholder="搜索槽位、内容、标签或来源"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            </div>
-            {all.length > 0 && (
+            {layer !== "digests" && (
+              <div className="memory-search">
+                <Search size={14} strokeWidth={1.75} aria-hidden="true" />
+                <input
+                  type="search"
+                  className="ui-input"
+                  aria-label="搜索记忆"
+                  placeholder="搜索槽位、内容、标签或来源"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </div>
+            )}
+            {layer !== "digests" && all.length > 0 && (
               <>
                 <Button
                   variant="ghost"
@@ -317,7 +267,7 @@ export function MemoryPanel({
                     onClick={() => void handleConsolidateUser()}
                   >
                     <Sparkles size={15} strokeWidth={1.75} aria-hidden="true" />
-                    按时间归并整理
+                    归并纠错
                   </Button>
                 )}
                 {mode === "conversation" && onRequestClearConversation && (
@@ -328,7 +278,7 @@ export function MemoryPanel({
                     onClick={onRequestClearConversation}
                   >
                     <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" />
-                    清空会话记忆
+                    清空
                   </Button>
                 )}
               </>
@@ -341,69 +291,32 @@ export function MemoryPanel({
               }
             >
               <Plus size={15} strokeWidth={1.75} aria-hidden="true" />
-              {mode === "user"
-                ? "新增用户记忆"
-                : tab === "group_short"
-                  ? "新增话题概览"
-                  : tab === "group_long"
-                    ? "新增群长记忆"
-                    : "新增记忆"}
+              新增记忆
             </Button>
           </div>
         </div>
-        <div className="memory-filter-strip" aria-label="时效、渐进模式与排序筛选">
-          <div className="memory-filter-group" role="group" aria-label="按时间权重档位筛选">
-            <Clock size={13} strokeWidth={1.75} aria-hidden="true" />
-            {(["all", "short", "medium", "long"] as const).map((h) => (
-              <button
-                key={h}
-                type="button"
-                className="memory-member-pill"
-                aria-pressed={horizonFilter === h}
-                onClick={() => setHorizonFilter(h)}
-              >
-                <span>{h === "all" ? "全部时效" : horizonLabels[h]}</span>
-                <span className="caption numeric">{number(horizonCounts[h])}</span>
-              </button>
-            ))}
-          </div>
-          <span className="memory-filter-divider" aria-hidden="true" />
-          <div className="memory-filter-group" role="group" aria-label="按加载方式筛选">
-            <Globe size={13} strokeWidth={1.75} aria-hidden="true" />
-            {(["all", "global", "contextual"] as const).map((a) => (
-              <button
-                key={a}
-                type="button"
-                className="memory-member-pill"
-                aria-pressed={activationFilter === a}
-                onClick={() => setActivationFilter(a)}
-              >
-                <span>{a === "all" ? "全部加载" : activationLabels[a]}</span>
-              </button>
-            ))}
-          </div>
-          <span className="memory-filter-divider" aria-hidden="true" />
-          <div className="memory-filter-group">
-            <button
-              type="button"
-              className="memory-member-pill"
-              aria-pressed={sortMode === "weight"}
-              onClick={() => setSortMode((prev) => (prev === "weight" ? "recent" : "weight"))}
-            >
-              <ArrowUpDown size={12} strokeWidth={1.75} aria-hidden="true" />
-              <span>{sortMode === "weight" ? "按时间权重排序" : "按最新时间排序"}</span>
-            </button>
-            <button
-              type="button"
-              className="memory-member-pill"
-              aria-pressed={includeRetired}
-              onClick={() => setIncludeRetired((prev) => !prev)}
-            >
-              <span>{includeRetired ? "已含退役历史" : "显示已退役"}</span>
-            </button>
-          </div>
-        </div>
-        {selecting && (
+        <MemoryFilterBar
+          mode={mode}
+          layer={layer}
+          layerCounts={layerCounts}
+          kindFilter={kindFilter}
+          kindCounts={kindCounts}
+          tagFilter={tagFilter}
+          topTags={topTags}
+          sortMode={sortMode}
+          includeRetired={includeRetired}
+          updatedCount={updatedCount}
+          onSelectLayer={(next) => {
+            setLayer(next);
+            setKindFilter("all");
+            setTagFilter("");
+          }}
+          onSelectKind={setKindFilter}
+          onSelectTag={setTagFilter}
+          onToggleSort={() => setSortMode((prev) => (prev === "weight" ? "recent" : "weight"))}
+          onToggleRetired={() => setIncludeRetired((prev) => !prev)}
+        />
+        {selecting && layer !== "digests" && (
           <div className="memory-bulk-bar">
             <span className="caption numeric">
               已选 {number(validSelectedIds.length)} / {number(visible.length)} 条
@@ -415,11 +328,10 @@ export function MemoryPanel({
                 onClick={() => {
                   const visibleIds = visible.map((item) => item.id);
                   const allVisibleSelected =
-                    visibleIds.length > 0 &&
-                    visibleIds.every((itemId) => selectedIdSet.has(itemId));
+                    visibleIds.length > 0 && visibleIds.every((id) => selectedIdSet.has(id));
                   if (allVisibleSelected) {
                     const visibleSet = new Set(visibleIds);
-                    setSelectedIds((prev) => prev.filter((itemId) => !visibleSet.has(itemId)));
+                    setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)));
                   } else {
                     setSelectedIds((prev) => [...new Set([...prev, ...visibleIds])]);
                   }
@@ -444,109 +356,67 @@ export function MemoryPanel({
             </div>
           </div>
         )}
-        {!resource.data && resource.loading ? (
+        {layer === "digests" ? (
+          <SessionDigestsSection
+            digests={digestList}
+            deleting={digestDelete.pending}
+            onDelete={(digest) =>
+              void digestDelete
+                .execute(
+                  () => api.deleteSessionDigest(targetId, digest.id),
+                  `已删除滚动摘要「${digest.topic}」`,
+                )
+                .then((res) => {
+                  if (res.ok) digests.refresh();
+                })
+            }
+          />
+        ) : !resource.data && resource.loading ? (
           <div className="surface-body" aria-busy="true">
             <Skeleton rows={3} />
           </div>
-        ) : visible.length ? (
-          mode === "conversation" && tab === "member" ? (
-            <div className="memory-user-groups" aria-busy={resource.loading}>
-              {allMemberGroups.length > 1 && (
-                <div className="memory-member-pills" role="group" aria-label="按成员筛选">
-                  <button
-                    type="button"
-                    className="memory-member-pill"
-                    aria-pressed={activeMemberFilter === "all"}
-                    onClick={() => setSelectedMember("all")}
-                  >
-                    <span>全部成员</span>
-                    <span className="caption numeric">{number(allMemberGroups.length)}</span>
-                  </button>
-                  {allMemberGroups.map((group) => (
-                    <button
-                      key={group.subject}
-                      type="button"
-                      className="memory-member-pill"
-                      aria-pressed={activeMemberFilter === group.subject}
-                      onClick={() => setSelectedMember(group.subject)}
-                    >
-                      <User size={13} strokeWidth={1.75} aria-hidden="true" />
-                      <span>{group.label}</span>
-                      <span className="caption numeric">{number(group.items.length)}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              {visibleMemberGroups.map((group) => {
-                const collapsed = Boolean(collapsedMembers[group.subject]);
-                return (
-                  <div className="memory-user-group" key={group.subject}>
-                    <div className="memory-user-header">
-                      <button
-                        type="button"
-                        className="memory-user-toggle"
-                        aria-expanded={!collapsed}
-                        onClick={() => toggleMemberCollapse(group.subject)}
-                      >
-                        <ChevronDown
-                          size={15}
-                          strokeWidth={1.75}
-                          aria-hidden="true"
-                          className={
-                            collapsed
-                              ? "memory-chevron memory-chevron--collapsed"
-                              : "memory-chevron"
-                          }
-                        />
-                        <User size={15} strokeWidth={1.75} aria-hidden="true" />
-                        <span className="memory-user-name word-wrap">{group.label}</span>
-                        <span className="caption numeric">{number(group.items.length)} 条</span>
-                      </button>
-                      <Button
-                        variant="ghost"
-                        shape="rounded"
-                        onClick={() => openEditor({ tier: "member", subject: group.subject })}
-                      >
-                        <Plus size={14} strokeWidth={1.75} aria-hidden="true" />
-                        新增
-                      </Button>
-                    </div>
-                    {!collapsed && (
-                      <div className="memory-grid">
-                        {group.items.map((item) => renderCard(item, true))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="memory-grid memory-grid--standalone" aria-busy={resource.loading}>
-              {visible.map((item) => renderCard(item))}
-            </div>
-          )
+        ) : visible.length > 0 ? (
+          <div className="memory-grid memory-grid--standalone" aria-busy={resource.loading}>
+            {visible.map((item) => (
+              <MemoryCard
+                key={item.id}
+                item={item}
+                mode={mode}
+                selecting={selecting}
+                checked={selectedIdSet.has(item.id)}
+                restoring={restoration.pending}
+                onToggleSelect={toggleSelectId}
+                onRestore={(target) => void handleRestore(target)}
+                onEdit={(target) => openEditor(target)}
+                onDelete={(target) => {
+                  deletion.reset();
+                  setDeleteTarget(target);
+                }}
+              />
+            ))}
+          </div>
         ) : (
           <EmptyState
             icon={BookOpen}
             title={
-              term || horizonFilter !== "all" || activationFilter !== "all"
+              term || kindFilter !== "all" || tagFilter
                 ? "没有匹配的记忆"
                 : mode === "user"
                   ? `「${targetName}」还没有记忆`
-                  : `还没有${tab === "all" ? "记忆" : tabLabels[tab]}`
+                  : "当前分层暂无记忆"
             }
             description={
-              term || horizonFilter !== "all" || activationFilter !== "all"
-                ? "尝试清除筛选条件或换个关键词。"
-                : "对话中主动提及、推理或让 Agent 记住后会自动沉淀，也可手动新增。"
+              term || kindFilter !== "all" || tagFilter
+                ? "尝试重置分类或关键词。"
+                : "对话中主动提及或更新结论后会自动沉淀与修订，也可手动新增。"
             }
             action={
-              term || horizonFilter !== "all" || activationFilter !== "all" ? (
+              term || kindFilter !== "all" || tagFilter ? (
                 <Button
                   onClick={() => {
                     setQuery("");
-                    setHorizonFilter("all");
-                    setActivationFilter("all");
+                    setKindFilter("all");
+                    setTagFilter("");
                   }}
                 >
                   重置筛选
@@ -567,64 +437,6 @@ export function MemoryPanel({
           />
         )}
       </section>
-      {mode === "conversation" && (digests.data?.length ?? 0) > 0 && (
-        <section className="surface" aria-label="Compact v2 滚动摘要">
-          <div className="memory-toolbar">
-            <div className="inline-heading">
-              <h2>滚动话题摘要</h2>
-              <Badge tone="neutral">Compact v2</Badge>
-              <span className="caption numeric">{number(digests.data!.length)} 条</span>
-            </div>
-            <span className="caption">独立于长期记忆存储，纯噪音段已自动跳过</span>
-          </div>
-          <div className="memory-grid memory-grid--standalone">
-            {digests.data!.map((digest) => (
-              <article className="memory-card" key={digest.id}>
-                <div className="memory-row-head">
-                  <div className="inline-heading">
-                    <h3 className="word-wrap">{digest.topic}</h3>
-                  </div>
-                  <div className="memory-row-actions">
-                    <Button
-                      variant="ghost"
-                      shape="rounded"
-                      iconOnly
-                      className="workbench-directory-delete"
-                      aria-label={`删除滚动摘要：${digest.topic}`}
-                      title="删除滚动摘要"
-                      disabled={digestDelete.pending}
-                      onClick={() =>
-                        void digestDelete
-                          .execute(
-                            () => api.deleteSessionDigest(targetId, digest.id),
-                            `已删除滚动摘要「${digest.topic}」`,
-                          )
-                          .then((res) => {
-                            if (res.ok) digests.refresh();
-                          })
-                      }
-                    >
-                      <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
-                    </Button>
-                  </div>
-                </div>
-                <p className="memory-row-content word-wrap">{digest.summary}</p>
-                <div className="caption memory-row-meta word-wrap">
-                  <span className="numeric">{number(digest.messageCount)} 条</span>
-                  {digest.speakers.length > 0 && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>{digest.speakers.slice(0, 6).join("、")}</span>
-                    </>
-                  )}
-                  <span aria-hidden="true">·</span>
-                  <span className="numeric">{digest.startAt.slice(5, 16)}</span>
-                </div>
-              </article>
-            ))}
-          </div>
-        </section>
-      )}
       {editor && (
         <MemoryEditorDialog
           api={api}

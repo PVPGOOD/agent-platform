@@ -25,12 +25,17 @@ import {
   kinds,
   memberKinds,
   parseTagsInput,
-  tabLabels,
   tierOf,
   type MemoryConversationOption,
   type MemoryEditorTarget,
   type MemoryTier,
 } from "./memory-helpers.js";
+
+const EDITOR_TIER_LABELS: Record<MemoryTier, string> = {
+  member: "用户记忆",
+  group_short: "话题概览",
+  group_long: "群记忆",
+};
 
 export function MemoryEditorDialog({
   api,
@@ -113,7 +118,7 @@ export function MemoryEditorDialog({
       open
       busy={action.pending}
       onClose={onClose}
-      title={entry ? `编辑记忆：${entry.slot}` : `新增${tabLabels[tier]}`}
+      title={entry ? `编辑记忆：${entry.slot}` : `新增${EDITOR_TIER_LABELS[tier]}`}
       description={
         entry
           ? "保存会保留历史版本；可同步调整时效权重、渐进加载方式与作用域。"

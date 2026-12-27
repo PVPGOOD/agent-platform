@@ -311,13 +311,18 @@
   color: var(--foreground);
   font-weight: 500;
 }
+.memory-filter-stack {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--border-subtle);
+}
 .memory-filter-strip {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-5);
-  border-bottom: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-subtle);
   background: var(--surface-muted);
 }
 .memory-filter-group {

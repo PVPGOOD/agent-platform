@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   PanelRightClose,
   PanelRightOpen,
-  MessageSquare,
   Activity,
   ArrowLeft,
   BookOpen,
@@ -12,10 +11,8 @@ import {
   X,
 } from "lucide-react";
 import {
-  computeDecodeDurationMs,
   type ApiClient,
   type ExecutionNodeView,
-  type ExecutionView,
   type RunView,
 } from "@agent-platform/api-contracts";
 import { Button } from "../../components/ui/Button.js";
@@ -35,7 +32,6 @@ import {
   buildRunHierarchy,
   groupToolChain,
   type SubagentGroup,
-  type ToolChainEntry,
 } from "./execution-tree.js";
 import {
   classifyToolPayloadMode,
@@ -44,429 +40,23 @@ import {
   extractToolArgs,
   formatTokenDelta,
   parseSkillsReadNode,
-  summarizeToolRequest,
 } from "./ToolCallTraceItem.js";
-
-const kinds = {
-  agent: {
-    label: "Agent",
-    icon: "M12 2a2 2 0 0 1 2 2v2h4a3 3 0 0 1 3 3v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a3 3 0 0 1 3-3h4V4a2 2 0 0 1 2-2ZM6 8a1 1 0 0 0-1 1v9h14V9a1 1 0 0 0-1-1H6Zm2.5 3a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm7 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z",
-  },
-  llm: {
-    label: "LLM",
-    icon: "M20 4H4a2 2 0 0 0-2 2v15l4-4h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Zm0 11H5l-1 1V6h16v9ZM7 8h10v2H7zm0 3h7v2H7z",
-  },
-  tool: {
-    label: "工具",
-    icon: "M22 18.6 13.1 9.7a6 6 0 0 0-7.8-7.8l3.8 3.8-3.4 3.4-3.8-3.8a6 6 0 0 0 7.8 7.8l8.9 8.9a1 1 0 0 0 1.4 0l2-2a1 1 0 0 0 0-1.4Z",
-  },
-  dispatch: {
-    label: "派发",
-    icon: "M15 5v2h2.6l-4.1 4.1 1.4 1.4L19 8.4V11h2V5h-6ZM5 5v2h2.6l3.4 3.4V20h2V9.6L8.4 5H5Z",
-  },
-};
-
-function TraceIcon({ path }: { path: string }) {
-  return (
-    <svg
-      className="trace-icon"
-      viewBox="0 0 24 24"
-      width="16"
-      height="16"
-      fill="currentColor"
-      aria-hidden="true"
-    >
-      <path d={path} />
-    </svg>
-  );
-}
-
-const STATE_BADGE = {
-  pending: { label: "排队中", tone: "neutral" as const },
-  running: { label: "进行中", tone: "accent" as const },
-  done: { label: "已完成", tone: "success" as const },
-  failed: { label: "失败", tone: "danger" as const },
-};
-
-function computeNodeTokPerSec(node: ExecutionNodeView): number | null {
-  if (node.kind !== "llm" || !node.usage || node.usage.output <= 0) return null;
-  if (typeof node.durationMs !== "number" || node.durationMs <= 0) return null;
-  const hasThinking = Boolean(
-    node.output &&
-    typeof node.output === "object" &&
-    typeof (node.output as { thinking?: unknown }).thinking === "string" &&
-    (node.output as { thinking: string }).thinking.length > 0,
-  );
-  const decodeMs = computeDecodeDurationMs(
-    node.durationMs,
-    typeof node.ttftMs === "number" ? node.ttftMs : null,
-    node.usage.output,
-    {
-      hasThinking,
-      ...(node.ttftIncludesThinking !== undefined
-        ? { ttftIncludesThinking: node.ttftIncludesThinking }
-        : {}),
-    },
-  );
-  if (decodeMs <= 0) return null;
-  return Number((node.usage.output / (decodeMs / 1000)).toFixed(1));
-}
-
-function formatBytes(value: unknown): string {
-  if (value === undefined) return "";
-  try {
-    const bytes = new TextEncoder().encode(
-      typeof value === "string" ? value : JSON.stringify(value),
-    ).length;
-    if (bytes < 1024) return `${bytes} B`;
-    return `${(bytes / 1024).toFixed(1)} KB`;
-  } catch {
-    return "";
-  }
-}
-
-function formatJsonBlock(value: unknown): string {
-  if (value === undefined) return "";
-  if (typeof value === "string") return value;
-  try {
-    return JSON.stringify(value, null, 2) ?? "";
-  } catch {
-    return String(value);
-  }
-}
-
-function recordedThinking(node: ExecutionNodeView): string | undefined {
-  const output =
-    node.kind === "llm" ? (node.output as { thinking?: unknown } | undefined) : undefined;
-  return typeof output?.thinking === "string" && output.thinking ? output.thinking : undefined;
-}
-
-function thinkingWasTruncated(node: ExecutionNodeView): boolean {
-  const output = node.output as { thinkingTruncated?: boolean } | undefined;
-  return output?.thinkingTruncated === true;
-}
-
-function cacheRate(cachedInput: number | undefined, reportedInput: number): string {
-  return cachedInput !== undefined && reportedInput > 0
-    ? formatPercent(cachedInput / reportedInput)
-    : "未记录";
-}
-
-function UsagePair({ input, output }: { input: string; output: string }) {
-  return (
-    <span className="trace-usage-pair">
-      <span>
-        <b className="trace-in">in</b> {input}
-      </span>
-      <span>
-        <b className="trace-out">out</b> {output}
-      </span>
-    </span>
-  );
-}
-
-function StepUsage({ node }: { node: ExecutionNodeView }) {
-  if (node.kind === "agent") return null;
-  if (node.kind !== "llm") {
-    return (
-      <span className="cli-step-meta numeric" title="工具入参与原始返回的载荷大小">
-        <UsagePair
-          input={formatBytes(extractToolArgs(node.request)) || "未记录"}
-          output={formatBytes(node.output) || "未记录"}
-        />
-      </span>
-    );
-  }
-  if (!node.usage) return <span className="cli-step-meta">用量未记录</span>;
-  const mark = node.usage.estimated || node.simulated ? "≈" : "";
-  return (
-    <span className="cli-step-meta numeric">
-      <UsagePair
-        input={`${mark}${formatTokens(node.usage.input)}`}
-        output={`${mark}${formatTokens(node.usage.output)} token`}
-      />
-      <span>Cache hit {cacheRate(node.usage.cachedInput, node.usage.input)}</span>
-    </span>
-  );
-}
-
-function CliToolRow({
-  node,
-  selected,
-  onSelect,
-  childCount = 0,
-}: {
-  node: ExecutionNodeView;
-  selected: boolean;
-  onSelect(id: string): void;
-  childCount?: number;
-}) {
-  const isSkill = node.name === "skills_read";
-  const skillNames = isSkill ? extractSkillNamesFromRequest(node.request) : [];
-  const label = isSkill ? "Read skills" : node.name;
-  const dispatchArgs =
-    node.kind === "dispatch" &&
-    node.request &&
-    typeof node.request === "object"
-      ? (extractToolArgs(node.request) as Record<string, unknown>)
-      : null;
-  const dispatchSummary = dispatchArgs
-    ? [dispatchArgs.template, dispatchArgs.plan, dispatchArgs.depth]
-        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-        .join(" · ")
-    : "";
-  const argPreview = isSkill
-    ? skillNames.join(", ")
-    : dispatchSummary
-      ? dispatchSummary
-      : childCount > 0
-        ? `${childCount} 次调用`
-        : summarizeToolRequest(node.request);
-  const state = STATE_BADGE[node.state].label;
-
-  return (
-    <button
-      type="button"
-      className="cli-tool-row cli-tool-row--inline"
-      aria-pressed={selected}
-      onClick={() => onSelect(node.id)}
-      title={[label, argPreview].filter(Boolean).join(" · ")}
-    >
-      <TraceIcon path={kinds[node.kind].icon} />
-      <span className="cli-step">
-        <span className="cli-tool-call">
-          <strong className="cli-tool-name">{label}</strong>
-          {argPreview && <span className="cli-tool-arg">{argPreview}</span>}
-        </span>
-        <StepUsage node={node} />
-      </span>
-      {node.state === "failed" ? (
-        <span className="cli-err-tag">失败</span>
-      ) : (
-        <span className="cli-dur numeric">
-          {node.state === "running" ? state : formatDuration(node.durationMs)}
-        </span>
-      )}
-    </button>
-  );
-}
-
-interface ChainSelection {
-  selectedId: string;
-  onSelect(id: string): void;
-  branches: ReadonlyMap<string, SubagentGroup[]>;
-}
-
-function ModelRound({ node, selection }: { node: ExecutionNodeView; selection: ChainSelection }) {
-  const thinking = recordedThinking(node);
-  const status = node.state === "failed" ? "请求失败" : node.state === "running" ? "请求中" : "";
-  const metadata = (
-    <>
-      {status && (
-        <span className={node.state === "failed" ? "cli-err-tag" : undefined}>{status}</span>
-      )}
-      <StepUsage node={node} />
-    </>
-  );
-  return (
-    <div className="cli-model-round">
-      {thinking ? (
-        <details className="cli-thinking">
-          <summary className="cli-round-meta">
-            <span>Thinking</span>
-            {metadata}
-          </summary>
-          <pre>{thinking}</pre>
-          {thinkingWasTruncated(node) && <p className="caption">思考记录已截断</p>}
-        </details>
-      ) : (
-        <div className="cli-round-meta">{metadata}</div>
-      )}
-      <button
-        className="cli-request-details"
-        type="button"
-        aria-label="查看模型请求详情"
-        aria-pressed={selection.selectedId === node.id}
-        onClick={() => selection.onSelect(node.id)}
-      >
-        详情
-      </button>
-    </div>
-  );
-}
-
-type UserPrompt = NonNullable<ExecutionView["prompts"]>[number];
-
-function PromptEvent({ prompt }: { prompt: UserPrompt }) {
-  const [expanded, setExpanded] = useState(false);
-  const label = { initial: "用户提问", append: "追加消息", selection: "方向选择" }[prompt.kind];
-  const long = prompt.text.length > 180 || prompt.text.split("\n").length > 5;
-  return (
-    <li className="cli-prompt">
-      <div className="cli-prompt-meta">
-        <MessageSquare size={14} strokeWidth={1.75} aria-hidden="true" />
-        <strong>{label}</strong>
-        <span>{prompt.sender}</span>
-        <time className="numeric" dateTime={prompt.sentAt} title={dateTime(prompt.sentAt)}>
-          {time(prompt.sentAt)}
-        </time>
-      </div>
-      <p>
-        {long && !expanded
-          ? prompt.text.split("\n").slice(0, 5).join("\n").slice(0, 180) + "…"
-          : prompt.text}
-      </p>
-      {long && (
-        <button
-          type="button"
-          className="answer-inspect"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? "收起" : "展开全文"}
-        </button>
-      )}
-    </li>
-  );
-}
-
-function CliToolChain({
-  prompts = [],
-  entries,
-  selection,
-}: {
-  prompts?: readonly UserPrompt[] | undefined;
-  entries: readonly ToolChainEntry[];
-  selection: ChainSelection;
-}) {
-  if (!entries.length && !prompts.length) return null;
-  const timeline = prompts.length
-    ? [...entries, ...prompts].sort((a, b) => {
-        const at = (value: ToolChainEntry | UserPrompt) =>
-          "node" in value
-            ? Date.parse(value.node.startedAt)
-            : value.kind === "initial"
-              ? -Infinity
-              : Date.parse(value.at);
-        return at(a) - at(b);
-      })
-    : entries;
-  return (
-    <ol className="cli-chain">
-      {timeline.map((entry) => {
-        if (!("node" in entry)) return <PromptEvent key={entry.id} prompt={entry} />;
-        const { node, children } = entry;
-        const branches = selection.branches.get(node.id);
-        const isModel = node.kind === "llm";
-        return (
-          <li
-            key={node.id}
-            className={isModel ? "cli-chain-group cli-chain-group--model" : "cli-chain-group"}
-          >
-            {isModel ? (
-              <ModelRound node={node} selection={selection} />
-            ) : (
-              <CliToolRow
-                node={node}
-                selected={selection.selectedId === node.id}
-                onSelect={selection.onSelect}
-                childCount={children.length}
-              />
-            )}
-            {children.length > 0 && (
-              <div className="cli-chain-children">
-                <CliToolChain entries={children} selection={selection} />
-              </div>
-            )}
-            {branches?.map((sub) => (
-              <SubagentSection key={sub.id} sub={sub} selection={selection} />
-            ))}
-            {node.kind === "dispatch" && node.state === "running" && (
-              <p className="caption cli-dispatch-wait" role="status">
-                等待子 Agent 返回
-              </p>
-            )}
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
-function SubagentSection({ sub, selection }: { sub: SubagentGroup; selection: ChainSelection }) {
-  const status = STATE_BADGE[sub.state].label;
-  const chain = useMemo(() => groupToolChain(sub.steps), [sub.steps]);
-  const mark = sub.usageEstimated ? "≈" : "";
-
-  return (
-    <details open className="cli-subagent" aria-label={`子 Agent · ${sub.label}`}>
-      <summary title={sub.task || undefined}>
-        <TraceIcon path="m7.4 8.6 4.6 4.6 4.6-4.6L18 10l-6 6-6-6z" />
-        <span className="cli-step">
-          <span className="cli-tool-call">
-            <span className="cli-subagent-label">Subagent</span>
-            <strong className="cli-tool-name">{sub.label}</strong>
-            <span className={sub.state === "failed" ? "cli-err-tag" : "caption"}>{status}</span>
-          </span>
-          <span className="cli-step-meta numeric">
-            {sub.usageCalls > 0 ? (
-              <>
-                <span title="子 Agent 此次执行各模型请求的累计用量">
-                  累计{" "}
-                  <UsagePair
-                    input={`${mark}${formatTokens(sub.inputTokens)}`}
-                    output={`${mark}${formatTokens(sub.outputTokens)} token`}
-                  />
-                </span>
-                <span>
-                  Cache hit {cacheRate(sub.cachedInputTokens, sub.cacheReportedInputTokens)}
-                </span>
-              </>
-            ) : (
-              "用量未记录"
-            )}
-          </span>
-        </span>
-        {sub.durationMs != null && (
-          <span className="cli-dur numeric">{formatDuration(sub.durationMs)}</span>
-        )}
-      </summary>
-      <div className="cli-subagent-body">
-        {sub.node.kind === "agent" && (
-          <div className="cli-agent-actions">
-            <button
-              type="button"
-              className="cli-request-details"
-              aria-pressed={selection.selectedId === sub.id}
-              onClick={() => selection.onSelect(sub.id)}
-            >
-              任务详情
-            </button>
-          </div>
-        )}
-        {chain.length > 0 ? (
-          <CliToolChain entries={chain} selection={selection} />
-        ) : (
-          <p className="caption cli-empty-note">
-            {sub.state === "running" ? "等待子 Agent 执行…" : "没有记录到调用步骤"}
-          </p>
-        )}
-        {sub.node.parentId && sub.state === "done" && (
-          <div className="cli-agent-actions">
-            <button
-              type="button"
-              className="cli-request-details"
-              aria-pressed={selection.selectedId === sub.node.parentId}
-              onClick={() => selection.onSelect(sub.node.parentId!)}
-            >
-              交接回主 Agent · 查看返回
-            </button>
-          </div>
-        )}
-      </div>
-    </details>
-  );
-}
+import {
+  STATE_BADGE,
+  StepUsage,
+  TraceIcon,
+  UsagePair,
+  cacheRate,
+  computeNodeTokPerSec,
+  formatBytes,
+  formatJsonBlock,
+  kinds,
+  recordedThinking,
+  thinkingWasTruncated,
+  type ChainSelection,
+} from "./trace-helpers.js";
+import { SubagentJourneyStrip } from "./SubagentJourneyStrip.js";
+import { CliToolChain, SubagentSection } from "./TraceTimeline.js";
 
 function NodeDetailPane({
   node,
@@ -1202,6 +792,13 @@ export function ExecutionInspector({
             {view === "chain" && hierarchy ? (
               <div className="inspector-chain">
                 <section className="inspector-section inspector-main-chain" aria-label="主 Agent">
+                  {hierarchy.subagents.length > 0 && (
+                    <SubagentJourneyStrip
+                      subagents={hierarchy.subagents}
+                      selectedId={selectedNode?.id ?? ""}
+                      onSelect={selectStep}
+                    />
+                  )}
                   {run?.trace
                     .filter((entry) => entry.stage === "persona.reference")
                     .map((entry) => (
