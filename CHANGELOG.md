@@ -2,16 +2,27 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)，每次打 `vX.Y.Z` 标签时自动构建多平台发行包并同步发布至 [GitHub Releases](https://github.com/PVPGOOD/agent-platform/releases)。
 
-## [v0.17.2] - 未发布
+## [v0.18.0] - 2026-12-26
+
+### 新增
+
+- **Memory v2 底座、Compact v2 与滚动摘要（`session_digests`）**：新增 `packages/domains/src/memory/contract.ts`（3 封闭物理轴与 `canReadMemory()` / `extractDomainHints()`）、严格单行 JSONL 解析（`packages/core/src/agents/jsonl.ts`）、0-Token 预清洗与静默切段（`chat-sanitize.ts`，支持 `exit_code` JSON 探针剥离、QQ 小程序卡片精简与纯占位段跳过）、`session_digests` 独立表与 `GET/DELETE /conversations/:id/digests` 接口，以及控制台滚动话题摘要区块。
+- **混合检索与经验归纳原语**：接入 `sqlite-vec` + `graphology` + `fuseRrf` + SQLite `trigram` FTS5 混合检索（`packages/store/src/memory-index.ts`，无 Embedding 配置自动退化为 `FTS5 + graphology`）、可选 OpenAI 兼容 `/embeddings` 客户端（`packages/models/src/embeddings.ts`）、强类型 `SteeringChannel` 中断唤醒总线（`packages/core/src/runs/steering.ts`）、`activeMemoryHits` 动态多轮指数衰减打分，以及 ACE 风格后台经验归纳器（`playbook-distiller.ts`）。
+- **事件感知广播**：复用 `systemEvents` 通道广播 `context.compacted`、`skills.changed` 与 `mcp.changed`。
 
 ### 修复与优化
 
+- **拆分 `002_memory_v2` 迁移保留 v1 基线校验和**：将 `session_digests` 与 `memory_fts`（含幂等回填）从 `001-initial.ts` 拆出为独立 `002-memory-v2.ts`，保持 `001_initial` 与 `#112` 完全一致，避免既有 v1 库升级触发 checksum 冲突。
+- **显式约束记忆 `scope` 归属并减少主题揉杂**：在 `MEMORY_OUTPUT_CONTRACT` 中显式引入 `scope: "user|group"`，在 `memory-organizer.ts` 纠偏误标为 `scope="user" + kind="background"` 的条目并拦截 `scope="group" + profile/preference`，杜绝个人设备/爱好/健康失眠误落群记忆。
+- **修复 `lengthRetried` 引发的 KV Cache 击穿与空 `system` 风险**：超长重试不再将 `reasoningEffort` 切换为 `"none"`（消除 28k tokens 缓存归零），改为放大 `maxOutputTokens`；同时对空 `system` 指令加兜底防止供应商 HTTP 400。
+- **修复开发热更新与回归脚手架**：`backends/server` 的 `dev` 脚本从 Node 26 + Windows 下会卡死的 `tsx watch` 切换为 Node 原生 `--watch-path`；`tests/regression/run.ts` 未传 `--skills-dir`/`--mcp-catalog` 时自动回退加载 `.data/extensions/.../current`；`run-scenario.ts` 按 `conversationKey` 隔离并发场景的 `outboundModelCalls` / `cacheAlerts`。
 - **修复跨实例合并导入产生同名孤儿用户**：`DataLifecycleRepository.importDomainData()` 在 `merge` 模式下按 `user_accounts.account_id` 自动将跨实例不同 UUID 的重复 `platform_users` 归并至本地主用户，同步重写 `user_accounts.platform_user_id`、`user_merge_history`、`memory_items.subject` 与 `subagent_sessions.actor_id`；`memory_items` 命中同槽位冲突时保留本地条目（避免级联删除本地版本与证据）。多对一歧义映射不自动猜测并给出警告。
 - **修复大包导入 `HTTP 408` 并缓存 SQLite 预编译语句**：将 Fastify `requestTimeout` 从 `30s` 对齐至客户端上传超时 `180s`，并在 `importDomainData()` 内按表与列组合缓存 `prepare()`，显著降低大批量导入耗时。
 - **稳定更新器测试**：为 `tests/updates.test.ts` 的 `same-tag` 取消/暂停状态等待补齐 `10s` 超时，避免 CI 负载抖动。
 
 ### 移除
 
+- **移除旧单体记忆实现与宽松 JSON 胶水（Breaking）**：删除 869 行旧 `packages/core/src/agents/memory.ts` 及 `parseMemoryJson` / `repairLooseJson` / `{"items":[...]}` 包裹兼容；清理 `dispatch.ts` 硬编码解压正则与重复提示词块。
 - **收束迁移框架并移除历史遗留包袱（Breaking）**：
   - 将 `001..013` 迁移与 `baseline.ts` 折叠为单一干净的 `001-initial.ts`（`version: 1`），以 `schema_migrations` 为唯一事实源，移除 `schema_version` 双写与旧 `v3`/`v5` 收养补丁；打开旧库时拒绝启动并给出过渡步骤（配合更新器自动回滚）。
   - `SchemaMigrator` 新增只读 `plan()`、`status()` 与 `prunePreMigrateBackups()`；`DataMigrationRunner` 新增 `pruneFinished()`；`DataLifecycleRepository` 新增统一清理自检入口 `cleanupMigrationsAndHealth()`，并在导入旧 `schemaVersion` 备份包时给出列对齐提示。
