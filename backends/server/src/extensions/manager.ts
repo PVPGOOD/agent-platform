@@ -5,7 +5,6 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -29,8 +28,6 @@ import {
 } from "@agent-platform/domains";
 import type { PlatformStore } from "@agent-platform/store";
 import { loadExtensionPlugin, type LoadedExtensionPlugin } from "@agent-platform/tools/host";
-import type { BuiltinMcpRegistry } from "../builtin-mcp.js";
-import type { CredentialVault } from "../credentials.js";
 import { HttpError } from "../errors.js";
 import type { KnowledgeSourceEntry } from "../knowledge-refresh.js";
 import type { McpExtensions } from "../mcp.js";
@@ -42,8 +39,6 @@ import {
 import { ExtensionPluginMcpAdapter } from "./plugin-adapter.js";
 import { nextLifecycleState } from "./lifecycle.js";
 import {
-  MAX_PACK_ARCHIVE_BYTES,
-  NEUTRAL_USER_AGENT,
   compareSemver,
   extractArchiveSafe,
   extractLatestReleaseForPack,
@@ -52,110 +47,16 @@ import {
   repositoryPattern,
   sha256File,
 } from "./manifest.js";
+import { readBoundedArchiveBytes, replaceDir, safeExtensionFetch } from "./remote.js";
+import {
+  SETTINGS_KEY,
+  emptyPackState,
+  type ExtensionManagerOptions,
+  type StoredPackState,
+  type StoredSettings,
+} from "./types.js";
 
-const SETTINGS_KEY = "extensions:config";
-const ALLOWED_GITHUB_ORIGINS = new Set([
-  "https://api.github.com",
-  "https://github.com",
-  "https://release-assets.githubusercontent.com",
-  "https://objects.githubusercontent.com",
-]);
-
-interface StoredSettings {
-  revision: number;
-  repository: string;
-  publicKey?: string | null;
-  autoCheck: boolean;
-}
-
-interface StoredPackState {
-  currentVersion: string | null;
-  previousVersion: string | null;
-  stagedVersion: string | null;
-  stagedSummary: string | null;
-  latestVersion: string | null;
-  latestArchiveSize: number | null;
-  latestBuiltAt: string | null;
-  latestNotesUrl: string | null;
-  latestArchiveUrl: string | null;
-  latestManifestUrl: string | null;
-  actionVersion: string | null;
-  minPlatformVersion: string | null;
-  compatible: boolean;
-  downloadReceivedBytes: number;
-  downloadTotalBytes: number | null;
-  checkedAt: string | null;
-  appliedAt: string | null;
-  healthOk: boolean | null;
-  healthMessage: string | null;
-  healthCheckedAt: string | null;
-  failedStage: string | null;
-  error: string | null;
-  state: ExtensionPackState;
-}
-
-export interface ExtensionManagerOptions {
-  dataDir: string;
-  platformVersion?: string;
-  defaultRepo?: string;
-  defaultPublicKey?: string;
-  defaultAutoCheck?: boolean;
-  localSkillsDir?: string;
-  localMcpCatalog?: string;
-  officialDocsMcp?: boolean;
-  builtinRegistry?: BuiltinMcpRegistry;
-  vault?: CredentialVault;
-  fetchImpl?: typeof fetch;
-  isIdle?: () => boolean;
-  onPackUpdated?: (event: {
-    pack: ExtensionPack;
-    version: string;
-    previousVersion: string | null;
-  }) => void;
-  /** Allow custom loopback HTTP origin during tests only. */
-  allowLoopbackFetch?: boolean;
-}
-
-function emptyPackState(): StoredPackState {
-  return {
-    currentVersion: null,
-    previousVersion: null,
-    stagedVersion: null,
-    stagedSummary: null,
-    latestVersion: null,
-    latestArchiveSize: null,
-    latestBuiltAt: null,
-    latestNotesUrl: null,
-    latestArchiveUrl: null,
-    latestManifestUrl: null,
-    actionVersion: null,
-    minPlatformVersion: null,
-    compatible: true,
-    downloadReceivedBytes: 0,
-    downloadTotalBytes: null,
-    checkedAt: null,
-    appliedAt: null,
-    healthOk: null,
-    healthMessage: null,
-    healthCheckedAt: null,
-    failedStage: null,
-    error: null,
-    state: "idle",
-  };
-}
-
-function replaceDir(src: string, dest: string): void {
-  rmSync(dest, { recursive: true, force: true });
-  try {
-    renameSync(src, dest);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code !== "EPERM" && code !== "EXDEV" && code !== "EACCES") throw err;
-    // Windows AV/indexer can briefly hold directory handles during rename; fall back to copy+remove.
-    cpSync(src, dest, { recursive: true });
-    rmSync(src, { recursive: true, force: true });
-  }
-}
+export type { ExtensionManagerOptions };
 
 export class ExtensionManager {
   private readonly rootDir: string;
@@ -530,43 +431,11 @@ export class ExtensionManager {
     return this.overview();
   }
 
-  private assertAllowedUrl(rawUrl: string): URL {
-    const url = new URL(rawUrl);
-    if (url.username || url.password) throw new Error("Credentials in URL not allowed");
-    if (
-      this.options.allowLoopbackFetch &&
-      ["127.0.0.1", "localhost", "::1"].includes(url.hostname)
-    ) {
-      return url;
-    }
-    if (!ALLOWED_GITHUB_ORIGINS.has(url.origin)) {
-      throw new Error(`Disallowed extension download origin: ${url.origin}`);
-    }
-    return url;
-  }
-
   private async safeFetch(rawUrl: string, accept: string, timeoutMs = 20_000): Promise<Response> {
-    let url = this.assertAllowedUrl(rawUrl);
-    for (let hop = 0; hop < 5; hop++) {
-      const response = await this.fetchFn(url.href, {
-        redirect: "manual",
-        signal: AbortSignal.timeout(timeoutMs),
-        headers: {
-          "User-Agent": NEUTRAL_USER_AGENT,
-          Accept: accept,
-        },
-      });
-      if (response.ok) return response;
-      const loc = response.headers.get("location");
-      if (loc && [301, 302, 303, 307, 308].includes(response.status)) {
-        await response.body?.cancel();
-        url = this.assertAllowedUrl(new URL(loc, url).href);
-        continue;
-      }
-      await response.body?.cancel();
-      throw new Error(`HTTP ${response.status}`);
-    }
-    throw new Error("Too many redirects");
+    return safeExtensionFetch(this.fetchFn, rawUrl, accept, {
+      timeoutMs,
+      ...(this.options.allowLoopbackFetch ? { allowLoopbackFetch: true } : {}),
+    });
   }
 
   async check(pack: ExtensionPack): Promise<ExtensionPackStatus> {
@@ -683,32 +552,8 @@ export class ExtensionManager {
         "application/octet-stream",
         60_000,
       );
-      const chunks: Uint8Array[] = [];
-      let received = 0;
-      if (archiveRes.body) {
-        const reader = archiveRes.body.getReader();
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            received += value.byteLength;
-            if (received > MAX_PACK_ARCHIVE_BYTES) {
-              throw new Error(`Archive size exceeds limit (${MAX_PACK_ARCHIVE_BYTES} bytes)`);
-            }
-            chunks.push(value);
-          }
-        }
-      } else {
-        const fallback = new Uint8Array(await archiveRes.arrayBuffer());
-        received = fallback.byteLength;
-        chunks.push(fallback);
-      }
-      const archiveBytes = new Uint8Array(received);
-      let offset = 0;
-      for (const chunk of chunks) {
-        archiveBytes.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
+      const archiveBytes = await readBoundedArchiveBytes(archiveRes);
+      const received = archiveBytes.byteLength;
 
       stage = "verifying";
       this.transition(pack, "verifying", {
