@@ -110,21 +110,28 @@ export function Providers({ api }: { api: ApiClient }) {
             </div>
           ) : data && currentProvider ? (
             <div className="model-catalog-layout">
-              <nav className="model-group-nav model-catalog-nav" aria-label="供应商列表">
+              <nav
+                className="model-group-nav model-catalog-nav model-rail-card"
+                aria-label="供应商列表"
+              >
+                <p className="caption model-browser-sidebar-label">已配置连接</p>
                 {data.providers.map((provider) => (
                   <Button
                     key={provider.id}
                     variant="ghost"
+                    shape="rounded"
                     aria-pressed={provider.id === currentProvider.id}
                     onClick={() => setActiveProvider(provider.id)}
                   >
-                    <span className="model-group-brand word-wrap">
+                    <span className="model-group-brand">
                       <ProviderIcon adapter={provider.adapter} />
-                      {provider.name}
+                      <span title={provider.name}>{provider.name}</span>
                     </span>
-                    <span className="caption model-group-count">
-                      {provider.enabled ? "已启用" : "已禁用"}
-                    </span>
+                    <span
+                      className={`status-dot ${provider.enabled ? "status-dot--on" : "status-dot--off"}`}
+                      title={provider.enabled ? "已启用" : "已禁用"}
+                      aria-label={provider.enabled ? "已启用" : "已禁用"}
+                    />
                   </Button>
                 ))}
               </nav>
@@ -193,7 +200,7 @@ export function Providers({ api }: { api: ApiClient }) {
           ) : currentGroup ? (
             <div className="model-catalog-layout model-catalog-browser">
               <nav
-                className="model-group-nav model-catalog-nav model-browser-sidebar"
+                className="model-group-nav model-catalog-nav model-browser-sidebar model-rail-card"
                 aria-label="模型目录分组"
               >
                 <p className="caption model-browser-sidebar-label">模型厂商</p>
@@ -201,6 +208,7 @@ export function Providers({ api }: { api: ApiClient }) {
                   <Button
                     key={group}
                     variant="ghost"
+                    shape="rounded"
                     aria-pressed={group === currentGroup[0]}
                     onClick={() => setCatalogGroup(group)}
                   >

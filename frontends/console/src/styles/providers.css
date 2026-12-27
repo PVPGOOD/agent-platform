@@ -244,17 +244,40 @@
 }
 .model-catalog-layout {
   display: grid;
-  grid-template-columns: 14rem minmax(0, 1fr);
+  grid-template-columns: clamp(14.5rem, 23%, 17rem) minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-3);
   border-top: 1px solid var(--border-subtle);
+  align-items: start;
 }
 .model-catalog-nav {
-  padding: var(--space-3);
-  border-inline-end: 1px solid var(--border-subtle);
+  padding: var(--space-2);
+}
+.model-rail-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-panel);
+  background: var(--surface-muted);
+}
+.model-rail-card .ui-button {
+  min-height: 36px;
+  padding: 6px var(--space-3);
+  border-radius: var(--radius-control);
+}
+.model-rail-card .model-group-brand {
+  flex: 1;
+  min-width: 0;
+}
+.status-dot--on {
+  background: var(--success);
+}
+.status-dot--off {
+  background: var(--border-strong);
 }
 .model-catalog-browser {
-  grid-template-columns: clamp(12rem, 22%, 16rem) minmax(0, 1fr);
+  grid-template-columns: clamp(14.5rem, 23%, 17rem) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   block-size: clamp(20rem, 55dvh, 34rem);
+  align-items: stretch;
 }
 .model-catalog-browser > .model-catalog-nav {
   min-height: 0;
