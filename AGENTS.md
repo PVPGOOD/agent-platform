@@ -37,7 +37,7 @@ packages/
   core/                AgentRunner（单阶段流式正文/thinking_delta/长度重试/最终轮收束）、群聊焦点防串台、256k 上下文与时间锚定、Token 阈值驱动 Compact、非阻塞后台记忆、投递编排
   domains/             Agent 定义与目录（主 Agent chat.main 含精简永久角色契约与 256k 上下文；2 个正交子 Agent：research.agent 深度并发调研与社区方案检索、coding.specialist 沙箱阅读/PoC 验证/改代码与开 PR；内部 system.guard；后台 system.memory）
   models/              统一流式模型事件、路由与回退、Mock 与 OpenAI/Anthropic/Google 适配器（含跨协议 prompt cache 统计与 reasoningEffort）
-  tools/               ToolRegistry 与守卫门禁、ToolArtifactStore（大结果落盘与 grep/分段读）、本地研究库二次检索（research_search/research_read）、内置 MCP（混合搜索/GitHub/web_fetch+CloakBrowser/info-feeds 含安全情报/Docker 沙箱文件、代码分析与 git 推送开 PR）
+  tools/               ToolRegistry 与守卫门禁、ToolArtifactStore（大结果落盘与 grep/分段读）、本地研究库二次检索（research_search/research_read）、通用宿主能力（@agent-platform/tools/host）与内置 MCP（混合搜索、Docker/宿主机受控沙箱与出图）；按需 Skills 与 GitHub/web_fetch/info-feeds 等扩展插件已迁至独立仓库 agent-platform-extensions
   store/               node:sqlite WAL 持久化（退出自动 checkpoint）、Archive/Run/Execution/Delivery/Settings/Memory/Research Repository
 docs/                  长期维护架构文档 + roadmap/ 待实现规划
 tests/                 跨包单元/集成测试与真实模型回归套件（tests/regression/）
