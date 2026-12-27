@@ -150,30 +150,6 @@ export const initialSchema = `
     FOREIGN KEY(item_id, revision) REFERENCES memory_versions(item_id, revision) ON DELETE CASCADE
   );
 
-  CREATE TABLE IF NOT EXISTS session_digests (
-    id TEXT PRIMARY KEY,
-    conversation_key TEXT NOT NULL,
-    start_message_id TEXT NOT NULL,
-    end_message_id TEXT NOT NULL,
-    start_at TEXT NOT NULL,
-    end_at TEXT NOT NULL,
-    message_count INTEGER NOT NULL,
-    speakers TEXT NOT NULL DEFAULT '[]',
-    topic TEXT NOT NULL,
-    summary TEXT NOT NULL,
-    evidence_ids TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS idx_session_digests_conv ON session_digests(conversation_key, end_at DESC);
-
-  CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
-    item_id UNINDEXED,
-    slot,
-    tags,
-    content,
-    tokenize = 'trigram'
-  );
-
   CREATE TABLE IF NOT EXISTS research_records (
     id TEXT PRIMARY KEY,
     conversation_key TEXT NOT NULL,
@@ -443,15 +419,7 @@ export const migration001Initial: SchemaMigration = {
     ctx.exec(initialSchema);
   },
   verify(sql) {
-    for (const table of [
-      "schema_migrations",
-      "data_migrations",
-      "settings",
-      "messages",
-      "runs",
-      "session_digests",
-      "memory_fts",
-    ]) {
+    for (const table of ["schema_migrations", "data_migrations", "settings", "messages", "runs"]) {
       const ok = sql
         .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
         .get(table);

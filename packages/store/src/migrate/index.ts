@@ -1,11 +1,15 @@
 import { migration001Initial } from "../migrations/001-initial.js";
+import { migration002MemoryV2 } from "../migrations/002-memory-v2.js";
 import type { SchemaMigration } from "./types.js";
 
 /**
  * Ordered list of versioned schema migrations starting from consolidated v1 baseline.
  * `schema_migrations` is the single source of truth; do NOT edit shipped migrations.
  */
-export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [migration001Initial];
+export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
+  migration001Initial,
+  migration002MemoryV2,
+];
 
 export {
   SchemaMigrator,

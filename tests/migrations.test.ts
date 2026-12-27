@@ -13,6 +13,7 @@ import {
 } from "@agent-platform/store";
 import { event, temporaryDirectory } from "./helpers.js";
 
+const LATEST_COUNT = SCHEMA_MIGRATIONS.length;
 const LATEST_VERSION = SCHEMA_MIGRATIONS.at(-1)!.version;
 const LATEST_NAME = SCHEMA_MIGRATIONS.at(-1)!.name;
 
@@ -25,7 +26,7 @@ test("fresh database bootstraps consolidated v1 baseline idempotently", async ()
       const status = store.migrationStatus;
       assert.equal(status.currentVersion, LATEST_VERSION);
       assert.equal(status.maxSupportedVersion, LATEST_VERSION);
-      assert.equal(status.appliedCount, 1);
+      assert.equal(status.appliedCount, LATEST_COUNT);
       assert.equal(status.baselineBootstrapped, true);
       assert.equal(status.preMigrateBackupPath, null);
       assert.equal(status.applied.at(-1)?.name, LATEST_NAME);
@@ -40,7 +41,7 @@ test("fresh database bootstraps consolidated v1 baseline idempotently", async ()
     const reopened = new PlatformStore(path, { appVersion: "0.18.0" });
     try {
       assert.equal(reopened.migrationStatus.currentVersion, LATEST_VERSION);
-      assert.equal(reopened.migrationStatus.appliedCount, 1);
+      assert.equal(reopened.migrationStatus.appliedCount, LATEST_COUNT);
       assert.equal(reopened.migrationStatus.baselineBootstrapped, false);
       assert.equal(reopened.migrationStatus.preMigrateBackupPath, null);
     } finally {
@@ -116,7 +117,7 @@ test("SchemaMigrator plan(), status(), checksum guard, forward guard, and pre-mi
       assert.equal(applied.currentVersion, LATEST_VERSION + 1);
       assert.ok(applied.preMigrateBackupPath);
       assert.ok(existsSync(applied.preMigrateBackupPath!));
-      assert.equal(migrator.status(raw).appliedCount, 2);
+      assert.equal(migrator.status(raw).appliedCount, LATEST_COUNT + 1);
       assert.equal(migrator.plan(raw).pending.length, 0);
 
       // Forward-compatibility guard: older migrator refuses newer DB.
