@@ -263,7 +263,7 @@ export function Memory({ api }: { api: ApiClient }) {
           busy={clearingScope.pending}
           onClose={() => setClearScopeTarget(null)}
           title={`清空会话「${clearScopeTarget.name}」的全部记忆？`}
-          description="将永久删除该会话范围内的全部用户记忆、群短记忆、群长记忆及其历史版本，同时重置压缩游标，无法撤销。"
+          description="将永久删除该会话范围内的全部用户记忆、群记忆及其历史版本，同时重置压缩游标，无法撤销。"
         >
           <div className="compact-stack">
             <ActionFeedback error={clearingScope.error} success={null} />

@@ -206,8 +206,8 @@ export function MemoryEditorDialog({
                 }}
                 options={[
                   { value: "member", label: "用户记忆（画像 / 偏好与雷点）" },
-                  { value: "group_short", label: "群短记忆（近期话题概览）" },
-                  { value: "group_long", label: "群长记忆（历史议题 / 背景 / 共识 / 决定）" },
+                  { value: "group_short", label: "短期动态 / 话题概览" },
+                  { value: "group_long", label: "群记忆（议题 / 背景 / 共识 / 决定）" },
                 ]}
               />
             )}
