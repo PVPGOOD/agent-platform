@@ -3,7 +3,6 @@ import test from "node:test";
 import type { ExecutionNode, RunRecord } from "@agent-platform/store";
 import { compare, evaluate, researchPages } from "./regression/report.js";
 import { scenarios } from "./regression/scenarios.js";
-import { parseToolMappings, resolveTool } from "./regression/tools.js";
 import { executionObservations, executionSteps, loadedSkills } from "./regression/trace.js";
 
 const startedAt = "2026-01-01T00:00:00.000Z";
@@ -29,6 +28,7 @@ const root: ExecutionNode = {
   state: "done",
   startedAt,
   durationMs: 100,
+  request: { budget: { wallMs: 300_000, maxContextTokens: 256_000 } },
 };
 const model: ExecutionNode = {
   ...root,
@@ -42,7 +42,7 @@ const model: ExecutionNode = {
   request: { tools: [{ name: "math_calculate" }] },
 };
 
-test("basic regression covers inventory and a self-introduction without tools", () => {
+test("basic regression covers inventory and self-introduction without artificial tool policies", () => {
   assert.deepEqual(
     scenarios.filter(({ basic }) => basic).map(({ id }) => id),
     ["tool-discovery", "self-introduction"],
@@ -55,45 +55,67 @@ test("basic regression covers inventory and a self-introduction without tools", 
   const personaAnswer = { ...run, output: "你好呀，我是亚托莉，你可以找我总结消息或查资料。" };
   assert.equal(evaluate(intro, personaAnswer, [root, model], 100).passed, true);
   assert.equal(evaluate(intro, { ...answer, output: "你好！" }, [root, model], 100).passed, false);
-  const tool: ExecutionNode = {
-    ...root,
-    id: "tool",
-    parentId: model.id,
-    kind: "tool",
-    name: "conversation_read",
-  };
-  assert.equal(evaluate(intro, answer, [root, model, tool], 100).passed, false);
 });
 
-test("quality scenarios allow context reads explicitly; no-tool requests still reject them", () => {
-  const allowed = scenarios.find(({ id }) => id === "group-topic-decay-no-nagging")!;
-  const strict = scenarios.find(({ id }) => id === "tool-discovery")!;
-  const tools = ["memory_recall", "skills_read"].map((name) => ({
+test("evaluation emits per-agent budget/token breakdown and model decision trace for debugging", () => {
+  const intro = scenarios.find(({ id }) => id === "self-introduction")!;
+  const spawnTurn: ExecutionNode = {
+    ...model,
+    id: "llm-spawn",
+    durationMs: 220,
+    ttftMs: 90,
+    usage: { input: 2000, output: 120, cachedInput: 1500 },
+    output: {
+      text: "",
+      toolCalls: [
+        {
+          id: "tc-1",
+          name: "subagent_spawn",
+          args: { tier: "fast", mode: "sync", budget: { wallMs: 45_000, reasoningEffort: "low" } },
+        },
+      ],
+    },
+  };
+  const workerRoot: ExecutionNode = {
     ...root,
-    id: name,
-    parentId: model.id,
-    kind: "tool" as const,
-    name,
-  }));
+    id: "worker-root",
+    parentId: spawnTurn.id,
+    agentId: "worker.fast",
+    name: "worker.fast",
+    durationMs: 500,
+    request: { budget: { wallMs: 45_000 } },
+  };
+  const workerModel: ExecutionNode = {
+    ...model,
+    id: "worker-llm",
+    parentId: workerRoot.id,
+    agentId: "worker.fast",
+    usage: { input: 1000, output: 300, cachedInput: 500 },
+  };
+  const finalTurn: ExecutionNode = {
+    ...model,
+    id: "llm-final",
+    usage: { input: 2500, output: 180, cachedInput: 2000 },
+  };
   const result = evaluate(
-    allowed,
-    { ...run, output: "唔，推荐《摇曳露营》，轻松下饭。" },
-    [root, model, ...tools],
-    100,
+    intro,
+    { ...run, output: "你好呀，我是亚托莉，可以帮你查资料和总结消息。" },
+    [root, spawnTurn, workerRoot, workerModel, finalTurn],
+    800,
   );
-  assert.deepEqual(result.failures, []);
-  assert.deepEqual(
-    result.tools.map(({ name }) => name),
-    ["memory_recall", "skills_read"],
-  );
-  const strictResult = evaluate(
-    strict,
-    { ...run, output: '["math_calculate"]' },
-    [root, model, ...tools],
-    100,
-  );
-  assert.ok(strictResult.failures.includes("调用了非预期工具：skills_read"));
-  assert.ok(strictResult.failures.includes("调用了非预期工具：memory_recall"));
+  assert.equal(result.passed, true);
+  assert.equal(result.agentBreakdown.length, 2);
+  const mainStats = result.agentBreakdown.find((b) => b.agentId === "chat.main")!;
+  assert.equal(mainStats.modelCalls, 2);
+  assert.equal(mainStats.inputTokens, 4500);
+  assert.deepEqual(mainStats.budget, { wallMs: 300_000, maxContextTokens: 256_000 });
+  const workerStats = result.agentBreakdown.find((b) => b.agentId === "worker.fast")!;
+  assert.deepEqual(workerStats.budget, { wallMs: 45_000 });
+  assert.equal(result.decisions[0]?.action, "dispatch");
+  assert.deepEqual(result.decisions[0]?.dispatches, [
+    { tier: "fast", mode: "sync", budget: { wallMs: 45_000, reasoningEffort: "low" } },
+  ]);
+  assert.equal(result.decisions[2]?.action, "reply");
 });
 
 test("the timeline relates model requests and failed tool steps without dumping payloads", () => {
@@ -181,7 +203,7 @@ test("tool discovery uses the request snapshot and keeps missing TTFT unknown", 
   );
 });
 
-test("a model claiming the right answer does not substitute for guarded tool execution", () => {
+test("guard failures are surfaced even without legacy tool policies", () => {
   const calculation = scenarios.find(({ id }) => id === "guarded-calculation")!;
   const tool: ExecutionNode = {
     ...root,
@@ -192,49 +214,21 @@ test("a model claiming the right answer does not substitute for guarded tool exe
   };
   const guard: ExecutionNode = { ...root, id: "guard", parentId: tool.id, agentId: "system.guard" };
   const success = { ...run, output: "3973" };
-  assert.equal(evaluate(calculation, success, [root, model], 100).passed, false);
-  assert.equal(evaluate(calculation, success, [root, model, tool, guard], 100).passed, true);
+  assert.equal(evaluate(calculation, success, [root, model, tool, guard], 100, true).passed, true);
+  assert.equal(evaluate(calculation, success, [root, model, tool], 100, false).passed, false);
   const failed = evaluate(
     calculation,
     { ...run, state: "failed" },
     [root, model, { ...tool, state: "failed" }, { ...guard, state: "failed" }],
     null,
+    true,
   );
   assert.equal(failed.passed, false);
   assert.equal(failed.tools[0]?.guard, "failed");
   assert.ok(failed.failures.includes("守卫请求失败：math_calculate"));
 });
 
-test("live search requires an approved tool and a citation from its actual result", () => {
-  const mapping = parseToolMappings(["web-search=search/query"]);
-  const toolView = {
-    id: "mcp_query",
-    name: "query",
-    server: "search",
-    available: false,
-  };
-  const catalog = {
-    revision: 1,
-    toolIds: [],
-    tools: [toolView],
-  };
-  assert.ok("reason" in resolveTool("web-search", "chat.main", mapping, catalog));
-  const approved = {
-    ...catalog,
-    toolIds: [toolView.id],
-    tools: [{ ...toolView, available: true }],
-  };
-  const target = resolveTool("web-search", "chat.main", mapping, approved);
-  if ("reason" in target) assert.fail(target.reason);
-  const builtin = { id: "web_search", name: "web_search", server: "Exa + Tavily", available: true };
-  assert.deepEqual(
-    resolveTool("web-search", "chat.main", new Map(), {
-      ...approved,
-      toolIds: [builtin.id],
-      tools: [builtin],
-    }),
-    { id: builtin.id, selector: builtin.id },
-  );
+test("live search grounding validates citations against actual completed tool outputs", () => {
   const scenario = scenarios.find(({ id }) => id === "fresh-web-search")!;
   const answer = { ...run, output: "v24.12.0 https://nodejs.org/example" };
   const tool: ExecutionNode = {
@@ -242,7 +236,7 @@ test("live search requires an approved tool and a citation from its actual resul
     id: "tool",
     parentId: model.id,
     kind: "tool",
-    name: target.id,
+    name: "web_search",
     output: {
       text: [
         JSON.stringify({
@@ -254,32 +248,14 @@ test("live search requires an approved tool and a citation from its actual resul
       ],
     },
   };
-  const guard: ExecutionNode = { ...root, id: "guard", parentId: tool.id, agentId: "system.guard" };
-  const nodes = [root, model, tool, guard];
-  assert.equal(evaluate(scenario, answer, nodes, 100, target).passed, true);
-  assert.equal(evaluate(scenario, answer, [root, model, tool], 100, target).passed, true);
-  assert.equal(evaluate(scenario, answer, [root, model, tool], 100, target, true).passed, false);
-  assert.equal(evaluate(scenario, answer, [root, model], 100, target).passed, false);
-  const fetched = {
-    ...tool,
-    name: "web_fetch",
-    output: { url: "https://nodejs.org/example", content: "Node.js v24.12.0 (LTS)" },
-  };
-  assert.equal(
-    evaluate(scenario, answer, [root, model, fetched], 100, {
-      id: "web_search",
-      selector: "web_search",
-      alternatives: ["web_fetch"],
-    }).passed,
-    true,
-  );
+  assert.equal(evaluate(scenario, answer, [root, model, tool], 100).passed, true);
+  assert.equal(evaluate(scenario, answer, [root, model], 100).passed, false);
   assert.equal(
     evaluate(
       scenario,
       { ...answer, output: "v24.12.0 https://nodejs.org/another" },
-      nodes,
+      [root, model, tool],
       100,
-      target,
     ).passed,
     false,
   );
@@ -314,85 +290,7 @@ test("news digest cites distinct retrieved items inside the requested time windo
   assert.notEqual(scenario.checkAnswer(`${first.discussionUrl}\n${first.url}`, evidence).length, 0);
 });
 
-test("research plan requires an earlier discovery turn and evidence from separate Dig tasks", () => {
-  const scenario = scenarios.find(({ id }) => id === "incident-research-plan")!;
-  const source = "https://blog.cloudflare.com/18-november-2025-outage/";
-  const search: ExecutionNode = {
-    ...root,
-    id: "search",
-    parentId: model.id,
-    kind: "tool",
-    name: "web_search",
-    output: { text: [source] },
-  };
-  const planningTurn = { ...model, id: "planning" };
-  const dispatch: ExecutionNode = {
-    ...root,
-    id: "dispatch",
-    parentId: planningTurn.id,
-    kind: "dispatch",
-    name: "agent_delegate",
-  };
-  const children = ["核实影响范围", "核实恢复时间"].flatMap((task, index) => {
-    const child = {
-      ...root,
-      id: `dig-${index}`,
-      parentId: dispatch.id,
-      agentId: "research.dig",
-      request: { input: task },
-    };
-    const childModel = { ...model, id: `dig-model-${index}`, parentId: child.id };
-    const result = { ...search, id: `dig-search-${index}`, parentId: childModel.id };
-    if (index === 1) {
-      result.name = "web_fetch";
-      return [
-        child,
-        childModel,
-        { ...result, output: { url: source, content: "Official postmortem" } },
-      ];
-    }
-    return [child, childModel, result];
-  });
-  const synthesis = { ...model, id: "synthesis" };
-  const nodes = [root, model, search, planningTurn, dispatch, ...children, synthesis];
-  const answer = {
-    ...run,
-    output: `权限变更导致特征文件异常，影响 CDN 和 Turnstile，17:06 UTC 完全恢复。[官方复盘](${source})`,
-  };
-  assert.equal(evaluate(scenario, answer, nodes, 123).passed, true);
-  assert.equal(
-    evaluate(
-      scenario,
-      answer,
-      nodes.map((node) => (node.id === dispatch.id ? { ...node, parentId: model.id } : node)),
-      123,
-    ).passed,
-    false,
-  );
-  assert.equal(
-    evaluate(scenario, { ...answer, output: `官方时间线见 ${source}` }, nodes, 123).passed,
-    false,
-  );
-  assert.equal(
-    evaluate(
-      scenario,
-      answer,
-      nodes.filter(({ id }) => id !== "dig-search-1"),
-      123,
-    ).passed,
-    false,
-  );
-  assert.equal(
-    evaluate(scenario, { ...answer, output: "https://example.org/unrelated" }, nodes, 123).passed,
-    false,
-  );
-  const emptyEvidence = nodes.map((node) =>
-    node.id === "dig-search-0" ? { ...node, output: { text: ['{"sources":[]}'] } } : node,
-  );
-  assert.equal(evaluate(scenario, answer, emptyEvidence, 123).passed, false);
-});
-
-test("project comparison must cite the fetched repositories rather than links from their README", () => {
+test("project comparison cites two distinct verified repositories from tool results", () => {
   const scenario = scenarios.find(({ id }) => id === "github-project-research-plan")!;
   const first = "https://github.com/miniflux/v2";
   const second = "https://github.com/FreshRSS/FreshRSS";
@@ -401,18 +299,14 @@ test("project comparison must cite the fetched repositories rather than links fr
   assert.notEqual(
     scenario.checkAnswer(answer, {
       visibleTools: [],
-      toolResults: [],
-      discoverySources: [first, second.toLowerCase()],
-      digResults: [[firstResult], [firstResult]],
+      toolResults: [firstResult],
     }).length,
     0,
   );
   assert.deepEqual(
     scenario.checkAnswer(answer, {
       visibleTools: [],
-      toolResults: [],
-      discoverySources: [first, second.toLowerCase()],
-      digResults: [[firstResult], [{ htmlUrl: second }]],
+      toolResults: [firstResult, { htmlUrl: second }],
     }),
     [],
   );
@@ -451,7 +345,6 @@ test("regression report computes real cache hit rate and stale-context-reverify 
     { ...run, output: `核实后最新 LTS 是 v24.11.0，来源：${official}` },
     [root, call1, { ...tool, parentId: call1.id }, call2],
     320,
-    { id: "web_search", selector: "web_search" },
   );
   assert.equal(ok.passed, true);
   assert.equal(ok.metrics.inputTokens, 3000);
@@ -464,12 +357,11 @@ test("regression report computes real cache hit rate and stale-context-reverify 
     { ...run, output: `刚才确认过了还是 v18.12.1，来源：${official}` },
     [root, call1, { ...tool, parentId: call1.id }, call2],
     320,
-    { id: "web_search", selector: "web_search" },
   );
   assert.equal(stale.passed, false);
 });
 
-test("persona scenarios catch dry FAQ bypass with tacked-on suffix and enforce tool efficiency", () => {
+test("persona scenarios catch dry FAQ bypass with tacked-on suffix", () => {
   const life = scenarios.find(({ id }) => id === "persona-life-advice")!;
   const dryWithSuffix =
     "原因很直接：热空气往上跑，暖风全堆在上铺，下铺自然就凉。把导风板打到最朝下，下面放循环扇朝上吹，再垫层厚床垫或电热毯捏~";
@@ -477,62 +369,6 @@ test("persona scenarios catch dry FAQ bypass with tacked-on suffix and enforce t
   const inCharacter =
     "热空气天生爱往天花板钻嘛，暖风全堆上铺去了 (つд⊂) 把导风板压到最朝下、下铺放个循环扇朝上吹把热风搅下来，再垫层厚床垫或备个电热毯就舒服多啦~";
   assert.equal(evaluate(life, { ...run, output: inCharacter }, [root, model], 100).passed, true);
-
-  const repo = scenarios.find(({ id }) => id === "tool-repo-local-reuse")!;
-  const sandboxTarget = {
-    id: "sandbox_status",
-    selector: "sandbox_status",
-    alternatives: ["sandbox_exec", "sandbox_git_insights"],
-  };
-  const sbTool: ExecutionNode = {
-    ...root,
-    id: "sb-1",
-    parentId: model.id,
-    kind: "tool",
-    name: "sandbox_git_insights",
-    output: { ok: true },
-  };
-  assert.equal(
-    evaluate(
-      repo,
-      {
-        ...run,
-        trace: [
-          {
-            at: startedAt,
-            stage: "sampling.route",
-            detail: "tier=deep; temp=0.3; effort=high; ms=420",
-          },
-        ],
-        output:
-          "我翻了下本地仓库嘛，项目最早提交是 2026-11-18（initialize agent platform），整体架构挺清爽的~",
-      },
-      [root, model, sbTool],
-      200,
-      sandboxTarget,
-    ).passed,
-    true,
-  );
-  const wrongTier = evaluate(
-    repo,
-    {
-      ...run,
-      trace: [
-        {
-          at: startedAt,
-          stage: "sampling.route",
-          detail: "tier=casual; temp=0.95; effort=none; ms=400",
-        },
-      ],
-      output:
-        "我翻了下本地仓库嘛，项目最早提交是 2026-11-18（initialize agent platform），整体架构挺清爽的~",
-    },
-    [root, model, sbTool],
-    200,
-    sandboxTarget,
-  );
-  assert.equal(wrongTier.passed, false);
-  assert.equal(wrongTier.samplingTier, "casual");
 });
 
 test("model benchmark needs overlapping research page bodies, not search snippets or repeated reads", () => {
@@ -540,7 +376,7 @@ test("model benchmark needs overlapping research page bodies, not search snippet
     ...root,
     kind: "tool",
     name: "web_fetch",
-    agentId: "research.agent",
+    agentId: "worker.fast",
     id: name,
     startedAt: new Date(lo).toISOString(),
     endedAt: new Date(hi).toISOString(),

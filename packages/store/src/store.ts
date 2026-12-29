@@ -1,5 +1,5 @@
 import { SubagentRepository } from "./subagents.js";
-import { StoreDatabase } from "./database.js";
+import { StoreDatabase, type StoreDatabaseOptions } from "./database.js";
 import { ArchiveRepository } from "./archive.js";
 import { RunRepository } from "./runs.js";
 import { DeliveryRepository } from "./deliveries.js";
@@ -40,7 +40,7 @@ export class PlatformStore {
   readonly webhooks: WebhookRepository;
   readonly dataMigrations: DataMigrationRunner;
   readonly coldChat: ColdChatArchive;
-  constructor(path: string, options?: Omit<StoreMigrationOptions, "dbPath">) {
+  constructor(path: string, options?: StoreDatabaseOptions) {
     this.database = new StoreDatabase(path, options);
     this.settings = new SettingsRepository(this.database);
     this.users = new UsersRepository(this.database, this.settings);
@@ -60,8 +60,10 @@ export class PlatformStore {
     this.audit = new AuditRepository(this.database);
     this.webhooks = new WebhookRepository(this.database);
     this.dataMigrations = new DataMigrationRunner(this.database);
-    for (const job of BUILTIN_DATA_MIGRATION_JOBS) {
-      this.dataMigrations.register(job);
+    if (!options?.readOnly) {
+      for (const job of BUILTIN_DATA_MIGRATION_JOBS) {
+        this.dataMigrations.register(job);
+      }
     }
   }
   get migrationStatus() {

@@ -731,6 +731,16 @@ test("PromptCache framework compiles deterministic prefixes, attaches Anthropic 
       { ...sharedRun, agentExecutionId: "worker-a", cachedInput: 19_000 },
     ]).some(({ code }) => code === "cache_bust"),
   );
+  // Single-step upstream replica miss that immediately rebounds on the next step is a warning, not critical prefix bust.
+  const reboundAlerts = evaluateCacheAlerts([
+    { ...sharedRun, agentExecutionId: "worker-r", cachedInput: 34_816 },
+    { ...sharedRun, agentExecutionId: "worker-r", cachedInput: 4_480 },
+    { ...sharedRun, agentExecutionId: "worker-r", cachedInput: 34_816 },
+  ]);
+  assert.ok(
+    reboundAlerts.some((a) => a.code === "cache_bust" && a.severity === "warning"),
+    "transient replica rebound should downgrade cache_bust alert to warning",
+  );
 });
 
 const routerChunk = {

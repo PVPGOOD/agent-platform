@@ -662,8 +662,8 @@ test("tool allowlist cannot be expanded by a model-generated function call", asy
         type: "tool_call",
         call: {
           id: "forged",
-          name: "agent_delegate",
-          args: { template: "research", tasks: ["unauthorized"] },
+          name: "subagent_spawn",
+          args: { tier: "fast", mode: "sync", tasks: ["unauthorized"] },
         },
       } as const;
       yield { type: "end", reason: "tool_use" } as const;
@@ -684,7 +684,7 @@ test("tool allowlist cannot be expanded by a model-generated function call", asy
     assert.ok(
       !store.executions
         .list(store.runs.list()[0]!.id)
-        .some((node) => node.agentId === "research.agent"),
+        .some((node) => node.agentId === "worker.fast"),
     );
   } finally {
     await platform.stop();

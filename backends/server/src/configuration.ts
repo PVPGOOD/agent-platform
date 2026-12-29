@@ -34,6 +34,9 @@ import {
   configurableAgents,
   isBuiltInDefaultPersona,
   isDefaultResponseSegment,
+  isSameAgentBudget,
+  migrateStoredAgentBudget,
+  normalizeAgentBudget,
   resolveAgentIdAlias,
   resolvePersonaTier,
   type AgentDefinition,
@@ -55,17 +58,6 @@ interface Configuration {
   models: ModelView[];
   binding: StoredBinding;
   specialistBindings?: Record<string, StoredBinding>;
-}
-
-function isSameBudget(a: AgentBinding["budget"] | undefined, b: AgentBinding["budget"]): boolean {
-  if (!a) return true;
-  return (
-    a.wallMs === b.wallMs &&
-    a.maxOutputTokens === b.maxOutputTokens &&
-    a.maxOutputCharacters === b.maxOutputCharacters &&
-    (a.maxContextTokens ?? undefined) === (b.maxContextTokens ?? undefined) &&
-    (a.softTotalTokens === undefined || a.softTotalTokens === b.softTotalTokens)
-  );
 }
 
 function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
@@ -120,6 +112,7 @@ export class ConfigurationService {
   }
   private read(): Configuration {
     const config = this.store.settings.get<Configuration>("configuration")!;
+    let migrated = false;
     if (config.specialistBindings) {
       const staleIds = Object.keys(LEGACY_AGENT_ID_ALIASES).filter(
         (legacyId) => legacyId in config.specialistBindings!,
@@ -127,10 +120,31 @@ export class ConfigurationService {
       if (staleIds.length) {
         for (const legacyId of staleIds) delete config.specialistBindings[legacyId];
         if (!Object.keys(config.specialistBindings).length) delete config.specialistBindings;
-        this.save(config);
+        migrated = true;
         this.store.settings.audit("agent.binding.migrated_to_default", { removed: staleIds });
       }
     }
+    const migrateBindingBudget = (binding: StoredBinding | undefined, agentId: string) => {
+      if (!binding?.budget) return;
+      const entry = configurableAgents.find(({ agent }) => agent.id === agentId);
+      if (!entry) return;
+      const { budget, changed } = migrateStoredAgentBudget(
+        binding.budget as Record<string, unknown>,
+        agentId,
+        entry.agent.budget,
+      );
+      if (!changed) return;
+      if (budget) binding.budget = budget;
+      else delete binding.budget;
+      migrated = true;
+    };
+    migrateBindingBudget(config.binding, chatAgentRegistration.agent.id);
+    if (config.specialistBindings) {
+      for (const [agentId, binding] of Object.entries(config.specialistBindings)) {
+        migrateBindingBudget(binding, agentId);
+      }
+    }
+    if (migrated) this.save(config);
     return config;
   }
   private save(config: Configuration): void {
@@ -149,7 +163,7 @@ export class ConfigurationService {
     return configurableAgents.map(({ agent, configuration, kind }) => {
       const binding = kind === "main" ? config.binding : this.specialistBinding(config, agent.id);
       const budget =
-        binding?.budget && !isSameBudget(binding.budget, agent.budget)
+        binding?.budget && !isSameAgentBudget(binding.budget, agent.budget)
           ? binding.budget
           : agent.budget;
       const defaultReasoning = agent.reasoningEffort ?? null;
@@ -359,7 +373,10 @@ export class ConfigurationService {
       isMainAgent && resolvedSegment && !isDefaultResponseSegment(resolvedSegment)
         ? resolvedSegment
         : undefined;
-    const customBudget = !isSameBudget(rawBudget, entry.agent.budget) ? rawBudget : undefined;
+    const normalizedBudget = normalizeAgentBudget(rawBudget, { allowContextCap: isMainAgent });
+    const customBudget = !isSameAgentBudget(normalizedBudget, entry.agent.budget)
+      ? normalizedBudget
+      : undefined;
     const guardEnabled =
       id === "system.guard"
         ? (input.guardEnabled ?? current.binding.guardEnabled ?? false)
@@ -530,8 +547,8 @@ export class ConfigurationService {
         : {}),
       configRevision: binding.revision,
       budget:
-        binding.budget && !isSameBudget(binding.budget, definition.budget)
-          ? { ...definition.budget, ...binding.budget }
+        binding.budget && !isSameAgentBudget(binding.budget, definition.budget)
+          ? normalizeAgentBudget(binding.budget, { allowContextCap: isMain })
           : definition.budget,
       ...(binding.temperature === null ? {} : { temperature: binding.temperature }),
       ...(effectiveReasoningEffort === undefined

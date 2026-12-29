@@ -1,10 +1,12 @@
-import { WorkerBudget } from "../packages/core/src/agents/worker-budget.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
   AgentPlatform,
   AgentRunner,
+  EXECUTION_GUARDRAILS,
   analyzeTurnIntent,
+  applyWorkerBudgetOverride,
+  createExecutionLedger,
   decideScene,
   formatTurnIntentGuidance,
   TransportError,
@@ -16,7 +18,7 @@ import {
   defaultModelConfiguration,
   type ModelProvider,
 } from "@agent-platform/models";
-import { chatAgent } from "@agent-platform/domains";
+import { chatAgent, fastWorkerAgent, migrateStoredAgentBudget } from "@agent-platform/domains";
 import { decodeFrame, encodeFrame, type SendAction } from "@agent-platform/protocol";
 import { PlatformStore } from "@agent-platform/store";
 import {
@@ -352,14 +354,7 @@ test("the tool round limit leaves a final answer turn using existing evidence", 
         save() {},
         tools: [{ name: "read", description: "Read", inputSchema: { type: "object" } }],
         invoke: async () => ({ fact: "verified" }),
-        ledger: {
-          modelCalls: 0,
-          maxModelCalls: 2,
-          toolCalls: 0,
-          maxToolCalls: 1,
-          outputTokens: 0,
-          maxOutputTokens: 100,
-        },
+        ledger: createExecutionLedger({ maxModelCalls: 2, maxToolCalls: 1 }),
       },
     },
     () => {},
@@ -367,26 +362,13 @@ test("the tool round limit leaves a final answer turn using existing evidence", 
   assert.equal(calls, 2);
   assert.equal(result.output, "verified");
 });
-test("tool phases and call limits bound batches while preserving tool reply pairing", async () => {
+test("per-tool use limits bound batches while preserving tool reply pairing", async () => {
   const invoked: string[] = [];
-  let phaseAttempts = 0;
-  let finalAttempts = 0;
   const provider: ModelProvider = {
     id: "mock",
     health: async () => ({ ok: true }),
     async *stream(request) {
       if (request.tools?.length && request.toolChoice !== "none") {
-        assert.deepEqual(
-          request.tools.map(({ name }) => name),
-          ["read"],
-        );
-        assert.equal(request.toolChoice, "required");
-        if (++phaseAttempts === 1) {
-          yield { type: "text_delta", text: "Premature draft" };
-          yield { type: "end", reason: "stop" };
-          return;
-        }
-        yield { type: "tool_call", call: { id: "wrong-phase", name: "later", args: {} } };
         for (const id of ["accepted", "skipped"])
           yield { type: "tool_call", call: { id, name: "read", args: { id } } };
         yield { type: "end", reason: "tool_use" };
@@ -395,56 +377,36 @@ test("tool phases and call limits bound batches while preserving tool reply pair
       const results = request.messages?.filter((message) => message.role === "tool");
       assert.deepEqual(
         results?.map(({ toolCallId }) => toolCallId),
-        ["wrong-phase", "accepted", "skipped"],
+        ["accepted", "skipped"],
       );
-      assert.equal(JSON.parse(results![0]!.content).status, "skipped");
-      assert.equal(JSON.parse(results![2]!.content).status, "skipped");
-      if (++finalAttempts === 1) {
-        yield { type: "text_delta", text: "<｜｜DSML｜｜ calls>invalid</｜｜DSML｜｜ calls>" };
-        yield { type: "end", reason: "stop" };
-        return;
-      }
-      assert.equal(request.tools, undefined);
+      assert.equal(JSON.parse(results![1]!.content).status, "skipped");
       yield { type: "text_delta", text: "verified" };
       yield { type: "end", reason: "stop" };
     },
   };
   const result = await new AgentRunner(() => router(provider)).run(
-    { ...chatAgent, allowedTools: ["read", "later"], maxToolCalls: 2, reasoningEffort: "none" },
+    { ...chatAgent, allowedTools: ["read"], maxToolCalls: 2, reasoningEffort: "none" },
     {
       input: "Read",
       context: "",
       signal: new AbortController().signal,
-      toolPhases: [{ tools: ["read"], required: true }],
       toolUseLimits: new Map([["read", 1]]),
       execution: {
         runId: "test",
         parentId: null,
         depth: 0,
         save() {},
-        tools: [
-          { name: "read", description: "Read", inputSchema: { type: "object" } },
-          { name: "later", description: "Later", inputSchema: { type: "object" } },
-        ],
+        tools: [{ name: "read", description: "Read", inputSchema: { type: "object" } }],
         invoke: async ({ id }) => {
           invoked.push(id);
           return { fact: "verified" };
         },
-        ledger: {
-          modelCalls: 0,
-          maxModelCalls: 4,
-          toolCalls: 0,
-          maxToolCalls: 1,
-          outputTokens: 0,
-          maxOutputTokens: 100,
-        },
+        ledger: createExecutionLedger({ maxModelCalls: 4, maxToolCalls: 1 }),
       },
     },
     () => {},
   );
   assert.deepEqual(invoked, ["accepted"]);
-  assert.equal(phaseAttempts, 2);
-  assert.equal(finalAttempts, 2);
   assert.equal(result.output, "verified");
 });
 
@@ -574,14 +536,7 @@ test("hitting ledger tool cap and accidental tool call on summarize turn salvage
           invoked.push(call.id);
           return { fact: call.args };
         },
-        ledger: {
-          modelCalls: 0,
-          maxModelCalls: 3,
-          toolCalls: 0,
-          maxToolCalls: 2,
-          outputTokens: 0,
-          maxOutputTokens: 1000,
-        },
+        ledger: createExecutionLedger({ maxModelCalls: 3, maxToolCalls: 2 }),
       },
     },
     () => {},
@@ -591,84 +546,116 @@ test("hitting ledger tool cap and accidental tool call on summarize turn salvage
   assert.equal(result.output, "salvaged from facts 1 and 2");
 });
 
-for (const predictive of [false, true])
-  test(
-    predictive
-      ? "research resume shares previous spending and reserves its last response"
-      : "runner triggers automatic summarize turn when softTotalTokens budget is reached",
-    async () => {
-      const budget = predictive ? new WorkerBudget(30000) : undefined;
-      budget?.record(11000);
-      let calls = 0;
-      const traces: string[] = [];
-      const provider: ModelProvider = {
-        id: "mock",
-        health: async () => ({ ok: true }),
-        async *stream(request) {
-          calls++;
-          if (calls === 1) {
-            yield { type: "tool_call", call: { id: "c1", name: "read", args: { q: "1" } } };
-            yield { type: "usage", input: 6_000, output: 1_000 };
-            yield { type: "end", reason: "tool_use" };
-            return;
-          }
-          // Either over the normal threshold or too close to it for a tool round plus final answer.
-          assert.equal(request.toolChoice, "none");
-          yield { type: "text_delta", text: "concise summary after soft token cap" };
-          yield { type: "usage", input: 6_500, output: 120 };
-          yield { type: "end", reason: "stop" };
-        },
-      };
-      const result = await new AgentRunner(() => router(provider)).run(
-        {
-          ...chatAgent,
-          allowedTools: ["read"],
-          maxToolRounds: 6,
-          maxToolCalls: 10,
-          budget: { ...chatAgent.budget, softTotalTokens: budget?.limit ?? 5_000 },
-        },
-        {
-          workerBudget: budget,
-          input: "investigate deeply",
-          context: "",
-          signal: new AbortController().signal,
-          execution: {
-            runId: "test-soft-budget",
-            parentId: null,
-            depth: 0,
-            save() {},
-            tools: [{ name: "read", description: "Read", inputSchema: { type: "object" } }],
-            invoke: async () => ({ ok: true }),
-            ledger: {
-              modelCalls: 0,
-              maxModelCalls: 8,
-              toolCalls: 0,
-              maxToolCalls: 10,
-              outputTokens: 0,
-              maxOutputTokens: 20_000,
-            },
-          },
-        },
-        (stage) => traces.push(stage),
-      );
-      assert.equal(calls, 2);
-      if (budget) assert.equal(budget.spent, 24620);
-      assert.equal(result.output, "concise summary after soft token cap");
-      assert.ok(traces.includes("budget.soft_tokens_reached"));
+test("execution guardrails salvage gracefully on safety cap without hardcoded token limits", async () => {
+  let calls = 0;
+  const traces: string[] = [];
+  const seenMaxTokens: (number | undefined)[] = [];
+  const provider: ModelProvider = {
+    id: "mock",
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      calls++;
+      seenMaxTokens.push(request.maxOutputTokens);
+      if (calls === 1) {
+        yield { type: "tool_call", call: { id: "c1", name: "read", args: { q: "1" } } };
+        yield { type: "usage", input: 90_000, output: 12_000 };
+        yield { type: "end", reason: "tool_use" };
+        return;
+      }
+      assert.equal(request.toolChoice, "none");
+      yield { type: "text_delta", text: "concise summary after safety cap" };
+      yield { type: "usage", input: 92_000, output: 200 };
+      yield { type: "end", reason: "stop" };
     },
+  };
+  const result = await new AgentRunner(() => router(provider)).run(
+    { ...chatAgent, allowedTools: ["read"] },
+    {
+      input: "investigate deeply",
+      context: "",
+      signal: new AbortController().signal,
+      execution: {
+        runId: "test-safety-cap",
+        parentId: null,
+        depth: 0,
+        save() {},
+        tools: [{ name: "read", description: "Read", inputSchema: { type: "object" } }],
+        invoke: async () => ({ ok: true }),
+        ledger: createExecutionLedger({ maxModelCalls: 8, maxToolCalls: 1 }),
+      },
+    },
+    (stage) => traces.push(stage),
   );
+  assert.equal(calls, 2);
+  assert.deepEqual(seenMaxTokens, [undefined, undefined]);
+  assert.equal(result.output, "concise summary after safety cap");
+  assert.ok(traces.includes("guardrail.safety_cap_reached"));
+});
+
+test("length retry scales explicit maxOutputTokens above 16k up to 128k ceiling", async () => {
+  const seenMaxTokens: (number | undefined)[] = [];
+  const provider: ModelProvider = {
+    id: "mock",
+    health: async () => ({ ok: true }),
+    async *stream(request) {
+      seenMaxTokens.push(request.maxOutputTokens);
+      if (seenMaxTokens.length === 1) {
+        throw new Error("Provider output hit max_tokens length limit");
+      }
+      yield { type: "text_delta", text: "completed with expanded ceiling" };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const result = await new AgentRunner(() => router(provider)).run(
+    { ...chatAgent, budget: { ...chatAgent.budget, maxOutputTokens: 24_000 } },
+    { input: "write deep analysis", context: "", signal: new AbortController().signal },
+    () => {},
+  );
+  assert.deepEqual(seenMaxTokens, [24_000, 48_000]);
+  assert.equal(result.output, "completed with expanded ceiling");
+});
+
+test("dynamic worker budget override and legacy budget migration enforce unified ceilings", () => {
+  const adjusted = applyWorkerBudgetOverride(fastWorkerAgent, {
+    wallMs: 9_999_999,
+    maxOutputTokens: 999_999,
+    reasoningEffort: "high",
+  });
+  assert.equal(adjusted.budget.wallMs, EXECUTION_GUARDRAILS.maxWorkerWallMs);
+  assert.equal(adjusted.budget.maxOutputTokens, EXECUTION_GUARDRAILS.maxOutputTokensCeiling);
+  assert.equal(adjusted.reasoningEffort, "high");
+
+  const migratedLegacyDefault = migrateStoredAgentBudget(
+    {
+      wallMs: 120_000,
+      maxOutputTokens: 8_192,
+      maxOutputCharacters: 24_000,
+      softTotalTokens: 180_000,
+    },
+    "worker.fast",
+    fastWorkerAgent.budget,
+  );
+  assert.equal(migratedLegacyDefault.changed, true);
+  assert.equal(migratedLegacyDefault.budget, undefined);
+
+  const migratedCustom = migrateStoredAgentBudget(
+    {
+      wallMs: 420_000,
+      maxOutputTokens: 32_768,
+      maxContextTokens: 128_000,
+      softTotalTokens: 200_000,
+    },
+    "worker.fast",
+    fastWorkerAgent.budget,
+  );
+  assert.equal(migratedCustom.changed, true);
+  assert.deepEqual(migratedCustom.budget, { wallMs: 420_000, maxOutputTokens: 32_768 });
+});
 
 test("a group update arriving during planning replans research before spending a tool call", async () => {
   let pending = false;
   const invoked: unknown[] = [];
-  const ledger = {
-    modelCalls: 0,
-    maxModelCalls: 4,
-    toolCalls: 0,
-    maxToolCalls: 1,
-    outputTokens: 0,
-    maxOutputTokens: 10_000,
-  };
+  const ledger = createExecutionLedger({ maxModelCalls: 4, maxToolCalls: 1 });
   const provider: ModelProvider = {
     id: "mock",
     health: async () => ({ ok: true }),
@@ -685,8 +672,8 @@ test("a group update arriving during planning replans research before spending a
         type: "tool_call",
         call: {
           id: updated ? "new" : "stale",
-          name: "agent_delegate",
-          args: { template: "research", tasks: [updated ? "核实交付原文" : "宽泛搜资讯"] },
+          name: "subagent_spawn",
+          args: { tier: "fast", mode: "sync", tasks: [updated ? "核实交付原文" : "宽泛搜资讯"] },
         },
       };
       yield { type: "end", reason: "tool_use" };
@@ -709,7 +696,7 @@ test("a group update arriving during planning replans research before spending a
         parentId: null,
         depth: 0,
         save() {},
-        tools: [{ name: "agent_delegate", description: "Delegate", inputSchema: {} }],
+        tools: [{ name: "subagent_spawn", description: "Spawn", inputSchema: {} }],
         invoke: async (call) => {
           invoked.push(call.args);
           return { ok: true };
@@ -719,7 +706,7 @@ test("a group update arriving during planning replans research before spending a
     },
     () => {},
   );
-  assert.deepEqual(invoked, [{ template: "research", tasks: ["核实交付原文"] }]);
+  assert.deepEqual(invoked, [{ tier: "fast", mode: "sync", tasks: ["核实交付原文"] }]);
   assert.equal(ledger.toolCalls, 1);
 });
 

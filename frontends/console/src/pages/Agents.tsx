@@ -752,10 +752,10 @@ function AgentEditor({
                   />
                   <Input
                     label="超时（秒）"
-                    description="允许范围 0.1 至 600 秒。"
+                    description="允许范围 0.1 至 1,800 秒，各 Agent 独立生效。"
                     type="number"
                     min={0.1}
-                    max={600}
+                    max={1800}
                     step={0.1}
                     required
                     value={binding.budget.wallMs / 1000}
@@ -770,53 +770,52 @@ function AgentEditor({
                     }
                   />
                   <Input
-                    label="输出 token 上限"
-                    description="允许范围 16 至 32,768 token。"
+                    label="单次输出 token 上限"
+                    description="留空交由模型默认上限；显式限制范围 16 至 131,072。"
                     type="number"
                     min={16}
-                    max={32768}
-                    required
-                    value={binding.budget.maxOutputTokens}
-                    onChange={(event) =>
-                      update({
-                        ...binding,
-                        budget: { ...binding.budget, maxOutputTokens: Number(event.target.value) },
-                      })
-                    }
-                  />
-                  <Input
-                    label="工作上下文上限"
-                    description="默认 256,000 token（256k），不超过模型原生窗口。"
-                    type="number"
-                    min={1024}
-                    max={10000000}
-                    step={1024}
-                    value={binding.budget.maxContextTokens ?? ""}
-                    placeholder="256000"
+                    max={131072}
+                    value={binding.budget.maxOutputTokens ?? ""}
+                    placeholder="模型默认（不限制）"
                     onChange={(event) => {
                       const next = { ...binding.budget };
-                      if (event.target.value === "") delete next.maxContextTokens;
-                      else next.maxContextTokens = Number(event.target.value);
+                      if (event.target.value === "") delete next.maxOutputTokens;
+                      else next.maxOutputTokens = Number(event.target.value);
                       update({ ...binding, budget: next });
                     }}
                   />
+                  {agent.id === "chat.main" && (
+                    <Input
+                      label="工作上下文上限"
+                      description="仅主 Agent 生效：默认 256,000 token，不超过模型原生窗口（75% 自动压缩）。"
+                      type="number"
+                      min={1024}
+                      max={10000000}
+                      step={1024}
+                      value={binding.budget.maxContextTokens ?? ""}
+                      placeholder="256000"
+                      onChange={(event) => {
+                        const next = { ...binding.budget };
+                        if (event.target.value === "") delete next.maxContextTokens;
+                        else next.maxContextTokens = Number(event.target.value);
+                        update({ ...binding, budget: next });
+                      }}
+                    />
+                  )}
                   <Input
-                    label="输出字符上限"
-                    description="独立于供应商 token 计数。"
+                    label="输出字符兜底上限"
+                    description="防异常无限流的兜底保护，留空默认 200,000 字符。"
                     type="number"
                     min={100}
-                    max={200000}
-                    required
-                    value={binding.budget.maxOutputCharacters}
-                    onChange={(event) =>
-                      update({
-                        ...binding,
-                        budget: {
-                          ...binding.budget,
-                          maxOutputCharacters: Number(event.target.value),
-                        },
-                      })
-                    }
+                    max={1000000}
+                    value={binding.budget.maxOutputCharacters ?? ""}
+                    placeholder="200000（默认兜底）"
+                    onChange={(event) => {
+                      const next = { ...binding.budget };
+                      if (event.target.value === "") delete next.maxOutputCharacters;
+                      else next.maxOutputCharacters = Number(event.target.value);
+                      update({ ...binding, budget: next });
+                    }}
                   />
                 </div>
               </div>

@@ -178,15 +178,15 @@ test("MCP discovery, review and a guarded weather query use the same catalog", a
         yield { type: "text_delta", text: '{"allow":true}' };
       } else if (
         request.purpose === "synth" &&
-        request.tools?.some(({ name }) => name === "subagent_spawn" || name === "agent_delegate") &&
+        request.tools?.some(({ name }) => name === "subagent_spawn") &&
         !request.messages?.some(({ role }) => role === "tool")
       ) {
         yield {
           type: "tool_call",
           call: {
             id: "delegate",
-            name: "agent_delegate",
-            args: { template: "research", tasks: [request.input] },
+            name: "subagent_spawn",
+            args: { tier: "fast", mode: "sync", tasks: [request.input] },
           },
         };
       } else if (

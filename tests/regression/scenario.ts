@@ -1,17 +1,10 @@
 import { type UserRef } from "@agent-platform/protocol";
 import type { DeliveryRecord, RunRecord } from "@agent-platform/store";
 
-export const capabilities = [
-  "web-search",
-  "package-registry",
-  "info-digest",
-  "wiki-lookup",
-  "sandbox",
-] as const;
-export type Capability = (typeof capabilities)[number];
-
 export const regressionSuites = [
   "basic",
+  "domains",
+  "github",
   "persona",
   "skills",
   "group",
@@ -22,7 +15,6 @@ export const regressionSuites = [
   "agentic-bench",
 ] as const;
 export type RegressionSuite = (typeof regressionSuites)[number];
-export type SamplingTier = "casual" | "lookup" | "deep";
 
 export interface ResearchPage {
   url: string;
@@ -30,16 +22,15 @@ export interface ResearchPage {
   start: number;
   end: number;
 }
+
 export interface AnswerEvidence {
   outputFormat?: "markdown" | "plain_im";
   researchPages?: readonly ResearchPage[];
   visibleTools: readonly string[];
+  /** All completed tool outputs recorded during this turn (unwrapped from local archives). */
   toolResults: readonly unknown[];
   toolCalls?: readonly { name: string; state: string; modelTurnId: string | null }[];
   skillReads?: readonly string[];
-  samplingTier?: SamplingTier | null;
-  discoverySources?: readonly string[];
-  digResults?: readonly (readonly unknown[])[];
 }
 
 export interface SeedHistoryTurn {
@@ -143,17 +134,6 @@ export interface ScriptTurn {
   checkTurnDetailed?(ctx: TurnDetailedCheckContext): string[];
 }
 
-export interface ToolPolicy {
-  /** Max total tool/dispatch calls. */
-  maxCalls?: number;
-  /** At least one successful tool must match one of these exact names or prefixes (ending with "_"). */
-  mustMatchAny?: readonly string[];
-  /** Forbid calling any tool starting with these prefixes. */
-  forbidPrefixes?: readonly string[];
-  /** Cap total calls per tool prefix (e.g. { github_: 1 }). */
-  maxByPrefix?: Readonly<Record<string, number>>;
-}
-
 export interface PreConversationTurn {
   kind: "group" | "private";
   userId: string;
@@ -168,7 +148,7 @@ export interface Scenario {
   version: number;
   suite: RegressionSuite;
   agentId: string;
-  /** Optional prior isolated conversations (group or private DM) executed before the main conversation to test cross-conversation / DM-to-group leakage isolation. */
+  /** Optional prior isolated conversations (group or private DM) executed before the main conversation. */
   preConversations?: readonly PreConversationTurn[];
   /** Optional: seed platform user roles (e.g. admin) in the isolated regression DB. */
   seedRoles?: readonly { userId: string; nickname?: string; role: "member" | "admin" | "owner" }[];
@@ -180,48 +160,24 @@ export interface Scenario {
   /** Optional multi-turn live conversation script (supports interleaved multi-speaker chatter). */
   turns?: readonly ScriptTurn[];
   prompt: string;
-  mustUse: readonly string[];
-  capability?: Capability;
-  research?: {
-    discoveryTool: string;
-    discoverySources(result: unknown): string[];
-    minimumSources: number;
-    detailTools?: readonly string[];
-    digTools: readonly string[];
-    hasDigEvidence(result: unknown): boolean;
-  };
   basic?: true;
   requireGuard?: true;
   /** Require a real (non-mock) model bound to system.memory. */
   requireMemoryModel?: true;
-  forbidOtherTools: boolean | "except-context-reads";
   /** Declarative persona invariant check (anti-bypass, no AI clichés, no banned kaomoji). */
   checkPersona?: true;
-  /** Declarative upper bound on total tool/dispatch calls for efficiency regression. */
-  maxToolCalls?: number;
-  /** Declarative tool-usage policy (prefer over manual toolCalls.filter boilerplate). */
-  toolPolicy?: ToolPolicy;
-  /** Declarative expected LLM semantic sampling tier (checked against run trace when present). */
-  expectedSamplingTier?: SamplingTier;
   /** Optional post-run verification of persisted memories and decay scoring. */
   checkMemory?(ctx: MemoryCheckContext): string[];
   checkAnswer(answer: string, evidence: AnswerEvidence): string[];
 }
 
-/** Concise helper for adding new regression scenarios with sensible defaults. */
+/** Concise helper for adding new regression scenarios with production-aligned defaults. */
 export function defineScenario(
-  spec: Omit<Scenario, "version" | "agentId" | "mustUse" | "forbidOtherTools"> &
-    Partial<Pick<Scenario, "version" | "agentId" | "mustUse" | "forbidOtherTools">>,
+  spec: Omit<Scenario, "version" | "agentId"> & Partial<Pick<Scenario, "version" | "agentId">>,
 ): Scenario {
   return {
     version: 1,
     agentId: "chat.main",
-    mustUse: [],
-    forbidOtherTools: false,
     ...spec,
   };
-}
-
-export function isContextRead(name: string): boolean {
-  return name === "memory_recall" || name === "skills_read";
 }

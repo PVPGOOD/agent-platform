@@ -1,24 +1,40 @@
-import { withRegressionEnvironment } from "./environment.js";
-import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { configureSkillsOverlay } from "@agent-platform/domains";
 import type { CacheAlert, CacheAlertOptions } from "@agent-platform/models";
 import { projectRoot } from "../../backends/server/src/config.js";
+import { withRegressionEnvironment, type RegressionSandboxMode } from "./environment.js";
 import { compare } from "./report.js";
 import { runScenario } from "./run-scenario.js";
 import { regressionSuites, type RegressionSuite } from "./scenario.js";
 import { scenarios } from "./scenarios.js";
-import { parseToolMappings, resolveTool } from "./tools.js";
 import { executionObservations } from "./trace.js";
 
 type Result = Awaited<ReturnType<typeof runScenario>>;
+interface RunningScenarioEntry {
+  id: string;
+  suite: string;
+  prompt: string;
+  startedAt: string;
+  completedTurns: number;
+  totalTurns: number;
+  lastPhase: string;
+  toolCallsSoFar: number;
+  modelCallsSoFar: number;
+}
 interface Report {
-  version: 1;
+  version: 2;
+  status: "running" | "done";
+  pid: number;
   createdAt: string;
-  withMcp: boolean;
-  transport?: "qq" | "mock";
+  updatedAt: string;
+  transport: "qq" | "mock";
+  databaseFile?: string;
+  totalPlanned: number;
+  runningScenarios: RunningScenarioEntry[];
+  pendingScenarios: { id: string; suite: string }[];
   agentBindings?: { id: string; revision: number; models: string[] }[];
   mcpAssignments?: { agentId: string; revision: number; availableToolIds: string[] }[];
   binding: { agentId: string; revision: number; modelIds: string[] };
@@ -41,17 +57,15 @@ async function main() {
       concurrency: { type: "string" },
       baseline: { type: "string" },
       output: { type: "string" },
-      "with-mcp": { type: "boolean" },
-      "without-mcp": { type: "boolean" },
       transport: { type: "string", default: "qq" },
-      tool: { type: "string", multiple: true },
       model: { type: "string" },
       "slow-step-ms": { type: "string", default: "10000" },
       "warn-cache-below": { type: "string", default: "60" },
-      "max-scenario-tokens": { type: "string", default: "120000" },
+      "max-scenario-tokens": { type: "string" },
       "strict-cache": { type: "boolean" },
       "skills-dir": { type: "string" },
       "mcp-catalog": { type: "string" },
+      "sandbox-mode": { type: "string", default: "auto" },
     },
   });
   if (values["skills-dir"]) {
@@ -65,19 +79,26 @@ async function main() {
     }
   }
   if (values["mcp-catalog"]) {
-    process.env.EXTENSIONS_MCP_CATALOG = resolve(values["mcp-catalog"]);
+    let resolvedCatalog = resolve(values["mcp-catalog"]);
+    if (existsSync(resolvedCatalog) && statSync(resolvedCatalog).isDirectory()) {
+      resolvedCatalog = join(resolvedCatalog, "catalog.json");
+    }
+    process.env.EXTENSIONS_MCP_CATALOG = resolvedCatalog;
   } else {
-    const defaultMcpCatalog = join(projectRoot, ".data/extensions/mcp/current/mcp");
+    const defaultMcpCatalog = join(projectRoot, ".data/extensions/mcp/current/mcp/catalog.json");
     if (existsSync(defaultMcpCatalog)) {
       process.env.EXTENSIONS_MCP_CATALOG = defaultMcpCatalog;
     }
   }
-  const concurrency = Math.max(1, Math.min(4, Number.parseInt(values.concurrency ?? "1", 10) || 1));
+  const sandboxMode = values["sandbox-mode"];
+  if (sandboxMode !== "auto" && sandboxMode !== "host" && sandboxMode !== "docker") {
+    throw new Error("--sandbox-mode 可选 auto、host 或 docker");
+  }
+  const concurrency = Math.max(1, Math.min(8, Number.parseInt(values.concurrency ?? "1", 10) || 1));
   if (values.list) {
-    for (const scenario of scenarios)
-      console.log(
-        `${scenario.id}\t${scenario.suite}\t${scenario.agentId}${scenario.expectedSamplingTier ? `\ttier=${scenario.expectedSamplingTier}` : ""}`,
-      );
+    for (const scenario of scenarios) {
+      console.log(`${scenario.id}\t${scenario.suite}\t${scenario.agentId}`);
+    }
     return;
   }
   const byScenario = values.scenario?.map((id) => {
@@ -97,286 +118,277 @@ async function main() {
       : scenarios.filter((scenario) => scenario.basic);
   const transport = values.transport;
   if (transport !== "qq" && transport !== "mock") throw new Error("--transport 可选 qq 或 mock");
-  if (values["with-mcp"] && values["without-mcp"])
-    throw new Error("不能同时指定 --with-mcp 和 --without-mcp");
-  const withMcp = !values["without-mcp"];
   const slowStepMs = Number(values["slow-step-ms"]);
   if (!Number.isSafeInteger(slowStepMs) || slowStepMs < 1)
     throw new Error("--slow-step-ms 必须是正整数（毫秒）");
   const warnCacheBelowPct = Number(values["warn-cache-below"]);
   if (!Number.isFinite(warnCacheBelowPct) || warnCacheBelowPct < 0 || warnCacheBelowPct > 100)
     throw new Error("--warn-cache-below 必须在 0–100 之间");
-  const maxScenarioTokens = Number(values["max-scenario-tokens"]);
-  if (!Number.isSafeInteger(maxScenarioTokens) || maxScenarioTokens < 1)
+  const maxScenarioTokens = values["max-scenario-tokens"]
+    ? Number(values["max-scenario-tokens"])
+    : undefined;
+  if (
+    maxScenarioTokens !== undefined &&
+    (!Number.isSafeInteger(maxScenarioTokens) || maxScenarioTokens < 1)
+  )
     throw new Error("--max-scenario-tokens 必须是正整数");
   const strictCache = Boolean(values["strict-cache"]);
   const cacheAlertOptions: CacheAlertOptions = {
     minCacheHitRate: warnCacheBelowPct / 100,
-    maxScenarioTokens,
+    ...(maxScenarioTokens !== undefined ? { maxScenarioTokens } : {}),
   };
-  const mappings = parseToolMappings(values.tool ?? []);
-  if (mappings.size && !withMcp) throw new Error("--tool 需要同时启用 --with-mcp");
+
   const baseline = values.baseline
     ? (JSON.parse(await readFile(values.baseline, "utf8")) as Report)
     : null;
-  if (baseline && (baseline.version !== 1 || !Array.isArray(baseline.results)))
-    throw new Error("基线文件不是受支持的回归报告");
-  await withRegressionEnvironment(transport, withMcp, async (environment) => {
-    const { application: active, api } = environment;
-    const guardEnabled = active.configuration.guardEnabled();
-    const [configuredAgent] = active.configuration.agents();
-    if (!configuredAgent || selected.some(({ agentId }) => agentId !== configuredAgent.id))
-      throw new Error("场景指定的 Agent 不是当前连接器可路由的主 Agent");
-    let agent = configuredAgent;
-    if (values.model) {
-      const models = active.configuration.models();
-      const exact = models.find(({ id }) => id === values.model);
-      const matches = exact
-        ? [exact]
-        : models.filter(({ remoteModelId }) => remoteModelId === values.model);
-      if (matches.length !== 1)
-        throw new Error("--model 必须匹配一个已保存的模型；有重名时请使用平台模型 ID");
-      agent = active.configuration.bind(agent.id, { ...agent.binding, models: [matches[0]!.id] });
-    }
-    const candidates = active.configuration.router().options(active.configuration.agent().purpose);
-    if (!candidates.length || candidates[0]?.provider.simulated)
-      throw new Error("当前主 Agent 首个可用模型不是实际供应商模型，请先在调试台调整绑定");
+  if (baseline && !Array.isArray(baseline.results)) throw new Error("基线文件不是受支持的回归报告");
 
-    const memoryCandidates = active.configuration.router().options("memory", "system.memory");
-    const hasRealMemoryModel =
-      memoryCandidates.length > 0 && !memoryCandidates[0]?.provider.simulated;
+  const createdAt = new Date().toISOString();
+  const outputPath = resolve(
+    values.output ??
+      join(
+        projectRoot,
+        `.data/regression/${createdAt.replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 8)}.json`,
+      ),
+  );
+  const companionDbPath = outputPath.endsWith(".json")
+    ? `${outputPath.slice(0, -5)}.sqlite`
+    : `${outputPath}.sqlite`;
+  const databaseFile = basename(companionDbPath);
 
-    const report: Report = {
-      version: 1,
-      createdAt: new Date().toISOString(),
-      withMcp,
-      transport,
-      binding: {
-        agentId: agent.id,
-        revision: agent.binding.revision,
-        modelIds: agent.binding.models,
-      },
-      results: [],
-      blocked: [],
-      slowStepMs,
-    };
-    const executionErrors: NonNullable<Report["executionErrors"]> = [];
-    const catalog = report.withMcp ? await api.agentMcp(agent.id) : null;
-    const fastCatalog = report.withMcp ? await api.agentMcp("worker.fast") : null;
-    const heavyCatalog = report.withMcp ? await api.agentMcp("worker.heavy") : null;
-    report.agentBindings = active.configuration.agents().map(({ id, binding }) => ({
-      id,
-      revision: binding.revision,
-      models: binding.models,
-    }));
-    report.mcpAssignments = [
-      { agentId: agent.id, catalog },
-      { agentId: "worker.fast", catalog: fastCatalog },
-      { agentId: "worker.heavy", catalog: heavyCatalog },
-    ].flatMap(({ agentId, catalog: assignment }) =>
-      assignment
-        ? [
-            {
-              agentId,
-              revision: assignment.revision,
-              availableToolIds: assignment.tools
-                .filter(({ id, available }) => available && assignment.toolIds.includes(id))
-                .map(({ id }) => id)
-                .sort(),
-            },
-          ]
-        : [],
-    );
-    const orderedResults: (Report["results"][number] | undefined)[] = Array.from({
-      length: selected.length,
-    });
-    let nextIndex = 0;
-    const executeScenario = async (scenarioIndex: number) => {
-      const scenario = selected[scenarioIndex]!;
-      const capabilityCatalog =
-        scenario.capability === "sandbox"
-          ? (heavyCatalog ?? fastCatalog ?? catalog)
-          : scenario.capability
-            ? (fastCatalog ?? heavyCatalog ?? catalog)
-            : catalog;
-      const capabilityAgentId =
-        scenario.capability === "sandbox"
-          ? "worker.heavy"
-          : scenario.capability
-            ? "worker.fast"
-            : scenario.agentId;
-      const target = scenario.capability
-        ? resolveTool(scenario.capability, capabilityAgentId, mappings, capabilityCatalog)
-        : undefined;
-      const missing = scenario.research
-        ? [
-            {
-              id: "worker.fast",
-              tools: [scenario.research.discoveryTool],
-              catalog: fastCatalog,
-            },
-            { id: "worker.fast", tools: scenario.research.digTools, catalog: fastCatalog },
-          ].filter(
-            ({ tools, catalog }) =>
-              !catalog?.tools.some(
-                ({ id, available }) =>
-                  available && tools.includes(id) && catalog.toolIds.includes(id),
-              ),
-          )
-        : [];
-      const reason =
-        scenario.requireGuard && !guardEnabled
-          ? "未启用工具守卫"
-          : scenario.requireMemoryModel && !hasRealMemoryModel
-            ? "未给 system.memory 绑定真实模型"
-            : target && "reason" in target
-              ? target.reason
-              : missing.length
-                ? report.withMcp
-                  ? missing
-                      .map(({ id, tools }) => `${id} 缺少已启用并分配的 ${tools.join(" / ")}`)
-                      .join("；")
-                  : "未启用 --with-mcp"
-                : undefined;
-      if (reason) {
-        report.blocked.push({ id: scenario.id, agentId: scenario.agentId, reason });
-        console.log(`BLOCKED ${scenario.id}  ${reason}`);
-        return;
+  await withRegressionEnvironment(
+    transport,
+    async (environment) => {
+      const { application: active, api } = environment;
+      const guardEnabled = active.configuration.guardEnabled();
+      const [configuredAgent] = active.configuration.agents();
+      if (!configuredAgent || selected.some(({ agentId }) => agentId !== configuredAgent.id))
+        throw new Error("场景指定的 Agent 不是当前连接器可路由的主 Agent");
+      let agent = configuredAgent;
+      if (values.model) {
+        const models = active.configuration.models();
+        const exact = models.find(({ id }) => id === values.model);
+        const matches = exact
+          ? [exact]
+          : models.filter(({ remoteModelId }) => remoteModelId === values.model);
+        if (matches.length !== 1)
+          throw new Error("--model 必须匹配一个已保存的模型；有重名时请使用平台模型 ID");
+        agent = active.configuration.bind(agent.id, { ...agent.binding, models: [matches[0]!.id] });
       }
-      const result = await runScenario(
-        scenario,
-        environment,
-        guardEnabled,
-        target && "id" in target ? target : undefined,
-        cacheAlertOptions,
-        strictCache,
-      );
-      const previous = baseline?.results.find(({ id }) => id === result.id);
-      const observations = executionObservations(
-        result.turns.flatMap((turn) => [turn, ...turn.midRunMessages]),
+      const candidates = active.configuration
+        .router()
+        .options(active.configuration.agent().purpose);
+      if (!candidates.length || candidates[0]?.provider.simulated)
+        throw new Error("当前主 Agent 首个可用模型不是实际供应商模型，请先在调试台调整绑定");
+
+      const memoryCandidates = active.configuration.router().options("memory", "system.memory");
+      const hasRealMemoryModel =
+        memoryCandidates.length > 0 && !memoryCandidates[0]?.provider.simulated;
+
+      await mkdir(dirname(outputPath), { recursive: true });
+
+      const runningMap = new Map<string, RunningScenarioEntry>();
+      const pendingSet = new Set(selected.map((s) => s.id));
+      const report: Report = {
+        version: 2,
+        status: "running",
+        pid: process.pid,
+        createdAt,
+        updatedAt: createdAt,
+        transport,
+        databaseFile,
+        totalPlanned: selected.length,
+        runningScenarios: [],
+        pendingScenarios: selected.map((s) => ({ id: s.id, suite: s.suite })),
+        binding: {
+          agentId: agent.id,
+          revision: agent.binding.revision,
+          modelIds: agent.binding.models,
+        },
+        results: [],
+        blocked: [],
         slowStepMs,
-      );
-      const sameConfig =
-        baseline?.withMcp === report.withMcp &&
-        baseline.transport === report.transport &&
-        JSON.stringify(baseline.agentBindings) === JSON.stringify(report.agentBindings) &&
-        JSON.stringify(baseline.mcpAssignments) === JSON.stringify(report.mcpAssignments) &&
-        previous?.guardEnabled === result.guardEnabled &&
-        JSON.stringify(baseline.binding) === JSON.stringify(report.binding) &&
-        JSON.stringify(previous?.target ?? null) === JSON.stringify(result.target);
-      orderedResults[scenarioIndex] = {
-        ...result,
-        observations,
-        ...(previous ? { comparison: compare(result, previous, sameConfig) } : {}),
       };
-      const cacheLabel =
-        result.metrics.cacheHitRate === null
-          ? "n/a"
-          : `${(result.metrics.cacheHitRate * 100).toFixed(1)}%`;
-      const tpsLabel =
-        result.metrics.outputTokensPerSec === null
-          ? "n/a"
-          : `${result.metrics.outputTokensPerSec} tok/s`;
-      const tierLabel = result.samplingTier ? `  tier=${result.samplingTier}` : "";
-      const toolSummary = result.tools.length
-        ? ` [${result.tools.map((t) => `${t.name}${t.state === "done" ? "" : `:${t.state}`}`).join(",")}]`
-        : "";
-      console.log(
-        `${result.passed ? "PASS" : "FAIL"} [${scenario.suite}] ${scenario.id}${tierLabel}  tools=${result.tools.length}${toolSummary}  TTFT=${result.metrics.firstModelTokenMs ?? "n/a"}ms  delivery=${result.metrics.deliveryMs ?? "n/a"}ms  cache=${cacheLabel}  ${tpsLabel}`,
-      );
-      if (result.memories) {
-        console.log(
-          `  [memory] items=${result.memories.length} organized=${result.memoryStats?.organizeCount ?? 0} failed=${result.memoryStats?.organizeFailedCount ?? 0}`,
+      const executionErrors: NonNullable<Report["executionErrors"]> = [];
+      const [catalog, fastCatalog, heavyCatalog] = await Promise.all([
+        api.agentMcp(agent.id),
+        api.agentMcp("worker.fast"),
+        api.agentMcp("worker.heavy"),
+      ]);
+      report.agentBindings = active.configuration.agents().map(({ id, binding }) => ({
+        id,
+        revision: binding.revision,
+        models: binding.models,
+      }));
+      report.mcpAssignments = [
+        { agentId: agent.id, catalog },
+        { agentId: "worker.fast", catalog: fastCatalog },
+        { agentId: "worker.heavy", catalog: heavyCatalog },
+      ].map(({ agentId, catalog: assignment }) => ({
+        agentId,
+        revision: assignment.revision,
+        availableToolIds: assignment.tools
+          .filter(({ id, available }) => available && assignment.toolIds.includes(id))
+          .map(({ id }) => id)
+          .sort(),
+      }));
+
+      const orderedResults: (Report["results"][number] | undefined)[] = Array.from({
+        length: selected.length,
+      });
+
+      let writeChain = Promise.resolve();
+      const flushReport = (finalStatus: "running" | "done" = "running") => {
+        report.status = finalStatus;
+        report.updatedAt = new Date().toISOString();
+        report.runningScenarios = [...runningMap.values()];
+        report.pendingScenarios = selected
+          .filter((s) => pendingSet.has(s.id))
+          .map((s) => ({ id: s.id, suite: s.suite }));
+        report.results = orderedResults.filter((r): r is NonNullable<typeof r> => r !== undefined);
+        const allAlerts = report.results.flatMap((r) =>
+          (r.cacheAlerts ?? []).map((alert) => ({ scenarioId: r.id, ...alert })),
         );
-        for (const m of result.memories) {
-          const w = m.weight !== undefined ? ` w=${m.weight}(${m.heat})` : "";
-          const meta = [m.horizon, m.activation, m.status === "retired" ? "RETIRED" : ""]
-            .filter(Boolean)
-            .join("/");
-          console.log(
-            `    - [${m.subject}/${m.kind}${meta ? ` ${meta}` : ""}] ${m.slot} (v${m.revision}${w}): ${m.content.slice(0, 120)}`,
-          );
+        if (allAlerts.length) report.cacheAlerts = allAlerts;
+        else delete report.cacheAlerts;
+        if (executionErrors.length) report.executionErrors = [...executionErrors];
+        const payload = JSON.stringify(report, null, 2);
+        const tmpPath = `${outputPath}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+        writeChain = writeChain
+          .then(async () => {
+            await writeFile(tmpPath, payload, { mode: 0o600 });
+            await rename(tmpPath, outputPath);
+          })
+          .catch(() => {});
+        return writeChain;
+      };
+
+      await flushReport("running");
+      console.log(`Live report: ${outputPath}`);
+
+      let nextIndex = 0;
+      const executeScenario = async (scenarioIndex: number) => {
+        const scenario = selected[scenarioIndex]!;
+        pendingSet.delete(scenario.id);
+        const reason =
+          scenario.requireGuard && !guardEnabled
+            ? "未启用工具守卫"
+            : scenario.requireMemoryModel && !hasRealMemoryModel
+              ? "未给 system.memory 绑定真实模型"
+              : undefined;
+        if (reason) {
+          report.blocked.push({ id: scenario.id, agentId: scenario.agentId, reason });
+          console.log(`BLOCKED ${scenario.id}  ${reason}`);
+          void flushReport("running");
+          return;
         }
-      }
-      for (const failure of result.failures) console.log(`  ${failure}`);
-      for (const alert of result.cacheAlerts ?? [])
-        console.log(
-          `  [cache ${alert.severity}] ${alert.title} · ${alert.detail}（${alert.suggestion}）`,
-        );
-      for (const step of observations.failedSteps)
-        console.log(
-          `  [step failed] ${step.kind} ${step.name} · ${step.durationMs ?? "n/a"}ms${step.error ? ` · ${step.error}` : ""}`,
-        );
-      for (const step of observations.slowSteps)
-        console.log(`  [step slow] ${step.kind} ${step.name} · ${step.durationMs}ms`);
-    };
-    const worker = async () => {
-      while (nextIndex < selected.length) {
-        const idx = nextIndex++;
+        const liveEntry: RunningScenarioEntry = {
+          id: scenario.id,
+          suite: scenario.suite,
+          prompt: scenario.prompt.slice(0, 240),
+          startedAt: new Date().toISOString(),
+          completedTurns: 0,
+          totalTurns: scenario.turns?.length ?? 1,
+          lastPhase: "初始化场景",
+          toolCallsSoFar: 0,
+          modelCallsSoFar: 0,
+        };
+        runningMap.set(scenario.id, liveEntry);
+        void flushReport("running");
         try {
-          await executeScenario(idx);
-        } catch (error) {
-          const { id } = selected[idx]!;
-          const detail =
-            error instanceof Error && error.message
-              ? error.message.replace(/\s+/g, " ").trim().slice(0, 200)
-              : String(error).replace(/\s+/g, " ").trim().slice(0, 200);
-          const reason =
-            error instanceof Error && error.message === "Condition timed out"
-              ? "等待连接器入站或 Run 完成超时"
-              : detail
-                ? `场景执行未完成：${detail}`
-                : "场景执行未完成";
-          executionErrors.push({ id, reason });
-          console.log(`FAIL ${id}  ${reason}`);
+          const result = await runScenario(
+            scenario,
+            environment,
+            guardEnabled,
+            cacheAlertOptions,
+            strictCache,
+            (progress) => {
+              liveEntry.completedTurns = progress.completedTurns;
+              liveEntry.totalTurns = progress.totalTurns;
+              liveEntry.lastPhase = progress.lastPhase;
+              liveEntry.toolCallsSoFar = progress.toolCallsSoFar;
+              liveEntry.modelCallsSoFar = progress.modelCallsSoFar;
+              void flushReport("running");
+            },
+          );
+          const observations = executionObservations(result.turns, slowStepMs);
+          const previous = baseline?.results.find(({ id }) => id === scenario.id);
+          const sameConfig =
+            !baseline ||
+            (baseline.transport === report.transport &&
+              JSON.stringify(baseline.agentBindings ?? baseline.binding) ===
+                JSON.stringify(report.agentBindings ?? report.binding) &&
+              JSON.stringify(baseline.mcpAssignments ?? []) ===
+                JSON.stringify(report.mcpAssignments ?? []));
+          const comparison = previous ? compare(result, previous, sameConfig) : undefined;
+          orderedResults[scenarioIndex] = {
+            ...result,
+            observations,
+            ...(comparison ? { comparison } : {}),
+          };
+          const tps =
+            result.metrics.outputTokensPerSec !== null
+              ? ` ${result.metrics.outputTokensPerSec} tok/s`
+              : "";
+          const cacheStr =
+            result.metrics.cacheHitRate !== null
+              ? ` cache=${Math.round(result.metrics.cacheHitRate * 100)}%`
+              : "";
+          const delta = comparison?.comparable
+            ? `  Δdelivery=${comparison.deliveryDeltaMs ?? "?"}ms`
+            : comparison
+              ? `  baseline=${comparison.behavior ?? "mismatch"} (不可比)`
+              : "";
+          console.log(
+            `${result.passed ? "PASS" : "FAIL"} ${result.id}  delivery=${result.metrics.deliveryMs ?? "?"}ms  ttft=${result.metrics.firstModelTokenMs ?? "?"}ms  tokens=${result.metrics.inputTokens}/${result.metrics.outputTokens}${tps}${cacheStr}${delta}`,
+          );
+          if (!result.passed) console.log(`  ${result.failures.join("；")}`);
+          if (result.cacheAlerts?.length) {
+            for (const alert of result.cacheAlerts) {
+              console.log(`  [${alert.severity.toUpperCase()} CACHE:${alert.code}] ${alert.title}`);
+            }
+          }
+          if (observations.slowSteps.length) {
+            console.log(
+              `  慢步骤: ${observations.slowSteps.map(({ name, durationMs }) => `${name} ${durationMs}ms`).join("，")}`,
+            );
+          }
+        } finally {
+          runningMap.delete(scenario.id);
+          void flushReport("running");
         }
-      }
-    };
-    await Promise.all(
-      Array.from({ length: Math.min(concurrency, selected.length) }, () => worker()),
-    );
-    await active.platform.idle({ flushMemory: false });
-    report.results.push(
-      ...orderedResults.filter((r): r is NonNullable<typeof r> => r !== undefined),
-    );
-    report.cacheAlerts = report.results.flatMap((r) =>
-      (r.cacheAlerts ?? []).map((alert) => ({ scenarioId: r.id, ...alert })),
-    );
-    const passedCount = report.results.filter(({ passed }) => passed).length;
-    report.executionErrors = executionErrors;
-    const failedCount = report.results.length - passedCount + executionErrors.length;
-    const cacheRates = report.results
-      .map((r) => r.metrics.cacheHitRate)
-      .filter((v): v is number => v !== null);
-    const avgCache = cacheRates.length
-      ? `${((cacheRates.reduce((a, b) => a + b, 0) / cacheRates.length) * 100).toFixed(1)}%`
-      : "n/a";
-    let totalOutboundTokens = 0;
-    let totalUncachedInput = 0;
-    for (const r of report.results) {
-      for (const call of r.outboundModelCalls ?? []) {
-        if (call.usage) {
-          totalOutboundTokens += call.usage.input + call.usage.output;
-          totalUncachedInput += Math.max(0, call.usage.input - (call.usage.cachedInput ?? 0));
+      };
+
+      const workers = Array.from({ length: Math.min(concurrency, selected.length) }, async () => {
+        while (true) {
+          const current = nextIndex++;
+          if (current >= selected.length) break;
+          const scenario = selected[current]!;
+          try {
+            await executeScenario(current);
+          } catch (error) {
+            runningMap.delete(scenario.id);
+            const reason = error instanceof Error ? error.message : String(error);
+            executionErrors.push({ id: scenario.id, reason });
+            console.log(`ERROR ${scenario.id}  ${reason}`);
+            void flushReport("running");
+          }
         }
-      }
-    }
-    const alertSummary = report.cacheAlerts.length ? `  缓存预警=${report.cacheAlerts.length}` : "";
-    console.log(
-      `\n汇总：${passedCount} PASS / ${failedCount} FAIL / ${report.blocked.length} BLOCKED  平均缓存命中=${avgCache}  总出站=${totalOutboundTokens.toLocaleString()} tok（未缓存入=${totalUncachedInput.toLocaleString()}）${alertSummary}`,
-    );
-    const output = resolve(
-      values.output ?? join(projectRoot, ".data", "regression", `${Date.now()}.json`),
-    );
-    await mkdir(dirname(output), { recursive: true });
-    await writeFile(output, `${JSON.stringify(report, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-    console.log(`报告：${output}`);
-    if (failedCount > 0) process.exitCode = 1;
-    else if (report.blocked.length) process.exitCode = 2;
-  });
+      });
+      await Promise.all(workers);
+      await flushReport("done");
+      console.log(`Report: ${outputPath}`);
+      const passed = report.results.filter((entry) => entry.passed).length;
+      const failed = report.results.length - passed + executionErrors.length;
+      console.log(`Summary: ${passed} passed, ${failed} failed, ${report.blocked.length} blocked`);
+      if (failed) process.exitCode = 1;
+      else if (report.blocked.length) process.exitCode = 2;
+    },
+    { databasePath: companionDbPath, sandboxMode: sandboxMode as RegressionSandboxMode },
+  );
 }
 
-main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : "回归执行失败");
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;
 });

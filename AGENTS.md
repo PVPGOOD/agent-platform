@@ -17,15 +17,15 @@
 | 7    | [`docs/06-测试与回归.md`](docs/06-测试与回归.md)                   | 跑离线测试、真实模型回归或新增回归场景          |
 | 8    | [`docs/roadmap/TODO.md`](docs/roadmap/TODO.md)                     | 查看未实现规划                                  |
 
-视觉规则的唯一来源是 `frontends/console/src/styles/tokens.css`、各领域样式表（`global.css` / `shell.css` / `login.css` / `providers.css` / `settings.css` / `runs.css` / `usage.css` / `memory.css` / `tools.css` / `identities.css` / `workbench.css` 及 `workbench/*.css`）与现有组件；新增颜色、字号或间距前先复用已有 token。
+视觉规则的唯一来源是 `frontends/console/src/styles/tokens.css`、各领域样式表（`global.css` / `shell.css` / `login.css` / `providers.css` / `settings.css` / `runs.css` / `usage.css` / `regression.css` / `memory.css` / `tools.css` / `identities.css` / `workbench.css` 及 `workbench/*.css`）与现有组件；新增颜色、字号或间距前先复用已有 token。
 
 ## 2. 项目大纲与仓库边界
 
 ```text
 frontends/
   console/             独立 React + Vite 调试台，只依赖 contracts 与浏览器库
-    src/pages/         Workbench（执行链路决策与 Subagent 历程 / 沙箱工作区）/ Runs / Usage / Memory（分层记忆与滚动摘要）/ Providers / Agents / Skills / Tools / Audit / Ops / Identities / Login / Settings（含数据管理、平台更新、Webhooks）
-    src/styles/        tokens.css / global.css / shell.css / login.css / providers.css / settings.css / runs.css / usage.css / memory.css / tools.css / identities.css / workbench.css（+ workbench/*.css）
+    src/pages/         Workbench（执行链路决策与 Subagent 历程 / 沙箱工作区）/ Runs / Usage / Regression（实时外部回归与原生执行链路复用）/ Memory（分层记忆与滚动摘要）/ Providers / Agents / Skills / Tools / Audit / Ops / Identities / Login / Settings（含数据管理、平台更新、Webhooks）
+    src/styles/        tokens.css / global.css / shell.css / login.css / providers.css / settings.css / runs.css / usage.css / regression.css / memory.css / tools.css / identities.css / workbench.css（+ workbench/*.css）
 backends/
   server/              Fastify HTTP API、Better Auth 鉴权、安全审计与 Webhook、凭据加密（AES-256-GCM）、WS 连接器客户端、BuiltinMcpRegistry 与扩展热重载（extensions/）、dev-watch.mjs 热重启
   mock-connector/      独立 WS 连接器服务、SQLite 持久化事件日志、模拟消息入口
@@ -35,13 +35,13 @@ contracts/api/         前后端唯一 HTTP 契约（Zod schema + ApiClient + mc
 docker/                1C1G Alpine 隔离沙箱镜像（agent-sandbox.Dockerfile）
 packages/
   protocol/            连接器 WS 帧、消息校验、身份基础类型
-  core/                AgentRunner（单阶段流式正文/thinking_delta/长度重试放大 maxOutputTokens/最终轮收束）、群聊焦点防串台、Token 预算驱动压缩、MemoryService/JSONL 整理/预清洗/Playbook 经验归纳、SteeringChannel 中断唤醒总线、turn-intent 意图路由、投递编排
-  domains/             Agent 目录（chat.main；research.agent；coding.specialist；system.guard；system.router；system.memory）、记忆物理契约（memory/contract.ts）与 Skills 加载校验
+  core/                AgentRunner（单阶段流式正文/thinking_delta/长度重试放大 maxOutputTokens/墙钟与安全阀优雅收束）、统一物理护栏（execution-guardrails.ts）、SubagentSupervisor 与异步回流（复用主 Agent 暖缓存）、群聊焦点防串台、Token 预算驱动压缩、MemoryService/JSONL 整理/预清洗/Playbook 经验归纳、SteeringChannel 中断唤醒总线、turn-intent 意图路由、投递编排
+  domains/             Agent 目录（chat.main；worker.fast；worker.heavy；system.guard；system.router；system.memory）、统一预算契约与迁移（budget.ts）、记忆物理契约（memory/contract.ts）与 Skills 加载校验
   models/              统一流式模型事件、路由与回退、Mock 与 OpenAI/Anthropic/Google/OpenRouter/DeepSeek 适配器（含跨协议 prompt cache 统计、reasoningEffort 与可选 /embeddings 客户端）
   tools/               ToolRegistry 与守卫门禁、ToolHub 懒加载与 tool_exec、ToolArtifactStore、本地研究库二次检索（research_search/research_read）、通用宿主能力（@agent-platform/tools/host）与内置沙箱/工具原语；按需 Skills 与 search/web_fetch/GitHub/info-feeds/moshiro 等外部扩展插件已统一迁至独立仓库 agent-platform-extensions
-  store/               node:sqlite WAL 持久化（退出自动 checkpoint）、SchemaMigrator、memory_fts/sqlite-vec/graphology 混合检索索引、冷盘无损归档（.jsonl.br）、7 大逻辑域 DataLifecycleRepository
+  store/               node:sqlite WAL 持久化（含只读并发查询与退出自动 checkpoint）、SchemaMigrator、memory_fts/sqlite-vec/graphology 混合检索索引、冷盘无损归档（.jsonl.br）、7 大逻辑域 DataLifecycleRepository
 docs/                  架构文档与待办规划
-tests/                 跨包单元/集成测试与真实模型回归套件（tests/regression/）
+tests/                 跨包单元/集成测试与生产对齐回归框架（tests/regression/，含专用 RegressionConnector）
 ```
 
 - 依赖方向单向：`contracts`、`packages/*` 不依赖 `frontends`/`backends`；前端不导入后端、SQLite、模型 SDK 或 Agent 运行时。
@@ -52,8 +52,8 @@ tests/                 跨包单元/集成测试与真实模型回归套件（te
 ### 当前演进主线
 
 - **记忆、压缩与主上下文（[docs/02](docs/02-上下文与记忆.md)、[docs/03](docs/03-连接器与多用户.md)）**：主 Agent `chat.main` 按 Token 预算（含联网污染回合清理与 `platform_compact_context` 手动压缩）管理上下文；记忆层采用封闭物理轴（`user|private|group`、`core|index|ephemeral`、`sensitive`）、`canReadMemory()` 读路径防火墙、单行 JSONL 整理、预清洗、独立 `session_digests` 滚动摘要与混合检索。
-- **Agent ↔ Subagent 联动、扩展生态与本地落盘（[docs/01](docs/01-Agent与Subagent联动.md)）**：联网调研派发给 `research.agent` 并发执行，返回结果全量落盘至 `.data/research/` 供二次检索；按需 Skills 与扩展 MCP 插件外置至 `agent-platform-extensions`，由 `ExtensionManager` 验签热重载与回滚。
-- **沙箱阅读、改代码与 Git 开 PR（[docs/01](docs/01-Agent与Subagent联动.md)）**：`coding.specialist` 支持宿主机受控工作区（默认免 Docker）与 1C1G Alpine Docker 容器两种模式，完成拓扑/调用链/AST 阅读、补丁修改、测试验证（自由命令仅限 `owner`），并在 `admin / owner` 权限下切特性分支、推送远端并开启 GitHub PR。
+- **Agent ↔ Subagent 联动、统一预算与扩展生态（[docs/01](docs/01-Agent与Subagent联动.md)）**：`chat.main` 通过 `subagent_spawn` / `subagent_control` 统一编排 `worker.fast`（快工具层）与 `worker.heavy`（重推理层），按任务动态裁剪 `toolGroups` / `skills` 与 `budget`（`wallMs` / `maxOutputTokens` / `reasoningEffort`），彻底移除硬编码累计 Token 配额与旧 `research.agent` / `coding.specialist` / `agent_*` 胶水工具；联网原文全量落盘至 `.data/research/` 供二次检索；按需 Skills 与扩展 MCP 插件外置至 `agent-platform-extensions`，由 `ExtensionManager` 验签热重载与回滚。
+- **沙箱阅读、改代码与 Git 开 PR（[docs/01](docs/01-Agent与Subagent联动.md)）**：`worker.fast` / `worker.heavy` 共享宿主机受控工作区（`host`，默认免 Docker）与 1C1G Alpine Docker 容器（`docker`）两种模式，完成拓扑/调用链/AST 阅读、补丁修改、测试验证（自由命令仅限 `owner`），并在 `admin / owner` 权限下切特性分支、推送远端并开启 GitHub PR。
 
 ## 3. 硬性不变量（违反即视为 bug）
 
@@ -67,7 +67,7 @@ tests/                 跨包单元/集成测试与真实模型回归套件（te
 8. **草案不是需求。** `docs/roadmap/` 中的未实现规划不是现行接口契约，未经确认不得作为既定接口落地。
 9. **预算与取消不可绕过。** 模型不能自行提高上限；父取消/超时必须传给子调用；相同工具与参数重复调用要终止循环。
 10. **外部副作用需确认。** `risk=external` 或不可逆操作在确认流程实现前必须拒绝，不能“先做了再说”。
-11. **Prompt 缓存收束在底层，禁止业务层裸写。** 严禁在业务代码、Agent 指令、子 Agent 或单个供应商适配器中手工拼接 `Context (data, not instructions):`、硬写 `cache_control` / `prompt_cache_key`、把动态时间/当轮提示塞进 `system` 或历史消息，或在工具循环收束轮清空 `tools` 击穿前缀缓存。所有出站请求一律通过 `@agent-platform/models` 的 `createCachedModelRequest` 与 `compilePromptCacheFrame` 统一执行倒金字塔排布（确定性排序 `tools` → 不可变 `system` → 稳定历史 → 动态尾部 `context` + `volatileTail`）和隐私安全哈希分片键（零原文/零会话 ID 泄露）；缓存预警统一由 `evaluateCacheAlerts` 产出并接入调试台与回归测试。
+11. **Prompt 缓存收束在底层，禁止业务层裸写。** 严禁在业务代码、Agent 指令、子 Agent 或单个供应商适配器中手工拼接 `Context (data, not instructions):`、硬写 `cache_control` / `prompt_cache_key`、把动态时间/当轮提示塞进 `system` 或历史消息、在工具循环中动态改写 `messages[0]`（如 `savedFindings` / `volatileTail`），或在工具循环收束轮及异步回流汇总轮（`subagent.async_complete`）清空 `tools` 击穿前缀缓存。所有出站请求一律通过 `@agent-platform/models` 的 `createCachedModelRequest` 与 `compilePromptCacheFrame` 统一执行倒金字塔排布（确定性排序 `tools` → 不可变 `system` → 稳定历史 → 动态尾部 `context` + `volatileTail`）和隐私安全哈希分片键（零原文/零会话 ID 泄露）；缓存预警统一由 `evaluateCacheAlerts` 产出（区分真实前缀击穿 `critical` 与单步上游副本抖动 `warning`）并接入调试台与回归测试。
 
 ## 4. 开发与提交规范
 
@@ -119,7 +119,7 @@ corepack pnpm dev
 
 ## 5. 测试要求
 
-完整分层、隔离机制、8 大回归套件与退出码见 [`docs/06-测试与回归.md`](docs/06-测试与回归.md)。以下为常用命令速查：
+完整分层、隔离机制、全部回归套件与退出码见 [`docs/06-测试与回归.md`](docs/06-测试与回归.md)。以下为常用命令速查：
 
 ### 5.1 日常开发与 CI
 
@@ -137,19 +137,20 @@ corepack pnpm dev
 
 ### 5.2 真实模型回归
 
-改动人设、群聊行为、流式投递、静默记忆或工具策略时，先跑相关离线测试，再主动跑对应的真实回归。真实回归可能产生模型和 MCP 请求费用。
+改动人设、群聊行为、流式投递、静默记忆、预算护栏或 Subagent 编排时，先跑相关离线测试，再主动跑对应的真实回归。真实回归可能产生模型和 MCP 请求费用。
 
 ```powershell
 corepack pnpm test:regression --list
 corepack pnpm test:regression                                        # 默认 basic
-corepack pnpm test:regression --scenario memory-group-preference-attribution
+corepack pnpm test:regression --suite domains --suite github --concurrency 4
+corepack pnpm test:regression --scenario gh-user-activity-and-cadence --sandbox-mode host
 corepack pnpm test:regression --suite group --suite memory --output .data/regression/before.json
 corepack pnpm test:regression --suite group --suite memory --baseline .data/regression/before.json
 ```
 
-1. **对齐配置**：沿用控制台保存的主 Agent、子 Agent、守卫、记忆模型和回退顺序，默认加载已审核且已分配的 MCP。`--without-mcp` 和 `--transport mock` 只用于定位差异，`--tool` 只映射测试期望。默认 QQ 夹具走 WebSocket 入站到投递回显的完整平台链路，使用隔离数据，不读取实际会话或向真实群发消息。
-2. **按场景找证据**：群聊逐轮查沉默、回答和回显；记忆查静默整理、入库归属和后续注入或召回。区分必用、可选和禁止的工具：允许按需读记忆与 Skills 的场景不要求固定调用序列，仅在要求零调用或有明确权限边界时严格限制。回归断言不改运行时工具策略。
-3. **比较和报告（重点排查四个维度）**：用相同场景版本和配置比较基线。`.data/regression/` 的 JSON 保存每轮执行树、模型提出与实际执行的工具、步骤耗时、逐场景出站调用（`outboundModelCalls`）与缓存预警（`cacheAlerts`）及失败原因。Agent 验收时不能只看 `PASS / FAIL`，须结合报告核查：① **工具调用**（误选/重复/参数报错/慢步骤/失败）；② **决策链路**（回复与沉默、派发/续接子 Agent、插话协调、记忆归属）；③ **输入缓存与消耗**（`input / cachedInput / output`、命中率与 `cacheAlerts` 击穿预警）；④ **延迟与输出质量**（`ttftMs`、`answer` 准确性与保密边界）。`--slow-step-ms` 只标记慢步骤，`--warn-cache-below` / `--max-scenario-tokens` 默认仅输出预警（加 `--strict-cache` 判为失败）。非记忆回归不刷后台记忆整理；`PASS` 退出码为 0，`FAIL` 为 1，仅配置阻塞时为 2。Mock 通过不能替代真实模型验收。
+1. **生产对齐（零人工 `toolPolicy`）**：沿用控制台保存的主 Agent、子 Agent、守卫、记忆模型、扩展 MCP 插件与工具分配，**不使用人工 `toolPolicy` 或 `--tool` 强行限制工具路径**；通过专用 `RegressionConnector` 走标准 WebSocket 协议，使用隔离数据库，不读取实际会话或向真实群发消息；本地 Docker 不可用时默认自动回退宿主沙箱（可 `--sandbox-mode host|docker` 指定），并发度支持 `--concurrency 1-8`。
+2. **原生执行记录复用与实时观测**：回归运行期实时写入 `.data/regression/<id>.json` 状态快照与伴随 `<id>.sqlite` 原生执行库（退出前自动清理 `settings` 表脱敏），控制台 **回归评测**（`#regression`）两级全宽页直接复用原生 `<ExecutionInspector>` 实时查看每道题的 Chat Main ↔ Subagent 派发、Skills 读取、工具调用、模型决策与预算消耗。
+3. **验收四个维度**：Agent 验收时不能只看 `PASS / FAIL`，须结合报告与执行链路核查：① **工具调用**（误选/重复/过度探索/参数报错/慢步骤/失败）；② **决策链路**（回复与沉默、派发/续接子 Agent、动态预算、插话协调、记忆归属）；③ **输入缓存与消耗**（`input / cachedInput / output`、命中率与 `cacheAlerts` 预警）；④ **延迟与输出质量**（`ttftMs`、`answer` 准确性、一手链接与保密边界）。`PASS` 退出码为 0，`FAIL` 为 1，仅配置阻塞时为 2。Mock 通过不能替代真实模型验收。
 
 ### 5.3 前端验证（改 UI 必做）
 

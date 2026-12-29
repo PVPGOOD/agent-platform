@@ -66,6 +66,21 @@ export const agentConfigureInput = z.strictObject({
   temperature: agentBindingSchema.shape.temperature.optional(),
   reasoningEffort: agentBindingSchema.shape.reasoningEffort.optional(),
   guardEnabled: z.boolean().optional().describe("仅 system.guard 可用"),
+  wallMs: z
+    .number()
+    .int()
+    .min(100)
+    .max(1_800_000)
+    .optional()
+    .describe("单次执行超时毫秒数（100–1,800,000）"),
+  maxOutputTokens: z
+    .number()
+    .int()
+    .min(16)
+    .max(131_072)
+    .nullable()
+    .optional()
+    .describe("单次生成输出 token 上限（16–131,072），null 表示交给模型默认上限"),
   maxContextTokens: z.number().int().min(1024).max(10_000_000).nullable().optional(),
 });
 

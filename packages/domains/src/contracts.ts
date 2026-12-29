@@ -1,7 +1,9 @@
 import type { Purpose, ReasoningEffort } from "@agent-platform/models";
+import type { AgentBudget } from "./budget.js";
 import type { AgentPersona } from "./chat/persona.js";
 import type { ResponseSegmentConfig } from "./chat/segments.js";
 
+export type { AgentBudget, WorkerBudgetOverride } from "./budget.js";
 export type Domain = "worker" | "research" | "coding" | "chat";
 export interface AgentDefinition {
   id: string;
@@ -18,11 +20,5 @@ export interface AgentDefinition {
   maxToolRounds?: number;
   maxToolCalls?: number;
   maxToolCallsPerRound?: number;
-  budget: {
-    wallMs: number;
-    maxOutputTokens: number;
-    maxOutputCharacters: number;
-    maxContextTokens?: number | undefined;
-    softTotalTokens?: number | undefined;
-  };
+  budget: AgentBudget;
 }

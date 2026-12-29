@@ -644,8 +644,7 @@ test("web tool signatures expose the real types and errors keep strict validatio
   ]);
 
   const registry = new ToolRegistry(() => {});
-  for (const entry of entries)
-    registry.register(entry.bind({ read: () => ({}), delegate: async () => ({}) }));
+  for (const entry of entries) registry.register(entry.bind({ read: () => ({}) }));
   const context = {
     actorId: "tester",
     role: "owner" as const,

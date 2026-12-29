@@ -44,11 +44,10 @@ const binding = z
     responseSegment: responseSegmentSchema.optional(),
     budget: z
       .object({
-        wallMs: z.number().int().min(100).max(600_000),
-        maxOutputTokens: z.number().int().min(16).max(32768),
-        maxOutputCharacters: z.number().int().min(100).max(200_000),
+        wallMs: z.number().int().min(100).max(1_800_000),
+        maxOutputTokens: z.number().int().min(16).max(131_072).optional(),
+        maxOutputCharacters: z.number().int().min(100).max(1_000_000).optional(),
         maxContextTokens: z.number().int().min(1024).max(10_000_000).optional(),
-        softTotalTokens: z.number().int().min(1).max(10_000_000).optional(),
       })
       .strict(),
   })

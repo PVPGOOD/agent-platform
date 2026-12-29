@@ -7,7 +7,7 @@ import { PlatformStore } from "@agent-platform/store";
 import { event, temporaryDirectory, waitFor } from "./helpers.js";
 import { runScenario } from "./regression/run-scenario.js";
 import { scenarios } from "./regression/scenarios.js";
-import { createRegressionConnector } from "./regression/transport.js";
+import { RegressionConnector } from "./regression/connector.js";
 
 test("regression finds older echoes by external ID within the original conversation", () => {
   const store = new PlatformStore(":memory:");
@@ -34,15 +34,15 @@ test("regression finds older echoes by external ID within the original conversat
 test("Group regression exercises silent, mentioned and quoted turns through WebSocket; Mock cannot pass quality", async () => {
   const directory = await temporaryDirectory("regression-transport");
   const token = crypto.randomUUID();
-  const connector = createRegressionConnector(join(directory, "connector.sqlite"), token, "qq");
+  const connector = new RegressionConnector(join(directory, "connector.sqlite"), token, "qq");
   let application: Awaited<ReturnType<typeof createApplication>> | undefined;
   try {
-    const address = await connector.listen({ host: "127.0.0.1", port: 0 });
+    const connectorUrl = await connector.listen();
     const databasePath = join(directory, "platform.sqlite");
     const active = (application = await createApplication({
       host: "127.0.0.1",
       port: 0,
-      connectorUrl: `${address.replace("http:", "ws:")}/ws`,
+      connectorUrl,
       connectorToken: token,
       databasePath,
       keyPath: join(directory, "master.key"),

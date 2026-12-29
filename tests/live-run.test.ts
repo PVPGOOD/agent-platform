@@ -1,4 +1,4 @@
-import { WorkerBudget } from "../packages/core/src/agents/worker-budget.js";
+import { WorkerContext } from "../packages/core/src/agents/worker-context.js";
 import { LiveRun, WorkerControl } from "../packages/core/src/agents/live-run.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -96,15 +96,20 @@ function setup(mode: "ask" | "append" | "pause" | "finalize" | "support") {
           });
         else text = "应用回答";
       } else if (!last)
-        yield call("agent_delegate", {
-          template: "research",
+        yield call("subagent_spawn", {
+          tier: "fast",
+          mode: "sync",
           tasks: ["调研任务"],
           ...(mode === "append" ? { progress: "目前只有初步印象，发布时间还需要核对。" } : {}),
         });
-      else if (last.content.includes('"running"') && last.name === "agent_delegate") {
+      else if (last.content.includes('"running"') && last.name === "subagent_spawn") {
         const sessionId = JSON.parse(last.content).workers[0].sessionId;
         if (mode === "append") yield call("send_message", { text: "已确认的阶段发现" });
-        else yield call("agent_" + mode, { sessionId });
+        else
+          yield call("subagent_control", {
+            action: mode,
+            workerId: sessionId,
+          });
       } else text = "最终回答";
       if (text) yield { type: "text_delta", text };
       yield { type: "end", reason: text ? "stop" : "tool_use" };
@@ -307,21 +312,33 @@ test("shutdown interrupts an outstanding worker and releases the scheduler", asy
   }
 });
 
-test("research accounts for growing prefixes and reserves room for the handoff", () => {
-  const budget = new WorkerBudget(75000);
-  assert.equal(budget.shouldFinish, false);
-  for (const tokens of [6000, 8000, 9000, 11000]) budget.record(tokens);
-  assert.equal(budget.shouldFinish, false);
-  budget.record(14000);
-  assert.equal(budget.shouldFinish, true);
-  assert.equal(budget.spent, 48000);
-  assert.equal(budget.canRestart, true);
-  budget.record(16000);
-  assert.equal(budget.canRestart, false);
-  const unlimited = new WorkerBudget(undefined);
-  unlimited.record(95000);
-  assert.equal(unlimited.shouldFinish, false);
-  assert.equal(unlimited.canRestart, true);
+test("worker context auto-compacts older verbose tool outputs at 75% of model contextWindow", () => {
+  const ctx = new WorkerContext();
+  const messages = [
+    { role: "user" as const, content: "deep research" },
+    {
+      role: "assistant" as const,
+      content: "",
+      toolCalls: [{ id: "c1", name: "web_fetch", args: { url: "https://example.com/1" } }],
+    },
+    { role: "tool" as const, toolCallId: "c1", name: "web_fetch", content: "A".repeat(4000) },
+    {
+      role: "assistant" as const,
+      content: "",
+      toolCalls: [{ id: "c2", name: "web_fetch", args: { url: "https://example.com/2" } }],
+    },
+    { role: "tool" as const, toolCallId: "c2", name: "web_fetch", content: "B".repeat(4000) },
+  ];
+  // Below 75% threshold: does not auto-compact.
+  ctx.record({ contextWindow: 100_000, usage: { input: 60_000, output: 1_000, estimated: false } });
+  assert.equal(ctx.prepare(messages, false), 0);
+  // At 75% of contextWindow: automatically compacts earlier tool outputs while preserving the latest batch.
+  ctx.record({ contextWindow: 100_000, usage: { input: 75_000, output: 1_000, estimated: false } });
+  const removed = ctx.prepare(messages, false);
+  assert.ok(removed > 2000);
+  assert.match(messages[2]!.content, /旧工具结果中段已压缩/);
+  assert.equal(messages[4]!.content.length, 4000);
+  assert.equal(ctx.snapshot().autoCompactions, 1);
 });
 
 test("new input allows one fresh progress answer without replaying the previous one", async () => {
@@ -478,7 +495,8 @@ test("supervisor compaction preserves latest batch, guides, user instructions, o
   ];
   const original = messages.slice();
   assert.equal(ctx.requestCompact().status, "nothing_to_compact");
-  ctx.record({ contextWindow: 10000, usage: { input: 7500, output: 200, cachedInput: 2500 } });
+  // At 70% window: notifies pressure without auto-compacting yet; manual compact works.
+  ctx.record({ contextWindow: 10000, usage: { input: 7000, output: 200, cachedInput: 2500 } });
   assert.equal(ctx.prepare(messages), 0);
   assert.equal(wakes, 1);
   assert.ok(ctx.snapshot().compactableChars > 0);
@@ -487,7 +505,7 @@ test("supervisor compaction preserves latest batch, guides, user instructions, o
   const removed = ctx.prepare(messages);
   assert.ok(removed > 1800);
   assert.equal(ctx.snapshot().removedChars, removed);
-  assert.equal(ctx.snapshot().input, 7500);
+  assert.equal(ctx.snapshot().input, 7000);
   assert.equal(ctx.prepare(messages), 0);
   assert.equal(wakes, 1);
   assert.equal(messages.length, original.length);
@@ -498,8 +516,8 @@ test("supervisor compaction preserves latest batch, guides, user instructions, o
   assert.deepEqual(messages.slice(3), original.slice(3));
   assert.deepEqual(worker.preview().findings, ["verified"]);
   assert.ok(
-    agentToolCatalog("chat.main").some(({ contract }) => contract.name === "agent_compact"),
+    agentToolCatalog("chat.main").some(({ contract }) => contract.name === "subagent_control"),
   );
-  for (const id of ["coding.specialist", "research.agent"])
-    assert.ok(!agentToolCatalog(id).some(({ contract }) => contract.name === "agent_compact"));
+  for (const id of ["worker.fast", "worker.heavy"])
+    assert.ok(!agentToolCatalog(id).some(({ contract }) => contract.name === "subagent_control"));
 });

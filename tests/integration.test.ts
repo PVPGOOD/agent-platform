@@ -398,24 +398,12 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
     const request = execution
       .json()
       .nodes.find((node: { kind: string }) => node.kind === "llm").request;
-    // Eager request.tools exposes builtin/meta tools only; platform_* controls are lazy-loaded via tool_discover/tool_call
-    // and legacy agent_* aliases stay hidden from LLM schemas when subagent_spawn is active.
-    const hiddenLegacyAliases = new Set([
-      "agent_delegate",
-      "agent_resume",
-      "agent_destroy",
-      "agent_status",
-      "agent_compact",
-      "agent_pause",
-      "agent_finalize",
-    ]);
+    // Eager request.tools exposes builtin/meta tools only; platform_* controls are lazy-loaded via tool_discover/tool_call.
     assert.deepEqual(
       tools
         .filter(
           (tool: { name: string; requiredRole: string }) =>
-            tool.requiredRole === "member" &&
-            !tool.name.startsWith("platform_") &&
-            !hiddenLegacyAliases.has(tool.name),
+            tool.requiredRole === "member" && !tool.name.startsWith("platform_"),
         )
         .map(({ name, description, inputSchema }: (typeof request.tools)[number]) => ({
           name,

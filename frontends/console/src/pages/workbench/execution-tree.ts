@@ -4,6 +4,21 @@ import {
   type ExecutionNodeView,
 } from "@agent-platform/api-contracts";
 
+function unwrapToolArgs(request: unknown): Record<string, unknown> {
+  if (!request || typeof request !== "object" || Array.isArray(request)) return {};
+  const raw = request as Record<string, unknown>;
+  if (raw.args && typeof raw.args === "object" && !Array.isArray(raw.args)) {
+    return raw.args as Record<string, unknown>;
+  }
+  return raw;
+}
+
+function readSkillNames(request: unknown): string[] {
+  const names = unwrapToolArgs(request).names;
+  if (!Array.isArray(names)) return [];
+  return names.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+}
+
 export interface CachedExecution {
   nodes: ExecutionNodeView[];
   samplingTier?: "casual" | "lookup" | "deep" | undefined;
@@ -48,8 +63,6 @@ const AGENT_LABELS: Record<string, string> = {
   "chat.main": "对话主 Agent",
   "worker.fast": "快工具层",
   "worker.heavy": "重推理层",
-  "research.agent": "深度调研（旧）",
-  "coding.specialist": "沙箱编程（旧）",
   "system.guard": "工具守卫",
   "system.memory": "记忆整理",
   "system.router": "群聊路由",
@@ -128,6 +141,11 @@ export interface SubagentGroup {
   agentId: string;
   label: string;
   task: string;
+  tier?: string | undefined;
+  mode?: string | undefined;
+  budget?: Record<string, unknown> | undefined;
+  toolGroups: string[];
+  skills: string[];
   state: ExecutionNodeView["state"];
   startedAt: string;
   durationMs?: number | undefined;
@@ -139,10 +157,24 @@ export interface SubagentGroup {
   usageCalls: number;
   usageEstimated: boolean;
   llmCalls: number;
+  failedTools: number;
   tools: ExecutionNodeView[];
   steps: ExecutionNodeView[];
   recordIds: string[];
   node: ExecutionNodeView;
+}
+
+export interface RunSkillReadSummary {
+  name: string;
+  agentId: string;
+  nodeId: string;
+}
+
+export interface RunToolSummary {
+  name: string;
+  count: number;
+  failed: number;
+  lastNodeId: string;
 }
 
 export interface RunHierarchy {
@@ -152,6 +184,8 @@ export interface RunHierarchy {
   subagents: SubagentGroup[];
   totalSubagentTools: number;
   allRecordIds: string[];
+  skillsRead: RunSkillReadSummary[];
+  toolSummary: RunToolSummary[];
   stats: {
     inputTokens: number;
     outputTokens: number;
@@ -265,11 +299,42 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
     }
     groupRecordSets.set(anchor.id, recordSet);
 
+    const dispatchArgs =
+      parentDispatch?.kind === "dispatch"
+        ? unwrapToolArgs(parentDispatch.request)
+        : unwrapToolArgs(anchor.request);
+    const tier =
+      typeof dispatchArgs.tier === "string"
+        ? dispatchArgs.tier
+        : effectiveAgentId === "worker.heavy"
+          ? "heavy"
+          : effectiveAgentId === "worker.fast"
+            ? "fast"
+            : undefined;
+    const mode = typeof dispatchArgs.mode === "string" ? dispatchArgs.mode : undefined;
+    const budget =
+      dispatchArgs.budget &&
+      typeof dispatchArgs.budget === "object" &&
+      !Array.isArray(dispatchArgs.budget)
+        ? (dispatchArgs.budget as Record<string, unknown>)
+        : undefined;
+    const toolGroups = Array.isArray(dispatchArgs.toolGroups)
+      ? dispatchArgs.toolGroups.filter((v): v is string => typeof v === "string" && Boolean(v))
+      : [];
+    const preloadedSkills = Array.isArray(dispatchArgs.skills)
+      ? dispatchArgs.skills.filter((v): v is string => typeof v === "string" && Boolean(v))
+      : [];
+
     groupMap.set(anchor.id, {
       id: anchor.id,
       agentId: effectiveAgentId,
       label: agentDisplayName(effectiveAgentId),
       task,
+      tier,
+      mode,
+      budget,
+      toolGroups,
+      skills: [...preloadedSkills],
       state: anchor.state,
       startedAt: anchor.startedAt,
       durationMs: anchor.durationMs,
@@ -281,6 +346,7 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
       usageCalls: 0,
       usageEstimated: false,
       llmCalls: 0,
+      failedTools: 0,
       tools: [],
       steps: [],
       recordIds: [],
@@ -291,6 +357,9 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
   const mainTools: ExecutionNodeView[] = [];
   const mainSteps: ExecutionNodeView[] = [];
   const allRecordSet = new Set<string>();
+  const skillsRead: RunSkillReadSummary[] = [];
+  const seenSkillRead = new Set<string>();
+  const toolSummaryMap = new Map<string, RunToolSummary>();
 
   let inputTokens = 0;
   let outputTokens = 0;
@@ -321,21 +390,46 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
     }
 
     if (node.kind === "tool") {
+      if (node.name === "skills_read") {
+        for (const name of readSkillNames(node.request)) {
+          const dedupKey = `${node.agentId}:${name}`;
+          if (!seenSkillRead.has(dedupKey)) {
+            seenSkillRead.add(dedupKey);
+            skillsRead.push({ name, agentId: node.agentId, nodeId: node.id });
+          }
+          if (ownerAnchor) {
+            const g = groupMap.get(ownerAnchor.id);
+            if (g && !g.skills.includes(name)) g.skills.push(name);
+          }
+        }
+      }
+      if (node.name !== "subagent_spawn") {
+        const entry = toolSummaryMap.get(node.name) ?? {
+          name: node.name,
+          count: 0,
+          failed: 0,
+          lastNodeId: node.id,
+        };
+        entry.count += 1;
+        if (node.state === "failed") {
+          entry.failed += 1;
+          entry.lastNodeId = node.id;
+        } else if (entry.failed === 0) {
+          entry.lastNodeId = node.id;
+        }
+        toolSummaryMap.set(node.name, entry);
+      }
       if (ownerAnchor) {
         const group = groupMap.get(ownerAnchor.id);
         if (group) {
           group.tools.push(node);
+          if (node.state === "failed") group.failedTools += 1;
           const recSet = groupRecordSets.get(ownerAnchor.id);
           if (recSet) collectRecordIds(node.output, recSet);
         }
       } else {
-        // Hide wrapper delegate/spawn tools when we already have dispatch/subagent cards representing them
-        if (
-          (node.name === "agent_delegate" ||
-            node.name === "agent_resume" ||
-            node.name === "subagent_spawn") &&
-          subagentAnchors.length > 0
-        ) {
+        // Hide wrapper spawn tools when we already have dispatch/subagent cards representing them
+        if (node.name === "subagent_spawn" && subagentAnchors.length > 0) {
           continue;
         }
         mainTools.push(node);
@@ -424,6 +518,10 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
     subagents.push(group);
   }
 
+  const toolSummary = [...toolSummaryMap.values()].sort(
+    (a, b) => b.failed - a.failed || b.count - a.count || a.name.localeCompare(b.name),
+  );
+
   return {
     mainAgentId,
     mainTools,
@@ -431,6 +529,8 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
     subagents,
     totalSubagentTools,
     allRecordIds: [...allRecordSet],
+    skillsRead,
+    toolSummary,
     stats: {
       inputTokens,
       outputTokens,

@@ -44,32 +44,20 @@ export class MockProvider implements ModelProvider {
         };
       else if (
         /派发|子\s*agent|subagent|分工/i.test(request.input) &&
-        (tools.includes("subagent_spawn") || tools.includes("agent_delegate"))
+        tools.includes("subagent_spawn")
       )
-        call = tools.includes("subagent_spawn")
-          ? {
-              id: crypto.randomUUID(),
-              name: "subagent_spawn",
-              args: {
-                tier: "fast",
-                mode: "sync",
-                tasks: [
-                  `根据以下用户资料调研目标，不增加外部事实：${request.input}`,
-                  `根据以下用户资料列出未决问题，不增加外部事实：${request.input}`,
-                ],
-              },
-            }
-          : {
-              id: crypto.randomUUID(),
-              name: "agent_delegate",
-              args: {
-                template: "research",
-                tasks: [
-                  `根据以下用户资料调研目标，不增加外部事实：${request.input}`,
-                  `根据以下用户资料列出未决问题，不增加外部事实：${request.input}`,
-                ],
-              },
-            };
+        call = {
+          id: crypto.randomUUID(),
+          name: "subagent_spawn",
+          args: {
+            tier: "fast",
+            mode: "sync",
+            tasks: [
+              `根据以下用户资料调研目标，不增加外部事实：${request.input}`,
+              `根据以下用户资料列出未决问题，不增加外部事实：${request.input}`,
+            ],
+          },
+        };
       else if (
         /历史|之前|上一条|刚才|记得/.test(request.input) &&
         tools.includes("conversation_read")

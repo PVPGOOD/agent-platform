@@ -119,8 +119,8 @@ export async function distillPlaybook(
       budget: {
         ...agent.budget,
         wallMs: Math.max(agent.budget.wallMs, 45_000),
-        maxOutputTokens: Math.min(agent.budget.maxOutputTokens, 1_024),
-        maxOutputCharacters: Math.min(agent.budget.maxOutputCharacters, 3_000),
+        maxOutputTokens: Math.min(agent.budget.maxOutputTokens ?? 1_024, 1_024),
+        maxOutputCharacters: Math.min(agent.budget.maxOutputCharacters ?? 3_000, 3_000),
       },
     },
     {

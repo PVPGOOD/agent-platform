@@ -129,11 +129,8 @@ export function compilePromptCacheFrame(request: ModelRequest): CompiledPromptCa
     stableBoundaryIndex = messages.length - 2;
   }
 
-  const hasToolHistory = messages.some((message) => message.role === "tool");
   const chatWireToolChoice =
-    request.toolChoice === "none" && sortedTools.length > 0 && hasToolHistory
-      ? undefined
-      : request.toolChoice;
+    request.toolChoice === "none" && sortedTools.length > 0 ? undefined : request.toolChoice;
 
   return {
     system: request.system,
@@ -208,11 +205,7 @@ export function evaluateCacheAlerts(
   if (!realCalls.length) return alerts;
 
   // Sibling workers share a run and an Agent ID, but each has its own prompt sequence.
-  const lastCachedByExecution = new Map<string, { cached: number; model: string }>();
-  const bustBuckets = new Map<
-    string,
-    { agentId: string; modelKey: string; count: number; maxDrop: number }
-  >();
+  const callsByExecution = new Map<string, CacheAlertCall[]>();
   for (const call of realCalls) {
     if (
       !call.agentExecutionId ||
@@ -221,35 +214,73 @@ export function evaluateCacheAlerts(
       call.input < minInputTokens
     )
       continue;
-    const sequenceKey = call.agentExecutionId;
-    const modelKey = `${call.providerId ?? "unknown"}::${call.remoteModelId ?? "unknown"}`;
-    const prev = lastCachedByExecution.get(sequenceKey);
-    if (
-      prev &&
-      prev.model === modelKey &&
-      prev.cached >= 2_048 &&
-      call.cachedInput < prev.cached * 0.65 &&
-      prev.cached - call.cachedInput >= 1_024
-    ) {
-      const drop = prev.cached - call.cachedInput;
-      const bucketKey = `${call.agentId}::${modelKey}`;
+    const list = callsByExecution.get(call.agentExecutionId) ?? [];
+    list.push(call);
+    callsByExecution.set(call.agentExecutionId, list);
+  }
+  const bustBuckets = new Map<
+    string,
+    { agentId: string; modelKey: string; count: number; maxDrop: number; persistent: boolean }
+  >();
+  for (const seq of callsByExecution.values()) {
+    for (let i = 1; i < seq.length; i++) {
+      const prev = seq[i - 1]!;
+      const cur = seq[i]!;
+      const next = seq[i + 1];
+      const prevModel = `${prev.providerId ?? "unknown"}::${prev.remoteModelId ?? "unknown"}`;
+      const curModel = `${cur.providerId ?? "unknown"}::${cur.remoteModelId ?? "unknown"}`;
+      if (
+        prevModel !== curModel ||
+        prev.cachedInput === null ||
+        cur.cachedInput === null ||
+        prev.cachedInput < 2_048 ||
+        cur.cachedInput >= prev.cachedInput * 0.65 ||
+        prev.cachedInput - cur.cachedInput < 1_024
+      ) {
+        continue;
+      }
+      const drop = prev.cachedInput - cur.cachedInput;
+      // If the very next step on the same execution rebounds to >=85% of `prev.cachedInput`,
+      // the prefix was NOT broken — it was a single-step upstream replica miss/load-balance jitter.
+      const nextModel = next
+        ? `${next.providerId ?? "unknown"}::${next.remoteModelId ?? "unknown"}`
+        : null;
+      const rebounded = Boolean(
+        next &&
+        nextModel === curModel &&
+        next.cachedInput !== null &&
+        next.cachedInput >= prev.cachedInput * 0.85,
+      );
+      const bucketKey = `${cur.agentId}::${curModel}`;
       const existing = bustBuckets.get(bucketKey);
       if (existing) {
         existing.count += 1;
         existing.maxDrop = Math.max(existing.maxDrop, drop);
+        existing.persistent ||= !rebounded;
       } else {
-        bustBuckets.set(bucketKey, { agentId: call.agentId, modelKey, count: 1, maxDrop: drop });
+        bustBuckets.set(bucketKey, {
+          agentId: cur.agentId,
+          modelKey: curModel,
+          count: 1,
+          maxDrop: drop,
+          persistent: !rebounded,
+        });
       }
     }
-    lastCachedByExecution.set(sequenceKey, { cached: call.cachedInput, model: modelKey });
   }
   for (const bust of bustBuckets.values()) {
     alerts.push({
       code: "cache_bust",
-      severity: "critical",
-      title: `检测到 KV Cache 击穿（${bust.agentId}）`,
-      detail: `连续步骤中缓存命中出现断崖回落 ${bust.count} 次，单次最大跌落 ${bust.maxDrop.toLocaleString()} tokens。`,
-      suggestion: "检查循环内是否移除了 tools 定义、变更了 system 指令或修改了历史消息前缀。",
+      severity: bust.persistent ? "critical" : "warning",
+      title: bust.persistent
+        ? `检测到 KV Cache 击穿（${bust.agentId}）`
+        : `上游缓存副本抖动（${bust.agentId}）`,
+      detail: bust.persistent
+        ? `连续步骤中缓存命中出现断崖回落 ${bust.count} 次，单次最大跌落 ${bust.maxDrop.toLocaleString()} tokens。`
+        : `连续步骤中出现 ${bust.count} 次瞬时缓存回落（最大 ${bust.maxDrop.toLocaleString()} tokens），但下一步立即恢复命中，属于上游多副本路由抖动。`,
+      suggestion: bust.persistent
+        ? "检查循环内是否移除了 tools 定义、变更了 system 指令或修改了历史消息前缀。"
+        : "若希望进一步降低抖动，可在 OpenRouter 模型路由中固定单一支持隐式缓存的上游供应商。",
       agentId: bust.agentId,
       modelKey: bust.modelKey,
       callCount: bust.count,

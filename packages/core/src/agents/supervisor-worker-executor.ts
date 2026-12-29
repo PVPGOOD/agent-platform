@@ -11,8 +11,9 @@ import {
 import type { ProgressTriggerReason } from "../runs/progress-state-machine.js";
 import type { SteeringUrgency } from "../runs/steering.js";
 import { formatLocalTime } from "./context.js";
+import { createExecutionLedger } from "./execution-guardrails.js";
 import type { MemoryService } from "./memory-service.js";
-import { ExecutionBudgetError, type ExecutionLedger } from "./runner.js";
+import { ExecutionBudgetError } from "./runner.js";
 import {
   buildWorkerHandoffPayload,
   safeParseJson,
@@ -21,14 +22,12 @@ import {
   type SubagentSupervisorDeps,
 } from "./supervisor-types.js";
 import { clampSubagentOutput } from "./tool-pipeline.js";
-import { WorkerBudget } from "./worker-budget.js";
 import {
   buildChildAgentDefinition,
   buildWorkerVolatileTail,
   createWorkerContextBuilder,
   filterCatalogByToolGroups,
   loadRequestedSkills,
-  resolveWorkerToolBudget,
 } from "./worker-context-builder.js";
 
 export interface SupervisedExecutorHost {
@@ -154,21 +153,10 @@ export async function executeSupervisedWorker(
     const childAllowedTools = childCatalog.map((item) => item.contract.name);
     const childLazyRuntime = new LazyToolRuntime(childCatalog);
 
-    const { calls: effectiveToolCalls, rounds: effectiveToolRounds } = resolveWorkerToolBudget(
-      definition,
-      {
-        depth: opts.depth,
-        maxToolCalls: opts.maxToolCalls,
-        maxToolRounds: opts.maxToolRounds,
-      },
-    );
-
     const childDef = buildChildAgentDefinition({
       definition,
-      parentAgent: opts.parentAgent,
       childAllowedTools,
-      calls: effectiveToolCalls,
-      rounds: effectiveToolRounds,
+      budgetOverride: opts.budget,
     });
 
     const subagentMemoryCard = host.memoryService.buildSubagentCard(opts.archived, record.tier, [
@@ -205,18 +193,10 @@ export async function executeSupervisedWorker(
       checkpointsFor: () => checkpoints,
     })(0);
 
-    const ledger: ExecutionLedger = {
-      modelCalls: 0,
-      toolCalls: 0,
-      outputTokens: 0,
-      maxModelCalls: 40,
-      maxToolCalls: Math.max(40, effectiveToolCalls * 2),
-      maxOutputTokens: Math.max(childDef.budget.maxOutputTokens * 6, 48_000),
-    };
+    const ledger = createExecutionLedger();
     const artifacts = new ToolArtifactStore(`${record.runId}-${record.workerId.slice(0, 8)}`);
     const readCache = new Map<string, Promise<unknown>>();
     const refTable = new PayloadRefTable();
-    const workerBudget = new WorkerBudget(childDef.budget.softTotalTokens);
 
     let lastCheckedCheckpoints = 0;
     const recentToolSteps: string[] = [];
@@ -278,13 +258,10 @@ export async function executeSupervisedWorker(
         childDef,
         {
           input: record.task,
-          workerBudget,
           get context() {
             return contextBuilder();
           },
           volatileTail: buildWorkerVolatileTail({
-            calls: effectiveToolCalls,
-            rounds: effectiveToolRounds,
             guides,
             hasResumed: Boolean(opts.priorState),
             hasHandoff: Boolean(handoffPayload),
@@ -368,9 +345,7 @@ export async function executeSupervisedWorker(
         archived: opts.archived,
         parentAgent: opts.parentAgent,
         sandboxPaths: opts.sandboxPaths,
-        depth: opts.depth,
-        maxToolCalls: opts.maxToolCalls,
-        maxToolRounds: opts.maxToolRounds,
+        budget: opts.budget,
       });
       return;
     }

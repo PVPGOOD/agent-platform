@@ -85,8 +85,6 @@ export async function analyzeTurnIntent(
     references: input.references.slice(0, 6),
     ...(input.researchThreads?.length ? { researchThreads: input.researchThreads } : {}),
     ...(input.userHabits?.length ? { userHabits: input.userHabits.slice(0, 6) } : {}),
-    ...(input.memoryIndex?.length ? { memoryIndex: input.memoryIndex.slice(0, 20) } : {}),
-    ...(input.availableSkills?.length ? { availableSkills: input.availableSkills } : {}),
   };
   const parsed = await runLightweightJson(
     router,

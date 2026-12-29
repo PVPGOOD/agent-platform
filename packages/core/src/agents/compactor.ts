@@ -119,8 +119,8 @@ async function summarizeCompactSegment(
     budget: {
       ...agent.budget,
       wallMs: Math.max(agent.budget.wallMs, 90_000),
-      maxOutputTokens: Math.max(agent.budget.maxOutputTokens, 2_048),
-      maxOutputCharacters: Math.max(agent.budget.maxOutputCharacters, 6_000),
+      maxOutputTokens: Math.max(agent.budget.maxOutputTokens ?? 2_048, 2_048),
+      maxOutputCharacters: Math.max(agent.budget.maxOutputCharacters ?? 6_000, 6_000),
     },
   };
 

@@ -125,12 +125,24 @@ export interface ModelDecisionSummary {
   label: string;
   tone: "neutral" | "accent" | "success" | "warning" | "danger";
   toolNames: string[];
+  detail?: string;
   thinkingPreview?: string;
+}
+
+export function formatBudgetCompact(budget: Record<string, unknown> | undefined): string {
+  if (!budget) return "";
+  const parts: string[] = [];
+  if (typeof budget.wallMs === "number") parts.push(`${Math.round(budget.wallMs / 1000)}s`);
+  if (typeof budget.maxOutputTokens === "number")
+    parts.push(`out≤${formatTokens(budget.maxOutputTokens)}`);
+  if (typeof budget.reasoningEffort === "string") parts.push(budget.reasoningEffort);
+  return parts.join(" · ");
 }
 
 /**
  * Distills an LLM execution node into its visible decision:
- * did the model reply directly, call tools, dispatch a subagent, or fail?
+ * did the model reply directly, read skills, call tools, spawn/control subagents,
+ * make an async progress decision, or fail?
  */
 export function extractModelDecision(node: ExecutionNodeView): ModelDecisionSummary {
   const output =
@@ -142,18 +154,41 @@ export function extractModelDecision(node: ExecutionNodeView): ModelDecisionSumm
     : Array.isArray(output?.tool_calls)
       ? output.tool_calls
       : [];
-  const toolNames = rawCalls
+  const parsedCalls = rawCalls
     .map((call) => {
-      if (!call || typeof call !== "object") return "";
+      if (!call || typeof call !== "object") return null;
       const rec = call as Record<string, unknown>;
-      if (typeof rec.name === "string" && rec.name) return rec.name;
-      if (rec.function && typeof rec.function === "object") {
-        const fn = rec.function as Record<string, unknown>;
-        if (typeof fn.name === "string" && fn.name) return fn.name;
+      const fn =
+        rec.function && typeof rec.function === "object"
+          ? (rec.function as Record<string, unknown>)
+          : null;
+      const name =
+        typeof rec.name === "string" && rec.name
+          ? rec.name
+          : typeof fn?.name === "string" && fn.name
+            ? fn.name
+            : "";
+      if (!name) return null;
+      const rawArgs = rec.arguments ?? rec.args ?? fn?.arguments;
+      let args: Record<string, unknown> | undefined;
+      if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
+        args = rawArgs as Record<string, unknown>;
+      } else if (typeof rawArgs === "string") {
+        try {
+          const parsed = JSON.parse(rawArgs);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            args = parsed as Record<string, unknown>;
+          }
+        } catch {
+          // ignore unparsed JSON args
+        }
       }
-      return "";
+      return { name, args };
     })
-    .filter(Boolean);
+    .filter((entry): entry is { name: string; args: Record<string, unknown> | undefined } =>
+      Boolean(entry),
+    );
+  const toolNames = parsedCalls.map((c) => c.name);
 
   const thinking = recordedThinking(node);
   const thinkingPreview = thinking ? thinking.replace(/\s+/g, " ").trim().slice(0, 120) : undefined;
@@ -174,12 +209,74 @@ export function extractModelDecision(node: ExecutionNodeView): ModelDecisionSumm
       ...(thinkingPreview ? { thinkingPreview } : {}),
     };
   }
-  const hasDispatch = toolNames.some((n) => n === "agent_delegate" || n === "agent_resume");
-  if (hasDispatch) {
+  if (node.name === "subagent.progress_check") {
+    const decision = output?.decision === "reply" ? "主动汇报" : "保持静默";
     return {
-      label: toolNames.some((n) => n === "agent_resume") ? "续接 Subagent" : "派发 Subagent",
+      label: `阶段决策 · ${decision}`,
+      tone: output?.decision === "reply" ? "accent" : "neutral",
+      toolNames: [],
+      ...(thinkingPreview ? { thinkingPreview } : {}),
+    };
+  }
+  if (node.name === "subagent.verify_silent") {
+    const decision = output?.decision === "reply" ? "补充纠偏" : "核验无误";
+    return {
+      label: `静默核验 · ${decision}`,
+      tone: output?.decision === "reply" ? "warning" : "success",
+      toolNames: [],
+      ...(thinkingPreview ? { thinkingPreview } : {}),
+    };
+  }
+  if (node.name === "subagent.async_complete") {
+    return {
+      label: "异步回流汇总",
+      tone: "success",
+      toolNames: [],
+      ...(thinkingPreview ? { thinkingPreview } : {}),
+    };
+  }
+  const spawnCalls = parsedCalls.filter((c) => c.name === "subagent_spawn");
+  if (spawnCalls.length > 0) {
+    const detail = spawnCalls
+      .map((c) => {
+        const tier = typeof c.args?.tier === "string" ? c.args.tier : "fast";
+        const mode = typeof c.args?.mode === "string" ? c.args.mode : "sync";
+        const budget =
+          c.args?.budget && typeof c.args.budget === "object"
+            ? formatBudgetCompact(c.args.budget as Record<string, unknown>)
+            : "";
+        return `${tier}/${mode}${budget ? ` (${budget})` : ""}`;
+      })
+      .join(" · ");
+    return {
+      label: spawnCalls.length > 1 ? `并行派发 ${spawnCalls.length} 个 Subagent` : "派发 Subagent",
       tone: "accent",
       toolNames,
+      ...(detail ? { detail } : {}),
+      ...(thinkingPreview ? { thinkingPreview } : {}),
+    };
+  }
+  const controlCall = parsedCalls.find((c) => c.name === "subagent_control");
+  if (controlCall) {
+    const action = typeof controlCall.args?.action === "string" ? controlCall.args.action : "";
+    return {
+      label: action ? `调控 Subagent (${action})` : "调控 Subagent",
+      tone: "warning",
+      toolNames,
+      ...(thinkingPreview ? { thinkingPreview } : {}),
+    };
+  }
+  if (toolNames.length > 0 && toolNames.every((n) => n === "skills_read")) {
+    const names = parsedCalls.flatMap((c) =>
+      Array.isArray(c.args?.names)
+        ? c.args.names.filter((v): v is string => typeof v === "string")
+        : [],
+    );
+    return {
+      label: "读取技能",
+      tone: "neutral",
+      toolNames,
+      ...(names.length ? { detail: names.join(", ") } : {}),
       ...(thinkingPreview ? { thinkingPreview } : {}),
     };
   }

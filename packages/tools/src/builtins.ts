@@ -63,14 +63,10 @@ export interface ToolExecInput {
   code: string;
   timeoutMs?: number | undefined;
 }
-export interface DelegateBudget {
-  depth?: "quick" | "standard" | "deep" | undefined;
-  toolGroups?: string[] | undefined;
-  skills?: string[] | undefined;
-  handoffFrom?: string | undefined;
-  progress?: string | undefined;
-  maxToolCalls?: number | undefined;
-  maxToolRounds?: number | undefined;
+export interface WorkerBudgetOverrideInput {
+  wallMs?: number | undefined;
+  maxOutputTokens?: number | undefined;
+  reasoningEffort?: "none" | "low" | "medium" | "high" | undefined;
 }
 export interface SubagentSpawnInput {
   tier: "fast" | "heavy";
@@ -83,37 +79,20 @@ export interface SubagentSpawnInput {
   dependsOn?: string[] | undefined;
   pipeline?: { escalateTo: "heavy"; reason?: string | undefined } | undefined;
   initialReply?: string | undefined;
-  depth?: "quick" | "standard" | "deep" | undefined;
   progress?: string | undefined;
-  maxToolCalls?: number | undefined;
-  maxToolRounds?: number | undefined;
+  budget?: WorkerBudgetOverrideInput | undefined;
 }
 export interface SubagentControlInput {
   action: "list" | "inspect" | "steer" | "pause" | "resume" | "finalize" | "cancel";
   workerId?: string | undefined;
   message?: string | undefined;
+  budget?: WorkerBudgetOverrideInput | undefined;
 }
 export interface BuiltinToolHandlers {
   read(input: ConversationReadInput): unknown;
-  delegate(
-    template: string,
-    tasks: string[],
-    context: ToolContext,
-    budget?: DelegateBudget,
-  ): Promise<unknown>;
   subagentSpawn?(input: SubagentSpawnInput, context: ToolContext): Promise<unknown>;
   subagentControl?(input: SubagentControlInput, context: ToolContext): Promise<unknown> | unknown;
-  resume?(
-    sessionId: string,
-    task: string,
-    context: ToolContext,
-    budget: DelegateBudget,
-  ): Promise<unknown>;
-  status?(): unknown;
-  compact?(sessionId: string): unknown;
-  stop?(id: string, mode: "pause" | "finalize"): unknown;
   send?(text: string, choices?: string[]): Promise<{ sent: boolean }>;
-  destroy?(sessionId: string): Promise<unknown>;
   saveMemory?(input: MemorySaveInput, context: ToolContext): unknown;
   recallMemory?(input: MemoryRecallInput, context: ToolContext): unknown;
   checkpointResearch?(finding: string, handoff: boolean): unknown;
@@ -239,13 +218,6 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       limit: z.number().int().min(1).max(20).default(10),
     })
     .strict();
-  const templateValues = [
-    ...new Set([
-      ...templates,
-      ...(templates.includes("fast") ? ["research"] : []),
-      ...(templates.includes("heavy") ? ["coding"] : []),
-    ]),
-  ];
   const toolGroupsSchema = z
     .array(z.string().trim().min(1).max(48))
     .max(6)
@@ -256,51 +228,37 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     .max(4)
     .optional()
     .describe("可选：为子执行器预加载的按需 Skill 名称列表");
-  const delegateSchema = z
-    .object({
-      template: z
-        .enum(templateValues as [string, ...string[]])
-        .describe("执行器能力档位：fast（轻量快速执行器）或 heavy（深度推理与变更执行器）"),
-      depth: z
-        .enum(["quick", "standard", "deep"])
-        .optional()
-        .describe("投入深度：quick / standard / deep"),
-      toolGroups: toolGroupsSchema,
-      skills: skillsSchema,
-      handoffFrom: z.uuid().optional().describe("可选：承接前序子任务的 sessionId 交接快照"),
-      progress: z
-        .string()
-        .trim()
-        .max(280)
-        .default("")
-        .describe("可选：派单同时发给用户的简短说明；无需打断时填空串"),
-      tasks: z
-        .array(z.string().trim().min(1).max(4000))
-        .min(1)
-        .max(4)
-        .describe("1–4 项并行执行的独立子任务"),
-      maxToolCalls: z
+  const progressSchema = z
+    .string()
+    .trim()
+    .max(280)
+    .default("")
+    .describe("可选：派单同时发给用户的简短说明；无需打断时填空串");
+  const workerBudgetOverrideSchema = z
+    .strictObject({
+      wallMs: z
         .number()
         .int()
-        .min(2)
-        .max(40)
+        .min(5_000)
+        .max(1_800_000)
         .optional()
-        .describe("可选单任务工具调用预算上限"),
-      maxToolRounds: z.number().int().min(1).max(18).optional().describe("可选单任务轮次上限"),
+        .describe("可选：按当前领域/深度动态调整单任务超时毫秒数（5,000–1,800,000）"),
+      maxOutputTokens: z
+        .number()
+        .int()
+        .min(16)
+        .max(131_072)
+        .optional()
+        .describe("可选：按场景动态调整单次生成输出 token 上限（16–131,072）"),
+      reasoningEffort: z
+        .enum(["none", "low", "medium", "high"])
+        .optional()
+        .describe("可选：按任务深度动态调整推理强度（none / low / medium / high）"),
     })
-    .strict();
-  const sessionSchema = z.strictObject({
-    sessionId: z.uuid().describe("subagents 或本轮交接返回的 sessionId"),
-  });
-  const resumeSchema = sessionSchema.extend({
-    depth: delegateSchema.shape.depth,
-    toolGroups: toolGroupsSchema,
-    skills: skillsSchema,
-    task: z.string().trim().min(1).max(4000).describe("只写这次新增的证据缺口或工作"),
-    progress: delegateSchema.shape.progress,
-    maxToolCalls: delegateSchema.shape.maxToolCalls,
-    maxToolRounds: delegateSchema.shape.maxToolRounds,
-  });
+    .optional()
+    .describe(
+      "可选：按领域与场景深度动态微调本次子任务的超时、输出上限或思考强度（受平台安全上限约束）",
+    );
   const researchSearchSchema = z
     .object({
       query: z.string().trim().min(1).max(200).optional().describe("空格分隔关键词"),
@@ -636,10 +594,8 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
                   .describe(
                     "可选：verify_silent 模式下用 1–2 句精炼记录待核实的核心结论要点（≤150 字，切勿把完整长回复提前写进参数里）",
                   ),
-                depth: delegateSchema.shape.depth,
-                progress: delegateSchema.shape.progress,
-                maxToolCalls: delegateSchema.shape.maxToolCalls,
-                maxToolRounds: delegateSchema.shape.maxToolRounds,
+                progress: progressSchema,
+                budget: workerBudgetOverrideSchema,
               })
               .strict()
               .refine(
@@ -650,11 +606,11 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
               handlers.subagentSpawn
                 ? handlers.subagentSpawn(input, context)
                 : { status: "unavailable" },
-            300_000,
+            1_800_000,
           ),
           define(
             "subagent_control",
-            "管理当前会话中的后台子任务：list（查看状态）、inspect（查详情/证据）、steer（运行中纠偏补充）、pause（暂停保留检查点）、resume（续接）、finalize（按已有证据提前收尾）、cancel（中止取消）。",
+            "管理当前会话中的后台子任务：list（查看状态）、inspect（查详情/证据）、steer（运行中纠偏补充）、pause（暂停保留检查点）、resume（续接并可选微调预算）、finalize（按已有证据提前收尾）、cancel（中止取消）。",
             z
               .object({
                 action: z.enum([
@@ -680,60 +636,13 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
                   .max(2000)
                   .optional()
                   .describe("steer 或 resume 时注入的自然语言补充/纠偏指令"),
+                budget: workerBudgetOverrideSchema,
               })
               .strict(),
             async (input, context, handlers) =>
               handlers.subagentControl
                 ? handlers.subagentControl(input, context)
                 : { status: "unavailable" },
-          ),
-          define(
-            "agent_delegate",
-            "新建 1–4 项并行子任务并返回 sessionId；按能力档位派发，可通过 toolGroups 裁剪可见工具面、skills 预加载指南或 handoffFrom 承接前序交接。",
-            delegateSchema,
-            ({ template, tasks, progress, ...budget }, context, handlers) =>
-              handlers.delegate(
-                template,
-                tasks,
-                context,
-                progress ? { ...budget, progress } : budget,
-              ),
-            300_000,
-          ),
-          define(
-            "agent_resume",
-            "沿用已有子任务上下文补充后续工作，可动态调整 toolGroups / skills。",
-            resumeSchema,
-            async ({ sessionId, task, progress, ...budget }, context, handlers) =>
-              handlers.resume?.(
-                sessionId,
-                task,
-                context,
-                progress ? { ...budget, progress } : budget,
-              ) ?? { status: "unavailable" },
-            300_000,
-          ),
-          define(
-            "agent_status",
-            "查看运行中任务的阶段发现、耗时、最近输入与窗口、累计用量、缓存命中率和可精简字符数。事件自动通知，禁止轮询。",
-            z.strictObject({}),
-            async (_, __, h) => h.status?.() ?? [],
-          ),
-          define(
-            "agent_compact",
-            "仅当还有多步工作且旧结果占用明显时，申请在活动任务的下一轮精简较早的工具正文。保留最近一批结果和证据记录，可能损失前缀缓存。queued 不代表已经完成。",
-            sessionSchema,
-            async ({ sessionId }, _, h) => h.compact?.(sessionId) ?? { status: "unavailable" },
-          ),
-          ...(["pause", "finalize"] as const).map((mode) =>
-            define(
-              "agent_" + mode,
-              mode === "pause"
-                ? "暂停当前任务，保留证据供以后续接。"
-                : "立即结束取证并取回现有材料，由你据此回答。",
-              sessionSchema,
-              async ({ sessionId }, _, h) => h.stop?.(sessionId, mode) ?? { status: "unavailable" },
-            ),
           ),
           define(
             "send_message",
@@ -757,20 +666,19 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
             async ({ question, options, query }, ctx, h) => {
               const sent = await h.send?.(question, options);
               if (!sent?.sent || !query) return sent ?? { sent: false };
-              return h.delegate("fast", ["快速背景预查并简短交接：" + query], ctx, {
-                depth: "quick",
-                maxToolCalls: 4,
-                maxToolRounds: 2,
-              });
+              return h.subagentSpawn
+                ? h.subagentSpawn(
+                    {
+                      tier: "fast",
+                      mode: "sync",
+                      tasks: ["快速背景预查并简短交接（浅查即可，无需深挖）：" + query],
+                      budget: { wallMs: 30_000, reasoningEffort: "none" },
+                    },
+                    ctx,
+                  )
+                : { status: "unavailable" };
             },
-            300000,
-          ),
-          define(
-            "agent_destroy",
-            "仅用户要求弃用或确认任务重复、已被替代且无独有成果时关闭续接，保留历史与证据。正常交付或低命中无需销毁。",
-            sessionSchema,
-            async ({ sessionId }, _context, handlers) =>
-              handlers.destroy?.(sessionId) ?? { status: "unavailable" },
+            1_800_000,
           ),
         ]
       : []),

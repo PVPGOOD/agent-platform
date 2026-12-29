@@ -260,6 +260,13 @@
 .page-container--wide {
   max-width: 1536px;
 }
+.page-container--fluid {
+  max-width: none;
+  padding: var(--space-5) clamp(16px, 2vw, 28px);
+}
+.page-container--fluid .page-heading {
+  margin-bottom: var(--space-5);
+}
 .page-heading-actions {
   display: flex;
   gap: var(--space-2);

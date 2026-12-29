@@ -159,18 +159,7 @@ export class LiveRun {
 
   needsWait(names: string[]) {
     return (
-      this.busy &&
-      names.some((name) =>
-        [
-          "subagent_control",
-          "agent_status",
-          "agent_compact",
-          "agent_pause",
-          "agent_finalize",
-          "agent_destroy",
-          "send_message",
-        ].includes(name),
-      )
+      this.busy && names.some((name) => name === "subagent_control" || name === "send_message")
     );
   }
 

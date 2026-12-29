@@ -13,6 +13,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  FlaskConical,
   HardDrive,
   LogOut,
   MessageSquare,
@@ -36,6 +37,7 @@ import { Tools } from "./pages/Tools.js";
 import { Audit } from "./pages/Audit.js";
 import { Ops } from "./pages/Ops.js";
 import { Skills } from "./pages/Skills.js";
+import { Regression } from "./pages/Regression.js";
 import { Login } from "./pages/Login.js";
 import { consoleBuild } from "./components/BuildInfo.js";
 import { Button } from "./components/ui/Button.js";
@@ -54,6 +56,7 @@ const pages = [
   { id: "simulator", label: "调试工作台", icon: MessageSquare },
   { id: "runs", label: "执行记录", icon: Activity },
   { id: "usage", label: "Token 统计", icon: BarChart3 },
+  { id: "regression", label: "回归评测", icon: FlaskConical },
   { id: "memory", label: "记忆", icon: BookOpen },
   { id: "providers", label: "供应商与模型", icon: Plug },
   { id: "agents", label: "Agent 配置", icon: Bot },
@@ -65,10 +68,10 @@ const pages = [
   { id: "settings", label: "控制台设置", icon: Settings2 },
 ] as const;
 const navGroups = [
-  { label: "核心", items: pages.slice(0, 4) },
-  { label: "智能体与扩展", items: pages.slice(4, 8) },
-  { label: "安全与运维", items: pages.slice(8, 10) },
-  { label: "系统", items: pages.slice(10, 12) },
+  { label: "核心", items: pages.slice(0, 5) },
+  { label: "智能体与扩展", items: pages.slice(5, 9) },
+  { label: "安全与运维", items: pages.slice(9, 11) },
+  { label: "系统", items: pages.slice(11, 13) },
 ] as const;
 type Page = (typeof pages)[number]["id"];
 const consoleRoute = () => window.location.hash.slice(1);
@@ -430,7 +433,15 @@ function AuthenticatedConsole({
         </header>
         <main
           id="main-content"
-          className={`page-container ${page === "simulator" ? "page-container--workbench" : page === "providers" ? "page-container--wide" : ""}`}
+          className={`page-container ${
+            page === "simulator"
+              ? "page-container--workbench"
+              : page === "regression" || page === "runs"
+                ? "page-container--fluid"
+                : page === "providers"
+                  ? "page-container--wide"
+                  : ""
+          }`}
           tabIndex={-1}
         >
           {page === "simulator" && (
@@ -438,6 +449,7 @@ function AuthenticatedConsole({
           )}
           {page === "runs" && <Runs api={api} />}
           {page === "usage" && <Usage api={api} />}
+          {page === "regression" && <Regression api={api} />}
           {page === "memory" && <Memory api={api} />}
           {page === "providers" && <Providers api={api} />}
           {page === "agents" && (

@@ -430,7 +430,12 @@ test("POST /api/v1/configuration/reset-defaults resets persona, subagents, agent
         guardEnabled?: boolean;
         persona?: typeof DEFAULT_CHAT_PERSONA;
         responseSegment?: typeof DEFAULT_RESPONSE_SEGMENT;
-        budget: { wallMs: number; maxOutputTokens: number; maxOutputCharacters: number };
+        budget: {
+          wallMs: number;
+          maxOutputTokens?: number;
+          maxOutputCharacters?: number;
+          maxContextTokens?: number;
+        };
       };
     }[];
     const main = initialAgents.find((a) => a.id === "chat.main")!;

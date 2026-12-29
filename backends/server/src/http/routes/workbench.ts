@@ -23,7 +23,7 @@ import { chatAgent } from "@agent-platform/domains";
 import { messageText } from "@agent-platform/protocol";
 import { BUILTIN_MOCK_CONNECTOR_ID, connectorHttpUrl } from "../../connectors/manager.js";
 import { HttpError } from "../../errors.js";
-import type { RouteContext } from "./shared.js";
+import { buildExecutionViewFromStore, type RouteContext } from "./shared.js";
 
 export function registerWorkbenchRoutes(ctx: RouteContext): void {
   const { app, route, id, cursor, enrichRuns, deps } = ctx;
@@ -322,49 +322,9 @@ export function registerWorkbenchRoutes(ctx: RouteContext): void {
     if (!run) throw new HttpError(404, "NOT_FOUND", "Run 不存在");
     return enrichRuns([run])[0]!;
   });
-  route("GET", "/runs/:id/execution", executionViewSchema, (request) => {
-    const runId = id(request);
-    const run = store.runs.get(runId);
-    if (!run) throw new HttpError(404, "NOT_FOUND", "Run 不存在");
-    const routeTrace = run.trace.find(({ stage }) => stage === "sampling.route");
-    const tierMatch = routeTrace ? /\btier=(casual|lookup|deep)\b/.exec(routeTrace.detail) : null;
-    const samplingTier = tierMatch ? (tierMatch[1] as "casual" | "lookup" | "deep") : undefined;
-    const inputs = [
-      {
-        messageId: run.messageId,
-        kind: run.selectionOf ? ("selection" as const) : ("initial" as const),
-        at: run.createdAt,
-      },
-      ...(run.mergedInputs ?? []),
-    ];
-    const messages = new Map(
-      store.archive
-        .messagesByIds(
-          run.conversationKey,
-          inputs.map((i) => i.messageId),
-        )
-        .map((m) => [m.id, m.message]),
-    );
-    return {
-      runId,
-      nodes: store.executions.list(runId),
-      prompts: inputs.flatMap(({ messageId, kind, at }) => {
-        const msg = messages.get(messageId);
-        if (!msg) return [];
-        return [
-          {
-            id: messageId,
-            kind,
-            at,
-            sentAt: msg.sentAt,
-            sender: msg.sender.nickname || msg.sender.userId,
-            text: messageText(msg).trim() || "（非文本消息）",
-          },
-        ];
-      }),
-      ...(samplingTier ? { samplingTier } : {}),
-    };
-  });
+  route("GET", "/runs/:id/execution", executionViewSchema, (request) =>
+    buildExecutionViewFromStore(store, id(request)),
+  );
   route("GET", "/tools", z.array(toolViewSchema), () =>
     tools(configuration.agent().id).map((tool) => ({
       name: tool.contract.name,

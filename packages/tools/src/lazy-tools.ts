@@ -19,9 +19,6 @@ const BLOCKED_SCRIPT_EAGER_TOOLS = new Set([
   "tool_exec",
   "subagent_spawn",
   "subagent_control",
-  "agent_delegate",
-  "agent_session_send",
-  "agent_session_close",
 ]);
 
 export type CompactParamSpec = CompactParamAnnotation;

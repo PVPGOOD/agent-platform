@@ -105,7 +105,7 @@ export class OpenAIProvider implements ModelProvider {
         {
           model: request.modelId,
           messages: history,
-          max_tokens: request.maxOutputTokens,
+          ...(request.maxOutputTokens === undefined ? {} : { max_tokens: request.maxOutputTokens }),
           stream: true,
           stream_options: { include_usage: true },
           ...(frame.tools.length
@@ -271,7 +271,9 @@ export class OpenAIProvider implements ModelProvider {
           input,
           ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
           ...(frame.promptCacheKey ? { prompt_cache_key: frame.promptCacheKey } : {}),
-          max_output_tokens: request.maxOutputTokens,
+          ...(request.maxOutputTokens === undefined
+            ? {}
+            : { max_output_tokens: request.maxOutputTokens }),
           stream: true,
           ...(frame.tools.length
             ? {

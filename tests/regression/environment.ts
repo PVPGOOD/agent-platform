@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, rm } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { ApiClient } from "@agent-platform/api-contracts";
@@ -10,16 +10,36 @@ import { buildInfo } from "../../deploy/build-info.js";
 import { createApplication } from "../../backends/server/src/app.js";
 import { projectRoot, readConfig } from "../../backends/server/src/config.js";
 import { temporaryDirectory, waitFor } from "../helpers.js";
-import { createRegressionConnector, type Transport } from "./transport.js";
+import { RegressionConnector, type RegressionTransport } from "./connector.js";
 
 const runCommand = promisify(execFile);
 
-function copyConfiguration(
+export type RegressionSandboxMode = "auto" | "host" | "docker";
+
+async function canUseDockerImage(image: string): Promise<boolean> {
+  try {
+    await runCommand("docker", ["image", "inspect", image], {
+      timeout: 5_000,
+      windowsHide: true,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Mirrors production settings (model bindings, MCP servers, builtin/plugin configs,
+ * agent-mcp assignments, extension state) into an isolated SQLite database
+ * without copying any real conversation history or touching real chat groups.
+ */
+async function copyProductionConfiguration(
   sourcePath: string,
   destination: string,
   mcpEndpointIds: string[],
-  withMcp: boolean,
-) {
+  hostWorkspaceDir: string,
+  sandboxMode: RegressionSandboxMode,
+): Promise<{ dockerEnabled: boolean }> {
   const source = new DatabaseSync(sourcePath, { readOnly: true });
   try {
     const isolated = new PlatformStore(destination);
@@ -29,26 +49,40 @@ function copyConfiguration(
         .get();
       if (!configuration) throw new Error("没有已保存的模型配置");
       isolated.settings.set("configuration", JSON.parse(String(configuration.data)));
-      if (!withMcp) return false;
 
       const endpoints = new Set(mcpEndpointIds.map((id) => `mcp:${id}`));
-      const mcpRows = source
+      const rows = source
         .prepare(
-          "SELECT key, data FROM settings WHERE key LIKE 'mcp:%' OR key LIKE 'agent-mcp:%' OR key GLOB 'builtin-*:configuration' OR key LIKE 'mcp-plugin:%:config'",
+          "SELECT key, data FROM settings WHERE key LIKE 'mcp:%' OR key LIKE 'agent-mcp:%' OR key GLOB 'builtin-*:configuration' OR key LIKE 'mcp-plugin:%:config' OR key LIKE 'extensions:%'",
         )
         .all();
       let dockerEnabled = false;
-      for (const row of mcpRows) {
+      for (const row of rows) {
         const key = String(row.key);
         if (key.startsWith("mcp:") && !endpoints.has(key)) continue;
-        const data = JSON.parse(String(row.data));
+        const data = JSON.parse(String(row.data)) as Record<string, unknown>;
         if (key === "builtin-sandbox:configuration") {
-          data.workspaceDir = "";
-          dockerEnabled = data.enabled === true && data.mode === "docker";
+          const enabled = data.enabled === true;
+          const configuredMode = data.mode === "docker" ? "docker" : "host";
+          const image =
+            typeof data.image === "string" && data.image.trim()
+              ? data.image.trim()
+              : "agent-platform-sandbox:alpine";
+          let effectiveMode: "docker" | "host" = configuredMode;
+          if (enabled) {
+            if (sandboxMode === "host") {
+              effectiveMode = "host";
+            } else if (sandboxMode === "auto" && configuredMode === "docker") {
+              effectiveMode = (await canUseDockerImage(image)) ? "docker" : "host";
+            }
+          }
+          data.mode = effectiveMode;
+          data.workspaceDir = effectiveMode === "host" ? hostWorkspaceDir : "";
+          dockerEnabled = enabled && effectiveMode === "docker";
         }
         isolated.settings.set(key, data);
       }
-      return dockerEnabled;
+      return { dockerEnabled };
     } finally {
       isolated.close();
     }
@@ -58,39 +92,55 @@ function copyConfiguration(
 }
 
 export async function withRegressionEnvironment<T>(
-  transport: Transport,
-  withMcp: boolean,
+  transport: RegressionTransport,
   execute: (env: {
     application: Awaited<ReturnType<typeof createApplication>>;
-    connector: ReturnType<typeof createRegressionConnector>;
+    connector: RegressionConnector;
     databasePath: string;
-    transport: Transport;
+    transport: RegressionTransport;
     api: ApiClient;
   }) => Promise<T>,
+  options?: {
+    /** Optional persistent SQLite path so Console can inspect native runs live & post-run. */
+    databasePath?: string;
+    sandboxMode?: RegressionSandboxMode;
+  },
 ): Promise<T> {
-  const env = resolve(projectRoot, ".env");
-  if (existsSync(env)) process.loadEnvFile(env);
+  const envFile = resolve(projectRoot, ".env");
+  if (existsSync(envFile)) process.loadEnvFile(envFile);
   const config = readConfig();
   if (!existsSync(config.keyPath)) throw new Error("找不到现有主密钥，请先在调试台保存模型配置");
   const directory = await temporaryDirectory("regression");
-  const databasePath = join(directory, "platform.sqlite");
+  const persistentDb = Boolean(options?.databasePath);
+  const databasePath = options?.databasePath
+    ? resolve(options.databasePath)
+    : join(directory, "platform.sqlite");
+  if (persistentDb) await mkdir(dirname(databasePath), { recursive: true });
+  const hostWorkspaceDir = join(directory, "workspace");
+  await mkdir(hostWorkspaceDir, { recursive: true });
   const connectorToken = crypto.randomUUID();
   const apiToken = crypto.randomUUID();
-  const mcpEndpoints = withMcp ? (config.mcpEndpoints ?? {}) : {};
-  let connector: ReturnType<typeof createRegressionConnector> | undefined;
+  const mcpEndpoints = config.mcpEndpoints ?? {};
+  let connector: RegressionConnector | undefined;
   let application: Awaited<ReturnType<typeof createApplication>> | undefined;
   let sandboxDockerNamespace: string | undefined;
   try {
-    if (copyConfiguration(config.databasePath, databasePath, Object.keys(mcpEndpoints), withMcp))
+    const { dockerEnabled } = await copyProductionConfiguration(
+      config.databasePath,
+      databasePath,
+      Object.keys(mcpEndpoints),
+      hostWorkspaceDir,
+      options?.sandboxMode ?? "auto",
+    );
+    if (dockerEnabled) {
       sandboxDockerNamespace = `agent-platform-regression-${crypto.randomUUID()}`;
-    connector = createRegressionConnector(
+    }
+    connector = new RegressionConnector(
       join(directory, "connector.sqlite"),
       connectorToken,
       transport,
     );
-    await connector.listen({ host: "127.0.0.1", port: 0 });
-    const address = connector.server.address();
-    if (!address || typeof address === "string") throw new Error("回归连接器没有监听地址");
+    const connectorUrl = await connector.listen();
     application = await createApplication(
       {
         ...config,
@@ -103,14 +153,14 @@ export async function withRegressionEnvironment<T>(
         databasePath,
         apiToken,
         connectorToken,
-        connectorUrl: `ws://127.0.0.1:${address.port}/ws`,
+        connectorUrl,
         mcpEndpoints,
         ...(sandboxDockerNamespace ? { sandboxDockerNamespace } : {}),
       },
       undefined,
-      { officialDocsMcp: withMcp },
+      { officialDocsMcp: true },
     );
-    // Regression harness defaults background memory organization OFF; memory scenarios opt in explicitly.
+    // Regression defaults background memory organization OFF; memory scenarios opt in explicitly.
     application.platform.setMemoryOrganizationEnabled(false);
     const addressUrl = await application.app.listen({ host: "127.0.0.1", port: 0 });
     const manager = application.connector;
@@ -132,11 +182,27 @@ export async function withRegressionEnvironment<T>(
       try {
         await connector?.close();
       } finally {
+        if (persistentDb && existsSync(databasePath)) {
+          // Strip copied settings (including encrypted provider/MCP credentials) while keeping
+          // native runs, execution_nodes, messages, and deliveries intact for ExecutionInspector.
+          try {
+            const cleanup = new DatabaseSync(databasePath);
+            try {
+              cleanup.exec("DELETE FROM settings;");
+              cleanup.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+            } finally {
+              cleanup.close();
+            }
+          } catch {
+            // Best-effort sanitization on shutdown.
+          }
+        }
         if (sandboxDockerNamespace) {
-          // These names are unique to this run. Docker may be absent or the sandbox unused.
-          const options = { timeout: 15_000, windowsHide: true };
-          await runCommand("docker", ["rm", "-f", sandboxDockerNamespace], options).catch(() => {});
-          await runCommand("docker", ["volume", "rm", sandboxDockerNamespace], options).catch(
+          const cmdOptions = { timeout: 15_000, windowsHide: true };
+          await runCommand("docker", ["rm", "-f", sandboxDockerNamespace], cmdOptions).catch(
+            () => {},
+          );
+          await runCommand("docker", ["volume", "rm", sandboxDockerNamespace], cmdOptions).catch(
             () => {},
           );
         }

@@ -83,6 +83,106 @@ export interface RouteContext {
 
 const CREATED_POST_PATHS = new Set(["/providers", "/models", "/simulator/messages"]);
 
+export function enrichRunsFromStore<
+  T extends ReturnType<PlatformStore["runs"]["page"]>["items"][number],
+>(store: PlatformStore, configuration: ConfigurationService, runs: readonly T[]) {
+  if (!runs.length) return [];
+  const mainAgentId = configuration.agent().id;
+  const summaries = store.executions.runSummaries(
+    runs.map((r) => r.id),
+    mainAgentId,
+  );
+  const messages = store.archive.messagesByRawIds(runs.map((r) => r.messageId));
+  const conversations = new Map(store.archive.conversations().map((c) => [c.id, c] as const));
+  const providers = new Map(configuration.providers().map((p) => [p.id, p] as const));
+  const models = new Map(configuration.models().map((m) => [m.id, m] as const));
+  return runs.map((run) => {
+    const msg = messages.get(run.messageId);
+    const conv = conversations.get(run.conversationKey);
+    const summary = summaries.get(run.id);
+    const modelId = summary?.modelId ?? run.modelId;
+    const model = modelId ? models.get(modelId) : undefined;
+    const providerId = summary?.providerId ?? model?.connectionId;
+    const provider = providerId ? providers.get(providerId) : undefined;
+    const rawText = msg ? messageText(msg.message).replace(/\s+/g, " ").trim() : "";
+    const excerpt = rawText.length > 160 ? `${rawText.slice(0, 160)}…` : rawText;
+    const connectorId = msg?.connectorId ?? conv?.connectorId;
+    const platform = msg?.message.conversation.platform ?? conv?.platform;
+    const conversationName = conv?.name ?? msg?.message.conversation.name;
+    const senderName = msg
+      ? msg.message.sender.nickname?.trim() || msg.message.sender.userId
+      : undefined;
+    const modelName = model?.name ?? summary?.remoteModelId ?? run.modelId;
+    const providerName =
+      provider?.name ?? (providerId === "mock" ? "本地 Mock" : providerId ? providerId : undefined);
+    const wallSpanMs = Math.max(
+      0,
+      new Date(run.updatedAt).getTime() - new Date(run.createdAt).getTime(),
+    );
+    return {
+      ...run,
+      ...(connectorId ? { connectorId } : {}),
+      ...(platform ? { platform } : {}),
+      ...(conversationName ? { conversationName } : {}),
+      ...(senderName ? { senderName } : {}),
+      ...(excerpt ? { messageExcerpt: excerpt } : {}),
+      ...(providerName ? { providerName } : {}),
+      ...(modelName ? { modelName } : {}),
+      ttftMs: summary?.ttftMs ?? null,
+      durationMs: summary?.durationMs ?? wallSpanMs,
+      tokensPerSec: summary?.tokensPerSec ?? null,
+      inputTokens: summary?.inputTokens ?? null,
+      outputTokens: summary?.outputTokens ?? null,
+      cachedInputTokens: summary?.cachedInputTokens ?? null,
+      llmCalls: summary?.llmCalls ?? 0,
+      toolCalls: summary?.toolCalls ?? 0,
+    };
+  });
+}
+
+export function buildExecutionViewFromStore(store: PlatformStore, runId: string) {
+  const run = store.runs.get(runId);
+  if (!run) throw new HttpError(404, "NOT_FOUND", "Run 不存在");
+  const routeTrace = run.trace.find(({ stage }) => stage === "sampling.route");
+  const tierMatch = routeTrace ? /\btier=(casual|lookup|deep)\b/.exec(routeTrace.detail) : null;
+  const samplingTier = tierMatch ? (tierMatch[1] as "casual" | "lookup" | "deep") : undefined;
+  const inputs = [
+    {
+      messageId: run.messageId,
+      kind: run.selectionOf ? ("selection" as const) : ("initial" as const),
+      at: run.createdAt,
+    },
+    ...(run.mergedInputs ?? []),
+  ];
+  const messages = new Map(
+    store.archive
+      .messagesByIds(
+        run.conversationKey,
+        inputs.map((i) => i.messageId),
+      )
+      .map((m) => [m.id, m.message]),
+  );
+  return {
+    runId,
+    nodes: store.executions.list(runId),
+    prompts: inputs.flatMap(({ messageId, kind, at }) => {
+      const msg = messages.get(messageId);
+      if (!msg) return [];
+      return [
+        {
+          id: messageId,
+          kind,
+          at,
+          sentAt: msg.sentAt,
+          sender: msg.sender.nickname || msg.sender.userId,
+          text: messageText(msg).trim() || "（非文本消息）",
+        },
+      ];
+    }),
+    ...(samplingTier ? { samplingTier } : {}),
+  };
+}
+
 export function createRouteContext(app: FastifyInstance, deps: RouteDependencies): RouteContext {
   const { store, configuration } = deps;
   const paths: Record<string, Record<string, unknown>> = {};
@@ -155,61 +255,8 @@ export function createRouteContext(app: FastifyInstance, deps: RouteDependencies
     z.object({ cursor: z.coerce.number().int().positive().safe().optional() }).parse(request.query)
       .cursor;
 
-  const enrichRuns: RouteContext["enrichRuns"] = (runs) => {
-    if (!runs.length) return [];
-    const mainAgentId = configuration.agent().id;
-    const summaries = store.executions.runSummaries(
-      runs.map((r) => r.id),
-      mainAgentId,
-    );
-    const messages = store.archive.messagesByRawIds(runs.map((r) => r.messageId));
-    const conversations = new Map(store.archive.conversations().map((c) => [c.id, c] as const));
-    const providers = new Map(configuration.providers().map((p) => [p.id, p] as const));
-    const models = new Map(configuration.models().map((m) => [m.id, m] as const));
-    return runs.map((run) => {
-      const msg = messages.get(run.messageId);
-      const conv = conversations.get(run.conversationKey);
-      const summary = summaries.get(run.id);
-      const modelId = summary?.modelId ?? run.modelId;
-      const model = modelId ? models.get(modelId) : undefined;
-      const providerId = summary?.providerId ?? model?.connectionId;
-      const provider = providerId ? providers.get(providerId) : undefined;
-      const rawText = msg ? messageText(msg.message).replace(/\s+/g, " ").trim() : "";
-      const excerpt = rawText.length > 160 ? `${rawText.slice(0, 160)}…` : rawText;
-      const connectorId = msg?.connectorId ?? conv?.connectorId;
-      const platform = msg?.message.conversation.platform ?? conv?.platform;
-      const conversationName = conv?.name ?? msg?.message.conversation.name;
-      const senderName = msg
-        ? msg.message.sender.nickname?.trim() || msg.message.sender.userId
-        : undefined;
-      const modelName = model?.name ?? summary?.remoteModelId ?? run.modelId;
-      const providerName =
-        provider?.name ??
-        (providerId === "mock" ? "本地 Mock" : providerId ? providerId : undefined);
-      const wallSpanMs = Math.max(
-        0,
-        new Date(run.updatedAt).getTime() - new Date(run.createdAt).getTime(),
-      );
-      return {
-        ...run,
-        ...(connectorId ? { connectorId } : {}),
-        ...(platform ? { platform } : {}),
-        ...(conversationName ? { conversationName } : {}),
-        ...(senderName ? { senderName } : {}),
-        ...(excerpt ? { messageExcerpt: excerpt } : {}),
-        ...(providerName ? { providerName } : {}),
-        ...(modelName ? { modelName } : {}),
-        ttftMs: summary?.ttftMs ?? null,
-        durationMs: summary?.durationMs ?? wallSpanMs,
-        tokensPerSec: summary?.tokensPerSec ?? null,
-        inputTokens: summary?.inputTokens ?? null,
-        outputTokens: summary?.outputTokens ?? null,
-        cachedInputTokens: summary?.cachedInputTokens ?? null,
-        llmCalls: summary?.llmCalls ?? 0,
-        toolCalls: summary?.toolCalls ?? 0,
-      };
-    });
-  };
+  const enrichRuns: RouteContext["enrichRuns"] = (runs) =>
+    enrichRunsFromStore(store, configuration, runs);
 
   return { app, deps, paths, route, id, cursor, enrichRuns };
 }

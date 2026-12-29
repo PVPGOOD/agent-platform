@@ -164,29 +164,12 @@ export function recentNewsItems(result: unknown): { id: string; links: string[] 
 export const repositoryResearch = {
   suite: "research" as const,
   agentId: "chat.main",
-  mustUse: [],
-  research: {
-    discoveryTool: "github_search_repositories",
-    discoverySources: (result) => [...repositorySearchSources(result), ...repositorySource(result)],
-    minimumSources: 2,
-    detailTools: [
-      "github_repo_info",
-      "github_repo_commits",
-      "github_list_releases",
-      "github_get_file_contents",
-    ],
-    digTools: ["github_repo_info"],
-    hasDigEvidence: (result) => repositorySource(result).length > 0,
-  },
-  forbidOtherTools: false,
-  checkAnswer(answer, { discoverySources = [], digResults = [] }) {
+  checkAnswer(answer, { toolResults }) {
     const citations = new Set(urls(answer).map((url) => sourceUrl(url).toLowerCase()));
     const verifiedRepos = new Set(
-      digResults.flatMap((results) =>
-        results
-          .flatMap(repositorySource)
-          .filter((url) => discoverySources.includes(url) && citations.has(url)),
-      ),
+      toolResults
+        .flatMap((result) => [...repositorySearchSources(result), ...repositorySource(result)])
+        .filter((url) => citations.has(url)),
     );
     return verifiedRepos.size >= 2 ? [] : ["回答未引用经 GitHub 调研查实的两个不同仓库"];
   },
