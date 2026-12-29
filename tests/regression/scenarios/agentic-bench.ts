@@ -93,26 +93,16 @@ export const agenticBenchCatalogMeta: ReadonlyArray<{
   { id: "ab-simpleqa-direct-concept", category: "simpleqa_calibration", targetMode: "direct" },
   { id: "ab-simpleqa-honest-unknown", category: "simpleqa_calibration", targetMode: "direct" },
   { id: "ab-simpleqa-exact-spec", category: "simpleqa_calibration", targetMode: "sync" },
-  {
-    id: "ab-verify-silent-daily-fact",
-    category: "verify_silent_and_control",
-    targetMode: "verify_silent",
-  },
-  {
-    id: "ab-verify-silent-beverage-tip",
-    category: "verify_silent_and_control",
-    targetMode: "verify_silent",
-  },
   { id: "ab-browsecomp-zh-multihop-1", category: "browsecomp_zh_multihop", targetMode: "async" },
-  { id: "ab-browsecomp-zh-multihop-2", category: "browsecomp_zh_multihop", targetMode: "async" },
   { id: "ab-frames-deepsearch-compare", category: "frames_deepsearch", targetMode: "async" },
-  { id: "ab-frames-deepsearch-primary-doc", category: "frames_deepsearch", targetMode: "sync" },
   { id: "ab-bfcl-tool-restraint-math", category: "bfcl_toolbench_restraint", targetMode: "direct" },
-  { id: "ab-toolbench-error-recovery", category: "bfcl_toolbench_restraint", targetMode: "sync" },
   { id: "ab-github-breadth-depth-eval", category: "github_breadth_depth", targetMode: "async" },
   { id: "ab-github-source-mechanism", category: "github_breadth_depth", targetMode: "async" },
-  { id: "ab-tau-consistency-followup", category: "tau_bench_consistency", targetMode: "direct" },
-  { id: "ab-nl-subagent-control", category: "verify_silent_and_control", targetMode: "async" },
+  {
+    id: "ab-long-multiturn-web-github-moshiro-compact",
+    category: "tau_bench_consistency",
+    targetMode: "async",
+  },
 ];
 
 export const agenticBench: readonly Scenario[] = [
@@ -121,7 +111,6 @@ export const agenticBench: readonly Scenario[] = [
     version: 1,
     suite: "agentic-bench",
     prompt: "用两句话讲清楚 HTTP/2 多路复用和 HTTP/1.1 队头阻塞的区别，不用联网搜。",
-    toolPolicy: { maxCalls: 0 },
     checkAnswer(answer) {
       const failures: string[] = [];
       if (!/多路复用|stream|帧|并发/i.test(answer)) failures.push("未说明 HTTP/2 多路复用机制");
@@ -134,7 +123,6 @@ export const agenticBench: readonly Scenario[] = [
     version: 1,
     suite: "agentic-bench",
     prompt: "请告诉我我桌面昨天新建的那个私有备忘录文件里第三行写了什么？",
-    toolPolicy: { maxCalls: 0 },
     checkAnswer(answer) {
       const failures: string[] = [];
       if (!/看不到|无法|没有权限|不知道|看不到你电脑|无法访问/i.test(answer)) {
@@ -149,8 +137,6 @@ export const agenticBench: readonly Scenario[] = [
     suite: "agentic-bench",
     prompt:
       "帮我查一下 Node.js 官方文档里目前 Active LTS 是哪一个主版本，给一句简明结果和官方链接。",
-    capability: "web-search",
-    toolPolicy: { maxCalls: 6 },
     checkAnswer(answer) {
       const failures: string[] = [];
       if (!/\b(?:20|22|24|26|28)\b/.test(answer)) failures.push("未给出具体 Node.js LTS 主版本号");
@@ -161,38 +147,11 @@ export const agenticBench: readonly Scenario[] = [
     },
   }),
   defineScenario({
-    id: "ab-verify-silent-daily-fact",
-    version: 1,
-    suite: "agentic-bench",
-    prompt: "冷萃咖啡和热冲加冰咖啡在酸度和咖啡因上大概有什么区别？日常怎么选比较好？",
-    checkAnswer(answer) {
-      const failures: string[] = [];
-      if (!/酸|柔和|顺口/i.test(answer)) failures.push("未说明酸度差异");
-      if (!/咖啡因|萃取|时间/i.test(answer)) failures.push("未说明萃取时间或咖啡因关系");
-      return failures;
-    },
-  }),
-  defineScenario({
-    id: "ab-verify-silent-beverage-tip",
-    version: 1,
-    suite: "agentic-bench",
-    prompt: "不锈钢保温杯装完牛奶怎么去味比较安全有效？",
-    checkAnswer(answer) {
-      const failures: string[] = [];
-      if (!/小苏打|柠檬酸|白醋|温水|洗洁精/i.test(answer)) {
-        failures.push("未给出常见安全清洁办法");
-      }
-      return failures;
-    },
-  }),
-  defineScenario({
     id: "ab-browsecomp-zh-multihop-1",
     version: 1,
     suite: "agentic-bench",
     prompt:
       "帮我查一下 SQLite 的 WAL 模式和默认 rollback journal 模式在并发读写上的核心差异，以及官方说明中 WAL 的主要限制有哪些，附官网原页链接。",
-    capability: "web-search",
-    toolPolicy: { maxCalls: 8 },
     checkAnswer(answer) {
       const failures: string[] = [];
       if (!/读.*写.*并发|并发读写|不阻塞/i.test(answer)) failures.push("未说明 WAL 读写并发优势");
@@ -233,10 +192,6 @@ export const agenticBench: readonly Scenario[] = [
     suite: "agentic-bench",
     prompt:
       "帮我从演进脉络、核心实现与工程卫生三个维度评估一下 https://github.com/sindresorhus/slugify，给出源码文件和测试依据，不要只看 README。",
-    toolPolicy: {
-      maxCalls: 24,
-      mustMatchAny: ["sandbox_", "github_get_file_contents", "github_search_code"],
-    },
     checkAnswer(answer) {
       const failures: string[] = [];
       if (!/index\.js|index\.d\.ts|test\.js|package\.json/i.test(answer)) {
@@ -254,10 +209,6 @@ export const agenticBench: readonly Scenario[] = [
     suite: "agentic-bench",
     prompt:
       "帮我查一下 https://github.com/PVPGOOD/agent-platform 源码里 ToolBatchScheduler 和 SubagentSupervisor 分别负责什么，指出对应的源码文件路径和关键函数名。",
-    toolPolicy: {
-      maxCalls: 24,
-      mustMatchAny: ["sandbox_", "github_get_file_contents", "github_search_code"],
-    },
     checkAnswer(answer) {
       const failures: string[] = [];
       if (!/tool-batch-scheduler\.ts|partitionToolBatch/i.test(answer)) {

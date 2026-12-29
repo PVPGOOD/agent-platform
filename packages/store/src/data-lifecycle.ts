@@ -77,7 +77,7 @@ export class DataLifecycleRepository {
       this.coldDir = join(base, "cold");
       this.walPath = `${dbPath}-wal`;
     }
-    this.ensureDomainVersions();
+    if (!this.db.readOnly) this.ensureDomainVersions();
   }
 
   invalidateStatusCache(): void {
@@ -732,7 +732,7 @@ export class DataLifecycleRepository {
       this.db.sql.exec("DETACH DATABASE restore_src");
     }
     this.db.runMigrations({ skipBackup: true });
-    this.ensureDomainVersions();
+    if (!this.db.readOnly) this.ensureDomainVersions();
     this.invalidateStatusCache();
     return { restoredId: safeName, safetyBackup };
   }
@@ -973,7 +973,7 @@ export class DataLifecycleRepository {
       this.db.sql.exec("PRAGMA foreign_keys=ON");
     }
 
-    this.ensureDomainVersions();
+    if (!this.db.readOnly) this.ensureDomainVersions();
     this.invalidateStatusCache();
     return {
       domains,

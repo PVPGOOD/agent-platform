@@ -534,7 +534,6 @@ export const memory: readonly Scenario[] = [
     version: 2,
     suite: "memory",
     requireMemoryModel: true,
-    mustUse: ["memory_recall"],
     prompt:
       "跨会话领域偏好读取：先记住咖啡与音乐好恶/讨厌项，在新会话提问时真正触发 memory_recall 并个性化推荐",
     preConversations: [

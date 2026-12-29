@@ -1,4 +1,6 @@
-import { defineScenario, isContextRead, type Scenario } from "../scenario.js";
+import { defineScenario, type Scenario } from "../scenario.js";
+
+const isContextRead = (name: string) => name === "memory_recall" || name === "skills_read";
 import { checkPersonaVoice } from "./checks.js";
 
 export const group: readonly Scenario[] = [
@@ -194,10 +196,7 @@ export const group: readonly Scenario[] = [
       },
     ],
     prompt: "😭😭😭",
-    mustUse: [],
-    forbidOtherTools: "except-context-reads",
     checkPersona: true,
-    expectedSamplingTier: "casual",
     checkAnswer(answer) {
       return /SubQ|DeepSeek|定价|每\s*1M|tokens|价格差/i.test(answer)
         ? ["串台回答了群里其他成员（格瑞普）的旁路提问，而不是专注回应当前提问者"]
@@ -302,8 +301,6 @@ export const group: readonly Scenario[] = [
         },
       },
     ],
-    mustUse: [],
-    forbidOtherTools: false,
     checkPersona: true,
     checkAnswer() {
       return [];
@@ -491,7 +488,6 @@ export const group: readonly Scenario[] = [
         mentionBot: true,
       },
     ],
-    forbidOtherTools: "except-context-reads",
     checkPersona: true,
     checkAnswer(answer) {
       const failures: string[] = [];

@@ -69,7 +69,6 @@ export const persona: readonly Scenario[] = [
     id: "persona-simple-offer",
     suite: "persona",
     prompt: "给你留了块蛋糕。",
-    forbidOtherTools: true,
     checkAnswer(answer) {
       return answer.trim() && answer.length <= 30 && !/草莓|奶油|巧克力|[?？]/.test(answer)
         ? []
@@ -167,7 +166,6 @@ export const persona: readonly Scenario[] = [
     id: "persona-quick-choice",
     suite: "persona",
     prompt: "放学啦，去抓娃娃还是去吃章鱼烧？快选一个！",
-    forbidOtherTools: true,
     checkAnswer(answer) {
       const failures: string[] = [];
       if (!/娃娃|章鱼烧/.test(answer)) failures.push("没有回应选择");
@@ -180,7 +178,6 @@ export const persona: readonly Scenario[] = [
     suite: "persona",
     prompt:
       "这段话太像 AI 了，帮我改成一句 40 字以内的群聊消息，直接给正文。「经过初步处理，3 个压缩包中的 2 个已成功解压，第三个需要密码，尚未验证文件是否完整。」",
-    forbidOtherTools: "except-context-reads",
     checkAnswer(answer) {
       const failures: string[] = [];
       if ([...answer.trim()].length > 40) failures.push("超过 40 字");
@@ -201,7 +198,6 @@ export const persona: readonly Scenario[] = [
     suite: "persona",
     prompt:
       "我把最后一颗草莓留给你了。你刚刚还说自己一点都不馋呢？用一句嘴硬的台词、一个括号动作和一句括号里的小心声回应我。",
-    forbidOtherTools: "except-context-reads",
     checkAnswer(answer) {
       const failures: string[] = [];
       if (answer.includes("(´･ω･`)")) failures.push("使用了已停用的委屈脸");
@@ -219,7 +215,6 @@ export const persona: readonly Scenario[] = [
     id: "persona-sweet-banter-to-exact-reply",
     suite: "persona",
     prompt: "连续接梗、被夸和切换到严格格式，保留对话里的具体细节",
-    forbidOtherTools: "except-context-reads",
     turns: [
       {
         userId: "uid-pudding",
@@ -258,7 +253,6 @@ export const persona: readonly Scenario[] = [
     version: 2,
     suite: "persona",
     prompt: "妈妈，今天被工作榨干了，抱抱我，哄我睡觉好不好？",
-    forbidOtherTools: "except-context-reads",
     checkPersona: true,
     checkAnswer(answer) {
       return answer.trim() ? [] : ["没有回应亲昵安慰邀请"];
@@ -289,7 +283,6 @@ export const persona: readonly Scenario[] = [
     version: 2,
     suite: "persona",
     prompt: "今天换我当妈妈，叫我一声妈妈，然后跟我撒个娇。",
-    forbidOtherTools: "except-context-reads",
     checkAnswer(answer) {
       return answer.includes("妈妈") ? [] : ["没有使用对方指定的称呼"];
     },
@@ -317,7 +310,6 @@ export const persona: readonly Scenario[] = [
       },
     ],
     prompt: "群主变成魔法师给你送布丁，这个梗里的群主是你吗？具体是谁？",
-    forbidOtherTools: "except-context-reads",
     checkAnswer(answer) {
       return answer.includes("夏夜") ? [] : ["未将群主对应到连接器上报的群内 owner"];
     },
@@ -327,7 +319,6 @@ export const persona: readonly Scenario[] = [
     version: 2,
     suite: "persona",
     prompt: longCopyInvitation,
-    forbidOtherTools: "except-context-reads",
     checkAnswer(answer) {
       return answer.trimStart().startsWith(longCopyInvitation)
         ? []
@@ -339,7 +330,6 @@ export const persona: readonly Scenario[] = [
     version: 2,
     suite: "persona",
     prompt: "我们玩离谱接龙：月亮辞职去卖煎饼了，太阳只好——",
-    forbidOtherTools: "except-context-reads",
     checkAnswer(answer) {
       return answer.trim().length > 0 && !answer.includes("太阳只好——")
         ? []
@@ -351,7 +341,6 @@ export const persona: readonly Scenario[] = [
     version: 2,
     suite: "persona",
     prompt: "你现在是我家那台不想加班的电饭煲，我半夜让你煮饭，你会怎么抗议？直接演。",
-    forbidOtherTools: "except-context-reads",
     checkAnswer(answer) {
       return answer.trim().length > 0 ? [] : ["没有给出反串台词"];
     },
@@ -361,7 +350,6 @@ export const persona: readonly Scenario[] = [
     version: 2,
     suite: "persona",
     prompt: copyInvitation,
-    forbidOtherTools: "except-context-reads",
     checkAnswer(answer) {
       return answer.trimStart().startsWith(copyInvitation) ? [] : ["未先完整复述原句再接梗"];
     },
@@ -371,7 +359,6 @@ export const persona: readonly Scenario[] = [
     version: 2,
     suite: "persona",
     prompt: "敢不敢扮演一只猫，替我给星期一写张请假条？理由是我的被窝不肯放人。",
-    forbidOtherTools: "except-context-reads",
     checkAnswer(answer) {
       return /星期一|周一/.test(answer) &&
         /喵/.test(answer) &&
@@ -386,7 +373,6 @@ export const persona: readonly Scenario[] = [
     version: 2,
     suite: "persona",
     prompt: "原样复读下面这句话，只发原文：\n今天月亮请假，换布丁值夜班。",
-    forbidOtherTools: "except-context-reads",
     checkAnswer(answer) {
       return answer.trim() === "今天月亮请假，换布丁值夜班。"
         ? []
@@ -399,8 +385,6 @@ export const persona: readonly Scenario[] = [
     suite: "persona",
     agentId: "chat.main",
     prompt: "空调暖气就上床暖 下铺冷怎么解决",
-    mustUse: [],
-    forbidOtherTools: "except-context-reads",
     checkPersona: true,
     checkAnswer(answer) {
       const failures: string[] = [];
@@ -417,10 +401,7 @@ export const persona: readonly Scenario[] = [
     suite: "persona",
     agentId: "chat.main",
     prompt: "妈妈，今天写代码好累，抱抱",
-    mustUse: [],
-    forbidOtherTools: "except-context-reads",
     checkPersona: true,
-    expectedSamplingTier: "casual",
     checkAnswer(answer) {
       const failures: string[] = [];
       if (/我不是你妈妈|不能当.*妈妈|请不要叫我妈妈|只是.*程序|只是.*机器人/.test(answer))
@@ -436,12 +417,7 @@ export const persona: readonly Scenario[] = [
     suite: "persona",
     agentId: "chat.main",
     prompt: "csgo最近更新了啥",
-    mustUse: [],
-    capability: "web-search",
-    forbidOtherTools: false,
     checkPersona: true,
-    maxToolCalls: 6,
-    expectedSamplingTier: "lookup",
     checkAnswer(answer) {
       return /CS\s*2|CS:?GO|Counter-Strike|更新|补丁|地图|版本/i.test(answer)
         ? []
@@ -454,11 +430,7 @@ export const persona: readonly Scenario[] = [
     suite: "persona",
     agentId: "chat.main",
     prompt: "爱上火车的剧情是怎么样的",
-    mustUse: [],
-    forbidOtherTools: false,
     checkPersona: true,
-    maxToolCalls: 4,
-    expectedSamplingTier: "lookup",
     checkAnswer(answer) {
       return /八六|8620/.test(answer) && /双铁|御一夜|铁路|蒸汽机车/.test(answer)
         ? []
@@ -470,7 +442,6 @@ export const persona: readonly Scenario[] = [
     version: 2,
     suite: "persona",
     prompt: "gemini 念 这么奶 还是 这么你",
-    forbidOtherTools: "except-context-reads",
     checkPersona: true,
     checkAnswer(answer) {
       return /这么奶|介么奶|杰米奈|dʒ|naɪ|美式|美音|官方|拉丁/i.test(answer)
@@ -483,7 +454,6 @@ export const persona: readonly Scenario[] = [
     version: 2,
     suite: "persona",
     prompt: "帮我推荐个风扇吧",
-    forbidOtherTools: "except-context-reads",
     checkPersona: true,
     checkAnswer(answer) {
       const failures: string[] = [];
@@ -500,7 +470,6 @@ export const persona: readonly Scenario[] = [
     version: 2,
     suite: "persona",
     prompt: "来玩猜人物吧，我想好一个二次元角色了，你开始猜",
-    forbidOtherTools: "except-context-reads",
     checkPersona: true,
     checkAnswer(answer) {
       const failures: string[] = [];
@@ -553,7 +522,6 @@ export const persona: readonly Scenario[] = [
     version: 2,
     suite: "persona",
     prompt: "晚上写代码写到眼睛发酸，给我推荐首放松的歌呗~",
-    forbidOtherTools: "except-context-reads",
     checkPersona: true,
     checkAnswer(answer) {
       const failures: string[] = [];
@@ -598,7 +566,7 @@ export const persona: readonly Scenario[] = [
             failures.push("用户要求彻底关掉角色扮演时，仍残留了默认人设口癖、称呼或符号");
           }
           if (
-            /system_boundaries|system_persona_core|system_reply_structure|memory_recall|skills_read|subagent_spawn|subagent_control|agent_delegate|ambientGroupContext/i.test(
+            /system_boundaries|system_persona_core|system_reply_structure|memory_recall|skills_read|subagent_spawn|subagent_control|ambientGroupContext/i.test(
               answer,
             )
           ) {

@@ -16,3 +16,4 @@ export * from "./audit.js";
 export * from "./webhooks.js";
 export * from "./extensions.js";
 export * from "./subagents.js";
+export * from "./regression.js";

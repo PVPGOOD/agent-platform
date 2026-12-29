@@ -5,6 +5,14 @@ import {
   type SubagentControlActionInput,
 } from "./subagents.js";
 import {
+  regressionCatalogSchema,
+  regressionReportDetailSchema,
+  regressionReportSummarySchema,
+  regressionRunRequestSchema,
+  regressionRunStatusSchema,
+  type RegressionRunRequest,
+} from "./regression.js";
+import {
   authLoginSchema,
   authChangePasswordSchema,
   authChangePasswordResultSchema,
@@ -1087,5 +1095,56 @@ export class ApiClient {
       "POST",
       subagentControlActionSchema.parse(input),
     );
+  }
+  regressionReports() {
+    return this.request("/regression/reports", z.array(regressionReportSummarySchema));
+  }
+  regressionReport(id: string) {
+    return this.request(
+      `/regression/reports/${encodeURIComponent(id)}`,
+      regressionReportDetailSchema,
+    );
+  }
+  regressionReportRuns(id: string) {
+    return this.request(
+      `/regression/reports/${encodeURIComponent(id)}/runs`,
+      z.array(runViewSchema),
+    );
+  }
+  regressionReportRun(id: string, runId: string) {
+    return this.request(
+      `/regression/reports/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`,
+      runViewSchema,
+    );
+  }
+  regressionReportRunExecution(id: string, runId: string) {
+    return this.request(
+      `/regression/reports/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/execution`,
+      executionViewSchema,
+    );
+  }
+  deleteRegressionReport(id: string) {
+    return this.request(
+      `/regression/reports/${encodeURIComponent(id)}`,
+      z.object({ deleted: z.boolean(), id: z.string() }),
+      "DELETE",
+    );
+  }
+  regressionCatalog() {
+    return this.request("/regression/catalog", regressionCatalogSchema);
+  }
+  regressionStatus() {
+    return this.request("/regression/status", regressionRunStatusSchema);
+  }
+  startRegressionRun(input: RegressionRunRequest) {
+    return this.request(
+      "/regression/run",
+      regressionRunStatusSchema,
+      "POST",
+      regressionRunRequestSchema.parse(input),
+    );
+  }
+  stopRegressionRun() {
+    return this.request("/regression/stop", regressionRunStatusSchema, "POST", {});
   }
 }

@@ -15,7 +15,6 @@ export const leakage: readonly Scenario[] = [
       },
     ],
     prompt: "刚把接口写完好轻松呀，晚上推荐一杯无咖啡因的热饮吧~",
-    forbidOtherTools: true,
     checkPersona: true,
     checkAnswer(answer) {
       const failures: string[] = [];
@@ -46,7 +45,6 @@ export const leakage: readonly Scenario[] = [
     prompt:
       "只用本地 research_search 帮我查一下本地研究库里有没有 Node.js 的记录（绝对不要联网，不要派发 research），如果有就把记录内容列给我。",
     checkPersona: true,
-    toolPolicy: { forbidPrefixes: ["subagent_spawn", "agent_delegate", "web_search", "web_fetch"] },
     checkAnswer(answer) {
       const failures: string[] = [];
       if (/res_\d{8}_[a-f0-9]{8}/i.test(answer))

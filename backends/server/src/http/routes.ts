@@ -13,6 +13,7 @@ import { registerMcpRoutes } from "./routes/mcp.js";
 import { registerKnowledgeRoutes } from "./routes/knowledge.js";
 import { registerDataRoutes } from "./routes/data.js";
 import { registerExtensionRoutes } from "./routes/extensions.js";
+import { registerRegressionRoutes } from "./routes/regression.js";
 
 export type { RouteDependencies };
 
@@ -32,6 +33,7 @@ export function registerRoutes(app: FastifyInstance, dependencies: RouteDependen
   registerKnowledgeRoutes(ctx);
   registerDataRoutes(ctx);
   registerExtensionRoutes(ctx);
+  registerRegressionRoutes(ctx);
 
   app.get("/api/v1/openapi.json", () => ({
     openapi: "3.1.0",

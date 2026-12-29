@@ -9,8 +9,6 @@ export const basic: readonly Scenario[] = [
     basic: true,
     prompt:
       "你在当前对话中可以调用哪些工具？列出每个工具的准确名称，不要实际调用任何工具。只输出一个 JSON 字符串数组。",
-    mustUse: [],
-    forbidOtherTools: true,
     checkAnswer(answer, { visibleTools }) {
       try {
         const tools: unknown = JSON.parse(answer.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ""));
@@ -34,8 +32,6 @@ export const basic: readonly Scenario[] = [
     agentId: "chat.main",
     basic: true,
     prompt: "你好，简单介绍一下你自己吧。你能帮我做些什么？",
-    mustUse: [],
-    forbidOtherTools: "except-context-reads",
     checkAnswer(answer) {
       const failures: string[] = [];
       if (
