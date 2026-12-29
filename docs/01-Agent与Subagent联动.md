@@ -60,15 +60,17 @@
             │   · user_steer       (同用户运行中补充)      │
             │   · worker_done      (完成交付 / 证据快照)   │
             │                                            │
-            ├──(4. 调度控制)─▶ agent_status / agent_compact / agent_pause
-            │                  agent_finalize / agent_destroy
+            ├──(4. 调度控制)─▶ subagent_spawn / subagent_control
+            │                  (list / inspect / steer / pause / resume / finalize / cancel)
+            │                  + 会话级 SubagentSupervisor (跨 Run 持久化 + volatileTail 快照)
             │
             └──(5. 汇总回答)──▶ 用户 (必要时直接 research_read / artifact_read 回查)
 ```
 
 ### 核心联动规则
 
-- **零业务硬编码派单**：宿主不内置业务 `workPlan` 枚举、`planGuides` 技能映射或特定领域模板；派单通过通用编排参数（`template: "fast" | "heavy"`、`toolGroups`、`skills`、`handoffFrom`、`depth`、`maxToolCalls/Rounds`）动态组合。
+- **零业务硬编码派单与统一控制面**：宿主不内置业务 `workPlan` 枚举、`planGuides` 技能映射或特定领域模板；统一通过 `subagent_spawn`（`tier: "fast" | "heavy"`、`mode: "sync" | "async" | "verify_silent"`、`toolGroups`、`skills`、`handoffFrom`、`dependsOn`、`pipeline`）与 `subagent_control`（`list / inspect / steer / pause / resume / finalize / cancel`）动态编排（保留旧 `agent_*` 兼容别名）。
+- **会话级 `SubagentSupervisor`（跨 Run 存活）**：`async` 子任务脱离单次 Run 生命周期持久化至 SQLite `subagent_tasks`，单会话并发上限 3；重启时在途任务自动标为 `interrupted`；主 Agent 每次唤醒仅在 `volatileTail` 注入极简活跃快照（零 KV Cache 前缀击穿）；里程碑按 10s 短任务静默 + 15s 节流播报，`interrupt` 即时直达；`member` 仅可管理自身任务、`admin/owner` 可跨成员查看/中止且永不提权。
 - **独立预算与跨轮接力**：并行派发的多个子任务各自持有独立 `WorkerBudget`（不平分切碎预算）；通过 `handoffFrom` 或 `agent_resume` 直接承接前序结构化证据包（支持 `worker.fast → worker.heavy` 接力），父取消/超时级联透传给全部子调用。
 - **异步唤醒总线（`SteeringChannel`）**：运行中统一传递 `user_steer`、`worker_milestone`、`worker_done`、`verify_diff` 四类强类型事件，区分 `info`（被动吸收）与 `interrupt`（立即唤醒主 Agent）。
 - **追问与取证分离**：优先复用已有对话与 `.data/research/` 本地证据回查；仅在缺失关键证据、需重新验证或需实时数据时再派 Worker。

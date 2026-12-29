@@ -121,7 +121,7 @@ test("data lifecycle: selective reset preserves config, identities, and memory i
     seedAllDomains(dir, dbPath, store);
 
     const before = store.data.status();
-    assert.equal(before.schemaVersion, 2);
+    assert.equal(before.schemaVersion, store.migrationStatus.currentVersion);
     const byDomainBefore = new Map(before.domains.map((d) => [d.domain, d]));
     assert.equal(byDomainBefore.get("config")?.protected, true);
     assert.equal(byDomainBefore.get("identities")?.protected, true);

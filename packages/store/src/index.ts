@@ -1,4 +1,12 @@
-export type { SubagentSession } from "./subagents.js";
+export type {
+  SubagentSession,
+  SupervisedWorkerMilestone,
+  SupervisedWorkerMode,
+  SupervisedWorkerPipeline,
+  SupervisedWorkerRecord,
+  SupervisedWorkerStatus,
+  SupervisedWorkerTier,
+} from "./subagents.js";
 export { PlatformStore } from "./store.js";
 export { AuthRepository, type AuthOwnerSummary } from "./auth.js";
 export {

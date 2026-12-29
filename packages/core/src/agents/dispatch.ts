@@ -131,8 +131,24 @@ export function createDispatcher({
       : undefined;
     const authorizedHandoff =
       handoffSession && handoffSession.role === context.role ? handoffSession : undefined;
+    const supervisedHandoff =
+      !authorizedHandoff && requestedBudget?.handoffFrom
+        ? (() => {
+            const task = store.subagents.getTask(requestedBudget.handoffFrom);
+            if (!task || task.conversationKey !== archived.conversationKey) return undefined;
+            if (task.actorId !== actorId && task.role !== context.role) return undefined;
+            return {
+              untrusted: true,
+              workerId: task.workerId,
+              tier: task.tier,
+              status: task.status,
+              task: task.task.slice(0, 300),
+              ...(task.output ? { output: task.output.slice(0, 4000) } : {}),
+            };
+          })()
+        : undefined;
     const resumed = formatResumedSession(previous);
-    const handoff = formatResumedSession(authorizedHandoff);
+    const handoff = formatResumedSession(authorizedHandoff) ?? supervisedHandoff;
     if (previous) trace("subagent.continued", previous.sessionId);
 
     const taskState = effectiveTasks.map((task) => {

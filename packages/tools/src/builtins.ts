@@ -72,6 +72,27 @@ export interface DelegateBudget {
   maxToolCalls?: number | undefined;
   maxToolRounds?: number | undefined;
 }
+export interface SubagentSpawnInput {
+  tier: "fast" | "heavy";
+  mode?: "sync" | "async" | "verify_silent" | undefined;
+  task?: string | undefined;
+  tasks?: string[] | undefined;
+  toolGroups?: string[] | undefined;
+  skills?: string[] | undefined;
+  handoffFrom?: string | undefined;
+  dependsOn?: string[] | undefined;
+  pipeline?: { escalateTo: "heavy"; reason?: string | undefined } | undefined;
+  initialReply?: string | undefined;
+  depth?: "quick" | "standard" | "deep" | undefined;
+  progress?: string | undefined;
+  maxToolCalls?: number | undefined;
+  maxToolRounds?: number | undefined;
+}
+export interface SubagentControlInput {
+  action: "list" | "inspect" | "steer" | "pause" | "resume" | "finalize" | "cancel";
+  workerId?: string | undefined;
+  message?: string | undefined;
+}
 export interface BuiltinToolHandlers {
   read(input: ConversationReadInput): unknown;
   delegate(
@@ -80,6 +101,8 @@ export interface BuiltinToolHandlers {
     context: ToolContext,
     budget?: DelegateBudget,
   ): Promise<unknown>;
+  subagentSpawn?(input: SubagentSpawnInput, context: ToolContext): Promise<unknown>;
+  subagentControl?(input: SubagentControlInput, context: ToolContext): Promise<unknown> | unknown;
   resume?(
     sessionId: string,
     task: string,
@@ -401,7 +424,11 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       requiredRole: "member",
       risk: name === "agent_destroy" ? "write" : "read",
       sideEffects: name === "agent_destroy",
-      idempotent: !name.startsWith("agent_") && name !== "send_message" && name !== "ask_question",
+      idempotent:
+        !name.startsWith("agent_") &&
+        !name.startsWith("subagent_") &&
+        name !== "send_message" &&
+        name !== "ask_question",
       scope: "conversation",
       timeoutMs,
       category: "builtin",
@@ -552,6 +579,110 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     ),
     ...(templates.length
       ? [
+          define(
+            "subagent_spawn",
+            "按能力档位（fast/heavy）与运行态（sync/async/verify_silent）派发 1–4 项子任务；async 立即返回不阻塞主对话，支持 toolGroups 裁剪、skills 预加载、handoffFrom 交接、dependsOn 扇出汇合与 pipeline 自动接力。",
+            z
+              .object({
+                tier: z
+                  .enum(["fast", "heavy"])
+                  .describe("执行器能力档位：fast（轻量高速）或 heavy（深度推理与变更）"),
+                mode: z
+                  .enum(["sync", "async", "verify_silent"])
+                  .default("sync")
+                  .describe(
+                    "运行态：sync（同步等待结果）、async（跨轮后台异步并实时进度通知）、verify_silent（先答后验静默校对）",
+                  ),
+                task: z
+                  .string()
+                  .trim()
+                  .min(1)
+                  .max(4000)
+                  .optional()
+                  .describe("单项子任务目标与验收要点（与 tasks 二选一）"),
+                tasks: z
+                  .array(z.string().trim().min(1).max(4000))
+                  .min(1)
+                  .max(4)
+                  .optional()
+                  .describe("1–4 项并行子任务（与 task 二选一）"),
+                toolGroups: toolGroupsSchema,
+                skills: skillsSchema,
+                handoffFrom: z
+                  .uuid()
+                  .optional()
+                  .describe("可选：承接前序子任务（workerId 或 sessionId）的证据包"),
+                dependsOn: z
+                  .array(z.uuid())
+                  .min(1)
+                  .max(4)
+                  .optional()
+                  .describe("可选：等待多个上游异步 workerId 全部完成后再汇合执行"),
+                pipeline: z
+                  .strictObject({
+                    escalateTo: z.literal("heavy"),
+                    reason: z.string().trim().min(1).max(300).optional(),
+                  })
+                  .optional()
+                  .describe("可选：fast 阶段完成后自动接力到 heavy 执行器"),
+                initialReply: z
+                  .string()
+                  .trim()
+                  .min(1)
+                  .max(1200)
+                  .optional()
+                  .describe("可选：verify_silent 模式下主 Agent 已给出的首句初步回复"),
+                depth: delegateSchema.shape.depth,
+                progress: delegateSchema.shape.progress,
+                maxToolCalls: delegateSchema.shape.maxToolCalls,
+                maxToolRounds: delegateSchema.shape.maxToolRounds,
+              })
+              .strict()
+              .refine(
+                (v) => Boolean(v.task) || Boolean(v.tasks?.length),
+                "必须提供 task 或 tasks 中的至少一项",
+              ),
+            async (input, context, handlers) =>
+              handlers.subagentSpawn
+                ? handlers.subagentSpawn(input, context)
+                : { status: "unavailable" },
+            300_000,
+          ),
+          define(
+            "subagent_control",
+            "管理当前会话中的后台子任务：list（查看状态）、inspect（查详情/证据）、steer（运行中纠偏补充）、pause（暂停保留检查点）、resume（续接）、finalize（按已有证据提前收尾）、cancel（中止取消）。",
+            z
+              .object({
+                action: z.enum([
+                  "list",
+                  "inspect",
+                  "steer",
+                  "pause",
+                  "resume",
+                  "finalize",
+                  "cancel",
+                ]),
+                workerId: z
+                  .string()
+                  .trim()
+                  .min(4)
+                  .max(64)
+                  .optional()
+                  .describe("目标子任务 workerId 或前 8 位前缀；仅 1 个候选任务时可省略"),
+                message: z
+                  .string()
+                  .trim()
+                  .min(1)
+                  .max(2000)
+                  .optional()
+                  .describe("steer 或 resume 时注入的自然语言补充/纠偏指令"),
+              })
+              .strict(),
+            async (input, context, handlers) =>
+              handlers.subagentControl
+                ? handlers.subagentControl(input, context)
+                : { status: "unavailable" },
+          ),
           define(
             "agent_delegate",
             "新建 1–4 项并行子任务并返回 sessionId；按能力档位派发，可通过 toolGroups 裁剪可见工具面、skills 预加载指南或 handoffFrom 承接前序交接。",

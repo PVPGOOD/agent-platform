@@ -1,5 +1,6 @@
 import { restoreGuides } from "./skill-reuse.js";
 import type { LiveRun, WorkerControl } from "./live-run.js";
+import type { SubagentSupervisor } from "./subagent-supervisor.js";
 import { createDispatcher } from "./dispatch.js";
 import {
   isLazyToolEntry,
@@ -60,6 +61,7 @@ export interface ExecutionOptions {
   sandboxPaths?: readonly string[];
   attachmentOnly?: boolean;
   live?: LiveRun | undefined;
+  supervisor?: SubagentSupervisor | undefined;
   control?: WorkerControl;
   guardEnabled: boolean;
   catalogFor(id: string): readonly ToolCatalogEntry[];
@@ -295,6 +297,91 @@ export function createExecution(
         },
       ),
     delegate: (...args) => dispatch(...args),
+    subagentSpawn: async (input, toolContext) => {
+      const tasks = input.tasks?.length ? input.tasks : input.task ? [input.task] : [];
+      if (!tasks.length) return { status: "invalid", gap: "必须提供 task 或 tasks" };
+      const mode = input.mode ?? "sync";
+      const useSupervisor =
+        mode === "async" || Boolean(input.dependsOn?.length) || Boolean(input.pipeline);
+      if (useSupervisor) {
+        if (!options.supervisor) {
+          return { status: "unavailable", gap: "当前运行未启用会话级 SubagentSupervisor" };
+        }
+        return options.supervisor.spawnAsync(
+          {
+            tier: input.tier,
+            mode: mode === "sync" ? "async" : mode,
+            tasks,
+            toolGroups: input.toolGroups,
+            skills: input.skills,
+            handoffFrom: input.handoffFrom,
+            dependsOn: input.dependsOn,
+            pipeline: input.pipeline,
+            initialReply: input.initialReply,
+            depth: input.depth,
+            progress: input.progress,
+            maxToolCalls: input.maxToolCalls,
+            maxToolRounds: input.maxToolRounds,
+          },
+          {
+            archived,
+            runId,
+            actorId,
+            role: context.role,
+            parentAgent: agent,
+            toolContext,
+            sandboxPaths: options.sandboxPaths,
+            sessions,
+            trace,
+          },
+        );
+      }
+      return dispatch(input.tier, tasks, toolContext, {
+        depth: input.depth,
+        toolGroups: input.toolGroups,
+        skills: input.skills,
+        handoffFrom: input.handoffFrom,
+        progress: input.progress,
+        maxToolCalls: input.maxToolCalls,
+        maxToolRounds: input.maxToolRounds,
+      });
+    },
+    subagentControl: async (input) => {
+      if (options.supervisor) {
+        const res = options.supervisor.control(input, {
+          archived,
+          actorId,
+          role: context.role,
+          parentAgent: agent,
+          runId,
+          sandboxPaths: options.sandboxPaths,
+        });
+        if (!(
+          res &&
+          typeof res === "object" &&
+          "status" in res &&
+          res.status === "not_found" &&
+          input.workerId &&
+          live?.worker(input.workerId)
+        )) {
+          return res;
+        }
+      }
+      if (input.action === "list") return { status: "ok", workers: live?.preview ?? [] };
+      const worker = input.workerId ? live?.worker(input.workerId) : undefined;
+      if (!worker) return { status: "not_found", gap: "当前无匹配的运行中子任务" };
+      if (input.action === "inspect") return { status: "ok", worker: worker.preview() };
+      if (input.action === "steer") {
+        if (!input.message?.trim()) return { status: "invalid", gap: "steer 必须提供 message" };
+        worker.append(input.message.trim(), "interrupt");
+        return { status: "steered", workerId: worker.id };
+      }
+      if (input.action === "pause" || input.action === "finalize") {
+        return worker.stop(input.action);
+      }
+      if (input.action === "cancel") return worker.stop("destroy");
+      return { status: "unavailable", gap: "当前运行态不支持该操作" };
+    },
     resume: (id, task, ctx, budget) =>
       withSession(id, async (session) => dispatch(session.template, [task], ctx, budget, session)),
     status: () => live?.preview ?? [],
@@ -351,7 +438,19 @@ export function createExecution(
       return outcome.modelPayload;
     },
     isReadOnlyCall: (call) => {
-      if (call.name === "tool_exec" || call.name === "agent_destroy") return false;
+      if (
+        call.name === "tool_exec" ||
+        call.name === "agent_destroy" ||
+        call.name === "subagent_spawn"
+      )
+        return false;
+      if (call.name === "subagent_control") {
+        const action =
+          call.args && typeof call.args === "object"
+            ? (call.args as Record<string, unknown>).action
+            : undefined;
+        return action === "list" || action === "inspect";
+      }
       if (
         call.name === "tool_call" &&
         call.args &&

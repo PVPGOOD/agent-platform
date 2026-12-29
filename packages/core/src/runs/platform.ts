@@ -16,7 +16,9 @@ import type {
 import { AgentRunner } from "../agents/runner.js";
 import { LazyToolRuntime } from "@agent-platform/tools";
 import { prepareTurnEvidence } from "./turn-evidence.js";
-import { createExecution } from "../agents/execution.js";
+import { createExecution, subagentToolCatalog } from "../agents/execution.js";
+import { SubagentSupervisor } from "../agents/subagent-supervisor.js";
+import { SupervisorDeliveryBridge } from "./supervisor-delivery.js";
 import { actorContext, formatLocalTime, type SystemEventContextItem } from "../agents/context.js";
 import { prepareTurnHistory } from "./turn-history.js";
 
@@ -45,6 +47,7 @@ export class AgentPlatform {
   private readonly coordinator: RunCoordinator;
   private ingestPausedCheck?: (connectorId: string, conversationKey: string) => boolean;
   readonly memory: MemoryService;
+  readonly supervisor: SubagentSupervisor;
 
   setIngestPausedCheck(fn: (connectorId: string, conversationKey: string) => boolean): void {
     this.ingestPausedCheck = fn;
@@ -117,6 +120,28 @@ export class AgentPlatform {
         this.pump();
       },
       scheduleMemory: (archived) => this.memoryScheduler.schedule(archived),
+    });
+    const supervisorDelivery = new SupervisorDeliveryBridge({
+      store,
+      runner: this.runner,
+      delivery: this.delivery,
+      coordinator: this.coordinator,
+      agent,
+      configure,
+      signal: this.abort.signal,
+    });
+    this.supervisor = new SubagentSupervisor({
+      store,
+      runner: this.runner,
+      catalogFor: (id) => this.tools(id),
+      configure: this.configure,
+      guardEnabled: this.guardEnabled,
+      signal: this.abort.signal,
+      createExecution,
+      subagentToolCatalog,
+      onProgress: (record, summary, urgency) =>
+        supervisorDelivery.handleProgress(record, summary, urgency),
+      onComplete: (record) => supervisorDelivery.handleComplete(record),
     });
   }
   receive(connectorId: string, event: MessageEvent, replay = false): number {
@@ -251,6 +276,7 @@ export class AgentPlatform {
   async stop(): Promise<void> {
     this.abort.abort(new Error("Platform shutting down"));
     this.memoryScheduler.clearTimers();
+    await this.supervisor.shutdown();
     await this.idle();
   }
   private async background<T>(run: RunRecord, work: () => Promise<T>): Promise<T> {
@@ -518,12 +544,18 @@ export class AgentPlatform {
         ? `专注回应「${currentName}」本条消息，不复述无关群友的插话，也不解释你排除了哪些干扰${activeThreadHint}${followUpDirective}${personaAnchor ? `，${personaAnchor}` : ""}`
         : [personaAnchor, execOptions?.followUpHint].filter(Boolean).join("；");
       const intentGuidance = turnIntent ? formatTurnIntentGuidance(turnIntent) : "";
+      const supervisorSnapshot = this.supervisor.formatVolatileSnapshot(
+        archived.conversationKey,
+        run.actorId,
+        role,
+      );
       const turnGuidance = [
         speakerGuidance,
         media.sandboxPaths.length
           ? "若问题指向附件，以本轮沙箱原件为准，将附件路径交给子执行器检查原件。压缩包先检查目录和路径安全，按权限解压到独立目录再读取；无实际失败证据不得声称无法解压。"
           : "",
         intentGuidance,
+        supervisorSnapshot,
         quoted.length
           ? "若引用里有多个可选对象，用户只用单数指代且未明确选哪一个，只用一句简短问句列出候选名称让用户选择，等确认后再执行。"
           : "",
@@ -612,6 +644,7 @@ export class AgentPlatform {
               sandboxPaths: media.sandboxPaths,
               attachmentOnly: media.attachmentOnly,
               live,
+              supervisor: this.supervisor,
               sessions,
               mainGuides,
               onGuideRead: (names) => {

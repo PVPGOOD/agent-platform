@@ -1,0 +1,393 @@
+import { hasRole, now, type Role } from "@agent-platform/protocol";
+import {
+  delegationTemplates,
+  resolveTemplateAlias,
+  type AgentDefinition,
+} from "@agent-platform/domains";
+import type {
+  ArchivedMessage,
+  SupervisedWorkerMilestone,
+  SupervisedWorkerRecord,
+} from "@agent-platform/store";
+import { ToolPolicyError } from "@agent-platform/tools";
+import type { SteeringUrgency } from "../runs/steering.js";
+import { WorkerControl } from "./live-run.js";
+import { MemoryService } from "./memory-service.js";
+import { executeSupervisorControl } from "./supervisor-control.js";
+import {
+  canManageRecord,
+  DEFAULT_MAX_ACTIVE_ASYNC_PER_CONVERSATION,
+  DEFAULT_PROGRESS_THROTTLE_MS,
+  DEFAULT_SHORT_TASK_QUIET_MS,
+  isTerminalStatus,
+  summarizeRecord,
+  VOLATILE_RECENT_WINDOW_MS,
+  type ActiveWorkerEntry,
+  type LaunchWorkerOptions,
+  type SpawnExecutionContext,
+  type SubagentControlRequest,
+  type SubagentSpawnRequest,
+  type SubagentSupervisorDeps,
+} from "./supervisor-types.js";
+import { executeSupervisedWorker } from "./supervisor-worker-executor.js";
+import { TaskEvidence } from "./task-evidence.js";
+
+export {
+  DEFAULT_MAX_ACTIVE_ASYNC_PER_CONVERSATION,
+  DEFAULT_PROGRESS_THROTTLE_MS,
+  DEFAULT_SHORT_TASK_QUIET_MS,
+  type SpawnExecutionContext,
+  type SubagentControlRequest,
+  type SubagentSpawnRequest,
+  type SubagentSupervisorDeps,
+} from "./supervisor-types.js";
+
+/**
+ * Conversation-scoped cross-run Subagent supervisor.
+ * Coordinates async worker lifecycles, SQLite persistence, throttled progress,
+ * declarative `dependsOn` fan-out -> join, `fast -> heavy` relays, and NL control.
+ */
+export class SubagentSupervisor {
+  private readonly active = new Map<string, ActiveWorkerEntry>();
+  private readonly supervisorAbort = new AbortController();
+  private readonly rootSignal: AbortSignal;
+  private readonly memoryService: MemoryService;
+  private readonly maxActiveAsync: number;
+  private readonly progressThrottleMs: number;
+  private readonly shortTaskQuietMs: number;
+
+  constructor(private readonly deps: SubagentSupervisorDeps) {
+    this.rootSignal = AbortSignal.any([deps.signal, this.supervisorAbort.signal]);
+    this.memoryService = new MemoryService(deps.store);
+    this.maxActiveAsync =
+      deps.maxActiveAsyncPerConversation ?? DEFAULT_MAX_ACTIVE_ASYNC_PER_CONVERSATION;
+    this.progressThrottleMs = deps.progressThrottleMs ?? DEFAULT_PROGRESS_THROTTLE_MS;
+    this.shortTaskQuietMs = deps.shortTaskQuietMs ?? DEFAULT_SHORT_TASK_QUIET_MS;
+    deps.store.subagents.markOrphanedInterrupted(now());
+  }
+
+  activeAsyncCount(conversationKey: string): number {
+    let count = 0;
+    for (const entry of this.active.values()) {
+      if (
+        entry.record.conversationKey === conversationKey &&
+        entry.record.mode === "async" &&
+        !isTerminalStatus(entry.record.status)
+      ) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  spawnAsync(request: SubagentSpawnRequest, ctx: SpawnExecutionContext) {
+    const canonicalTier = resolveTemplateAlias(request.tier) === "heavy" ? "heavy" : "fast";
+    const template = delegationTemplates(ctx.parentAgent.id).find(
+      (entry) => entry.template === canonicalTier,
+    );
+    if (!template) throw new ToolPolicyError("Subagent tier not authorized");
+
+    const tasks = this.deduplicateTasks(request.tasks);
+    const activeCount = this.activeAsyncCount(ctx.archived.conversationKey);
+    if (activeCount + tasks.length > this.maxActiveAsync) {
+      return {
+        status: "limit_reached",
+        activeCount,
+        maxActive: this.maxActiveAsync,
+        gap: `当前会话活跃异步子任务已达上限（${activeCount}/${this.maxActiveAsync}），请等待完成或先通过 subagent_control 取消/收尾旧任务。`,
+      };
+    }
+
+    const dependsOn = [...new Set(request.dependsOn ?? [])];
+    for (const depId of dependsOn) {
+      const dep = this.lookupRecord(depId);
+      if (!dep || !canManageRecord(dep, ctx.archived.conversationKey, ctx.actorId, ctx.role)) {
+        return { status: "unavailable", gap: `上游依赖任务 ${depId} 不存在或无权引用` };
+      }
+    }
+    if (request.handoffFrom) {
+      const fromTask = this.lookupRecord(request.handoffFrom);
+      const fromSession = ctx.sessions?.get(request.handoffFrom);
+      const authorizedTask =
+        fromTask && canManageRecord(fromTask, ctx.archived.conversationKey, ctx.actorId, ctx.role);
+      const authorizedSession = fromSession && fromSession.role === ctx.role;
+      if (!authorizedTask && !authorizedSession) {
+        return {
+          status: "unavailable",
+          gap: `前序交接任务 ${request.handoffFrom} 不存在或无权引用`,
+        };
+      }
+    }
+
+    const spawned: ReturnType<typeof summarizeRecord>[] = [];
+    for (const task of tasks) {
+      const workerId = crypto.randomUUID();
+      const timestamp = now();
+      const initialStatus = dependsOn.length > 0 ? "queued" : "running";
+      const record: SupervisedWorkerRecord = {
+        workerId,
+        conversationKey: ctx.archived.conversationKey,
+        connectorId: ctx.archived.connectorId,
+        actorId: ctx.actorId,
+        role: ctx.role,
+        runId: ctx.runId,
+        tier: canonicalTier,
+        mode: request.mode,
+        status: initialStatus,
+        task,
+        toolGroups: request.toolGroups ?? [],
+        skills: request.skills ?? [],
+        dependsOn,
+        ...(request.handoffFrom ? { handoffFrom: request.handoffFrom } : {}),
+        ...(request.pipeline ? { pipeline: request.pipeline } : {}),
+        milestones: [],
+        startedAt: timestamp,
+        updatedAt: timestamp,
+      };
+      this.deps.store.subagents.upsertTask(record);
+      const entry = this.launchWorker(record, {
+        archived: ctx.archived,
+        parentAgent: ctx.parentAgent,
+        sandboxPaths: ctx.sandboxPaths,
+        sessions: ctx.sessions,
+        depth: request.depth,
+        maxToolCalls: request.maxToolCalls,
+        maxToolRounds: request.maxToolRounds,
+      });
+      ctx.trace?.(
+        "subagent.spawn_async",
+        JSON.stringify({
+          workerId,
+          tier: canonicalTier,
+          mode: request.mode,
+          status: initialStatus,
+          ...(dependsOn.length ? { dependsOn } : {}),
+          ...(request.pipeline ? { pipeline: request.pipeline } : {}),
+        }),
+      );
+      spawned.push(summarizeRecord(record, entry));
+    }
+
+    return { status: "accepted", mode: request.mode, workers: spawned };
+  }
+
+  control(
+    request: SubagentControlRequest,
+    ctx: {
+      archived: ArchivedMessage;
+      actorId: string;
+      role: Role;
+      parentAgent: AgentDefinition;
+      runId: string;
+      sandboxPaths?: readonly string[] | undefined;
+    },
+  ) {
+    return executeSupervisorControl(
+      {
+        store: this.deps.store,
+        active: this.active,
+        maxActiveAsync: this.maxActiveAsync,
+        activeAsyncCount: (key) => this.activeAsyncCount(key),
+        visibleRecords: (key, actorId, role, limit) =>
+          this.visibleRecords(key, actorId, role, limit),
+        appendMilestone: (entry, summary, urgency, notify) =>
+          this.appendMilestone(entry, summary, urgency, notify),
+        launchWorker: (rec, opts) => this.launchWorker(rec, opts),
+      },
+      request,
+      ctx,
+    );
+  }
+
+  formatVolatileSnapshot(conversationKey: string, actorId: string, role: Role): string {
+    const nowMs = Date.now();
+    const visible = this.visibleRecords(conversationKey, actorId, role, 12).filter((rec) => {
+      if (!isTerminalStatus(rec.status)) return true;
+      const updatedMs = Date.parse(rec.updatedAt);
+      return Number.isFinite(updatedMs) && nowMs - updatedMs <= VOLATILE_RECENT_WINDOW_MS;
+    });
+    if (!visible.length) return "";
+    const lines = visible.slice(0, 5).map((rec) => {
+      const startedMs = Date.parse(rec.startedAt);
+      const endMs = rec.endedAt ? Date.parse(rec.endedAt) : nowMs;
+      const secs = Number.isFinite(startedMs)
+        ? Math.max(0, Math.round((endMs - startedMs) / 1000))
+        : 0;
+      const latest = rec.milestones.at(-1)?.summary;
+      return `- [${rec.workerId.slice(0, 8)}] (${rec.tier}/${rec.mode}) 状态=${rec.status} 耗时=${secs}s 任务=${rec.task.replace(/\s+/g, " ").slice(0, 60)}${latest ? ` | 最新进展：${latest.slice(0, 80)}` : ""}`;
+    });
+    return `[后台子任务快照（可用 subagent_control 查看/纠偏/暂停/收尾/取消；全量 workerId 可通过 list 获取）]\n${lines.join("\n")}`;
+  }
+
+  async whenIdle(): Promise<void> {
+    while (this.active.size > 0) {
+      await Promise.allSettled([...this.active.values()].map((entry) => entry.promise));
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    this.supervisorAbort.abort(new Error("SubagentSupervisor shutting down"));
+    for (const entry of this.active.values()) entry.control.stop("destroy");
+    await this.whenIdle();
+  }
+
+  private deduplicateTasks(tasks: readonly string[]): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of tasks) {
+      const norm = raw.replace(/\s+/g, " ").trim().toLowerCase();
+      if (!norm || seen.has(norm)) continue;
+      seen.add(norm);
+      out.push(raw.trim());
+    }
+    return out.length ? out : tasks.slice(0, 1);
+  }
+
+  private lookupRecord(workerId: string): SupervisedWorkerRecord | undefined {
+    return this.active.get(workerId)?.record ?? this.deps.store.subagents.getTask(workerId);
+  }
+
+  private visibleRecords(
+    conversationKey: string,
+    actorId: string,
+    role: Role,
+    limit: number,
+  ): SupervisedWorkerRecord[] {
+    const fromDb = this.deps.store.subagents.listTasks(conversationKey, {
+      ...(hasRole(role, "admin") ? {} : { actorId }),
+      includeTerminal: true,
+      limit,
+    });
+    const merged = new Map<string, SupervisedWorkerRecord>();
+    for (const rec of fromDb) {
+      if (canManageRecord(rec, conversationKey, actorId, role)) merged.set(rec.workerId, rec);
+    }
+    for (const entry of this.active.values()) {
+      if (canManageRecord(entry.record, conversationKey, actorId, role)) {
+        merged.set(entry.record.workerId, entry.record);
+      }
+    }
+    return [...merged.values()]
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, limit);
+  }
+
+  private appendMilestone(
+    entry: ActiveWorkerEntry,
+    summary: string,
+    urgency: SteeringUrgency,
+    notifyUser: boolean,
+  ): void {
+    const clean = summary.trim().slice(0, 400);
+    if (!clean) return;
+    const milestone: SupervisedWorkerMilestone = { at: now(), summary: clean, urgency };
+    entry.record.milestones = [...entry.record.milestones.slice(-11), milestone];
+    entry.record.updatedAt = milestone.at;
+    this.deps.store.subagents.upsertTask(entry.record);
+
+    if (!notifyUser || entry.record.mode !== "async" || !this.deps.onProgress) return;
+    const nowMs = Date.now();
+    const elapsedMs = nowMs - entry.startedMs;
+    if (urgency === "interrupt") {
+      entry.lastProgressNotifyAt = nowMs;
+      entry.lastNotifiedMilestone = clean;
+      void this.deps.onProgress({ ...entry.record }, clean, "interrupt").catch(() => undefined);
+      return;
+    }
+    if (
+      elapsedMs >= this.shortTaskQuietMs &&
+      nowMs - entry.lastProgressNotifyAt >= this.progressThrottleMs &&
+      clean !== entry.lastNotifiedMilestone
+    ) {
+      entry.lastProgressNotifyAt = nowMs;
+      entry.lastNotifiedMilestone = clean;
+      void this.deps.onProgress({ ...entry.record }, clean, "info").catch(() => undefined);
+    }
+  }
+
+  private async waitForDependency(
+    depId: string,
+    signal: AbortSignal,
+  ): Promise<SupervisedWorkerRecord | undefined> {
+    const active = this.active.get(depId);
+    if (!active) return this.deps.store.subagents.getTask(depId);
+    if (signal.aborted) return undefined;
+    return await new Promise<SupervisedWorkerRecord | undefined>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason ?? new Error("Aborted"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      active.donePromise.then(
+        (rec) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(rec);
+        },
+        (err) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      );
+    });
+  }
+
+  private launchWorker(
+    record: SupervisedWorkerRecord,
+    opts: LaunchWorkerOptions,
+  ): ActiveWorkerEntry {
+    const checkpoints: string[] = [];
+    const evidence = new TaskEvidence(record.task);
+    let resolveDone!: (rec: SupervisedWorkerRecord) => void;
+    const donePromise = new Promise<SupervisedWorkerRecord>((resolve) => {
+      resolveDone = resolve;
+    });
+
+    let entryRef!: ActiveWorkerEntry;
+    const control = new WorkerControl(
+      record.workerId,
+      record.task,
+      checkpoints,
+      this.rootSignal,
+      undefined,
+      (ev) => {
+        if (entryRef) this.appendMilestone(entryRef, ev.summary, ev.urgency, true);
+      },
+    );
+
+    const entry: ActiveWorkerEntry = {
+      record,
+      control,
+      evidence,
+      checkpoints,
+      archived: opts.archived,
+      parentAgent: opts.parentAgent,
+      sandboxPaths: opts.sandboxPaths,
+      startedMs: Date.now(),
+      lastProgressNotifyAt: 0,
+      lastNotifiedMilestone: "",
+      donePromise,
+      resolveDone,
+      promise: Promise.resolve(),
+    };
+    entryRef = entry;
+    this.active.set(record.workerId, entry);
+
+    entry.promise = executeSupervisedWorker(
+      {
+        deps: this.deps,
+        rootSignal: this.rootSignal,
+        memoryService: this.memoryService,
+        lookupRecord: (id) => this.lookupRecord(id),
+        waitForDependency: (id, sig) => this.waitForDependency(id, sig),
+        appendMilestone: (e, s, u, n) => this.appendMilestone(e, s, u, n),
+        launchWorker: (r, o) => this.launchWorker(r, o),
+      },
+      entry,
+      opts,
+    )
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.active.get(record.workerId) === entry) this.active.delete(record.workerId);
+        resolveDone({ ...entry.record });
+      });
+
+    return entry;
+  }
+}

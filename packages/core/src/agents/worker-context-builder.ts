@@ -118,7 +118,7 @@ export function createWorkerContextBuilder(params: {
   sandboxPaths?: readonly string[] | undefined;
   subagentMemoryCard: unknown;
   resumed: ReturnType<typeof formatResumedSession>;
-  handoff: ReturnType<typeof formatResumedSession>;
+  handoff: unknown;
   priorResearchSnapshot: ReturnType<typeof buildPriorResearchSnapshot>;
   effectiveTasks: readonly string[];
   checkpointsFor: (taskIndex: number) => readonly string[];

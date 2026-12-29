@@ -6,6 +6,15 @@ export {
 } from "./agents/tool-batch-scheduler.js";
 export { filterCatalogByToolGroups } from "./agents/worker-context-builder.js";
 export {
+  SubagentSupervisor,
+  DEFAULT_MAX_ACTIVE_ASYNC_PER_CONVERSATION,
+  DEFAULT_PROGRESS_THROTTLE_MS,
+  DEFAULT_SHORT_TASK_QUIET_MS,
+  type SubagentControlRequest,
+  type SubagentSpawnRequest,
+  type SubagentSupervisorDeps,
+} from "./agents/subagent-supervisor.js";
+export {
   actorContext,
   assembleContext,
   extractSubagentMemoryCard,
