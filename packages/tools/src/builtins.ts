@@ -591,7 +591,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
                   .enum(["sync", "async", "verify_silent"])
                   .default("sync")
                   .describe(
-                    "运行态：sync（同步等待结果）、async（跨轮后台异步并实时进度通知）、verify_silent（先答后验静默校对）",
+                    "运行态：sync（仅限预计数秒内完成的单点快查，同步等待）；async（多对象/长耗时/深挖任务首选：立即结束本轮释放对话，后台运行期间平台按状态机自动发 [subagent_event:progress] 让你决定回复或沉默，完成后自动以 [subagent_event:complete] 唤醒你交付最终答复）；verify_silent（先答后验静默校对）",
                   ),
                 task: z
                   .string()
@@ -605,7 +605,9 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
                   .min(1)
                   .max(4)
                   .optional()
-                  .describe("1–4 项并行子任务（与 task 二选一）"),
+                  .describe(
+                    "1–4 项互斥并行子任务（单次调用即可并发派发，仅占 1 轮；多个独立目标/仓库/URL 时拆成多项并行，与 task 二选一）",
+                  ),
                 toolGroups: toolGroupsSchema,
                 skills: skillsSchema,
                 handoffFrom: z

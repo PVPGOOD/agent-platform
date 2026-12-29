@@ -48,6 +48,7 @@ export type ModelAttachment =
   | { kind: "image"; mimeType: string; dataBase64: string; fileName?: string }
   | { kind: "file"; mimeType: string; dataBase64: string; fileName?: string };
 export type ModelMessage =
+  | { role: "system"; content: string }
   | { role: "user"; content: string; attachments?: ModelAttachment[] }
   | { role: "assistant"; content: string; toolCalls?: ModelToolCall[] }
   | { role: "tool"; content: string; toolCallId: string; name: string };

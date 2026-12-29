@@ -53,7 +53,7 @@ export class AnthropicProvider implements ModelProvider {
         }
         return { role: "assistant", content: blocks };
       }
-      if (message.attachments?.length) {
+      if (message.role === "user" && message.attachments?.length) {
         const blocks: (
           Anthropic.TextBlockParam | Anthropic.ImageBlockParam | Anthropic.DocumentBlockParam
         )[] = [];

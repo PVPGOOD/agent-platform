@@ -77,6 +77,8 @@ export class OpenAIProvider implements ModelProvider {
                 }
               : {}),
           });
+        } else if (message.role === "system") {
+          history.push({ role: "system", content: message.content });
         } else if (message.attachments?.length) {
           const parts: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [];
           if (message.content) parts.push({ type: "text", text: message.content });

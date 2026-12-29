@@ -1,5 +1,6 @@
 export * from "./registry.js";
 export * from "./executor.js";
+export * from "./concurrency.js";
 export * from "./builtins.js";
 export * from "./annotations.js";
 export * from "./tool-hub.js";
