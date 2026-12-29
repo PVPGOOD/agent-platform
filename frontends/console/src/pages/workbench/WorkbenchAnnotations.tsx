@@ -36,6 +36,7 @@ const SYSTEM_EVENT_KIND_LABELS: Record<SystemContextEvent["kind"], string> = {
   "mcp.changed": "MCP 变更",
   "skills.changed": "Skills 变更",
   "context.compacted": "会话已压缩",
+  "model.switched": "模型切换",
 };
 
 interface EventStep {

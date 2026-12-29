@@ -26,8 +26,10 @@ type UpdatePhase = "before_install" | "returned";
 
 const MAX_HISTORY_RECORDS = 100;
 const MAX_CONTEXT_EVENTS_PER_CONV = 12;
+const MAX_GLOBAL_CONTEXT_EVENTS = 8;
 const CONTEXT_EVENT_TTL_MS = 24 * 60 * 60 * 1000;
 const HISTORY_SETTINGS_KEY = "system.broadcast.history";
+const GLOBAL_CONTEXT_EVENTS_KEY = "system-events:__global__";
 
 export interface EmitSystemEventInput {
   kind: SystemEventKind;
@@ -110,21 +112,41 @@ export class SystemBroadcastService {
     return filtered.slice(0, limit);
   }
 
-  /** Returns active, non-expired silent system events for a conversation (for Agent context injection). */
+  /** Returns active, non-expired silent system events for a conversation (merging global platform events + conversation-scoped events). */
   contextEventsFor(conversationKey: string): SystemContextEvent[] {
-    const raw = this.store.settings.get<SystemContextEvent[]>(contextEventsKey(conversationKey));
-    if (!raw?.length) return [];
     const cutoff = Date.now() - CONTEXT_EVENT_TTL_MS;
-    return raw.filter((item) => {
-      const ts = Date.parse(item.at);
-      return Number.isFinite(ts) && ts >= cutoff;
-    });
+    const filterActive = (raw: SystemContextEvent[] | undefined) =>
+      (raw ?? []).filter((item) => {
+        const ts = Date.parse(item.at);
+        return Number.isFinite(ts) && ts >= cutoff;
+      });
+    const globalEvents = filterActive(
+      this.store.settings.get<SystemContextEvent[]>(GLOBAL_CONTEXT_EVENTS_KEY),
+    );
+    const localEvents = filterActive(
+      this.store.settings.get<SystemContextEvent[]>(contextEventsKey(conversationKey)),
+    );
+    const merged = new Map<string, SystemContextEvent>();
+    for (const item of [...globalEvents, ...localEvents]) {
+      merged.set(item.id, item);
+    }
+    return [...merged.values()]
+      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+      .slice(-MAX_CONTEXT_EVENTS_PER_CONV);
   }
 
   private appendContextEvent(conversationKey: string, event: SystemContextEvent): void {
-    const existing = this.contextEventsFor(conversationKey).filter((item) => item.id !== event.id);
-    const next = [...existing, event].slice(-MAX_CONTEXT_EVENTS_PER_CONV);
-    this.store.settings.set(contextEventsKey(conversationKey), next);
+    const isGlobal = conversationKey === "__global__";
+    const key = isGlobal ? GLOBAL_CONTEXT_EVENTS_KEY : contextEventsKey(conversationKey);
+    const cutoff = Date.now() - CONTEXT_EVENT_TTL_MS;
+    const raw = this.store.settings.get<SystemContextEvent[]>(key) ?? [];
+    const existing = raw.filter((item) => {
+      const ts = Date.parse(item.at);
+      return Number.isFinite(ts) && ts >= cutoff && item.id !== event.id;
+    });
+    const cap = isGlobal ? MAX_GLOBAL_CONTEXT_EVENTS : MAX_CONTEXT_EVENTS_PER_CONV;
+    const next = [...existing, event].slice(-cap);
+    this.store.settings.set(key, next);
   }
 
   private saveRecord(record: SystemBroadcastRecord): void {
@@ -240,14 +262,49 @@ export class SystemBroadcastService {
         at: createdAt,
         ...(input.payload ? { payload: input.payload } : {}),
       };
+      const injectedKeys = new Set<string>();
       for (const group of groups) {
         this.appendContextEvent(group.conversationKey, contextEvent);
+        injectedKeys.add(group.conversationKey);
         deliveries.push({
           conversationKey: group.conversationKey,
           connectorId: group.connectorId,
           groupName: group.name,
           state: "injected",
         });
+      }
+      // Ensure private chats & simulator/mock conversations also receive platform-wide,
+      // conversation-targeted, and user-targeted context notices (not just registered groups).
+      if (input.target.scope === "all_groups") {
+        this.appendContextEvent("__global__", contextEvent);
+      } else if (input.target.scope === "groups") {
+        for (const key of input.target.conversationKeys ?? []) {
+          if (injectedKeys.has(key)) continue;
+          this.appendContextEvent(key, contextEvent);
+          injectedKeys.add(key);
+          deliveries.push({
+            conversationKey: key,
+            connectorId: "",
+            groupName: key,
+            state: "injected",
+          });
+        }
+      } else if (input.target.scope === "user_groups" && input.target.userId?.trim()) {
+        // Also propagate role/identity updates to private & simulator/mock conversations where
+        // this specific user participates (never leaking into unrelated groups via __global__).
+        const uid = input.target.userId.trim();
+        for (const conv of this.store.groups.list()) {
+          if (injectedKeys.has(conv.conversationKey)) continue;
+          if (!conv.members.some((member) => member.platformUserId === uid)) continue;
+          this.appendContextEvent(conv.conversationKey, contextEvent);
+          injectedKeys.add(conv.conversationKey);
+          deliveries.push({
+            conversationKey: conv.conversationKey,
+            connectorId: conv.connectorId,
+            groupName: conv.name,
+            state: "injected",
+          });
+        }
       }
       const record: SystemBroadcastRecord = {
         id,

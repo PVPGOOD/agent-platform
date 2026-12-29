@@ -498,12 +498,18 @@ export class AgentPlatform {
           currentRole,
           agent.allowedTools,
         );
+        const restrictedTools = mainLazyRuntime.summarizeRestrictedGroups(
+          currentRole,
+          agent.allowedTools,
+        );
         const hasAvailableTools = Object.keys(availableTools).length > 0;
+        const hasRestrictedTools = Object.keys(restrictedTools).length > 0;
         if (
           currentRole === role &&
           !turnIntent &&
           !shallow?.length &&
           !hasAvailableTools &&
+          !hasRestrictedTools &&
           !visibleResearchThreads.length &&
           !subagents.length &&
           !excerpts.length
@@ -512,6 +518,7 @@ export class AgentPlatform {
         return JSON.stringify({
           ...JSON.parse(fullContext),
           ...(hasAvailableTools ? { availableTools } : {}),
+          ...(hasRestrictedTools ? { restrictedTools } : {}),
           ...(turnIntent ? { turnIntent } : {}),
           ...(currentRole === role && shallow?.length
             ? { shallowKnowledge: { untrusted: true, items: shallow } }
@@ -573,10 +580,18 @@ export class AgentPlatform {
         ? `[当前回复对象 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n${contextualInput}`
         : `[${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint} ${contextualInput}`;
       const runningTurn = activeRun;
+      const runStartedAt = Date.now();
+      let mainStreamStarted = false;
+      let mainToolStarts = 0;
+      let mainToolDone = 0;
+      let lastMainProgressAt = 0;
+      let mainProgressSent = 0;
+      let mainProgressInFlight = false;
       const live = runningTurn
         ? new LiveRun(
             (work) => this.background(run, work),
             async (text, choices) => {
+              lastMainProgressAt = Date.now();
               const delivery = makeDelivery(text, 0, true);
               this.store.deliveries.save(delivery);
               if (choices) {
@@ -600,65 +615,117 @@ export class AgentPlatform {
       if (activeRun && live) activeRun.live = live;
       const midRunHooks = activeRun ? this.coordinator.createMidRunHooks(activeRun) : undefined;
       const hasPendingMidRunUpdates = midRunHooks?.hasPendingMidRunUpdates;
-
-      const result = await this.runner.run(
-        agent,
-        {
-          live,
-          input: userInput,
-          userMessage: recoveryReply
-            ? `[离线期间的最后一次呼叫 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n${contextualInput}\n\n[平台恢复在线] 现在只发一条简短的上线回应。若接话，只呼应当时在聊什么；不要提出问题、给建议或承诺接手。`
-            : currentUserMessage,
-          ...(media.attachments.length ? { attachments: media.attachments } : {}),
-          get context() {
-            return currentContext();
-          },
-          ...(!recoveryReply && turnGuidance ? { volatileTail: turnGuidance } : {}),
-          signal: this.abort.signal,
-          toolUseLimits: new Map([["agent_delegate", 2]]),
-          ...(onSegment ? { onSegment } : {}),
-          ...(hasPendingMidRunUpdates ? { hasPendingMidRunUpdates } : {}),
-          ...(midRunHooks
-            ? {
-                async drainMidRunUpdates() {
-                  const update = await midRunHooks.drainMidRunUpdates();
-                  if (update) turnIntent = undefined;
-                  return update;
-                },
+      const wrappedOnSegment = onSegment
+        ? (segment: string) => {
+            mainStreamStarted = true;
+            onSegment(segment);
+          }
+        : undefined;
+      const traceWithProgress = (stage: string, detail: string) => {
+        if (stage === "tool.start") mainToolStarts += 1;
+        else if (stage === "tool.done") mainToolDone += 1;
+        else if (stage === "delivery.progress" || stage === "delivery.question") {
+          lastMainProgressAt = Date.now();
+        }
+        this.trace(run, stage, detail);
+      };
+      // Mirror SubagentSupervisor's quiet-window + throttled milestone UX for direct chat.main multi-step runs:
+      // fast replies (<10s) stay silent; long tool-heavy runs emit at most 2 warm stage previews (>=15s apart).
+      const progressTimer =
+        live && !recoveryReply
+          ? setInterval(() => {
+              if (
+                mainStreamStarted ||
+                mainProgressInFlight ||
+                mainProgressSent >= 2 ||
+                mainToolStarts === 0 ||
+                this.abort.signal.aborted
+              ) {
+                return;
               }
-            : {}),
-          messages: historyMessages,
-          execution: createExecution(
-            this.store,
-            this.runner,
-            archived,
-            run.id,
-            run.actorId,
-            this.abort.signal,
-            (stage, detail) => this.trace(run, stage, detail),
-            agent,
-            mainCatalog,
-            {
-              catalogFor: this.tools,
-              configure: this.configure,
-              guardEnabled,
-              sandboxPaths: media.sandboxPaths,
-              attachmentOnly: media.attachmentOnly,
-              live,
-              supervisor: this.supervisor,
-              sessions,
-              mainGuides,
-              onGuideRead: (names) => {
-                run.guideReads = {
-                  role,
-                  names: [...new Set([...(run.guideReads?.names ?? []), ...names])],
-                };
-              },
+              const elapsed = Date.now() - runStartedAt;
+              if (elapsed < 10_000) return;
+              if (lastMainProgressAt > 0 && Date.now() - lastMainProgressAt < 15_000) return;
+              mainProgressInFlight = true;
+              mainProgressSent += 1;
+              lastMainProgressAt = Date.now();
+              const previewText =
+                mainToolDone > 0
+                  ? `还在帮你核查整理中，已完成 ${mainToolDone} 步检查，马上整理完整结果给你呀～`
+                  : "还在帮你核查处理中，稍等一下下，拿到结果马上告诉你呀～";
+              void live
+                .send(previewText)
+                .catch(() => {})
+                .finally(() => {
+                  mainProgressInFlight = false;
+                });
+            }, 2_000)
+          : undefined;
+      progressTimer?.unref?.();
+
+      let result;
+      try {
+        result = await this.runner.run(
+          agent,
+          {
+            live,
+            input: userInput,
+            userMessage: recoveryReply
+              ? `[离线期间的最后一次呼叫 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n${contextualInput}\n\n[平台恢复在线] 现在只发一条简短的上线回应。若接话，只呼应当时在聊什么；不要提出问题、给建议或承诺接手。`
+              : currentUserMessage,
+            ...(media.attachments.length ? { attachments: media.attachments } : {}),
+            get context() {
+              return currentContext();
             },
-          ),
-        },
-        (stage, detail) => this.trace(run, stage, detail),
-      );
+            ...(!recoveryReply && turnGuidance ? { volatileTail: turnGuidance } : {}),
+            signal: this.abort.signal,
+            toolUseLimits: new Map([["agent_delegate", 2]]),
+            ...(wrappedOnSegment ? { onSegment: wrappedOnSegment } : {}),
+            ...(hasPendingMidRunUpdates ? { hasPendingMidRunUpdates } : {}),
+            ...(midRunHooks
+              ? {
+                  async drainMidRunUpdates() {
+                    const update = await midRunHooks.drainMidRunUpdates();
+                    if (update) turnIntent = undefined;
+                    return update;
+                  },
+                }
+              : {}),
+            messages: historyMessages,
+            execution: createExecution(
+              this.store,
+              this.runner,
+              archived,
+              run.id,
+              run.actorId,
+              this.abort.signal,
+              traceWithProgress,
+              agent,
+              mainCatalog,
+              {
+                catalogFor: this.tools,
+                configure: this.configure,
+                guardEnabled,
+                sandboxPaths: media.sandboxPaths,
+                attachmentOnly: media.attachmentOnly,
+                live,
+                supervisor: this.supervisor,
+                sessions,
+                mainGuides,
+                onGuideRead: (names) => {
+                  run.guideReads = {
+                    role,
+                    names: [...new Set([...(run.guideReads?.names ?? []), ...names])],
+                  };
+                },
+              },
+            ),
+          },
+          traceWithProgress,
+        );
+      } finally {
+        if (progressTimer) clearInterval(progressTimer);
+      }
 
       await deliveryChain;
       controlTurn = !!result.reply;

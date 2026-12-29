@@ -71,6 +71,41 @@ export class LazyToolRuntime {
       );
   }
 
+  private restrictedLazy(role: Role, allowedTools: readonly string[]): RegisteredToolEntry[] {
+    const allowed = new Set(allowedTools);
+    return this.hub
+      .lazyRecords()
+      .filter(
+        ({ annotation }) => allowed.has(annotation.name) && !hasRole(role, annotation.requiredRole),
+      );
+  }
+
+  /**
+   * Summarizes tool groups that exist and are allowed on this Agent, but require a higher
+   * platform role than the current speaker (`admin` / `owner`). Exposes only group, requiredRole,
+   * and count (never parameter schemas) so the model can honestly explain permission requirements
+   * instead of claiming the capability does not exist.
+   */
+  summarizeRestrictedGroups(
+    role: Role,
+    allowedTools: readonly string[],
+  ): Record<string, { requiredRole: Role; count: number }> {
+    const rank: Record<Role, number> = { member: 0, admin: 1, owner: 2 };
+    const grouped: Record<string, { requiredRole: Role; count: number }> = {};
+    for (const { annotation } of this.restrictedLazy(role, allowedTools)) {
+      const existing = grouped[annotation.group];
+      if (!existing) {
+        grouped[annotation.group] = { requiredRole: annotation.requiredRole, count: 1 };
+      } else {
+        existing.count += 1;
+        if (rank[annotation.requiredRole] < rank[existing.requiredRole]) {
+          existing.requiredRole = annotation.requiredRole;
+        }
+      }
+    }
+    return grouped;
+  }
+
   /**
    * Produces a compact group -> method(params) directory for dynamic `context` tail injection
    * (zero verbose JSON schemas, zero 32-char hashes, strictly role-filtered per speaker).
@@ -143,10 +178,18 @@ export class LazyToolRuntime {
     allowedTools: readonly string[],
   ): {
     groups?: { group: string; count: number; tools: string[] }[];
+    restrictedGroups?: { group: string; requiredRole: Role; count: number }[];
     tools?: LazyToolSchemaView[];
+    deniedByRole?: { tool: string; requiredRole: Role }[];
     missing?: string[];
   } {
     const visible = this.visibleLazy(role, allowedTools);
+    const restrictedSummary = this.summarizeRestrictedGroups(role, allowedTools);
+    const restrictedGroups = Object.entries(restrictedSummary).map(([group, info]) => ({
+      group,
+      requiredRole: info.requiredRole,
+      count: info.count,
+    }));
     const hasFilter = Boolean(input.group || input.query || input.tools?.length);
     if (!hasFilter) {
       const byGroup = new Map<string, string[]>();
@@ -161,6 +204,7 @@ export class LazyToolRuntime {
           count: tools.length,
           tools,
         })),
+        ...(restrictedGroups.length ? { restrictedGroups } : {}),
       };
     }
 
@@ -175,8 +219,10 @@ export class LazyToolRuntime {
 
     if (input.tools?.length) {
       const visibleSet = new Set(visible.map((r) => r.annotation.name));
+      const allowedSet = new Set(allowedTools);
       const matched: LazyToolSchemaView[] = [];
       const seen = new Set<string>();
+      const deniedByRole: { tool: string; requiredRole: Role }[] = [];
       const missing: string[] = [];
       for (const ref of input.tools) {
         const found = this.hub.resolve(ref);
@@ -185,12 +231,23 @@ export class LazyToolRuntime {
             seen.add(found.annotation.name);
             matched.push(toView(found.annotation));
           }
+        } else if (
+          found &&
+          found.annotation.lazy &&
+          allowedSet.has(found.annotation.name) &&
+          !hasRole(role, found.annotation.requiredRole)
+        ) {
+          deniedByRole.push({
+            tool: found.annotation.scriptCall,
+            requiredRole: found.annotation.requiredRole,
+          });
         } else {
           missing.push(ref);
         }
       }
       return {
         tools: matched,
+        ...(deniedByRole.length ? { deniedByRole } : {}),
         ...(missing.length ? { missing } : {}),
       };
     }
@@ -209,8 +266,18 @@ export class LazyToolRuntime {
       })
       .slice(0, 20)
       .map(({ annotation }) => toView(annotation));
+    const matchedRestricted = restrictedGroups.filter(({ group }) => {
+      if (groupFilter) return group.toLowerCase() === groupFilter;
+      if (queryTerms.length) {
+        return queryTerms.some((term) => group.toLowerCase().includes(term));
+      }
+      return false;
+    });
 
-    return { tools: matched };
+    return {
+      tools: matched,
+      ...(matchedRestricted.length ? { restrictedGroups: matchedRestricted } : {}),
+    };
   }
 
   /**

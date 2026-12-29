@@ -823,3 +823,110 @@ test("codeInspectInHostWorkspace finds TS symbols in temp workspace outside repo
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("LazyToolRuntime exposes restrictedGroups and deniedByRole for member without leaking params", async () => {
+  const { LazyToolRuntime } = await import("@agent-platform/tools");
+  const adminTool: ToolCatalogEntry = {
+    assigned: true,
+    contract: {
+      name: "moshiro_system_status",
+      description: "Check moshiro status",
+      requiredRole: "admin",
+      risk: "read",
+      sideEffects: false,
+      idempotent: true,
+      scope: "conversation",
+      timeoutMs: 10_000,
+      category: "external",
+      serverId: "moshiro",
+      remoteName: "system_status",
+    },
+    bind: () => ({
+      contract: adminTool.contract,
+      parseInput: (v) => v,
+      handler: async () => ({ ok: true }),
+    }),
+  };
+  const ownerTool: ToolCatalogEntry = {
+    assigned: true,
+    contract: {
+      name: "moshiro_agents_delete",
+      description: "Delete moshiro node",
+      requiredRole: "owner",
+      risk: "write",
+      sideEffects: true,
+      idempotent: false,
+      scope: "conversation",
+      timeoutMs: 10_000,
+      category: "external",
+      serverId: "moshiro",
+      remoteName: "agents_delete",
+    },
+    bind: () => ({
+      contract: ownerTool.contract,
+      parseInput: (v) => v,
+      handler: async () => ({ ok: true }),
+    }),
+  };
+  const runtime = new LazyToolRuntime([adminTool, ownerTool]);
+  const allowed = ["moshiro_system_status", "moshiro_agents_delete"];
+
+  const memberRestricted = runtime.summarizeRestrictedGroups("member", allowed);
+  assert.deepEqual(memberRestricted, {
+    "mcp.moshiro": { requiredRole: "admin", count: 2 },
+  });
+  const memberDiscover = runtime.discover(
+    { tools: ["mcp.moshiro.system_status"] },
+    "member",
+    allowed,
+  );
+  assert.equal(memberDiscover.tools?.length, 0);
+  assert.deepEqual(memberDiscover.deniedByRole, [
+    { tool: "mcp.moshiro.system_status", requiredRole: "admin" },
+  ]);
+
+  const ownerRestricted = runtime.summarizeRestrictedGroups("owner", allowed);
+  assert.deepEqual(ownerRestricted, {});
+});
+
+test("SystemBroadcastService delivers global and conversation context_notice to mock/private chats", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { SystemBroadcastService } = await import("../backends/server/src/system-broadcast.js");
+  const { ConfigurationService } = await import("../backends/server/src/configuration.js");
+  const { CredentialVault } = await import("../backends/server/src/credentials.js");
+  const dir = mkdtempSync(join(tmpdir(), "sys-broadcast-test-"));
+  const store = new PlatformStore(":memory:");
+  try {
+    const config = new ConfigurationService(store, new CredentialVault(join(dir, "master.key")));
+    const broadcasts = new SystemBroadcastService(store, config, {
+      ready: () => true,
+      async send() {
+        return { messageId: "b1" };
+      },
+    });
+    await broadcasts.emit({
+      kind: "mcp.changed",
+      mode: "context_notice",
+      title: "Moshiro 同步更新",
+      content: "工具数由 50 更新为 100",
+      target: { scope: "all_groups" },
+    });
+    const mockConvKey = JSON.stringify(["mock-conn", "mock", "新对话-7b9c"]);
+    await broadcasts.emit({
+      kind: "context.compacted",
+      mode: "context_notice",
+      title: "会话已手动压缩",
+      content: "压缩了 11 条消息",
+      target: { scope: "groups", conversationKeys: [mockConvKey] },
+    });
+    const events = broadcasts.contextEventsFor(mockConvKey);
+    assert.ok(events.some((e) => e.kind === "mcp.changed" && e.summary.includes("50 更新为 100")));
+    assert.ok(events.some((e) => e.kind === "context.compacted" && e.summary.includes("11 条")));
+    await broadcasts.stop();
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

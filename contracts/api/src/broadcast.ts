@@ -10,6 +10,7 @@ export const systemEventKindSchema = z.enum([
   "mcp.changed",
   "skills.changed",
   "context.compacted",
+  "model.switched",
 ]);
 
 export const broadcastDeliveryModeSchema = z.enum([
