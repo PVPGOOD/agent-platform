@@ -4,11 +4,9 @@ import {
   AgentPlatform,
   AgentRunner,
   EXECUTION_GUARDRAILS,
-  analyzeTurnIntent,
   applyWorkerBudgetOverride,
   createExecutionLedger,
   decideScene,
-  formatTurnIntentGuidance,
   TransportError,
   type Transport,
 } from "@agent-platform/core";
@@ -264,22 +262,70 @@ test("runner falls back only before generated output begins", async () => {
   );
   assert.equal(result.modelId, "mock-chat");
   assert.ok(trace.includes("route.failed"));
-  const partial: ModelProvider = {
+  // Undelivered partial text has zero external side effects -> safe to fall back
+  const undeliveredPartial: ModelProvider = {
     ...broken,
     async *stream() {
       yield { type: "text_delta", text: "partial" };
       throw new Error("Stream interrupted");
     },
   };
-  const partialRouter = new ModelRouter(new Map([["mock", partial]]), defaultModelConfiguration);
+  const undeliveredRouter = new ModelRouter(
+    new Map([
+      ["bad", undeliveredPartial],
+      ["mock", new MockProvider(0)],
+    ]),
+    {
+      ...defaultModelConfiguration,
+      models: [
+        { modelId: "bad", providerId: "bad", contextWindow: 1000, description: "bad" },
+        ...defaultModelConfiguration.models,
+      ],
+      routes: { synth: ["bad", "mock-chat"] },
+    },
+  );
+  const recovered = await new AgentRunner(() => undeliveredRouter).run(
+    chatAgent,
+    { input: "hello", context: "", signal: new AbortController().signal },
+    () => {},
+  );
+  assert.equal(recovered.modelId, "mock-chat");
+
+  // Once a segment has actually been delivered to the user, fallback is forbidden
+  const deliveredPartial: ModelProvider = {
+    ...broken,
+    async *stream() {
+      yield { type: "text_delta", text: "<msg>partial</msg>" };
+      throw new Error("Stream interrupted");
+    },
+  };
+  const deliveredRouter = new ModelRouter(
+    new Map([["mock", deliveredPartial]]),
+    defaultModelConfiguration,
+  );
+  const deliveredSegments: string[] = [];
   await assert.rejects(
-    new AgentRunner(() => partialRouter).run(
-      chatAgent,
-      { input: "hello", context: "", signal: new AbortController().signal },
+    new AgentRunner(() => deliveredRouter).run(
+      {
+        ...chatAgent,
+        responseSegment: {
+          enabled: true,
+          startDelimiter: "<msg>",
+          endDelimiter: "</msg>",
+          splitDeliveries: true,
+        },
+      },
+      {
+        input: "hello",
+        context: "",
+        signal: new AbortController().signal,
+        onSegment: (seg) => deliveredSegments.push(seg),
+      },
       () => {},
     ),
     /after output started/,
   );
+  assert.deepEqual(deliveredSegments, ["partial"]);
 });
 test("runner enforces output budgets", async () => {
   await assert.rejects(
@@ -710,164 +756,19 @@ test("a group update arriving during planning replans research before spending a
   assert.equal(ledger.toolCalls, 1);
 });
 
-test("persona routing follows the model for identical text and rejects unknown page names", async () => {
-  const scenes = ["daily-and-social", "motherly-care", "plain", "../SKILL", undefined];
-  const provider: ModelProvider = {
-    id: "fixture-router",
-    health: async () => ({ ok: true }),
-    async *stream(request) {
-      assert.equal(JSON.parse(request.input).personaScenes.length, 2);
-      yield {
-        type: "text_delta",
-        text: JSON.stringify({
-          relation: "new_topic",
-          confidence: "high",
-          personaScene: scenes.shift(),
-        }),
-      };
-      yield { type: "end", reason: "stop" };
-    },
-  };
-  for (const expected of ["daily-and-social", "motherly-care", "plain", undefined, undefined]) {
-    const result = await analyzeTurnIntent(
-      router(provider),
-      {
-        text: "妈妈",
-        references: [],
-        personaScenes: ["daily-and-social:日常", "motherly-care:亲昵称呼"],
-      },
-      new AbortController().signal,
-      () => {},
-      { source: "turn.router" },
-    );
-    assert.equal(result?.relation, "new_topic");
-    assert.equal(result.personaScene, expected);
-  }
-});
-
-test("turn intent analyzer distinguishes continue, new_topic, ambiguous, multi_intent and validates anchors/skills/slots", async () => {
-  const provider: ModelProvider = {
-    id: "real-fixture",
-    health: async () => ({ ok: true }),
-    async *stream(request) {
-      const { text } = JSON.parse(request.input) as { text: string };
-      if (text === "那默认值呢？" || text === "旧调研索引无效") {
-        yield {
-          type: "text_delta",
-          text: JSON.stringify({
-            relation: "continue",
-            confidence: "high",
-            researchThread: text === "那默认值呢？" ? 0 : 2,
-          }),
-        };
-        yield { type: "end", reason: "stop" };
-        return;
-      }
-      const response =
-        text === "帮我看下这个仓库架构"
-          ? {
-              relation: "new_topic",
-              confidence: "high",
-              suggestedSkills: ["github-api-guide", "nonexistent-skill"],
-              memorySlots: ["维护项目", "invalid-slot"],
-            }
-          : text === "顺便问下今天天气，还有刚才那个入口几点开"
-            ? {
-                relation: "multi_intent",
-                confidence: "high",
-                intents: ["查询今天天气", "确认正式场北门开放时间"],
-              }
-            : text === "它呢"
-              ? {
-                  relation: "ambiguous",
-                  confidence: "low",
-                  clarifyReason: "可能指前文正式场，也可能指用户常提的自维护项目",
-                  memorySlots: ["维护项目"],
-                }
-              : {
-                  relation: "continue",
-                  confidence: "high",
-                  reference: text === "失效索引" ? 3 : 0,
-                  anchor: text === "错误摘录" ? "南门" : "北门",
-                  interpretation: "问正式场在哪个入口",
-                };
-      yield { type: "text_delta", text: JSON.stringify(response) };
-      yield { type: "end", reason: "stop" };
-    },
-  };
-  const analyze = (text: string) =>
-    analyzeTurnIntent(
-      router(provider),
-      {
-        text,
-        references: [{ source: "quote", text: "正式场在图书馆北门，预演线上" }],
-        userHabits: ["[表达习惯] 喜欢简写，聊开发时常直接说“它”代指维护项目"],
-        memoryIndex: [{ slot: "维护项目", tags: ["agent-platform", "github"] }],
-        availableSkills: [{ name: "github-api-guide", description: "GitHub 查询指南" }],
-        researchThreads: [{ question: "官方 MCP 配置是什么？" }],
-      },
-      new AbortController().signal,
-      () => {},
-      { source: "turn.router" },
-    );
-
-  assert.deepEqual(await analyze("哪个入口？"), {
-    relation: "continue",
-    confidence: "high",
-    source: "quote",
-    anchor: "北门",
-    excerpt: "正式场在图书馆北门，预演线上",
-    interpretation: "问正式场在哪个入口",
-  });
-  // Unverified anchor/index downgrades to low-confidence ambiguous instead of fabricating a link.
-  assert.equal((await analyze("错误摘录"))?.relation, "ambiguous");
-  assert.equal((await analyze("错误摘录"))?.confidence, "low");
-  assert.equal((await analyze("失效索引"))?.relation, "ambiguous");
-  assert.equal((await analyze("那默认值呢？"))?.researchThreadIndex, 0);
-  assert.equal((await analyze("旧调研索引无效"))?.researchThreadIndex, undefined);
-
-  // Topic shift filters out invalid skills/slots and produces clear isolation guidance.
-  const shifted = await analyze("帮我看下这个仓库架构");
-  assert.deepEqual(shifted, {
-    relation: "new_topic",
-    confidence: "high",
-    memorySlots: ["维护项目"],
-    suggestedSkills: ["github-api-guide"],
-  });
-  const shiftGuidance = formatTurnIntentGuidance(shifted!);
-  assert.match(shiftGuidance, /独立新话题/);
-  assert.match(shiftGuidance, /github-api-guide/);
-  assert.match(shiftGuidance, /维护项目/);
-
-  // Multi-intent splits cleanly.
-  const multi = await analyze("顺便问下今天天气，还有刚才那个入口几点开");
-  assert.equal(multi?.relation, "multi_intent");
-  assert.equal(multi?.intents?.length, 2);
-  assert.match(formatTurnIntentGuidance(multi!), /多意图拆分/);
-
-  // Low-confidence ambiguous guidance asks to verify memory or ask back concisely.
-  const amb = await analyze("它呢");
-  assert.equal(amb?.relation, "ambiguous");
-  assert.equal(amb?.confidence, "low");
-  assert.match(formatTurnIntentGuidance(amb!), /反问确认/);
-});
-
-test("group follow-ups anchor to the latest relevant bot exchange and pass turnIntent into dynamic context", async () => {
+test("group follow-ups pass activeGroupThread directly into chat.main without a pre-flight scene router call", async () => {
   const store = new PlatformStore(":memory:");
-  let references: { text: string }[] = [];
+  let sceneCalls = 0;
+  let capturedContext = "";
   const provider: ModelProvider = {
     id: "real-fixture",
     health: async () => ({ ok: true }),
     async *stream(request) {
       if (request.purpose === "scene") {
-        ({ references } = JSON.parse(request.input) as { references: { text: string }[] });
-        yield {
-          type: "text_delta",
-          text: '{"relation":"continue","confidence":"high","reference":0,"anchor":"数据中心","interpretation":"问数据中心营收环比"}',
-        };
+        sceneCalls += 1;
+        yield { type: "text_delta", text: "{}" };
       } else {
-        assert.match(request.context ?? "", /问数据中心营收环比/);
-        assert.match(request.cache?.volatileTail ?? "", /承接上文提示/);
+        capturedContext = request.context ?? "";
         yield { type: "text_delta", text: "数据中心营收环比增长 21%。" };
       }
       yield { type: "end", reason: "stop" };
@@ -900,8 +801,14 @@ test("group follow-ups anchor to the latest relevant bot exchange and pass turnI
       store.archive.ingest("mock", frame);
     platform.receive("mock", current);
     await platform.idle();
-    assert.match(references[0]?.text ?? "", /数据中心营收环比增长 21%/);
-    assert.doesNotMatch(JSON.stringify(references), /酸辣粉/);
+    assert.equal(sceneCalls, 0);
+    const parsed = JSON.parse(capturedContext) as {
+      activeGroupThread?: Array<{ text: string }>;
+    };
+    assert.ok(
+      parsed.activeGroupThread?.some((entry) => entry.text.includes("数据中心营收环比增长 21%")),
+    );
+    assert.ok(!parsed.activeGroupThread?.some((entry) => entry.text.includes("酸辣粉")));
     assert.match(store.runs.list()[0]?.output ?? "", /数据中心营收环比增长 21%/);
   } finally {
     await platform.stop();

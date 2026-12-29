@@ -2,9 +2,11 @@ export type ProgressDecisionState =
   "observing" | "check_pending" | "notified" | "suppressed" | "completed";
 
 export type ProgressTriggerReason =
-  "long_wait" | "major_progress" | "pipeline_transition" | "blocker_interrupt";
+  "long_wait" | "major_progress" | "batch_partial" | "pipeline_transition" | "blocker_interrupt";
 
-export type ProgressDecision = { decision: "reply"; text: string } | { decision: "silent" };
+export type ProgressDecision =
+  | { decision: "reply"; text: string; nextCheckSeconds?: number | undefined }
+  | { decision: "silent"; nextCheckSeconds?: number | undefined };
 
 export interface ProgressStateMachineConfig {
   initialWaitMs?: number | undefined;
@@ -12,6 +14,7 @@ export interface ProgressStateMachineConfig {
   silentBackoffMs?: readonly number[] | undefined;
   progressCooldownMs?: number | undefined;
   maxChecks?: number | undefined;
+  maxReplies?: number | undefined;
 }
 
 export interface ProgressStateSnapshot {
@@ -25,23 +28,36 @@ export interface ProgressStateSnapshot {
   lastDeliveredProgress?: string | undefined;
 }
 
-const DEFAULT_INITIAL_WAIT_MS = 25_000;
+const DEFAULT_INITIAL_WAIT_MS = 15_000;
 const DEFAULT_REPLY_COOLDOWN_MS = 30_000;
 const DEFAULT_PROGRESS_COOLDOWN_MS = 15_000;
-const DEFAULT_SILENT_BACKOFF_MS = [45_000, 75_000, 120_000] as const;
+const DEFAULT_SILENT_BACKOFF_MS = [25_000, 40_000, 60_000] as const;
 const DEFAULT_MAX_CHECKS = 6;
+const DEFAULT_MAX_REPLIES = 3;
+const MIN_ADAPTIVE_CHECK_SECONDS = 15;
+const MAX_ADAPTIVE_CHECK_SECONDS = 90;
 
 function stripCodeFence(raw: string): string {
   const match = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   return match ? match[1]!.trim() : raw;
 }
 
+function parseNextCheckSeconds(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  return Math.min(
+    MAX_ADAPTIVE_CHECK_SECONDS,
+    Math.max(MIN_ADAPTIVE_CHECK_SECONDS, Math.round(value)),
+  );
+}
+
 /**
  * Parses the model's progress-check output into an explicit binary decision:
- * `reply` (deliver text to user) or `silent` (stay quiet).
+ * `reply` (deliver text to user) or `silent` (stay quiet), plus optional adaptive
+ * `nextCheckSeconds` cadence chosen by the model.
  *
  * Supports:
- * - Structured JSON: `{"decision":"silent"}` / `{"decision":"reply","message":"..."}`
+ * - Structured JSON: `{"decision":"silent","nextCheckSeconds":25}` /
+ *   `{"decision":"reply","message":"...","nextCheckSeconds":40}`
  *   (also accepts `action` / `text` aliases)
  * - Sentinel tokens: `NO_REPLY`, `[SILENT]`, `SILENT`
  * - Plain natural language reply text (backward-compatible)
@@ -55,6 +71,7 @@ export function parseProgressDecision(raw: string): ProgressDecision {
   if (candidate.startsWith("{") && candidate.endsWith("}")) {
     try {
       const parsed = JSON.parse(candidate) as Record<string, unknown>;
+      const nextCheckSeconds = parseNextCheckSeconds(parsed.nextCheckSeconds);
       const kind =
         typeof parsed.decision === "string"
           ? parsed.decision.toLowerCase()
@@ -62,7 +79,9 @@ export function parseProgressDecision(raw: string): ProgressDecision {
             ? parsed.action.toLowerCase()
             : "";
       if (kind === "silent" || kind === "no_reply" || kind === "skip") {
-        return { decision: "silent" };
+        return nextCheckSeconds === undefined
+          ? { decision: "silent" }
+          : { decision: "silent", nextCheckSeconds };
       }
       if (kind === "reply" || kind === "notify") {
         const msg =
@@ -71,7 +90,14 @@ export function parseProgressDecision(raw: string): ProgressDecision {
             : typeof parsed.text === "string"
               ? parsed.text.trim()
               : "";
-        return msg ? { decision: "reply", text: msg } : { decision: "silent" };
+        if (!msg) {
+          return nextCheckSeconds === undefined
+            ? { decision: "silent" }
+            : { decision: "silent", nextCheckSeconds };
+        }
+        return nextCheckSeconds === undefined
+          ? { decision: "reply", text: msg }
+          : { decision: "reply", text: msg, nextCheckSeconds };
       }
     } catch {
       // Fall through to plain text reply.
@@ -98,6 +124,7 @@ export class ProgressDecisionStateMachine {
   private lastCheckAt = 0;
   private lastNotifiedAt = 0;
   private lastDecisionAt = 0;
+  private adaptiveWaitMs?: number | undefined;
   private lastTrigger?: ProgressTriggerReason | undefined;
   private lastDeliveredText?: string | undefined;
   private checks = 0;
@@ -109,6 +136,7 @@ export class ProgressDecisionStateMachine {
   private readonly progressCooldownMs: number;
   private readonly silentBackoffMs: readonly number[];
   private readonly maxChecks: number;
+  private readonly maxReplies: number;
 
   constructor(config: ProgressStateMachineConfig = {}) {
     this.initialWaitMs = config.initialWaitMs ?? DEFAULT_INITIAL_WAIT_MS;
@@ -116,6 +144,7 @@ export class ProgressDecisionStateMachine {
     this.progressCooldownMs = config.progressCooldownMs ?? DEFAULT_PROGRESS_COOLDOWN_MS;
     this.silentBackoffMs = config.silentBackoffMs ?? DEFAULT_SILENT_BACKOFF_MS;
     this.maxChecks = config.maxChecks ?? DEFAULT_MAX_CHECKS;
+    this.maxReplies = config.maxReplies ?? DEFAULT_MAX_REPLIES;
   }
 
   get state(): ProgressDecisionState {
@@ -141,24 +170,26 @@ export class ProgressDecisionStateMachine {
   canTrigger(reason: ProgressTriggerReason, nowMs: number, startedMs: number): boolean {
     if (this.currentState === "completed" || this.currentState === "check_pending") return false;
     if (reason === "blocker_interrupt") return true;
-    if (this.checks >= this.maxChecks) return false;
+    if (this.checks >= this.maxChecks || this.replies >= this.maxReplies) return false;
 
     const elapsedMs = Math.max(0, nowMs - startedMs);
     if (reason === "long_wait") {
       if (elapsedMs < this.initialWaitMs) return false;
       if (this.currentState === "notified") {
-        return nowMs - this.lastNotifiedAt >= this.replyCooldownMs;
+        const wait = Math.max(this.replyCooldownMs, this.adaptiveWaitMs ?? 0);
+        return nowMs - this.lastNotifiedAt >= wait;
       }
       if (this.currentState === "suppressed") {
         const idx = Math.min(Math.max(0, this.silences - 1), this.silentBackoffMs.length - 1);
-        const backoff = this.silentBackoffMs[idx] ?? DEFAULT_INITIAL_WAIT_MS;
-        return nowMs - this.lastDecisionAt >= backoff;
+        const fallback = this.silentBackoffMs[idx] ?? DEFAULT_INITIAL_WAIT_MS;
+        const wait = this.adaptiveWaitMs ?? fallback;
+        return nowMs - this.lastDecisionAt >= wait;
       }
       return true;
     }
 
-    // `major_progress` and `pipeline_transition` can wake immediately after a silent
-    // `long_wait`, subject only to a short cooldown so rapid bursts don't spam checks.
+    // `major_progress`, `batch_partial`, and `pipeline_transition` can wake immediately
+    // after a silent `long_wait`, subject only to a short cooldown so rapid bursts don't spam.
     if (this.currentState === "notified") {
       return nowMs - this.lastNotifiedAt >= this.replyCooldownMs;
     }
@@ -184,6 +215,8 @@ export class ProgressDecisionStateMachine {
   commitDecision(decision: ProgressDecision, nowMs: number): void {
     if (this.currentState === "completed") return;
     this.lastDecisionAt = nowMs;
+    this.adaptiveWaitMs =
+      decision.nextCheckSeconds !== undefined ? decision.nextCheckSeconds * 1000 : undefined;
     if (decision.decision === "reply") {
       this.currentState = "notified";
       this.lastNotifiedAt = nowMs;

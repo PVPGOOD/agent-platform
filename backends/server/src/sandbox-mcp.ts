@@ -55,6 +55,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
     private readonly resolveGit?: () => SandboxGitBridge | undefined,
     private readonly defaultWorkspaceDir = resolve(process.cwd(), ".data", "workspace"),
     private readonly dockerNamespace?: string,
+    private readonly resolveDefaultProxyUrl?: () => string | undefined,
   ) {}
 
   readonly terminals = new WorkspaceTerminals();
@@ -152,6 +153,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
   }
 
   private options(state: State): SandboxOptions {
+    const effectiveProxy = state.proxyUrl.trim() || this.resolveDefaultProxyUrl?.()?.trim() || "";
     return {
       mode: this.resolveMode(state),
       workspaceDir: this.resolveWorkspaceDir(state),
@@ -160,7 +162,7 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
       volumeName: this.dockerNamespace ?? VOLUME_NAME,
       cpus: state.cpus || "1",
       memoryMb: Math.min(4096, Math.max(256, state.memoryMb || 1024)),
-      ...(state.proxyUrl.trim() ? { proxyUrl: state.proxyUrl.trim() } : {}),
+      ...(effectiveProxy ? { proxyUrl: effectiveProxy } : {}),
       timeoutSeconds: Math.min(120, Math.max(5, state.timeoutSeconds || 30)),
     };
   }
@@ -246,9 +248,10 @@ export class SandboxMcpConfiguration implements BuiltinMcpPlugin {
         {
           kind: "text",
           key: "proxyUrl",
-          label: "HTTP 代理（可选）",
-          description: "可选代理地址；宿主机模式留空时自动沿用宿主机 git/环境变量代理。",
-          placeholder: "http://127.0.0.1:7897",
+          label: "沙箱专用 HTTP 代理（可选，留空继承全局代理）",
+          description:
+            "留空自动沿用「控制台设置 → 网络代理」或宿主环境变量；Docker 容器模式若需覆写宿主机代理可填 http://host.docker.internal:端口。",
+          placeholder: "留空继承全局宿主代理",
           value: state.proxyUrl,
         },
         {

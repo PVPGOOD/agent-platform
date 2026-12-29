@@ -227,7 +227,9 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     .array(z.string().trim().min(1).max(64))
     .max(4)
     .optional()
-    .describe("可选：为子执行器预加载的按需 Skill 名称列表");
+    .describe(
+      "可选：为子执行器预加载的按需 Skill 或参考页列表（如 <skill> 或 <skill>/<ref.md>），预加载后零额外轮次",
+    );
   const progressSchema = z
     .string()
     .trim()
@@ -364,6 +366,94 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
         .describe("脚本超时毫秒数，默认 30000"),
     })
     .strict();
+  const SOFT_NUMERIC_BOUNDS: Readonly<
+    Record<string, Readonly<Record<string, readonly [number, number]>>>
+  > = {
+    research_read: { maxChars: [500, 20_000] },
+    artifact_grep: { contextLines: [0, 5], maxMatches: [1, 50] },
+    artifact_read: { maxChars: [500, 24_000] },
+    tool_exec: { timeoutMs: [1_000, 90_000] },
+  };
+  function normalizeToolCallInput(raw: unknown): unknown {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.tool === "string" && (obj.args === undefined || typeof obj.args === "object")) {
+      const keys = Object.keys(obj);
+      if (keys.every((k) => k === "tool" || k === "args")) return raw;
+    }
+    const next: Record<string, unknown> = { ...obj };
+    if (typeof next.tool !== "string") {
+      // Normalize drifted aliases (e.g. tool_name / toolName / name / tool_prop / tool_problem)
+      // produced under FP8 quantization when a single string key clearly carries the tool name.
+      const toolAliasKeys = ["tool_name", "toolName", "name"];
+      let aliasKey = toolAliasKeys.find(
+        (k) => typeof next[k] === "string" && String(next[k]).trim(),
+      );
+      if (!aliasKey) {
+        const drifted = Object.keys(next).filter(
+          (k) =>
+            /^tool_[a-z]+$/i.test(k) &&
+            k !== "tool_args" &&
+            typeof next[k] === "string" &&
+            /^[a-z0-9_.-]+$/i.test(String(next[k]).trim()),
+        );
+        if (drifted.length === 1) aliasKey = drifted[0];
+      }
+      if (aliasKey) {
+        next.tool = next[aliasKey];
+        delete next[aliasKey];
+      }
+    }
+    const argsAliasKeys = ["tool_args", "toolArgs", "arguments", "input", "params"];
+    for (const k of argsAliasKeys) {
+      if (!(k in next)) continue;
+      const val = next[k];
+      if (next.args === undefined) {
+        if (val && typeof val === "object" && !Array.isArray(val)) {
+          next.args = val;
+        } else if (typeof val === "string" && val.trim().startsWith("{")) {
+          try {
+            const parsed = JSON.parse(val) as unknown;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              next.args = parsed;
+            }
+          } catch {
+            // Leave invalid JSON string untouched so schema reports a clear error.
+            continue;
+          }
+        }
+      }
+      if (
+        next.args !== undefined ||
+        val === undefined ||
+        val === null ||
+        (typeof val === "string" && !val.trim())
+      ) {
+        delete next[k];
+      }
+    }
+    return next;
+  }
+  function clampSoftNumericInputs(name: string, raw: unknown): unknown {
+    const normalized = name === "tool_call" ? normalizeToolCallInput(raw) : raw;
+    const bounds = SOFT_NUMERIC_BOUNDS[name];
+    if (!bounds || !normalized || typeof normalized !== "object" || Array.isArray(normalized)) {
+      return normalized;
+    }
+    let copy: Record<string, unknown> | undefined;
+    const obj = normalized as Record<string, unknown>;
+    for (const [key, [min, max]] of Object.entries(bounds)) {
+      const val = obj[key];
+      if (typeof val === "number" && Number.isFinite(val)) {
+        const clamped = Math.max(min, Math.min(max, Math.round(val)));
+        if (clamped !== val) {
+          copy ??= { ...obj };
+          copy[key] = clamped;
+        }
+      }
+    }
+    return copy ?? normalized;
+  }
   function define<S extends z.ZodType>(
     name: string,
     description: string,
@@ -397,7 +487,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       bind: (handlers) => ({
         contract,
         inputSchema,
-        parseInput: (input) => schema.parse(input),
+        parseInput: (input) => schema.parse(clampSoftNumericInputs(name, input)),
         handler: (input, context) => handler(input as z.infer<S>, context, handlers),
       }),
     };
@@ -544,7 +634,9 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
               .object({
                 tier: z
                   .enum(["fast", "heavy"])
-                  .describe("执行器能力档位：fast（轻量高速）或 heavy（深度推理与变更）"),
+                  .describe(
+                    "执行器能力档位：fast（低温度轻量高速纯事实执行器，只做客观采集与提纯，不做主观评价或打分）或 heavy（深度推理、复杂根因定位与代码变更验证）",
+                  ),
                 mode: z
                   .enum(["sync", "async", "verify_silent"])
                   .default("sync")
@@ -584,7 +676,9 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
                     reason: z.string().trim().min(1).max(300).optional(),
                   })
                   .optional()
-                  .describe("可选：fast 阶段完成后自动接力到 heavy 执行器"),
+                  .describe(
+                    "可选：仅用于单项任务（task）从 fast 自动接力到 heavy；多目标并行 tasks 采集后直接交回主代理全局综合（或用 dependsOn 汇合至单个 heavy），不叠加 pipeline",
+                  ),
                 initialReply: z
                   .string()
                   .trim()

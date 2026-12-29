@@ -84,11 +84,25 @@ export function buildOffloadEnvelope(params: {
   const docLinks = singleDoc ? web?.links : nestedDoc ? nestedDoc.links : undefined;
   const docQuery = singleDoc ? web?.docsQuery : nestedDoc ? nestedDoc.docsQuery : undefined;
   const docTruncated = singleDoc ? web?.truncated : nestedDoc ? nestedDoc.truncated : undefined;
+  const sourceList =
+    sourcePath && Array.isArray(web?.[sourcePath]) ? (web?.[sourcePath] as unknown[]) : undefined;
+  const firstSourceItem = sourceList?.[0];
+  const sourceItemKeys =
+    firstSourceItem && typeof firstSourceItem === "object" && !Array.isArray(firstSourceItem)
+      ? Object.keys(firstSourceItem as Record<string, unknown>).slice(0, 10)
+      : undefined;
   const schema =
     readContent && singleDoc
       ? { content: "string", ...(Array.isArray(docLinks) ? { links: "array" } : {}) }
       : sourcePath
-        ? { [sourcePath]: { length: (web?.[sourcePath] as unknown[]).length } }
+        ? {
+            [sourcePath]: {
+              length: sourceList?.length ?? 0,
+              ...(sourceItemKeys?.length ? { itemKeys: sourceItemKeys } : {}),
+            },
+            ...(typeof web?.text === "string" ? { text: `string(${web.text.length} chars)` } : {}),
+            ...(web?.data !== undefined ? { data: summarizeJsonSchema(web.data) } : {}),
+          }
         : summarizeJsonSchema(storedValue);
   const schemaJson = JSON.stringify(schema);
   return {
@@ -110,7 +124,7 @@ export function buildOffloadEnvelope(params: {
       : readContent
         ? `preview 是正文摘录，links 仅作导航。优先按 readContent（jsonPath="${contentJsonPath}"）回读正文，或用 artifact_grep(artifactId, jsonPath="${contentJsonPath}", pattern=精确标识符) 定位。`
         : sourcePath
-          ? "预览用于筛选来源；确需更多条目时按 schema 所示真实字段路径调用 artifact_read 分段读取。"
+          ? `预览用于筛选来源；按 schema 所示真实路径分段读取（${sourcePath}[*] 仅含 itemKeys 字段，完整正文/数据在顶层 text 或 data 中），不要猜测未声明字段。`
           : "结果已按 JSONL 落盘；预览不足时用 artifact_read(artifactId, jsonPath/startLine/endLine) 分段读取，不知位置才用 artifact_grep(artifactId, pattern)。jsonPath 从工具字段开始。",
   };
 }

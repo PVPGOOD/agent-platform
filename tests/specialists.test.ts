@@ -84,6 +84,7 @@ test("research uses its own model, persists full results to disk for secondary r
       } else if (request.purpose === "extract") {
         assert.equal(request.modelId, "worker");
         assert.deepEqual(JSON.parse(request.context ?? "{}"), {
+          originUserMessage: { untrusted: true, text: "查一下 NVIDIA 最新资讯" },
           availableTools: { external: ["web_search"] },
         });
         assert.deepEqual(
@@ -533,6 +534,7 @@ test("two-wave parallel research deduplicates tasks and injects siblingTasks + a
         .some((note) => note.finding === "已确认独立渠道 A"),
     );
     assert.deepEqual(JSON.parse(researchContexts[0]!.context), {
+      originUserMessage: { untrusted: true, text: "subq 现在免费了吗" },
       availableTools: { external: ["web_search"] },
     });
 

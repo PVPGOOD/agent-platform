@@ -12,9 +12,11 @@ import {
   gitInsightsInHostWorkspace,
   gitPrepareInHostWorkspace,
   gitPushInHostWorkspace,
+  grepInHostWorkspace,
   patchFileInHostWorkspace,
   readBytesInHostWorkspace,
   readFileInHostWorkspace,
+  readFilesInHostWorkspace,
   repoTopologyInHostWorkspace,
   statusInHostWorkspace,
   writeBytesInHostWorkspace,
@@ -37,10 +39,12 @@ import {
   sandboxGitInsightsInput,
   sandboxGitPrInput,
   sandboxGitPrepareInput,
+  sandboxGrepInput,
   sandboxHostExecInput,
   sandboxImportFileInput,
   sandboxPatchFileInput,
   sandboxReadFileInput,
+  sandboxReadFilesInput,
   sandboxRepoTopologyInput,
   sandboxWriteFileInput,
 } from "./schemas.js";
@@ -1429,6 +1433,109 @@ export class DockerSandboxClient {
       aheadCommits: pushed.aheadCommits,
       committed: pushed.committed,
       pullRequest,
+    };
+  }
+
+  async grep(
+    rawInput: z.infer<typeof sandboxGrepInput>,
+    options: SandboxOptions,
+    signal?: AbortSignal,
+  ) {
+    const input = sandboxGrepInput.parse(rawInput);
+    if (this.isHostMode(options)) {
+      return grepInHostWorkspace(input, this.hostOptions(options), signal);
+    }
+    await this.ensureRunning(options, signal);
+    const cleanCwd = input.cwd.replace(/^\/+|\/+$/g, "");
+    const workdir = `/workspace/${cleanCwd}`;
+    const maxMatches = Math.min(100, Math.max(1, input.maxMatches ?? 30));
+    const contextLines = Math.min(3, Math.max(0, input.contextLines ?? 0));
+    const gitArgs = [
+      "exec",
+      "-w",
+      workdir,
+      options.containerName,
+      "git",
+      "grep",
+      "-n",
+      "-I",
+      "--no-color",
+      input.regex ? "-E" : "-F",
+      ...(input.ignoreCase ? ["-i"] : []),
+      ...(contextLines > 0 ? ["-C", String(contextLines)] : []),
+      "-e",
+      input.pattern,
+      "--",
+      ...(input.glob ? [input.glob] : ["."]),
+    ];
+    const res = await this.runDocker(gitArgs, 15_000, signal);
+    if (res.exitCode !== 0 && res.exitCode !== 1) {
+      throw new Error(`工作区检索失败（请确认 /workspace/${cleanCwd} 存在）：${res.stderr.trim()}`);
+    }
+    const workspacePrefix = cleanCwd && cleanCwd !== "." ? `${cleanCwd}/` : "";
+    const matches: Array<{ file: string; line: number; text: string }> = [];
+    let truncated = false;
+    const lineRe = /^([^:\0]+):(\d+):(.*)$/;
+    for (const rawLine of res.stdout.split(/\r?\n/)) {
+      const m = lineRe.exec(rawLine);
+      if (!m) continue;
+      if (matches.length >= maxMatches) {
+        truncated = true;
+        break;
+      }
+      const relFile = m[1]!.replace(/^\.\//, "");
+      const file =
+        workspacePrefix && !relFile.startsWith(workspacePrefix)
+          ? `${workspacePrefix}${relFile}`
+          : relFile;
+      matches.push({ file, line: Number(m[2]), text: m[3]!.slice(0, 240) });
+    }
+    return {
+      cwd: cleanCwd,
+      pattern: input.pattern,
+      totalMatches: matches.length,
+      truncated,
+      matches,
+    };
+  }
+
+  async readFiles(
+    rawInput: z.infer<typeof sandboxReadFilesInput>,
+    options: SandboxOptions,
+    signal?: AbortSignal,
+  ) {
+    const input = sandboxReadFilesInput.parse(rawInput);
+    if (this.isHostMode(options)) {
+      return readFilesInHostWorkspace(input, this.hostOptions(options));
+    }
+    const cleanCwd = input.cwd?.replace(/^\/+|\/+$/g, "");
+    const files = await Promise.all(
+      input.files.slice(0, 10).map(async (item) => {
+        const cleanRel = item.path.replace(/^\/+|\/+$/g, "");
+        const joinedPath =
+          cleanCwd && !cleanRel.startsWith(`${cleanCwd}/`) ? `${cleanCwd}/${cleanRel}` : cleanRel;
+        try {
+          return await this.readFile(
+            {
+              path: joinedPath,
+              startLine: item.startLine,
+              endLine: item.endLine ?? (item.startLine ? item.startLine + 199 : 200),
+            },
+            options,
+            signal,
+          );
+        } catch (error) {
+          return {
+            path: joinedPath,
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }),
+    );
+    return {
+      ...(cleanCwd ? { cwd: cleanCwd } : {}),
+      count: files.length,
+      files,
     };
   }
 }

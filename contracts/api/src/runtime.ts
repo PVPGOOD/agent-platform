@@ -407,6 +407,21 @@ export const platformRestartResultSchema = z.strictObject({
   mode: z.enum(["managed", "process"]),
 });
 export type PlatformRestartResult = z.infer<typeof platformRestartResultSchema>;
+export const networkProxySettingsSchema = z.strictObject({
+  revision: z.number().int().positive(),
+  proxyUrl: z.string().trim().max(512),
+  noProxy: z.string().trim().max(1024),
+  effectiveProxyUrl: z.string().nullable(),
+  effectiveSource: z.enum(["settings", "env", "none"]),
+  envProxyUrl: z.string().nullable(),
+});
+export type NetworkProxySettingsView = z.infer<typeof networkProxySettingsSchema>;
+export const networkProxySettingsPatchSchema = z.strictObject({
+  revision: z.number().int().positive(),
+  proxyUrl: z.string().trim().max(512),
+  noProxy: z.string().trim().max(1024).default(""),
+});
+export type NetworkProxySettingsPatch = z.input<typeof networkProxySettingsPatchSchema>;
 export const ingestStateSchema = z.strictObject({
   conversationKey: z.string(),
   connectorId: z.string(),

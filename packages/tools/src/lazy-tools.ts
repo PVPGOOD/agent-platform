@@ -338,6 +338,7 @@ export class LazyToolRuntime {
     let logChars = 0;
     const recordIds = new Set<string>();
     let toolCalls = 0;
+    let scriptSettled = false;
 
     const appendLog = (...args: unknown[]) => {
       if (logs.length >= MAX_SCRIPT_LOGS || logChars >= MAX_SCRIPT_LOG_CHARS) return;
@@ -347,6 +348,7 @@ export class LazyToolRuntime {
     };
 
     const callTool = async (canonicalName: string, rawArgs: unknown): Promise<unknown> => {
+      if (scriptSettled) return undefined;
       scriptSignal.throwIfAborted();
       if (++toolCalls > MAX_SCRIPT_TOOL_CALLS) {
         throw new Error(`单次脚本工具调用次数超出上限（最多 ${MAX_SCRIPT_TOOL_CALLS} 次）`);
@@ -359,9 +361,18 @@ export class LazyToolRuntime {
             : (() => {
                 throw new Error(`工具 ${canonicalName} 参数必须是 JSON 对象`);
               })();
-      const outcome = await invokeInner(canonicalName, argsObj, scriptSignal);
-      if (outcome.archivedRecordId) recordIds.add(outcome.archivedRecordId);
-      return outcome.rawCleanResult;
+      try {
+        const outcome = await invokeInner(canonicalName, argsObj, scriptSignal);
+        if (scriptSettled) return undefined;
+        if (outcome.archivedRecordId) recordIds.add(outcome.archivedRecordId);
+        return outcome.rawCleanResult;
+      } catch (error) {
+        // After execScript settles, finally aborts sibling/unawaited in-flight tool calls with
+        // "script_settled". Swallow that post-settlement rejection so orphaned VM promises never
+        // escape as process-crashing unhandledRejections.
+        if (scriptSettled) return undefined;
+        throw error;
+      }
     };
 
     const context = vm.createContext(Object.create(null), {
@@ -403,9 +414,13 @@ export class LazyToolRuntime {
             ),
           );
         }
-        return callTool(resolved, argsObj).then(cloneIntoVm);
+        return callTool(resolved, argsObj).then((val) =>
+          scriptSettled ? undefined : cloneIntoVm(val),
+        );
       }
-      return callTool(nameOrRef!, argsObj).then(cloneIntoVm);
+      return callTool(nameOrRef!, argsObj).then((val) =>
+        scriptSettled ? undefined : cloneIntoVm(val),
+      );
     };
 
     const setupMembrane = vm.runInContext(
@@ -433,6 +448,9 @@ export class LazyToolRuntime {
               if (!gb[s.method]) gb[s.method] = fn;
             }
           }
+          if (s.canonical.includes("_") && /^[A-Za-z_][A-Za-z0-9_]*$/.test(s.canonical) && !(s.canonical in globalThis)) {
+            globalThis[s.canonical] = fn;
+          }
         }
         for (const k of Object.keys(ns)) globalThis[k] = Object.freeze(ns[k]);
         const mcpKeys = Object.keys(mcpNs);
@@ -457,10 +475,20 @@ export class LazyToolRuntime {
       }[],
     ) => void;
 
+    const eagerScriptable = this.hub
+      .annotations({ role, allowedTools })
+      .filter(
+        (annotation) =>
+          !annotation.lazy &&
+          !BLOCKED_SCRIPT_EAGER_TOOLS.has(annotation.name) &&
+          !annotation.sideEffects &&
+          annotation.risk === "read",
+      );
+
     setupMembrane(
       hostBridge,
       cloneIntoVm(
-        visible.map(({ annotation }) => ({
+        [...visible.map((v) => v.annotation), ...eagerScriptable].map((annotation) => ({
           canonical: annotation.name,
           namespace: annotation.namespace,
           group: annotation.group,
@@ -508,8 +536,9 @@ export class LazyToolRuntime {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`脚本执行失败：${message}`);
     } finally {
-      // Abort any sibling in-flight tool calls (e.g. from Promise.all fail-fast) so they do not
-      // continue running in the background or burn tool budgets after the script has settled.
+      // Mark settled BEFORE aborting sibling/unawaited in-flight tool calls so their rejection
+      // settles quietly inside callTool instead of escaping as an unhandledRejection.
+      scriptSettled = true;
       if (!scriptController.signal.aborted) {
         scriptController.abort(new Error("script_settled"));
       }

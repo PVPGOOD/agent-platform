@@ -56,6 +56,9 @@ export class ConnectorConnection implements Transport {
       this.socket?.readyState === WebSocket.OPEN
     );
   }
+  textLimit(): number {
+    return this.maxTextLength;
+  }
   start(): void {
     this.stopped = false;
     this.connect();

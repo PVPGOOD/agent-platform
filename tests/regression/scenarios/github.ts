@@ -282,7 +282,8 @@ export const github: readonly Scenario[] = [
               (t) =>
                 (t.name === "sandbox_host_exec" ||
                   t.name === "sandbox_git_insights" ||
-                  t.name === "github_repo_commits") &&
+                  t.name === "github_repo_commits" ||
+                  t.name === "research_read") &&
                 t.state === "done",
             )
           )

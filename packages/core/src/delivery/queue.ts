@@ -4,6 +4,42 @@ import type { DeliveryRecord, PlatformStore, RunRecord } from "@agent-platform/s
 export interface Transport {
   ready(connectorId: string): boolean;
   send(connectorId: string, action: SendAction): Promise<{ messageId: string }>;
+  maxTextLengthFor?(connectorId: string): number | undefined;
+}
+
+/**
+ * Splits overly long text into connector-safe chunks along paragraph, line, or
+ * sentence boundaries without dropping content.
+ */
+export function splitTextForDelivery(text: string, maxChars: number): string[] {
+  const limit = Math.max(200, Math.floor(maxChars));
+  const clean = text.trim();
+  if (!clean || clean.length <= limit) return clean ? [clean] : [];
+  const chunks: string[] = [];
+  let rest = clean;
+  while (rest.length > limit) {
+    const window = rest.slice(0, limit);
+    const minBreak = Math.floor(limit * 0.45);
+    let cut = window.lastIndexOf("\n\n");
+    if (cut < minBreak) cut = window.lastIndexOf("\n");
+    if (cut < minBreak) {
+      const sentence = Math.max(
+        window.lastIndexOf("。"),
+        window.lastIndexOf("！"),
+        window.lastIndexOf("？"),
+        window.lastIndexOf(". "),
+        window.lastIndexOf("! "),
+        window.lastIndexOf("? "),
+      );
+      if (sentence >= minBreak) cut = sentence + 1;
+    }
+    if (cut < minBreak) cut = limit;
+    const head = rest.slice(0, cut).trimEnd();
+    if (head) chunks.push(head);
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest) chunks.push(rest);
+  return chunks;
 }
 export class TransportError extends Error {
   constructor(
@@ -20,6 +56,15 @@ export class DeliveryQueue {
     private readonly store: PlatformStore,
     private readonly transport: Transport,
   ) {}
+
+  splitText(connectorId: string, text: string): string[] {
+    const clean = text.trim();
+    if (!clean) return [];
+    const limit = this.transport.maxTextLengthFor?.(connectorId);
+    if (!limit || clean.length <= limit) return [clean];
+    const safeLimit = Math.max(500, limit - Math.min(120, Math.floor(limit * 0.05)));
+    return splitTextForDelivery(clean, safeLimit);
+  }
 
   async flush(connectorId: string): Promise<void> {
     const existing = this.sending.get(connectorId);

@@ -1,5 +1,6 @@
 import { now, type Role } from "@agent-platform/protocol";
 import { delegationTemplates } from "@agent-platform/domains";
+import type { ModelMessage } from "@agent-platform/models";
 import type { SupervisedWorkerRecord } from "@agent-platform/store";
 import {
   LazyToolRuntime,
@@ -48,6 +49,13 @@ export interface SupervisedExecutorHost {
     triggerReason?: ProgressTriggerReason,
   ): void;
   launchWorker(record: SupervisedWorkerRecord, opts: LaunchWorkerOptions): ActiveWorkerEntry;
+  replaceBatchMember(batchId: string | undefined, oldWorkerId: string, newWorkerId: string): void;
+  notifyWorkerComplete(
+    entry: ActiveWorkerEntry,
+    record: SupervisedWorkerRecord,
+    deliverable: boolean,
+  ): Promise<void>;
+  saveWarmTranscript?(workerId: string, messages: readonly ModelMessage[] | undefined): void;
 }
 
 /**
@@ -79,9 +87,7 @@ export async function executeSupervisedWorker(
         record.updatedAt = now();
         record.endedAt = record.updatedAt;
         host.deps.store.subagents.upsertTask(record);
-        if (record.status === "failed" && host.deps.onComplete) {
-          await host.deps.onComplete({ ...record });
-        }
+        await host.notifyWorkerComplete(entry, { ...record }, record.status === "failed");
         return;
       }
       for (const dep of usable) {
@@ -113,7 +119,11 @@ export async function executeSupervisedWorker(
       }
     }
 
-    if (opts.priorState?.previousOutput || opts.priorState?.previousEvidenceJson) {
+    const hasWarmTranscript = Boolean(opts.priorState?.previousMessages?.length);
+    if (
+      !hasWarmTranscript &&
+      (opts.priorState?.previousOutput || opts.priorState?.previousEvidenceJson)
+    ) {
       upstreamHandoffs.push({
         untrusted: true,
         resumedWorkerId: record.workerId,
@@ -200,24 +210,39 @@ export async function executeSupervisedWorker(
 
     let lastCheckedCheckpoints = 0;
     const recentToolSteps: string[] = [];
+    const recentTargets: string[] = [];
     const syncLiveEvidence = () => {
       const scope = evidence.handoff();
       record.evidenceJson = JSON.stringify({
         recordIds: [...evidence.records].slice(-8),
         checkpoints: checkpoints.slice(-4),
         recentSteps: recentToolSteps.slice(-6),
+        ...(recentTargets.length ? { recentTargets: recentTargets.slice(-4) } : {}),
         ...scope,
       });
     };
     const workerTrace = (stage: string, detail: string) => {
       if (stage !== "tool.end" || record.mode !== "async" || control.signal.aborted) return;
       try {
-        const parsed = JSON.parse(detail) as { name?: string; state?: string };
+        const parsed = JSON.parse(detail) as {
+          name?: string;
+          state?: string;
+          target?: string;
+          summary?: string;
+        };
         if (parsed.state !== "done") return;
         const toolName = typeof parsed.name === "string" ? parsed.name : "";
         if (!toolName || toolName === "tool_exec" || toolName === "research_checkpoint") return;
         recentToolSteps.push(toolName);
         if (recentToolSteps.length > 12) recentToolSteps.shift();
+        const candidateTarget =
+          typeof parsed.target === "string" && parsed.target.trim()
+            ? parsed.target.trim().slice(0, 80)
+            : undefined;
+        if (candidateTarget && !recentTargets.includes(candidateTarget)) {
+          recentTargets.push(candidateTarget);
+          if (recentTargets.length > 8) recentTargets.shift();
+        }
       } catch {
         return;
       }
@@ -234,9 +259,9 @@ export async function executeSupervisedWorker(
       }
     };
 
-    // Lightweight long-wait watchdog for stateless IM connectors (e.g. QQ).
-    // Never sends hardcoded text; emits a neutral signal gated by the per-worker
-    // state machine + conversation-level cooldown, evaluated via a lean ~600-token call.
+    // Lightweight adaptive long-wait watchdog for stateless IM connectors (e.g. QQ).
+    // Fires every 10s; the per-worker ProgressDecisionStateMachine gates first wake at ~15s
+    // and adapts subsequent wakes to the model's own `nextCheckSeconds` cadence.
     const waitTimer =
       record.mode === "async"
         ? setInterval(() => {
@@ -249,15 +274,21 @@ export async function executeSupervisedWorker(
               true,
               "long_wait",
             );
-          }, 15_000)
+          }, 10_000)
         : null;
     waitTimer?.unref?.();
+
+    // Pass the exact prior wire messages directly so `runner.ts` appends the new follow-up
+    // `record.task` once at `activeUserIndex = previousMessages.length`, keeping messages[0..N-1]
+    // byte-identical for warm KV cache hits.
+    const warmMessages = hasWarmTranscript ? [...opts.priorState!.previousMessages!] : undefined;
 
     const result = await host.deps.runner
       .run(
         childDef,
         {
           input: record.task,
+          ...(warmMessages ? { messages: warmMessages } : {}),
           get context() {
             return contextBuilder();
           },
@@ -287,7 +318,7 @@ export async function executeSupervisedWorker(
               checkpoints,
               control,
               evidence,
-              workerSkills: new Set<string>(),
+              workerSkills: new Set<string>(guides.map((guide) => guide.name)),
             },
             { ledger, id: opts.parentNodeId ?? null, artifacts, readCache, refTable },
           ),
@@ -297,6 +328,8 @@ export async function executeSupervisedWorker(
       .finally(() => {
         if (waitTimer) clearInterval(waitTimer);
       });
+
+    host.saveWarmTranscript?.(record.workerId, result.finalMessages);
 
     const expandedOutput = clampSubagentOutput(refTable.expandText(result.output));
     const scope = evidence.handoff(expandedOutput);
@@ -341,10 +374,12 @@ export async function executeSupervisedWorker(
         updatedAt: ts,
       };
       host.deps.store.subagents.upsertTask(heavyRecord);
+      host.replaceBatchMember(entry.batchId, record.workerId, heavyRecord.workerId);
       host.launchWorker(heavyRecord, {
         archived: opts.archived,
         parentAgent: opts.parentAgent,
         sandboxPaths: opts.sandboxPaths,
+        batchId: entry.batchId,
         budget: opts.budget,
       });
       return;
@@ -353,16 +388,9 @@ export async function executeSupervisedWorker(
     // Intermediate fan-in workers feed their downstream `dependsOn` join worker instead of
     // firing premature `[subagent_event:complete]` final replies to the user.
     const fedDownstream = record.status === "done" && host.hasDownstreamDependent(record.workerId);
-    if (
-      !fedDownstream &&
-      (record.mode === "async" || record.mode === "verify_silent") &&
-      host.deps.onComplete
-    ) {
-      await host.deps.onComplete(
-        { ...record },
-        entry.initialReply ? { initialReply: entry.initialReply } : undefined,
-      );
-    }
+    const deliverable =
+      !fedDownstream && (record.mode === "async" || record.mode === "verify_silent");
+    await host.notifyWorkerComplete(entry, { ...record }, deliverable);
   } catch (error) {
     const ts = now();
     const scope = evidence.handoff(checkpoints.join("\n"));
@@ -377,6 +405,7 @@ export async function executeSupervisedWorker(
       if (checkpoints.length) record.output = checkpoints.join("\n");
       record.updatedAt = ts;
       host.deps.store.subagents.upsertTask(record);
+      await host.notifyWorkerComplete(entry, { ...record }, false);
       return;
     }
 
@@ -389,9 +418,7 @@ export async function executeSupervisedWorker(
       record.updatedAt = ts;
       record.endedAt = ts;
       host.deps.store.subagents.upsertTask(record);
-      if (record.mode === "async" && host.deps.onComplete) {
-        await host.deps.onComplete({ ...record });
-      }
+      await host.notifyWorkerComplete(entry, { ...record }, record.mode === "async");
       return;
     }
 
@@ -400,6 +427,7 @@ export async function executeSupervisedWorker(
       record.updatedAt = ts;
       record.endedAt = ts;
       host.deps.store.subagents.upsertTask(record);
+      await host.notifyWorkerComplete(entry, { ...record }, false);
       return;
     }
 
@@ -413,11 +441,10 @@ export async function executeSupervisedWorker(
     record.updatedAt = ts;
     record.endedAt = ts;
     host.deps.store.subagents.upsertTask(record);
-    if ((record.mode === "async" || record.mode === "verify_silent") && host.deps.onComplete) {
-      await host.deps.onComplete(
-        { ...record },
-        entry.initialReply ? { initialReply: entry.initialReply } : undefined,
-      );
-    }
+    await host.notifyWorkerComplete(
+      entry,
+      { ...record },
+      record.mode === "async" || record.mode === "verify_silent",
+    );
   }
 }

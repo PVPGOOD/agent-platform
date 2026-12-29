@@ -352,11 +352,16 @@ test("loads zero-dep web-fetch, search, github, and moshiro plugins through Host
     () => webFetch.invoke("web_fetch", { url: "https://example.org/report.pdf" }),
     /不支持直接解析二进制文件/,
   );
+  const longFocusRes = await webFetch.invoke("web_fetch", {
+    url: "https://example.org/article",
+    focus: "a".repeat(120),
+  });
+  assert.ok(longFocusRes.text?.includes("Demo Page"));
   await assert.rejects(
     () =>
       webFetch.invoke("web_fetch", {
         url: "https://example.org/article",
-        focus: "a".repeat(81),
+        focus: "a".repeat(201),
       }),
     (err: unknown) => err instanceof Error && err.name === "ExtensionToolValidationError",
   );

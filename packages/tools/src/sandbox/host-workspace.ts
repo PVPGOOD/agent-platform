@@ -24,9 +24,11 @@ export {
   type HostWorkspaceOptions,
 } from "./host-env.js";
 export {
+  grepInHostWorkspace,
   patchFileInHostWorkspace,
   readBytesInHostWorkspace,
   readFileInHostWorkspace,
+  readFilesInHostWorkspace,
   writeBytesInHostWorkspace,
 } from "./host-file-ops.js";
 export {

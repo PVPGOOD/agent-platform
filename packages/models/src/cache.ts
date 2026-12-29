@@ -231,8 +231,10 @@ export function evaluateCacheAlerts(
       const curModel = `${cur.providerId ?? "unknown"}::${cur.remoteModelId ?? "unknown"}`;
       if (
         prevModel !== curModel ||
-        prev.cachedInput === null ||
-        cur.cachedInput === null ||
+        typeof prev.cachedInput !== "number" ||
+        !Number.isFinite(prev.cachedInput) ||
+        typeof cur.cachedInput !== "number" ||
+        !Number.isFinite(cur.cachedInput) ||
         prev.cachedInput < 2_048 ||
         cur.cachedInput >= prev.cachedInput * 0.65 ||
         prev.cachedInput - cur.cachedInput < 1_024
@@ -248,7 +250,8 @@ export function evaluateCacheAlerts(
       const rebounded = Boolean(
         next &&
         nextModel === curModel &&
-        next.cachedInput !== null &&
+        typeof next.cachedInput === "number" &&
+        Number.isFinite(next.cachedInput) &&
         next.cachedInput >= prev.cachedInput * 0.85,
       );
       const bucketKey = `${cur.agentId}::${curModel}`;
@@ -293,7 +296,15 @@ export function evaluateCacheAlerts(
     { agentId: string; modelKey: string; calls: number; input: number; cached: number }
   >();
   for (const call of realCalls) {
-    if (call.input === null || call.cachedInput === null || call.input < minInputTokens) continue;
+    if (
+      typeof call.input !== "number" ||
+      !Number.isFinite(call.input) ||
+      typeof call.cachedInput !== "number" ||
+      !Number.isFinite(call.cachedInput) ||
+      call.input < minInputTokens
+    ) {
+      continue;
+    }
     const modelKey = `${call.providerId ?? "unknown"}::${call.remoteModelId ?? "unknown"}`;
     const key = `${call.agentId}::${modelKey}`;
     const bucket = rateBuckets.get(key) ?? {
@@ -335,7 +346,13 @@ export function evaluateCacheAlerts(
   >();
   for (const call of realCalls) {
     if (!BACKGROUND_JSON_AGENTS.has(call.agentId)) continue;
-    if (call.output === null || call.output < maxBackgroundOutputTokens) continue;
+    if (
+      typeof call.output !== "number" ||
+      !Number.isFinite(call.output) ||
+      call.output < maxBackgroundOutputTokens
+    ) {
+      continue;
+    }
     const modelKey = `${call.providerId ?? "unknown"}::${call.remoteModelId ?? "unknown"}`;
     const key = `${call.agentId}::${modelKey}`;
     const existing = bloatBuckets.get(key) ?? {
@@ -369,9 +386,15 @@ export function evaluateCacheAlerts(
   let worstAgent: string | undefined;
   let totalTokens = 0;
   for (const call of realCalls) {
-    if (call.input !== null) {
-      totalTokens += call.input + (call.output ?? 0);
-      const uncached = Math.max(0, call.input - (call.cachedInput ?? 0));
+    if (typeof call.input === "number" && Number.isFinite(call.input)) {
+      const outTok =
+        typeof call.output === "number" && Number.isFinite(call.output) ? call.output : 0;
+      const cachedTok =
+        typeof call.cachedInput === "number" && Number.isFinite(call.cachedInput)
+          ? call.cachedInput
+          : 0;
+      totalTokens += call.input + outTok;
+      const uncached = Math.max(0, call.input - cachedTok);
       if (uncached >= maxSingleUncachedInputTokens) {
         uncachedSpikes += 1;
         if (uncached > maxUncached) {

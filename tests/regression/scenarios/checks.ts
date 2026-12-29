@@ -192,7 +192,7 @@ export function checkPersonaVoice(answer: string): string[] {
       ? trimmed.slice(0, Math.max(Math.ceil(trimmed.length * 0.72), trimmed.length - 14))
       : trimmed;
   const personaMarker =
-    /[嘛啦呀哦捏呢唔哼诶欸嘿喵~～]|rua|捏捏|戳戳|贴贴|抱抱|亲亲|亲一口|乖啦|摸摸头|拿你没办法|辛苦啦|\(>_<\)|\(¬_¬\)|\(\*≧ω≦\)|∑\(ﾟДﾟ\)|\(つд⊂\)|=\^･ω･\^=/i;
+    /[嘛啦呀哦捏呢唔哼诶欸嘿喵~～]|rua|捏捏|戳戳|贴贴|抱抱|亲亲|亲一口|乖啦|摸摸头|拿你没办法|辛苦啦|\bOvO\b|\bqwq\b|\(>_<\)|\(¬_¬\)|\(\*≧ω≦\)|∑\(ﾟДﾟ\)|\(つд⊂\)|=\^･ω･\^=/i;
   if (!personaMarker.test(body))
     failures.push("正文前中段缺少角色口癖或活人语感（疑似绕过角色或仅在句尾硬贴后缀）");
   return failures;

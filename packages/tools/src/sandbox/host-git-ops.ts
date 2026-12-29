@@ -121,7 +121,11 @@ export async function gitPrepareInHostWorkspace(
           throw new Error(`目录 ${cleanCwd} 已存在且不是空目录或 Git 仓库，请更换 cwd 目录名`);
         }
         fs.mkdirSync(path.dirname(targetDir), { recursive: true });
-        await runGit(["clone", input.cloneUrl, targetDir], root, true);
+        await runGit(
+          ["clone", "--depth", "80", "--no-tags", input.cloneUrl, targetDir],
+          root,
+          true,
+        );
       } else {
         const dirty = await runGit(["status", "--porcelain"], targetDir);
         if (dirty) {
@@ -146,7 +150,7 @@ export async function gitPrepareInHostWorkspace(
         const isShallow = fs.existsSync(path.join(targetDir, ".git", "shallow"));
         await runGit(
           isShallow
-            ? ["fetch", "origin", "--prune", "--unshallow"]
+            ? ["fetch", "origin", "--prune", "--depth", "80"]
             : ["fetch", "origin", "--prune"],
           targetDir,
           true,

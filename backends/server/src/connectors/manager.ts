@@ -160,6 +160,11 @@ export class ConnectorManager implements Transport {
     return this.byId.get(id)?.connection.ready(id) ?? false;
   }
 
+  maxTextLengthFor(id: string): number | undefined {
+    if (this.builtinMockEnabled && id === BUILTIN_MOCK_CONNECTOR_ID) return 20_000;
+    return this.byId.get(id)?.connection.textLimit();
+  }
+
   async send(id: string, action: SendAction): Promise<{ messageId: string }> {
     if (this.builtinMockEnabled && id === BUILTIN_MOCK_CONNECTOR_ID) {
       const seq = this.store.archive.ack(BUILTIN_MOCK_CONNECTOR_ID) + 1;

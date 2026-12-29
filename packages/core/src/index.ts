@@ -139,17 +139,6 @@ export {
   type SameUserFollowUpDecision,
   type SameUserReplyAction,
 } from "./runs/midrun.js";
-export {
-  analyzeTurnIntent,
-  formatTurnIntentGuidance,
-  type AnalyzeTurnIntentInput,
-  type TurnConfidence,
-  type TurnIntentAnalysis,
-  type TurnMemoryHint,
-  type TurnReference,
-  type TurnRelation,
-  type TurnSkillHint,
-} from "./runs/turn-intent.js";
 export { AgentPlatform } from "./runs/platform.js";
 export type { Transport } from "./delivery/queue.js";
 export { TransportError } from "./delivery/queue.js";

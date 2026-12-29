@@ -119,7 +119,9 @@ test("web previews locate a matching table row and expose individual search path
       assert.equal(webEvidence(tool, { items }, ["report"])[7]?.matches, 1);
     }
     const search = store.maybeOffload("web_search", { sources })!;
-    assert.deepEqual(search.schema, { sources: { length: 6 } });
+    assert.deepEqual(search.schema, {
+      sources: { length: 6, itemKeys: ["url", "title", "snippet"] },
+    });
     assert.deepEqual(
       search.preview?.map(({ sourcePath }) => sourcePath),
       ["sources[0]", "sources[1]", "sources[2]"],
@@ -731,7 +733,7 @@ test("script summaries stay inline up to the serialized size limit", () => {
     const logs = Array.from({ length: 16 }, () => "finding".repeat(6));
     assert.equal(store.maybeOffload("tool_exec", { logs }, options), null);
     assert.ok(
-      store.maybeOffload("tool_exec", { logs: [...logs, "x".repeat(12_500)] }, options)?.artifactId,
+      store.maybeOffload("tool_exec", { logs: [...logs, "x".repeat(33_000)] }, options)?.artifactId,
     );
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
@@ -1119,4 +1121,91 @@ test("tool_exec attaches VM-realm .text alias on content documents without JSON 
       /不存在或未对当前角色授权/,
     );
   }
+});
+
+test("source-list offload exposes itemKeys & top-level fields, read reports parent keys on miss, and VM binds canonical read-only tools", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-platform-source-keys-"));
+  try {
+    const store = new ToolArtifactStore("test-source-keys", dir, 240);
+    const largePayload = {
+      text: "Summary line\n".repeat(400),
+      sources: Array.from({ length: 12 }, (_, idx) => ({
+        url: `https://example.org/doc-${idx}`,
+        title: `Doc ${idx}`,
+        snippet: `Excerpt ${idx} `.repeat(30),
+      })),
+      data: { total: 12, query: "test" },
+    };
+    const envelope = store.maybeOffload("web_search", largePayload) as {
+      offloaded: true;
+      artifactId: string;
+      schema: Record<string, unknown>;
+    };
+    assert.equal(envelope.offloaded, true);
+    const schema = envelope.schema;
+    const sourcesSchema = schema.sources as { length: number; itemKeys?: string[] };
+    assert.equal(sourcesSchema.length, 12);
+    assert.deepEqual(sourcesSchema.itemKeys, ["url", "title", "snippet"]);
+    assert.ok("text" in schema);
+    assert.ok("data" in schema);
+
+    assert.throws(
+      () => store.read({ artifactId: envelope.artifactId, jsonPath: "sources[0].content" }),
+      (error: Error) => {
+        assert.match(error.message, /"sources\[0\]" 可用字段：url, title, snippet/);
+        assert.match(error.message, /可用顶层路径：text, sources, data/);
+        return true;
+      },
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Canonical bare names (e.g. github_get_file_contents, research_read) work directly in tool_exec.
+  const makeEntry = (name: string, category: "research" | "builtin"): ToolCatalogEntry => {
+    const contract = {
+      name,
+      description: name,
+      requiredRole: "member" as const,
+      risk: "read" as const,
+      sideEffects: false,
+      idempotent: true,
+      scope: "conversation" as const,
+      timeoutMs: 5_000,
+      category,
+    };
+    const inputSchema = {
+      type: "object" as const,
+      properties: { id: { type: "string" as const } },
+    };
+    return {
+      ...(category === "research" ? { assigned: true as const } : {}),
+      contract,
+      inputSchema,
+      bind: () => ({
+        contract,
+        inputSchema,
+        parseInput: (v) => v,
+        handler: async () => ({}),
+      }),
+    };
+  };
+  const runtime = new LazyToolRuntime([
+    makeEntry("github_get_file_contents", "research"),
+    makeEntry("research_read", "builtin"),
+  ]);
+  const out = await runtime.execScript(
+    {
+      code: `
+        const f = await github_get_file_contents({ id: "README.md" });
+        const r = await research_read({ id: "res_1" });
+        return { f: f.text, r: r.text };
+      `,
+    },
+    "member",
+    ["github_get_file_contents", "research_read"],
+    new AbortController().signal,
+    async (toolName) => ({ rawCleanResult: { content: `ok:${toolName}` } }),
+  );
+  assert.deepEqual(out.result, { f: "ok:github_get_file_contents", r: "ok:research_read" });
 });

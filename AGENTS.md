@@ -35,7 +35,7 @@ contracts/api/         前后端唯一 HTTP 契约（Zod schema + ApiClient + mc
 docker/                1C1G Alpine 隔离沙箱镜像（agent-sandbox.Dockerfile）
 packages/
   protocol/            连接器 WS 帧、消息校验、身份基础类型
-  core/                AgentRunner（单阶段流式正文/thinking_delta/长度重试放大 maxOutputTokens/墙钟与安全阀优雅收束）、统一物理护栏（execution-guardrails.ts）、SubagentSupervisor 与异步回流（复用主 Agent 暖缓存）、群聊焦点防串台、Token 预算驱动压缩、MemoryService/JSONL 整理/预清洗/Playbook 经验归纳、SteeringChannel 中断唤醒总线、turn-intent 意图路由、投递编排
+  core/                AgentRunner（单阶段流式正文/thinking_delta/长度重试放大 maxOutputTokens/墙钟与安全阀优雅收束）、统一物理护栏（execution-guardrails.ts）、SubagentSupervisor 与异步回流（热 resume 续接 KV Cache、自适应进度状态机、复用主 Agent 暖缓存）、群聊焦点防串台与运行中插话路由（midrun.ts）、Token 预算驱动压缩、MemoryService/JSONL 整理/预清洗/Playbook 经验归纳、SteeringChannel 中断唤醒总线、投递编排
   domains/             Agent 目录（chat.main；worker.fast；worker.heavy；system.guard；system.router；system.memory）、统一预算契约与迁移（budget.ts）、记忆物理契约（memory/contract.ts）与 Skills 加载校验
   models/              统一流式模型事件、路由与回退、Mock 与 OpenAI/Anthropic/Google/OpenRouter/DeepSeek 适配器（含跨协议 prompt cache 统计、reasoningEffort 与可选 /embeddings 客户端）
   tools/               ToolRegistry 与守卫门禁、ToolHub 懒加载与 tool_exec、ToolArtifactStore、本地研究库二次检索（research_search/research_read）、通用宿主能力（@agent-platform/tools/host）与内置沙箱/工具原语；按需 Skills 与 search/web_fetch/GitHub/info-feeds/moshiro 等外部扩展插件已统一迁至独立仓库 agent-platform-extensions
@@ -99,14 +99,21 @@ if ($env:HTTP_PROXY -or $env:HTTPS_PROXY) { $env:NODE_USE_ENV_PROXY = '1' }
 corepack pnpm dev
 ```
 
-### 4.2 减少硬编码与泛化设计原则
+### 4.2 不造胶水、不重复造框架与扩展仓收束边界
 
-1. **语义判断交给轻量 LLM，不堆关键词正则表**：回合关系、话题延续/切换、指代消歧与人设场景判断（见 `packages/core/src/runs/turn-intent.ts` 与 `system.router`）由轻量无思考模型结合最近上下文输出结构化结果，不靠在代码里维护长串中英文关键词白名单。
-2. **提示词与人设用「不变量 + 正交原型」，不一句句打场景补丁**：修改 `persona.ts` 或 `agent.ts` 时优先抽象通用规则，禁止把单个仓库名、单次具体问答或临时口癖补丁硬编码进系统提示词；对抗长对话/工具输出稀释优先在最末尾加轻量语义锚点（不改动前缀历史，保 KV Cache）。
-3. **MCP 与工具走契约注册中心，不向调用方泄漏硬编码**：新增内置 MCP 一律接入 `BuiltinMcpRegistry` 并在服务端自动暴露配置与工具摘要，禁止在前端页面或 `chat.main` 里散写某个 MCP 的特判分支。
-4. **配置优先、自适应可降级**：自动策略（如语义采样路由）只在用户未显式配置对应参数时介入，显式配置始终优先；且必须设短超时并 fail-open，异常时静默退回默认行为，不得阻塞主链路。
-5. **本机路径、代理与密钥零硬编码**：用户目录路径、本机可执行文件路径、代理端口、Token 一律走环境变量或加密配置；提交前用 `git grep` 确认无个人路径泄漏。
-6. **出站请求隐私**：所有对外网络请求（包括但不限于 `User-Agent`、`Referer`、`Origin`、自定义请求头、查询参数、MCP `clientInfo` 等）必须使用常规中性标识（如通用浏览器 `User-Agent`），**禁止包含项目名（`agent-platform` / `moshiro`）、仓库地址、GitHub 用户名/组织名、邮箱、实例域名或任何内部标识**（例如禁止 `agent-platform/0.7`、`(+https://github.com/...)`）。
+1. **禁止重复造框架，动手前先查本项目现成实现**：新增任何抽象、调度器、状态机、缓存层、并发锁、工具包装或配置入口前，**必须先检索本仓库已有实现**（如 `ToolHub`、`LazyToolRuntime`、`SubagentSupervisor`、`SteeringChannel`、`createCachedModelRequest`、`BuiltinMcpRegistry`、`HostProxyService`），直接复用或演进；严禁另起平行框架、保留双份实现，或把旧废弃接口用适配胶水继续挂在主链路里。
+2. **禁止造胶水与案例补丁**：不在宿主层堆砌业务特判、关键词正则表、按单次问答打的提示词补丁，或回合前盲猜意图的冗余 LLM 预检（完整上下文、发言人与时间线直接交给 `chat.main` 自行判断；`system.router` 仅保留给 `midrun.ts` 处理运行中群友插话与同用户连发分流，且短超时 fail-open）。提示词与人设坚持「不变量 + 正交原型」，对抗长对话稀释优先在末尾加轻量语义锚点（不动前缀，保 KV Cache）。
+3. **宿主微内核 vs 扩展仓（[`https://github.com/PVPGOOD/agent-platform-extensions`](https://github.com/PVPGOOD/agent-platform-extensions)）单一事实源边界**：
+   - **宿主（`agent-platform`）只保留零业务语义的稳定底座原语**：模型流式与倒金字塔 KV Cache、工具门禁与按 `toolGroups` 动态裁剪、读写并发屏障与 Singleflight、合理内联/大对象落盘、会话级 `SubagentSupervisor`（`subagent_spawn` / `subagent_control` 与 `sync` / `verify_silent` / `async` 运行态，按能力档位拆 `chat.main` / `worker.fast` / `worker.heavy`）、宿主机/Docker 沙箱、身份与 `canReadMemory` 防火墙、连接器协议。
+   - **以下可变上层策略与外部能力必须收束到 [`https://github.com/PVPGOOD/agent-platform-extensions`](https://github.com/PVPGOOD/agent-platform-extensions)**（支持验签热重载，遵循其 `AGENTS.md` 倒金字塔规范）：
+     - **系统级行为、人设、表达排版与安全边界**（`skills/system/{agents,persona,reply,policies}/`）；
+     - **全部按需领域 Skills 与参考手册**（`skills/ondemand/**`，如联网 L0–L3 策略、GitHub 评估、代码审计、横评方法、运维排障等）；
+     - **全部外部业务 MCP 插件**（`mcp/plugins/`，如 `search`、`web-fetch`、`github`、`info-feeds`、`moshiro` 等零外部依赖插件）。
+   - **严禁**在宿主代码里硬编码扩展仓 Skill 名、业务工作计划枚举、单仓/单站特判或重复维护外部 MCP 逻辑。
+4. **MCP 与工具走契约注册中心**：新增内置 MCP 一律接入 `BuiltinMcpRegistry` 并在服务端自动暴露配置与工具摘要，禁止在前端页面或 `chat.main` 里散写某个 MCP 的特判分支。
+5. **配置优先、自适应可降级**：自动策略只在用户未显式配置对应参数时介入，显式配置始终优先；且必须设短超时并 fail-open，异常时静默退回默认行为，不得阻塞主链路。
+6. **本机路径、代理与密钥零硬编码**：用户目录路径、本机可执行文件路径、代理端口、Token 一律走环境变量或加密配置；提交前用 `git grep` 确认无个人路径泄漏。
+7. **出站请求隐私**：所有对外网络请求（包括但不限于 `User-Agent`、`Referer`、`Origin`、自定义请求头、查询参数、MCP `clientInfo` 等）必须使用常规中性标识（如通用浏览器 `User-Agent`），**禁止包含项目名（`agent-platform` / `moshiro`）、仓库地址、GitHub 用户名/组织名、邮箱、实例域名或任何内部标识**（例如禁止 `agent-platform/0.7`、`(+https://github.com/...)`）。
 
 ### 4.3 Git 分支、提交与 PR 规范
 

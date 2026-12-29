@@ -101,6 +101,14 @@ export class OpenAIProvider implements ModelProvider {
           history.push({ role: "user", content: parts });
         } else history.push({ role: "user", content: message.content });
       }
+      const stickyHeaders = frame.promptCacheKey
+        ? {
+            "x-session-id": frame.promptCacheKey,
+            "x-opencode-session": frame.promptCacheKey,
+            session_id: frame.promptCacheKey,
+            conversation_id: frame.promptCacheKey,
+          }
+        : undefined;
       const stream = await this.client.chat.completions.create(
         {
           model: request.modelId,
@@ -133,7 +141,7 @@ export class OpenAIProvider implements ModelProvider {
             ? {}
             : { reasoning_effort: request.reasoningEffort }),
         },
-        { signal },
+        stickyHeaders ? { signal, headers: stickyHeaders } : { signal },
       );
       const pending = new Map<number, { id: string; name: string; args: string }>();
       let stopped = false;

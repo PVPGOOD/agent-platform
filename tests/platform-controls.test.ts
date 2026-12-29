@@ -1193,3 +1193,68 @@ test("platform_update_notices lets admin subscribe and unsubscribe the current g
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("Host network proxy settings validate URLs, enforce revision conflict, mask credentials, and reset cleanly", async () => {
+  const directory = await temporaryDirectory("host-proxy");
+  const app = attachTestAuth(await createApplication(fixture(directory)));
+  try {
+    const initial = (
+      await app.app.inject({ method: "GET", url: "/api/v1/system/network-proxy" })
+    ).json() as {
+      revision: number;
+      proxyUrl: string;
+      noProxy: string;
+      effectiveSource: string;
+    };
+    assert.equal(initial.revision, 1);
+    assert.equal(initial.proxyUrl, "");
+
+    const bad = await app.app.inject({
+      method: "PUT",
+      url: "/api/v1/system/network-proxy",
+      payload: { revision: 1, proxyUrl: "ftp://invalid-proxy", noProxy: "" },
+    });
+    assert.equal(bad.statusCode, 400);
+
+    const saved = await app.app.inject({
+      method: "PUT",
+      url: "/api/v1/system/network-proxy",
+      payload: {
+        revision: 1,
+        proxyUrl: "http://user:secret@127.0.0.1:7897",
+        noProxy: ".internal",
+      },
+    });
+    assert.equal(saved.statusCode, 200);
+    const savedBody = saved.json() as {
+      revision: number;
+      proxyUrl: string;
+      effectiveProxyUrl: string | null;
+      effectiveSource: string;
+      noProxy: string;
+    };
+    assert.equal(savedBody.revision, 2);
+    assert.equal(savedBody.effectiveSource, "settings");
+    assert.doesNotMatch(savedBody.proxyUrl, /secret/);
+    assert.match(savedBody.proxyUrl, /\*\*\*:\*\*\*@127\.0\.0\.1:7897/);
+    assert.equal(savedBody.noProxy, ".internal");
+
+    const conflict = await app.app.inject({
+      method: "PUT",
+      url: "/api/v1/system/network-proxy",
+      payload: { revision: 1, proxyUrl: "", noProxy: "" },
+    });
+    assert.equal(conflict.statusCode, 409);
+
+    const cleared = await app.app.inject({
+      method: "PUT",
+      url: "/api/v1/system/network-proxy",
+      payload: { revision: 2, proxyUrl: "", noProxy: "" },
+    });
+    assert.equal(cleared.statusCode, 200);
+    assert.equal((cleared.json() as { proxyUrl: string }).proxyUrl, "");
+  } finally {
+    await app.app.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

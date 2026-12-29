@@ -174,6 +174,10 @@ import {
   updateCheckSchema,
   updateNoticeGroupsSchema,
   platformRestartResultSchema,
+  networkProxySettingsSchema,
+  networkProxySettingsPatchSchema,
+  type NetworkProxySettingsView,
+  type NetworkProxySettingsPatch,
   ingestStateSchema,
   ingestStatePatchSchema,
   type IngestStatePatch,
@@ -253,6 +257,17 @@ export class ApiClient {
   }
   authSettings(): Promise<AuthSettingsView> {
     return this.request("/auth/settings", authSettingsSchema);
+  }
+  networkProxySettings(): Promise<NetworkProxySettingsView> {
+    return this.request("/system/network-proxy", networkProxySettingsSchema);
+  }
+  updateNetworkProxySettings(input: NetworkProxySettingsPatch): Promise<NetworkProxySettingsView> {
+    return this.request(
+      "/system/network-proxy",
+      networkProxySettingsSchema,
+      "PUT",
+      networkProxySettingsPatchSchema.parse(input),
+    );
   }
   updateAuthSettings(publicOrigins: string[]): Promise<AuthSettingsView> {
     return this.request(

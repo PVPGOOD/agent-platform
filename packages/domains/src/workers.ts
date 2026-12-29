@@ -25,6 +25,9 @@ export const fastWorkerAgent: AgentDefinition = {
   id: "worker.fast",
   domain: "worker",
   purpose: "extract",
+  temperature: 0.1,
+  reasoningEffort: "low",
+  maxToolRounds: 8,
   allowedTools: [
     "knowledge_search",
     "research_checkpoint",
@@ -39,6 +42,7 @@ export const fastWorkerAgent: AgentDefinition = {
   ],
   budget: {
     wallMs: 180_000,
+    maxOutputTokens: 8_192,
   },
   get instruction() {
     return loadWorkerInstruction(

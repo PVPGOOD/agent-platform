@@ -4,6 +4,7 @@ import {
   resolveTemplateAlias,
   type AgentDefinition,
 } from "@agent-platform/domains";
+import type { ModelMessage } from "@agent-platform/models";
 import type {
   ArchivedMessage,
   SupervisedWorkerMilestone,
@@ -43,13 +44,27 @@ export {
   type SubagentSupervisorDeps,
 } from "./supervisor-types.js";
 
+interface AsyncBatchState {
+  workerIds: string[];
+  outcomes: Map<string, { record: SupervisedWorkerRecord; deliverable: boolean }>;
+  delivered: boolean;
+}
+
 /**
  * Conversation-scoped cross-run Subagent supervisor.
  * Coordinates async worker lifecycles, SQLite persistence, throttled progress,
  * declarative `dependsOn` fan-out -> join, `fast -> heavy` relays, and NL control.
  */
+const WARM_TRANSCRIPT_TTL_MS = 10 * 60 * 1000;
+const WARM_TRANSCRIPT_MAX_ENTRIES = 16;
+
 export class SubagentSupervisor {
   private readonly active = new Map<string, ActiveWorkerEntry>();
+  private readonly batches = new Map<string, AsyncBatchState>();
+  private readonly warmTranscripts = new Map<
+    string,
+    { messages: ModelMessage[]; updatedAt: number }
+  >();
   private readonly supervisorAbort = new AbortController();
   private readonly rootSignal: AbortSignal;
   private readonly memoryService: MemoryService;
@@ -120,9 +135,22 @@ export class SubagentSupervisor {
       }
     }
 
+    const batchId = request.mode === "async" && tasks.length > 1 ? crypto.randomUUID() : undefined;
+    // Multi-target parallel fan-out gathers objective facts per target and delivers them together
+    // to the global main agent; never multiply N targets into 2N per-branch fast->heavy relays.
+    const effectivePipeline = tasks.length > 1 ? undefined : request.pipeline;
+    if (batchId) {
+      this.batches.set(batchId, {
+        workerIds: [],
+        outcomes: new Map(),
+        delivered: false,
+      });
+    }
+
     const spawned: ReturnType<typeof summarizeRecord>[] = [];
     for (const task of tasks) {
       const workerId = crypto.randomUUID();
+      if (batchId) this.batches.get(batchId)?.workerIds.push(workerId);
       const timestamp = now();
       const initialStatus = dependsOn.length > 0 ? "queued" : "running";
       const record: SupervisedWorkerRecord = {
@@ -140,7 +168,7 @@ export class SubagentSupervisor {
         skills: request.skills ?? [],
         dependsOn,
         ...(request.handoffFrom ? { handoffFrom: request.handoffFrom } : {}),
-        ...(request.pipeline ? { pipeline: request.pipeline } : {}),
+        ...(effectivePipeline ? { pipeline: effectivePipeline } : {}),
         milestones: [],
         startedAt: timestamp,
         updatedAt: timestamp,
@@ -153,6 +181,7 @@ export class SubagentSupervisor {
         sandboxPaths: ctx.sandboxPaths,
         sessions: ctx.sessions,
         initialReply: request.initialReply,
+        batchId,
         budget: request.budget,
       });
       ctx.trace?.(
@@ -163,7 +192,7 @@ export class SubagentSupervisor {
           mode: request.mode,
           status: initialStatus,
           ...(dependsOn.length ? { dependsOn } : {}),
-          ...(request.pipeline ? { pipeline: request.pipeline } : {}),
+          ...(effectivePipeline ? { pipeline: effectivePipeline } : {}),
         }),
       );
       spawned.push(summarizeRecord(record, entry));
@@ -194,10 +223,57 @@ export class SubagentSupervisor {
         appendMilestone: (entry, summary, urgency, notify) =>
           this.appendMilestone(entry, summary, urgency, notify),
         launchWorker: (rec, opts) => this.launchWorker(rec, opts),
+        getWarmTranscript: (workerId) => this.getWarmTranscript(workerId),
+        registerResumeBatch: (runId, workerId) => this.registerResumeBatch(runId, workerId),
       },
       request,
       ctx,
     );
+  }
+
+  private registerResumeBatch(runId: string, workerId: string): string {
+    const batchId = `resume:${runId}`;
+    const existing = this.batches.get(batchId);
+    if (existing && !existing.delivered) {
+      if (!existing.workerIds.includes(workerId)) {
+        existing.workerIds.push(workerId);
+      }
+      existing.outcomes.delete(workerId);
+    } else {
+      this.batches.set(batchId, {
+        workerIds: [workerId],
+        outcomes: new Map(),
+        delivered: false,
+      });
+    }
+    return batchId;
+  }
+
+  private saveWarmTranscript(workerId: string, messages: readonly ModelMessage[] | undefined) {
+    if (!messages?.length) return;
+    // Cap stored history size so memory stays bounded while keeping multi-turn KV prefix warm.
+    const serializedLen = messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
+    if (serializedLen > 240_000) return;
+    this.warmTranscripts.delete(workerId);
+    this.warmTranscripts.set(workerId, {
+      messages: structuredClone([...messages]),
+      updatedAt: Date.now(),
+    });
+    while (this.warmTranscripts.size > WARM_TRANSCRIPT_MAX_ENTRIES) {
+      const oldest = this.warmTranscripts.keys().next().value;
+      if (!oldest) break;
+      this.warmTranscripts.delete(oldest);
+    }
+  }
+
+  private getWarmTranscript(workerId: string): ModelMessage[] | undefined {
+    const cached = this.warmTranscripts.get(workerId);
+    if (!cached) return undefined;
+    if (Date.now() - cached.updatedAt > WARM_TRANSCRIPT_TTL_MS) {
+      this.warmTranscripts.delete(workerId);
+      return undefined;
+    }
+    return structuredClone(cached.messages);
   }
 
   formatVolatileSnapshot(conversationKey: string, actorId: string, role: Role): string {
@@ -406,6 +482,79 @@ export class SubagentSupervisor {
     });
   }
 
+  private replaceBatchMember(
+    batchId: string | undefined,
+    oldWorkerId: string,
+    newWorkerId: string,
+  ): void {
+    if (!batchId) return;
+    const batch = this.batches.get(batchId);
+    if (!batch) return;
+    const idx = batch.workerIds.indexOf(oldWorkerId);
+    if (idx >= 0) batch.workerIds[idx] = newWorkerId;
+    else batch.workerIds.push(newWorkerId);
+  }
+
+  private async notifyWorkerComplete(
+    entry: ActiveWorkerEntry,
+    record: SupervisedWorkerRecord,
+    deliverable: boolean,
+  ): Promise<void> {
+    if (!this.deps.onComplete) return;
+    const batchId = entry.batchId;
+    if (!batchId) {
+      if (!deliverable) return;
+      await this.deps.onComplete(
+        { ...record },
+        entry.initialReply ? { initialReply: entry.initialReply } : undefined,
+      );
+      return;
+    }
+    const batch = this.batches.get(batchId);
+    if (!batch || batch.delivered) return;
+    batch.outcomes.set(record.workerId, { record: { ...record }, deliverable });
+    const allSettled = batch.workerIds.every((id) => batch.outcomes.has(id));
+    if (!allSettled) {
+      // Notify one remaining active sibling so the model can decide whether to send a
+      // concrete partial-progress update (e.g. "1/2 done, finishing the second") without spamming.
+      const completedCount = batch.outcomes.size;
+      const totalCount = batch.workerIds.length;
+      const sibling = batch.workerIds
+        .map((id) => this.active.get(id))
+        .find((item) => item && !isTerminalStatus(item.record.status));
+      if (sibling && Date.now() - sibling.startedMs >= 15_000) {
+        const doneLabel = record.task.replace(/\s+/g, " ").slice(0, 70);
+        this.appendMilestone(
+          sibling,
+          `stage_check: reason=batch_partial; completed=${completedCount}/${totalCount}; finished=${doneLabel}`,
+          "info",
+          true,
+          "batch_partial",
+        );
+      }
+      return;
+    }
+    batch.delivered = true;
+    this.batches.delete(batchId);
+    const orderedDeliverable = batch.workerIds
+      .map((id) => batch.outcomes.get(id))
+      .filter((item): item is { record: SupervisedWorkerRecord; deliverable: boolean } =>
+        Boolean(item?.deliverable),
+      )
+      .map((item) => item.record);
+    if (orderedDeliverable.length === 0) return;
+    const primary =
+      orderedDeliverable.find((rec) => rec.status === "done") ?? orderedDeliverable[0]!;
+    await this.deps.onComplete(
+      primary,
+      orderedDeliverable.length > 1
+        ? { batchRecords: orderedDeliverable }
+        : entry.initialReply
+          ? { initialReply: entry.initialReply }
+          : undefined,
+    );
+  }
+
   private launchWorker(
     record: SupervisedWorkerRecord,
     opts: LaunchWorkerOptions,
@@ -439,6 +588,7 @@ export class SubagentSupervisor {
       sandboxPaths: opts.sandboxPaths,
       startedMs: Date.now(),
       ...(opts.initialReply ? { initialReply: opts.initialReply } : {}),
+      ...(opts.batchId ? { batchId: opts.batchId } : {}),
       lastProgressNotifyAt: 0,
       lastNotifiedMilestone: "",
       donePromise,
@@ -458,6 +608,9 @@ export class SubagentSupervisor {
         waitForDependency: (id, sig) => this.waitForDependency(id, sig),
         appendMilestone: (e, s, u, n, r) => this.appendMilestone(e, s, u, n, r),
         launchWorker: (r, o) => this.launchWorker(r, o),
+        replaceBatchMember: (b, o, n) => this.replaceBatchMember(b, o, n),
+        notifyWorkerComplete: (e, r, d) => this.notifyWorkerComplete(e, r, d),
+        saveWarmTranscript: (workerId, msgs) => this.saveWarmTranscript(workerId, msgs),
       },
       entry,
       opts,

@@ -483,11 +483,21 @@ function resolveReference(
 ): LoadedReference | null {
   const parts = spec.split("/").filter(Boolean);
   if (parts.length < 2 || parts.includes("..") || parts.includes(".")) return null;
-  const skillName = parts[0]!;
+  let skillName = parts[0]!;
+  let rawRefFile: string;
+  if (skillName === "references" && parts.length === 2) {
+    // Support bare `references/<file.md>` specs copied directly from a SKILL.md body
+    // only when the filename resolves uniquely within the agent's authorized skills.
+    const candidate = parts[1]!.endsWith(".md") ? parts[1]! : `${parts[1]!}.md`;
+    const owners = [...allowedSkills.values()].filter((s) => s.references?.includes(candidate));
+    if (owners.length !== 1) return null;
+    skillName = owners[0]!.name;
+    rawRefFile = candidate;
+  } else {
+    rawRefFile = parts[1] === "references" ? parts.slice(2).join("/") : parts.slice(1).join("/");
+  }
   const skill = allowedSkills.get(skillName);
   if (!skill) return null;
-  const rawRefFile =
-    parts[1] === "references" ? parts.slice(2).join("/") : parts.slice(1).join("/");
   if (!rawRefFile || rawRefFile.includes("/") || rawRefFile.includes("\\")) return null;
   const refFile = rawRefFile.endsWith(".md") ? rawRefFile : `${rawRefFile}.md`;
   if (!skill.references?.includes(refFile)) return null;

@@ -12,6 +12,8 @@ import {
   updateNoticeGroupsSchema,
   updateStatusSchema,
   platformRestartResultSchema,
+  networkProxySettingsSchema,
+  networkProxySettingsPatchSchema,
 } from "@agent-platform/api-contracts";
 import { HttpError } from "../../errors.js";
 import type { RouteContext } from "./shared.js";
@@ -115,4 +117,30 @@ export function registerSystemUpdateRoutes(ctx: RouteContext): void {
     store.settings.audit("system.restart.requested", { mode });
     return { accepted: true as const, mode };
   });
+  route("GET", "/system/network-proxy", networkProxySettingsSchema, () => {
+    if (!deps.hostProxy) {
+      return {
+        revision: 1,
+        proxyUrl: "",
+        noProxy: "",
+        effectiveProxyUrl: null,
+        effectiveSource: "none" as const,
+        envProxyUrl: null,
+      };
+    }
+    return deps.hostProxy.view();
+  });
+  route(
+    "PUT",
+    "/system/network-proxy",
+    networkProxySettingsSchema,
+    (request) => {
+      if (!deps.hostProxy) {
+        throw new HttpError(503, "PROXY_UNAVAILABLE", "网络代理服务不可用");
+      }
+      const input = networkProxySettingsPatchSchema.parse(request.body);
+      return deps.hostProxy.update(input);
+    },
+    networkProxySettingsPatchSchema,
+  );
 }

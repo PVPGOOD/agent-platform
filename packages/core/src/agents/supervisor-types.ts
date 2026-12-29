@@ -1,5 +1,6 @@
 import { hasRole, type Role } from "@agent-platform/protocol";
 import type { AgentDefinition, WorkerBudgetOverride } from "@agent-platform/domains";
+import type { ModelMessage } from "@agent-platform/models";
 import type {
   ArchivedMessage,
   PlatformStore,
@@ -73,7 +74,10 @@ export interface SubagentSupervisorDeps {
   ) => Promise<void>;
   onComplete?: (
     record: SupervisedWorkerRecord,
-    meta?: { initialReply?: string | undefined },
+    meta?: {
+      initialReply?: string | undefined;
+      batchRecords?: SupervisedWorkerRecord[] | undefined;
+    },
   ) => Promise<void>;
   maxActiveAsyncPerConversation?: number | undefined;
   progressThrottleMs?: number | undefined;
@@ -87,11 +91,14 @@ export interface LaunchWorkerOptions {
   sandboxPaths?: readonly string[] | undefined;
   sessions?: Map<string, SubagentSession> | undefined;
   initialReply?: string | undefined;
+  batchId?: string | undefined;
   budget?: WorkerBudgetOverride | undefined;
   priorState?: {
     previousOutput?: string | undefined;
     previousMilestones?: SupervisedWorkerMilestone[] | undefined;
     previousEvidenceJson?: string | undefined;
+    previousMessages?: readonly ModelMessage[] | undefined;
+    resumeMessage?: string | undefined;
   };
 }
 
@@ -105,6 +112,7 @@ export interface ActiveWorkerEntry {
   sandboxPaths?: readonly string[] | undefined;
   startedMs: number;
   initialReply?: string | undefined;
+  batchId?: string | undefined;
   lastProgressNotifyAt: number;
   lastNotifiedMilestone: string;
   donePromise: Promise<SupervisedWorkerRecord>;
@@ -165,14 +173,69 @@ export function safeParseJson(raw: string): unknown {
   }
 }
 
+/**
+ * Preserves both head (summary/structure) and tail (sources/citations/conclusions) when a
+ * subagent payload exceeds `maxChars`, preventing silent tail-clipping of URLs and file:line refs.
+ */
+export function clipHeadTail(text: string, maxChars: number): { text: string; truncated: boolean } {
+  if (text.length <= maxChars) return { text, truncated: false };
+  const tailChars = Math.min(1_500, Math.floor(maxChars * 0.25));
+  const headChars = Math.max(200, maxChars - tailChars - 90);
+  return {
+    text: `${text.slice(0, headChars)}\n...(中间省略 ${text.length - headChars - tailChars} 字，原始细节见 evidence.recordIds)...\n${text.slice(-tailChars)}`,
+    truncated: true,
+  };
+}
+
+export function extractCompactEvidence(evidenceJson?: string): Record<string, unknown> | undefined {
+  if (!evidenceJson) return undefined;
+  const parsed = safeParseJson(evidenceJson);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  const obj = parsed as Record<string, unknown>;
+  const recordIds = Array.isArray(obj.recordIds)
+    ? obj.recordIds.filter((id): id is string => typeof id === "string" && id.length > 0).slice(-8)
+    : [];
+  const scope =
+    obj.evidenceScope && typeof obj.evidenceScope === "object"
+      ? (obj.evidenceScope as Record<string, unknown>)
+      : undefined;
+  const rawSources = Array.isArray(obj.sources)
+    ? obj.sources
+    : Array.isArray(scope?.urls)
+      ? scope.urls
+      : [];
+  const urls = rawSources
+    .map((item) =>
+      typeof item === "string"
+        ? item
+        : item && typeof item === "object" && typeof (item as { url?: unknown }).url === "string"
+          ? (item as { url: string }).url
+          : "",
+    )
+    .filter((u) => /^https?:\/\//i.test(u))
+    .slice(0, 12);
+  const fetchedPages = typeof scope?.fetchedPages === "number" ? scope.fetchedPages : undefined;
+  const readSourceFiles =
+    typeof scope?.readSourceFiles === "number" ? scope.readSourceFiles : undefined;
+  const compact: Record<string, unknown> = {
+    ...(recordIds.length ? { recordIds } : {}),
+    ...(urls.length ? { urls } : {}),
+    ...(fetchedPages !== undefined ? { fetchedPages } : {}),
+    ...(readSourceFiles !== undefined ? { readSourceFiles } : {}),
+  };
+  return Object.keys(compact).length ? compact : undefined;
+}
+
 export function buildWorkerHandoffPayload(rec: SupervisedWorkerRecord) {
+  const clipped = rec.output ? clipHeadTail(rec.output, 8_000) : undefined;
   return {
     untrusted: true,
     workerId: rec.workerId,
     tier: rec.tier,
     status: rec.status,
-    task: rec.task.slice(0, 300),
-    ...(rec.output ? { output: rec.output.slice(0, 4000) } : {}),
+    task: rec.task.slice(0, 600),
+    ...(clipped ? { output: clipped.text } : {}),
+    ...(clipped?.truncated ? { outputTruncated: true } : {}),
     ...(rec.evidenceJson ? { evidence: safeParseJson(rec.evidenceJson) } : {}),
   };
 }

@@ -213,11 +213,15 @@ export class SubagentRepository {
           started_at, updated_at, ended_at
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(worker_id) DO UPDATE SET
+          run_id=excluded.run_id,
           status=excluded.status,
+          task=excluded.task,
+          depends_on=excluded.depends_on,
           milestones=excluded.milestones,
           output=excluded.output,
           error=excluded.error,
           evidence_json=excluded.evidence_json,
+          started_at=excluded.started_at,
           updated_at=excluded.updated_at,
           ended_at=excluded.ended_at`,
       )
