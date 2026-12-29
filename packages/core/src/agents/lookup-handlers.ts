@@ -1,11 +1,12 @@
 import { messageText } from "@agent-platform/protocol";
 import {
+  isDocumentPayload,
   ToolReply,
   webEvidence,
   type LazyToolRuntime,
   type BuiltinToolHandlers,
 } from "@agent-platform/tools";
-import { formatGuideKey, readSkills } from "@agent-platform/domains";
+import { formatGuideKey, readSkills, subagentPolicy } from "@agent-platform/domains";
 import { formatLocalTime } from "./context.js";
 import type { MemoryService } from "./memory-service.js";
 import type { ExecutionScope } from "./execution.js";
@@ -68,11 +69,7 @@ export function lookupHandlers(
     },
     checkpointResearch: (finding, handoff) => {
       const notes = options.checkpoints;
-      if (
-        !notes ||
-        (agent.id !== "research.agent" && agent.id !== "coding.specialist") ||
-        notes.length >= 4
-      )
+      if (!notes || !subagentPolicy(agent.id) || notes.length >= 4)
         throw new Error("无法再记录任务阶段，请汇总已有证据");
       if (!notes.includes(finding)) {
         notes.push(finding);
@@ -99,28 +96,31 @@ export function lookupHandlers(
       });
       const candidates = focused
         ? records
-            .filter(({ tool }) =>
-              ["web_search", "web_fetch", "info_digest", "info_search"].includes(tool),
-            )
-            .flatMap(({ recordId, tool }) =>
-              webEvidence(tool, store.research.readPayload(recordId, conversationKey), terms)
+            .flatMap(({ recordId, tool }) => {
+              const payload = store.research.readPayload(recordId, conversationKey);
+              const fullDoc = isDocumentPayload(payload);
+              return webEvidence(tool, payload, terms)
                 .filter(({ evidence, matches }) =>
                   urlFilter ? evidence.url.toLowerCase().includes(urlFilter) : matches > 0,
                 )
-                .map(({ evidence, matches }) => ({ ...evidence, recordId, tool, matches })),
-            )
-            .sort(
-              (a, b) =>
-                b.matches - a.matches ||
-                Number(b.tool === "web_fetch") - Number(a.tool === "web_fetch"),
-            )
+                .map(({ evidence, matches }) => ({
+                  ...evidence,
+                  recordId,
+                  tool,
+                  matches,
+                  fullDoc,
+                }));
+            })
+            .sort((a, b) => b.matches - a.matches || Number(b.fullDoc) - Number(a.fullDoc))
         : [];
       const byUrl = new Map<string, (typeof candidates)[number]>();
       for (const candidate of candidates) {
         if (!byUrl.has(candidate.url)) byUrl.set(candidate.url, candidate);
         if (byUrl.size === 5) break;
       }
-      const evidence = [...byUrl.values()].map(({ matches: _, ...excerpt }) => excerpt);
+      const evidence = [...byUrl.values()].map(
+        ({ matches: _, fullDoc: __, ...excerpt }) => excerpt,
+      );
       return {
         untrusted: true,
         ...(evidence.length ? { evidence } : {}),

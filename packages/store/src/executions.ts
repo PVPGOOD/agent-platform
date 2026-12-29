@@ -454,7 +454,7 @@ export class ExecutionRepository {
                    THEN json_extract(data,'$.output')
                    ELSE json_extract(data,'$.request.args.finding') END AS finding
        FROM execution_nodes WHERE run_id=?
-         AND json_extract(data,'$.agentId')='research.agent'
+         AND json_extract(data,'$.agentId') IN ('worker.fast','worker.heavy','research.agent')
          AND json_extract(data,'$.state')='done'
          AND (json_extract(data,'$.kind')='agent' OR
               (json_extract(data,'$.kind')='tool' AND json_extract(data,'$.name')='research_checkpoint'))

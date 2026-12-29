@@ -21,7 +21,11 @@ import {
   type UsageRegressionReport,
   type UsageSummaryView,
 } from "@agent-platform/api-contracts";
-import { agentCatalog } from "@agent-platform/domains";
+import {
+  LEGACY_AGENT_ID_ALIASES,
+  agentCatalog,
+  resolveAgentIdAlias,
+} from "@agent-platform/domains";
 import { evaluateCacheAlerts, type CacheAlertCall } from "@agent-platform/models";
 import type { PlatformStore } from "@agent-platform/store";
 import { computeCallCost, ModelPricingCatalog } from "./pricing-catalog.js";
@@ -196,7 +200,7 @@ const subagentIdSet = new Set<string>(
 );
 
 function isSubagentId(agentId: string): boolean {
-  return subagentIdSet.has(agentId);
+  return subagentIdSet.has(resolveAgentIdAlias(agentId));
 }
 
 interface RawRegressionModelCall {

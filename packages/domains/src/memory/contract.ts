@@ -140,7 +140,7 @@ export function canReadMemory(
 
 /**
  * Extracts non-sensitive, user-scoped domain hints for concurrent concept disambiguation
- * (`research.agent`). Physically impossible for `private` or `sensitive=true` entries to leak.
+ * (`worker.fast` / `worker.heavy`). Physically impossible for `private` or `sensitive=true` entries to leak.
  */
 export function extractDomainHints(
   entries: readonly MemoryHintEntry[],

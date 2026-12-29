@@ -143,18 +143,6 @@ export function annotateToolEntry(entry: ToolCatalogEntry): ToolAnnotation {
     group = `mcp.${namespace}`;
     scriptCall = `mcp.${namespace}.${method}`;
     aliases = [name, scriptCall, `${serverId}/${remoteName}`, `${serverId}.${remoteName}`];
-  } else if (name.startsWith("github_")) {
-    group = "github";
-    namespace = "github";
-    method = sanitizeIdent(name.slice("github_".length));
-    scriptCall = `github.${method}`;
-    aliases = [name, scriptCall];
-  } else if (name === "web_search" || name === "web_fetch") {
-    group = "web";
-    namespace = "web";
-    method = name === "web_search" ? "search" : "fetch";
-    scriptCall = `web.${method}`;
-    aliases = [name, scriptCall];
   } else if (name.startsWith("sandbox_")) {
     group = "sandbox";
     namespace = "sandbox";
@@ -169,24 +157,12 @@ export function annotateToolEntry(entry: ToolCatalogEntry): ToolAnnotation {
       : sanitizeIdent(name);
     scriptCall = `platform.${method}`;
     aliases = [name, scriptCall, `platform.${name}`];
-  } else if (
-    name.startsWith("info_feeds_") ||
-    name.startsWith("info_") ||
-    name.startsWith("feeds_") ||
-    name.startsWith("wiki_") ||
-    name.startsWith("rss_")
-  ) {
-    group = "feeds";
-    namespace = "feeds";
-    method = sanitizeIdent(name.replace(/^(?:info_feeds_|feeds_)/, ""));
-    scriptCall = `feeds.${method}`;
-    aliases = [...new Set([name, scriptCall, `${category}.${method}`, `tools.${method}`])];
   } else {
     group = category;
-    namespace = category === "builtin" ? "builtin" : "tools";
+    namespace = category === "builtin" ? "builtin" : category;
     method = sanitizeIdent(name);
     scriptCall = `${namespace}.${method}`;
-    aliases = [...new Set([name, scriptCall, `${group}.${method}`])];
+    aliases = [...new Set([name, scriptCall, `${group}.${method}`, `tools.${method}`])];
   }
 
   return {

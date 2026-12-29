@@ -72,7 +72,8 @@ function setup(mode: "ask" | "append" | "pause" | "finalize" | "support") {
             : { action: "merge_latest", intent: "refine", reason: "补充" },
         );
       else if (req.purpose === "extract") {
-        if (!last) yield call("tool_call", { tool: "web.search", args: { query: "概念" } });
+        if (!last)
+          yield call("tool_call", { tool: "external.web_search", args: { query: "概念" } });
         else text = "浅查发现";
       } else if (mode === "support") {
         if (!last && req.input.includes("一起练习"))
@@ -121,7 +122,7 @@ function setup(mode: "ask" | "append" | "pause" | "finalize" | "support") {
     },
     "bot",
     undefined,
-    (id) => [...agentToolCatalog(id), ...(id === "research.agent" ? [web] : [])],
+    (id) => [...agentToolCatalog(id), ...(id === "worker.fast" ? [web] : [])],
     (d) => d,
     () => false,
   );

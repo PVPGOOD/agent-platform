@@ -1,8 +1,10 @@
 # 01 · Agent 与 Subagent 联动
 
-> 本篇是平台架构的核心：说明 **主 Agent、正交子 Agent、内部轻量 Agent 如何分工、派发、中断唤醒、共享预算与隔离工具权限**。具体工具清单、超时与预算参数以 `packages/domains/src/` 与 `packages/core/src/agents/` 为准。
+> 本篇是平台架构的核心：说明 **微内核分层边界、主 Agent 与双档位执行器（`worker.fast` / `worker.heavy`）的分工、动态工具组裁剪、双维并发与安全隔离**。具体工具清单、超时与预算参数以 `packages/domains/src/` 与 `packages/core/src/agents/` 为准。
 
-## 角色拓扑（6 个注册 Agent）
+## 微内核边界与角色拓扑（6 个注册 Agent）
+
+宿主（`agent-platform`）只保留**零业务语义的稳定原语**（模型缓存、工具注册与并发执行、沙箱工作区、子任务编排与权限防火墙）；一切可变领域策略（联网 L0–L3、GitHub 广深评估、运维排障、横评模板、外部插件）收束于上层 `agent-platform-extensions`。
 
 ```text
                         ┌──────────────────────┐
@@ -13,19 +15,19 @@
                                    v
 ┌──────────────────────────────────────────────────────────────────────┐
 │                         chat.main (主 Agent)                         │
-│  · 维护连续语境, 单阶段带人设流式直出                                │
-│  · 直接持有: 会话/记忆/研究库回查、Skills、Artifact、子任务调度、        │
-│    send_message、ask_question、tool_discover/tool_call (含 platform)  │
+│  · 维护连续语境, 单阶段带人设流式直出与体验优先决策                    │
+│  · 持有毫秒级核心原语（记忆/研究库回查、Skills、Artifact、platform、   │
+│    send_message、ask_question、子任务派发与控制）                      │
 └──────┬──────────────────────────┬──────────────────────────┬─────────┘
-       │ agent_delegate /         │ agent_delegate /         │ 后台非阻塞
-       │ agent_resume             │ agent_resume             │ (不阻断对话)
+       │ fast (快工具层)           │ heavy (重推理层)          │ 后台非阻塞
+       │ 按 toolGroups 动态裁剪    │ 承接 handoffFrom 证据包   │ (不阻断对话)
        v                          v                          v
 ┌──────────────────┐     ┌────────────────────┐     ┌──────────────────┐
-│  research.agent  │     │ coding.specialist  │     │  system.memory   │
-│   (只读调研)      │     │  (工作区与沙箱)     │     │ (记忆/压缩/归纳)  │
-│ · 联网/抓取/资讯  │     │ · 拉仓/拓扑/调用链  │     │ · 严格单行 JSONL │
-│ · 只读 GitHub    │     │ · 补丁/测试/开 PR  │     │ · session_digests│
-│ · 全量落盘研究库  │     │ · Host / Alpine    │     │ · Playbook 经验  │
+│   worker.fast    │────▶│    worker.heavy    │     │  system.memory   │
+│  (轻量高速模型)   │ 接力 │    (强推理模型)     │     │ (记忆/压缩/归纳)  │
+│ · 并发只读采集    │     │ · 消费结构化证据包  │     │ · 严格单行 JSONL │
+│ · 轻量单步调用    │     │ · 深度分析与综合    │     │ · session_digests│
+│ · 去噪提纯证据    │     │ · 受控变更与验证    │     │ · Playbook 经验  │
 └────────┬─────────┘     └─────────┬──────────┘     └──────────────────┘
          │                         │
          └────────────┬────────────┘
@@ -37,23 +39,26 @@
              └─────────────────┘
 ```
 
-## 联动时序（派发 → 协作 → 唤醒 → 收尾）
+- **旧角色迁移**：旧 `research.agent` / `coding.specialist` 已从注册表移除；启动迁移自动清理历史 `specialistBindings` 回到默认模型路由，仅保留历史统计与旧扩展元数据别名兼容。
+
+## 联动时序（动态派发 → 并发协作 → 接力收尾）
 
 ```text
-用户 ──▶ chat.main ──(1. 可选阶段回复 send_message)──▶ 用户
+用户 ──▶ chat.main ──(1. 可选阶段回复 / 初步印象)──▶ 用户
             │
-            ├──(2. agent_delegate / agent_resume)──▶ 子 Agent (独立上下文)
+            ├──(2. 派发 worker.fast / worker.heavy，指定 toolGroups / skills / handoffFrom)
             │                                            │
-            │    ┌──(3. 执行期: ToolHub + tool_exec)─────┤
-            │    │   · 大结果落盘 ToolArtifactStore       │
-            │    │   · 联网原文永久落盘 .data/research/   │
-            │    │   · research_checkpoint 记阶段成果     │
+            │    ┌──(3. 执行期: 读写分桶并发 + ToolHub)───┤
+            │    │   · 只读工具同轮并发 + Promise Singleflight
+            │    │   · 写操作自动写屏障串行并失效读缓存
+            │    │   · 紧凑结果内联直出，超大体才落盘 ToolArtifactStore
+            │    │   · 联网原文永久落盘 .data/research/
             │    │                                       │
             │    ▼ (SteeringChannel: info / interrupt)   │
             │   主 Agent 接收:                            │
-            │   · worker_milestone (里程碑/成本压力)       │
+            │   · worker_milestone (里程碑/卡点/成本压力)  │
             │   · user_steer       (同用户运行中补充)      │
-            │   · worker_done      (完成交付 / 证据索引)   │
+            │   · worker_done      (完成交付 / 证据快照)   │
             │                                            │
             ├──(4. 调度控制)─▶ agent_status / agent_compact / agent_pause
             │                  agent_finalize / agent_destroy
@@ -63,37 +68,40 @@
 
 ### 核心联动规则
 
-- **无常驻子进程**：子任务以单次执行为单位，SQLite 持久化有界交接快照与证据索引；同一会话、同一发起人已交付的任务可通过 `agent_resume` 续接，失败不覆盖上一次成功交接。等待子任务期间，主 Agent 通过 `LiveRun` 释放调度位，事件到达后再恢复调度。
-- **异步唤醒总线（`SteeringChannel`）**：运行中统一传递 `user_steer`、`worker_milestone`、`worker_done`、`verify_diff` 四类强类型事件，区分 `info`（被动吸收）与 `interrupt`（立即唤醒主 Agent，如 `research_checkpoint(handoff=true)`）。
-- **成本与预算传递**：子任务不继承主上下文，仅接收派单与所需引用；同一 Run 内同一子会话的重试与续接共用软预算，父取消/超时透传给全部子调用。`agent_compact` 只精简活动子任务较早的工具正文，不重置预算或触发主会话压缩。
-- **追问与取证分离**：优先复用已有对话与 `.data/research/` 本地证据回查；仅在缺失关键证据、需重新验证或需实时数据时再派 `research.agent`。
-- **方向澄清**：需求宽泛且上下文不足以确定方向时，主 Agent 用 `ask_question` 暂存编号选项，等待原提问人回复序号后继续。
+- **零业务硬编码派单**：宿主不内置业务 `workPlan` 枚举、`planGuides` 技能映射或特定领域模板；派单通过通用编排参数（`template: "fast" | "heavy"`、`toolGroups`、`skills`、`handoffFrom`、`depth`、`maxToolCalls/Rounds`）动态组合。
+- **独立预算与跨轮接力**：并行派发的多个子任务各自持有独立 `WorkerBudget`（不平分切碎预算）；通过 `handoffFrom` 或 `agent_resume` 直接承接前序结构化证据包（支持 `worker.fast → worker.heavy` 接力），父取消/超时级联透传给全部子调用。
+- **异步唤醒总线（`SteeringChannel`）**：运行中统一传递 `user_steer`、`worker_milestone`、`worker_done`、`verify_diff` 四类强类型事件，区分 `info`（被动吸收）与 `interrupt`（立即唤醒主 Agent）。
+- **追问与取证分离**：优先复用已有对话与 `.data/research/` 本地证据回查；仅在缺失关键证据、需重新验证或需实时数据时再派 Worker。
 - **观测视图**：控制台工作台右侧的 `ExecutionInspector`（`TraceTimeline` + `SubagentJourneyStrip`）按父子链路展示每轮决策类型、工具字节与 Subagent 阶段耗时/用量/缓存命中率。
 
-## `ToolHub`：统一懒加载与沙箱脚本编排
+## `ToolHub` 与工具级并发调度
 
-所有工具（进程内工具、内置 MCP、外部/扩展 MCP）统一收敛至 `ToolRegistry` 与 `ToolHub`，保持模型 `tools[]` 前缀固定不击穿缓存：
+所有工具（进程内工具、内置 `sandbox`、扩展与外部已审核 MCP）统一收敛至 `ToolRegistry` 与 `ToolHub`，保持模型 `tools[]` 前缀固定不击穿缓存：
 
 ```text
-进程内工具 ────────────┐
+进程内工具 ──────────────┐
 内置 MCP (sandbox) ──────┼─▶ ToolRegistry (Schema / 角色 / Scope / 守卫 / 审计)
-扩展与外部已审核 MCP ──┘           │
-                                   ▼
-                        ToolHub 懒加载元工具
-                          ├── tool_discover  按需查签名
-                          ├── tool_call      执行单次授权调用
-                          └── tool_exec      子 Agent 受限 node:vm 脚本编排
-                                             (内存过滤/并发, 内调仍走全链路)
-                                   │
-                                   ▼
-             ToolArtifactStore (当轮落盘 + artifact_grep / read)
+扩展与外部已审核 MCP ────┘           │
+                                     ▼
+                          ToolBatchScheduler (读写分桶)
+                            ├── 连续只读调用 ──▶ 并行池 (≤6) + Promise Singleflight
+                            └── 有副作用/写调用 ──▶ 写屏障串行 + 缓存失效
+                                     │
+                                     ▼
+                          ToolHub 懒加载元工具 (按 toolGroups 最小裁剪)
+                            ├── tool_discover  按需查签名
+                            ├── tool_call      单次授权调用
+                            └── tool_exec      受限 node:vm 脚本编排 (独立 AbortController)
+                                     │
+                                     ▼
+             ToolArtifactStore (合理内联 ≤12KB；超限落盘 + artifact_grep / read)
              .data/research/   (跨轮研究库 + research_search / read)
 ```
 
-- **权限不降级**：`tool_exec` 内的每次工具调用依然完整经过角色、Schema、守卫、预算与审计校验。
-- **防膨胀落盘**：超过阈值的结构化返回自动落盘，只把 `artifactId` 与去噪摘要返回上下文；需要细节时按需定点检索与读取。
+- **权限不降级**：`tool_call` 与 `tool_exec` 内的每次调用依然完整经过角色、Schema、守卫、预算与审计校验。
+- **合理内联阈值**：紧凑的结构化结果与切片（≤12KB）直接内联给 Worker 避免无意义 `artifact_read` 空转；超出阈值的大正文与大集合按数据结构自动落盘并附带去噪预览，零工具名硬编码。
 
-## `coding.specialist` 工作区与沙箱边界
+## 工作区与沙箱边界
 
 | 模式 | 环境 | 隔离与权限边界 |
 | --- | --- | --- |
@@ -102,9 +110,9 @@
 
 - **结构化优先**：拉仓、目录拓扑、调用链、Git 洞察、文件读写补丁、安全解压（`sandbox_extract_archive`）与架构图渲染（`sandbox_render_diagram`）在两种模式下均提供无 Shell 的结构化实现。
 - **开 PR 边界**：`sandbox_git_pr` 仅开放给 `admin / owner`，禁止直推 `main`/`master`；服务端加密 GitHub Token 仅瞬态注入。
-- **附件与工作台**：非图片附件与超大图片存入工作区，只把元信息与相对路径交给主模型并由 `coding.specialist` 处理；控制台提供目录浏览、安全预览与交互式终端。
+- **附件与工作台**：非图片附件与超大图片存入工作区，只把元信息与相对路径交给主模型并由 Worker 处理；控制台提供目录浏览、安全预览与交互式终端。
 
 ## 扩展与平台管理边界
 
-- **扩展生态**：可插拔联网/资讯/GitHub/官方文档等 MCP 插件与 Skills 托管于独立仓库 `agent-platform-extensions`，经 `ExtensionManager` 验签热重载与回滚；上游契约变更时撤销授权重审，插件自定义界面由宿主 `McpUiRenderer` 声明式承载。
+- **扩展生态（单一事实源）**：全部可插拔外部工具（`search`、`web-fetch`、`github`、`info-feeds`、`moshiro`）与按需/系统 Skills 托管于独立仓库 `agent-platform-extensions`，经 `ExtensionManager` 验签热重载与回滚；上游契约变更时撤销授权重审，插件自定义界面由宿主 `McpUiRenderer` 声明式承载。
 - **平台管理（`platform` 组）**：仅向 `chat.main` 按需暴露（子 Agent 不继承）；高风险变更只生成服务端提案，需原发起人一次性确认码执行。

@@ -1,5 +1,10 @@
 import type { AgentMcpSelection, AgentMcpView } from "@agent-platform/api-contracts";
-import { configurableAgents, subagentPolicy } from "@agent-platform/domains";
+import {
+  LEGACY_AGENT_ID_ALIASES,
+  configurableAgents,
+  resolveAgentIdAlias,
+  subagentPolicy,
+} from "@agent-platform/domains";
 import type { PlatformStore } from "@agent-platform/store";
 import { ToolPolicyError, type ToolCatalogEntry } from "@agent-platform/tools";
 import { HttpError } from "./errors.js";
@@ -74,7 +79,8 @@ export class AgentMcp {
     return [...new Set([...categoryTools, ...autoTools])];
   }
 
-  private read(id: string): AgentMcpSelection & { usesDefault: boolean; autoServers: string[] } {
+  private read(rawId: string): AgentMcpSelection & { usesDefault: boolean; autoServers: string[] } {
+    const id = resolveAgentIdAlias(rawId);
     const stored = this.store.settings.get<StoredAgentMcp>(`agent-mcp:${id}`);
     const defaultAutos = this.defaultAutoServers(id);
     const autoServers = stored?.autoServers ?? defaultAutos;
@@ -93,7 +99,8 @@ export class AgentMcp {
     };
   }
 
-  view(id: string): AgentMcpView {
+  view(rawId: string): AgentMcpView {
+    const id = resolveAgentIdAlias(rawId);
     if (!configurableAgents.some(({ agent, kind }) => kind !== "internal" && agent.id === id))
       throw new HttpError(404, "AGENT_NOT_FOUND", "未找到可配置的 Agent");
     const seenToolIds = new Set<string>();
@@ -116,7 +123,8 @@ export class AgentMcp {
     };
   }
 
-  save(id: string, input: AgentMcpSelection): AgentMcpView {
+  save(rawId: string, input: AgentMcpSelection): AgentMcpView {
+    const id = resolveAgentIdAlias(rawId);
     const current = this.view(id);
     if (input.revision !== current.revision)
       throw new HttpError(409, "REVISION_CONFLICT", "Agent 工具配置已变化，请重新加载");
@@ -146,6 +154,9 @@ export class AgentMcp {
           ...(excludedToolIds.length ? { excludedToolIds } : {}),
         };
     this.store.settings.set(`agent-mcp:${id}`, nextRecord);
+    for (const [legacyId, targetId] of Object.entries(LEGACY_AGENT_ID_ALIASES)) {
+      if (targetId === id) this.store.settings.delete(`agent-mcp:${legacyId}`);
+    }
     this.store.settings.audit("agent.mcp.updated", {
       agentId: id,
       toolIds: input.toolIds,
@@ -174,7 +185,8 @@ export class AgentMcp {
     this.store.settings.audit("agent.mcp.defaults_reset", {});
   }
 
-  tools(id: string): ToolCatalogEntry[] {
+  tools(rawId: string): ToolCatalogEntry[] {
+    const id = resolveAgentIdAlias(rawId);
     if (!configurableAgents.some(({ agent, kind }) => kind !== "internal" && agent.id === id))
       return [];
     const selected = this.read(id).toolIds;

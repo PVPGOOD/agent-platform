@@ -83,14 +83,18 @@ export {
   type MemoryTierV2,
   type MemoryViewer,
 } from "./memory/index.js";
-export { researchAgent, codingAgent } from "./specialists.js";
+export { fastWorkerAgent, heavyWorkerAgent } from "./workers.js";
 export {
+  LEGACY_AGENT_ID_ALIASES,
+  LEGACY_TEMPLATE_ALIASES,
   agentCatalog,
   chatAgentRegistration,
   configurableAgents,
   delegationTemplates,
   guardAgent,
   memoryAgent,
+  resolveAgentIdAlias,
+  resolveTemplateAlias,
   routerAgent,
   subagentPolicy,
   type SubagentPolicy,

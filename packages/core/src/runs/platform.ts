@@ -521,7 +521,7 @@ export class AgentPlatform {
       const turnGuidance = [
         speakerGuidance,
         media.sandboxPaths.length
-          ? "若问题指向附件，以本轮沙箱原件为准。派 coding 检查原件，路径已随任务传入。压缩包先检查目录和路径安全，按权限解压到独立目录再读取。没有实际失败证据不得声称无法解压，不用联网搜索同名项目替代原件。"
+          ? "若问题指向附件，以本轮沙箱原件为准，将附件路径交给子执行器检查原件。压缩包先检查目录和路径安全，按权限解压到独立目录再读取；无实际失败证据不得声称无法解压。"
           : "",
         intentGuidance,
         quoted.length
@@ -531,7 +531,7 @@ export class AgentPlatform {
           ? "只聚焦选定方向。需补查时在 agent_resume 的 progress 中先回应浅查所得（用 researchSession.sessionId，不用 id；若没有会话才新建）。聚焦关键事实和一手出处，按默认预算查一轮。收到交接后直接回答，只有关键矛盾才回查。"
           : "",
         session
-          ? "仅回答本次推进的问题。先看对话与 researchSession，足够就直接答。缺原文细节时自己用 research_read 或 research_search 查已有记录。只有新证据缺口或需要更新才派 research 补查。"
+          ? "仅回答本次推进的问题。先看对话与 researchSession，足够就直接答。缺原文细节时自己用 research_read 或 research_search 查已有记录。只有新证据缺口或需要更新才派子执行器补查。"
           : "",
       ]
         .filter(Boolean)

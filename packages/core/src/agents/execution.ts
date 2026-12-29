@@ -1,5 +1,4 @@
 import { restoreGuides } from "./skill-reuse.js";
-import { messageOutputFormat } from "./context.js";
 import type { LiveRun, WorkerControl } from "./live-run.js";
 import { createDispatcher } from "./dispatch.js";
 import {
@@ -14,9 +13,14 @@ import {
   type ToolCatalogEntry,
   type ToolContext,
 } from "@agent-platform/tools";
-import { delegationTemplates, guardAgent, type AgentDefinition } from "@agent-platform/domains";
+import {
+  delegationTemplates,
+  guardAgent,
+  subagentPolicy,
+  type AgentDefinition,
+} from "@agent-platform/domains";
 
-import { restoreBenchmarkLinks, TaskEvidence } from "./task-evidence.js";
+import { TaskEvidence } from "./task-evidence.js";
 
 import type {
   ArchivedMessage,
@@ -78,7 +82,7 @@ export function subagentToolCatalog(
   policy: ReturnType<typeof delegationTemplates>[number]["policy"],
   catalog: readonly ToolCatalogEntry[],
 ): ToolCatalogEntry[] {
-  const allowedWrites = new Set(policy.allowWriteTools ?? []);
+  const allowedWriteCategories = new Set<string>(policy.allowWriteCategories ?? []);
   return catalog.filter((entry) => {
     const { category, name, risk, sideEffects } = entry.contract;
     if (category === "platform") return false;
@@ -91,7 +95,8 @@ export function subagentToolCatalog(
       !policy.allowedToolCategories.includes(category as "research" | "sandbox" | "external")
     )
       return false;
-    if (!allowedWrites.has(name) && (risk !== "read" || sideEffects)) return false;
+    const isMutating = risk !== "read" || sideEffects;
+    if (isMutating && (!category || !allowedWriteCategories.has(category))) return false;
     return definition.allowedTools.includes(name) || Boolean(entry.assigned);
   });
 }
@@ -124,7 +129,6 @@ export function createExecution(
   );
 
   const sessions = options.sessions ?? new Map<string, SubagentSession>();
-  const benchmarkSources = new Set<string>();
   if (!parent && Date.now() - lastArtifactPruneAt > 60 * 60 * 1000) {
     lastArtifactPruneAt = Date.now();
     ToolArtifactStore.pruneExpired(artifacts.baseDir);
@@ -146,7 +150,10 @@ export function createExecution(
   // Keep compact refs on the live handoff, but never persist run-local refs as reusable facts.
   const save = (node: ExecutionNode) =>
     store.executions.save(
-      node.kind === "agent" && node.agentId === "research.agent" && typeof node.output === "string"
+      node.kind === "agent" &&
+        node.agentId &&
+        subagentPolicy(node.agentId)?.archiveAssignedResults &&
+        typeof node.output === "string"
         ? { ...node, output: refTable.expandText(node.output) }
         : node,
     );
@@ -225,7 +232,6 @@ export function createExecution(
     runner,
     sessions,
     loadedSkillKeys,
-    benchmarkSources,
     memoryService,
     nested: !!parent,
     createExecution,
@@ -344,19 +350,34 @@ export function createExecution(
       });
       return outcome.modelPayload;
     },
+    isReadOnlyCall: (call) => {
+      if (call.name === "tool_exec" || call.name === "agent_destroy") return false;
+      if (
+        call.name === "tool_call" &&
+        call.args &&
+        typeof call.args === "object" &&
+        !Array.isArray(call.args) &&
+        typeof (call.args as Record<string, unknown>).tool === "string"
+      ) {
+        const target = lazyRuntime.resolveName(
+          (call.args as Record<string, unknown>).tool as string,
+          context.role,
+          context.allowedTools,
+        );
+        if (!target) return true;
+        const entry = catalog.find((item) => item.contract.name === target);
+        return Boolean(entry && entry.contract.risk === "read" && !entry.contract.sideEffects);
+      }
+      const entry = catalog.find((item) => item.contract.name === call.name);
+      return Boolean(!entry || (entry.contract.risk === "read" && !entry.contract.sideEffects));
+    },
     // Keep `$rN` compact across subagent -> parent handoff so both output and input tokens stay lean;
     // root agent deterministically expands every `$rN` before final output & streaming delivery.
     answerGuidance: () => [guideTail, options.evidence?.guidance()].filter(Boolean).join("\n"),
     ...(!parent
       ? {
-          answerGuidance: () =>
-            !loadedSkillKeys.has("model-benchmark")
-              ? guideTail
-              : messageOutputFormat(archived) === "markdown"
-                ? "横评仅引用本轮成功读取的原页与对应表格行，搜索摘要和子任务转述不可充当原页，取不到明确说缺口。先回答专项能否判定。所有核心成绩合并为一张表，表前后空行，缺项标未核实。不同推理档位只并列，综合分不能判专项。\n| 基准及版本（单位） | 型号甲 | 型号乙 | 配置与可比性 | 来源 |\n| --- | --- | --- | --- | --- |"
-                : "纯文本横评每项一行，按同一型号顺序列值、档位和来源。异档仅并列，综合分不能判专项。",
-          validateOutput: (output: string) =>
-            restoreBenchmarkLinks(refTable.expandText(output), benchmarkSources),
+          answerGuidance: () => guideTail,
+          validateOutput: (output: string) => refTable.expandText(output),
         }
       : {}),
   };

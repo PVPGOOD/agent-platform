@@ -9,7 +9,13 @@ import {
   serializeValueToJsonl,
   type JsonlArtifactFormat,
 } from "./jsonl.js";
-import { findWebFocus, webEvidence, type WebEvidenceExcerpt } from "./web-evidence.js";
+import {
+  detectSourceListField,
+  findWebFocus,
+  isDocumentPayload,
+  webEvidence,
+  type WebEvidenceExcerpt,
+} from "./web-evidence.js";
 
 export { summarizeJsonSchema } from "./json-summary.js";
 
@@ -51,7 +57,6 @@ export interface OffloadedToolPayload {
   schema: unknown;
   preview?: WebEvidenceExcerpt[];
   links?: { text: string; url: string }[];
-  readFields?: { artifactId: string; jsonPath: string }[];
   readContent?: Pick<ArtifactReadInput, "artifactId" | "jsonPath" | "startLine" | "endLine">;
   focusMatch?: "exact" | "terms" | "none";
   contentTruncated?: true;
@@ -465,27 +470,19 @@ export class ToolArtifactStore {
       storedValue && typeof storedValue === "object"
         ? (storedValue as Record<string, unknown>)
         : undefined;
-    const content =
-      tool === "web_fetch" && typeof web?.content === "string" ? web.content : undefined;
-    const feed = (tool === "info_digest" || tool === "info_search") && Array.isArray(web?.items);
-    const sourcePath = feed
-      ? "items"
-      : tool === "web_search"
-        ? Array.isArray(web?.sources)
-          ? "sources"
-          : Array.isArray(web?.results)
-            ? "results"
-            : undefined
-        : undefined;
+    const singleDoc = isDocumentPayload(web);
+    const content = singleDoc ? web.content : undefined;
+    const sourcePath = singleDoc ? undefined : detectSourceListField(web);
+    const isItemList = sourcePath === "items";
     const focus = options?.webFocus;
     const match = content && focus ? findWebFocus(content, focus) : undefined;
     const preview = webEvidence(tool, storedValue)
-      .slice(0, feed ? 6 : sourcePath ? 3 : tool === "web_fetch" ? 1 : 5)
+      .slice(0, isItemList ? 6 : sourcePath ? 3 : singleDoc ? 1 : 5)
       .map(({ evidence, index }) => {
         if (sourcePath) {
           return {
             ...evidence,
-            excerpt: truncateText(evidence.excerpt, feed ? 150 : 300),
+            excerpt: truncateText(evidence.excerpt, isItemList ? 150 : 300),
             sourcePath: `${sourcePath}[${index}]`,
           };
         }
@@ -508,26 +505,13 @@ export class ToolArtifactStore {
             ...(match ? { startLine: Math.max(1, match.line - 1), endLine: match.line + 1 } : {}),
           }
         : undefined;
-    // Avoid putting a second sample of the same body or search hits in the schema.
+    // Avoid putting a second sample of the same body or list hits in the schema.
     const schema = readContent
       ? { content: "string", ...(Array.isArray(web?.links) ? { links: "array" } : {}) }
       : sourcePath
         ? { [sourcePath]: { length: (web?.[sourcePath] as unknown[]).length } }
         : summarizeJsonSchema(storedValue);
     const schemaJson = JSON.stringify(schema);
-    const readFields =
-      tool.startsWith("github_") && !truncatedOnDisk
-        ? [
-            "readme",
-            "recentCommits",
-            "maintenance.recentCommits",
-            "releases",
-            "content",
-            "pullRequests",
-          ]
-            .filter((path) => resolveJsonPath(storedValue, path) != null)
-            .map((jsonPath) => ({ artifactId, jsonPath }))
-        : [];
     return {
       offloaded: true,
       artifactId,
@@ -538,22 +522,19 @@ export class ToolArtifactStore {
       schema:
         schemaJson.length <= MAX_SCHEMA_CHARS ? schema : truncateText(schemaJson, MAX_SCHEMA_CHARS),
       ...(preview.length ? { preview } : {}),
-      ...(tool === "web_fetch" && web?.docsQuery && Array.isArray(web.links)
+      ...(singleDoc && web?.docsQuery && Array.isArray(web.links)
         ? { links: web.links.slice(0, 8) }
         : {}),
       ...(readContent ? { readContent } : {}),
       ...(readContent && focus ? { focusMatch: match?.match ?? "none" } : {}),
       ...(readContent && web?.truncated === true ? { contentTruncated: true } : {}),
-      ...(readFields.length ? { readFields } : {}),
-      hint: feed
-        ? "这是资讯摘要。速览按日期和链接筛选后直接交付。缺项按 items[下标] 回读，不加 result 前缀。仅关键细节或冲突需另读原页。"
-        : readFields.length
-          ? "用 readFields 中的参数调用 artifact_read；字段从根开始，不加 result 前缀。rawArtifactId 是另一份原始响应。"
-          : readContent
-            ? 'preview 是原文摘录，links 仅作导航。优先按 readContent 回读正文，或用 artifact_grep(artifactId, jsonPath="content", pattern=精确标识符) 定位。正文截断且未命中时才查 rawArtifactId 的 rawData。'
-            : sourcePath
-              ? "预览用于选择来源。先读相关原页；确需更多搜索摘要时，用 artifact_read 按 sourcePath 或数组切片读取所需条目。"
-              : "结果已按 JSONL 落盘；预览不足时用 artifact_read(artifactId, jsonPath/startLine/endLine) 分段读取，不知位置才用 artifact_grep(artifactId, pattern)。jsonPath 从工具字段开始。",
+      hint: isItemList
+        ? "列表摘要已落盘；按 items[下标] 分段回读缺项，jsonPath 不加 result 前缀。"
+        : readContent
+          ? 'preview 是正文摘录，links 仅作导航。优先按 readContent 回读正文，或用 artifact_grep(artifactId, jsonPath="content", pattern=精确标识符) 定位。'
+          : sourcePath
+            ? "预览用于筛选来源；确需更多条目时用 artifact_read 按 sourcePath 或数组切片读取。"
+            : "结果已按 JSONL 落盘；预览不足时用 artifact_read(artifactId, jsonPath/startLine/endLine) 分段读取，不知位置才用 artifact_grep(artifactId, pattern)。jsonPath 从工具字段开始。",
     };
   }
 

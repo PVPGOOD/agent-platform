@@ -158,7 +158,7 @@ export async function prepareTurnHistory({
           : "";
         historyMessages.push({
           role: "assistant",
-          content: `[已压缩联网调研回复${refs}] ${compacted.summary}（如需细节请用 research_read / research_search 回查本地原文）`,
+          content: `[已压缩外部研究回复${refs}] ${compacted.summary}（如需细节请用 research_read / research_search 回查本地原文）`,
         });
         continue;
       }

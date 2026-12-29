@@ -200,16 +200,37 @@ test("ConfigurationService persists chat.main persona & responseSegment and reje
     const restarted = new ConfigurationService(store, vault);
     assert.deepEqual(store.settings.get("configuration"), snapshot);
     assert.equal(restarted.agent().id, "chat.main");
-    const researcher = config.agents().find((item) => item.id === "research.agent");
-    assert.ok(researcher);
+    const fastWorker = config.agents().find((item) => item.id === "worker.fast");
+    assert.ok(fastWorker);
     assert.throws(
       () =>
-        config.bind("research.agent", {
-          ...researcher.binding,
+        config.bind("worker.fast", {
+          ...fastWorker.binding,
           persona: DEFAULT_CHAT_PERSONA,
         }),
       /仅对话主 Agent 支持人设与流式片段配置/,
     );
+
+    // Legacy research.agent / coding.specialist specialistBindings are pruned on read so
+    // worker.fast and worker.heavy fall back cleanly to default model routing.
+    const rawCfg = store.settings.get<Record<string, unknown>>("configuration")!;
+    store.settings.set("configuration", {
+      ...rawCfg,
+      specialistBindings: {
+        "research.agent": { revision: 2, models: ["mock-chat"], temperature: 0.1 },
+        "coding.specialist": { revision: 2, models: ["mock-chat"], temperature: 0.2 },
+      },
+    });
+    const migrated = new ConfigurationService(store, vault);
+    assert.equal(migrated.agents().find((item) => item.id === "worker.fast")?.inheritsModels, true);
+    assert.equal(
+      migrated.agents().find((item) => item.id === "worker.heavy")?.inheritsModels,
+      true,
+    );
+    const cleanedCfg = store.settings.get<{ specialistBindings?: Record<string, unknown> }>(
+      "configuration",
+    );
+    assert.equal(cleanedCfg?.specialistBindings, undefined);
   } finally {
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -414,7 +435,7 @@ test("POST /api/v1/configuration/reset-defaults resets persona, subagents, agent
       };
     }[];
     const main = initialAgents.find((a) => a.id === "chat.main")!;
-    const research = initialAgents.find((a) => a.id === "research.agent")!;
+    const research = initialAgents.find((a) => a.id === "worker.fast")!;
     const guard = initialAgents.find((a) => a.id === "system.guard")!;
 
     assert.equal(
@@ -430,7 +451,7 @@ test("POST /api/v1/configuration/reset-defaults resets persona, subagents, agent
     );
     assert.equal(
       (
-        await inject("PUT", "/agents/research.agent/model-binding", {
+        await inject("PUT", "/agents/worker.fast/model-binding", {
           ...research.binding,
           temperature: 0.2,
           budget: { ...research.binding.budget, wallMs: 45_000 },
@@ -479,7 +500,7 @@ test("POST /api/v1/configuration/reset-defaults resets persona, subagents, agent
 
     // Before reset, research.agent defaults automatically track enabled github repos tools,
     // and coding.specialist automatically tracks enabled sandbox tools.
-    const researchMcp = (await inject("GET", "/agents/research.agent/mcp")).json() as {
+    const researchMcp = (await inject("GET", "/agents/worker.fast/mcp")).json() as {
       revision: number;
       usesDefault?: boolean;
       toolIds: string[];
@@ -488,17 +509,17 @@ test("POST /api/v1/configuration/reset-defaults resets persona, subagents, agent
     assert.ok(researchMcp.toolIds.includes("github_repo_info"));
     assert.ok(!researchMcp.toolIds.includes("github_list_issues"));
 
-    // Manually customize research.agent MCP to empty list.
+    // Manually customize worker.fast MCP to empty list.
     assert.equal(
       (
-        await inject("PUT", "/agents/research.agent/mcp", {
+        await inject("PUT", "/agents/worker.fast/mcp", {
           revision: researchMcp.revision,
           toolIds: [],
         })
       ).statusCode,
       200,
     );
-    const customizedMcp = (await inject("GET", "/agents/research.agent/mcp")).json() as {
+    const customizedMcp = (await inject("GET", "/agents/worker.fast/mcp")).json() as {
       usesDefault?: boolean;
       toolIds: string[];
     };
@@ -520,7 +541,7 @@ test("POST /api/v1/configuration/reset-defaults resets persona, subagents, agent
     assert.equal(resetMain.binding.persona?.name, DEFAULT_CHAT_PERSONA.name);
     assert.equal(resetMain.binding.budget.wallMs, main.binding.budget.wallMs);
 
-    const resetResearch = resetBody.agents.find((a) => a.id === "research.agent")!;
+    const resetResearch = resetBody.agents.find((a) => a.id === "worker.fast")!;
     assert.equal(resetResearch.inheritsModels, true);
     assert.equal(resetResearch.binding.temperature, null);
     assert.equal(resetResearch.binding.budget.wallMs, research.binding.budget.wallMs);
@@ -559,13 +580,13 @@ test("POST /api/v1/configuration/reset-defaults resets persona, subagents, agent
 
     // Agent MCPs: restored to live dynamic defaults & legacy keys cleaned.
     assert.equal(application.store.settings.get("agent-mcp:research.dig"), undefined);
-    const researchMcpAfter = (await inject("GET", "/agents/research.agent/mcp")).json() as {
+    const researchMcpAfter = (await inject("GET", "/agents/worker.fast/mcp")).json() as {
       usesDefault?: boolean;
       toolIds: string[];
     };
     assert.equal(researchMcpAfter.usesDefault, true);
     assert.ok(researchMcpAfter.toolIds.includes("github_list_issues"));
-    const codingMcpAfter = (await inject("GET", "/agents/coding.specialist/mcp")).json() as {
+    const codingMcpAfter = (await inject("GET", "/agents/worker.heavy/mcp")).json() as {
       usesDefault?: boolean;
       toolIds: string[];
     };

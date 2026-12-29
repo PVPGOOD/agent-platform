@@ -1,5 +1,11 @@
 export { AgentRunner } from "./agents/runner.js";
 export {
+  partitionToolBatch,
+  runToolBatchStages,
+  type ToolBatchStage,
+} from "./agents/tool-batch-scheduler.js";
+export { filterCatalogByToolGroups } from "./agents/worker-context-builder.js";
+export {
   actorContext,
   assembleContext,
   extractSubagentMemoryCard,

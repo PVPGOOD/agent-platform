@@ -14,6 +14,7 @@ import {
   type ModelToolCall,
 } from "@agent-platform/models";
 import type { ExecutionNode, NewLlmUsageEvent } from "@agent-platform/store";
+import { partitionToolBatch, runToolBatchStages } from "./tool-batch-scheduler.js";
 
 export interface UsageContextMeta {
   conversationKey?: string | null | undefined;
@@ -41,6 +42,7 @@ export interface ExecutionEnvironment {
   save(node: ExecutionNode): void;
   tools: ModelTool[];
   invoke(call: ModelToolCall, parentId: string, signal: AbortSignal): Promise<unknown>;
+  isReadOnlyCall?(call: ModelToolCall): boolean;
   answerGuidance?(): string | undefined;
   validateOutput?(output: string): string;
   ledger: ExecutionLedger;
@@ -539,15 +541,7 @@ export class AgentRunner {
           response.deliveredSegments === 0 &&
           midRunResyntheses < 2 &&
           input.hasPendingMidRunUpdates?.() &&
-          response.calls.some(
-            ({ name, args }) =>
-              name === "agent_resume" ||
-              (name === "agent_delegate" &&
-                args !== null &&
-                typeof args === "object" &&
-                "template" in args &&
-                args.template === "research"),
-          )
+          response.calls.some(({ name }) => name === "agent_resume" || name === "agent_delegate")
         ) {
           const update = await input.drainMidRunUpdates?.();
           signal.throwIfAborted();
@@ -680,59 +674,54 @@ export class AgentRunner {
           if (++execution.ledger.toolCalls > execution.ledger.maxToolCalls)
             throw new ExecutionBudgetError("Run tool-call budget exceeded");
         }
-        const concurrency = Math.min(6, callsToExecute.length);
+        const stages = partitionToolBatch(callsToExecute, ({ call }) =>
+          execution.isReadOnlyCall ? execution.isReadOnlyCall(call) : true,
+        );
         let reply: ToolReply | undefined;
         const toolAttachments: ModelAttachment[] = [];
-        let nextIndex = 0;
         const slots = new Map<string, number>();
-        const worker = async () => {
-          while (true) {
-            const item = callsToExecute[nextIndex++];
-            if (!item) return;
-            const { call, index } = item;
-            if (live && ["agent_delegate", "agent_resume", "ask_question"].includes(call.name)) {
-              const key = crypto.randomUUID();
-              slots.set(key, index);
-              live.launch(
-                key,
-                execution.invoke(call, response.nodeId, signal).then((raw) => {
-                  const content = formatToolMessageContent(raw);
-                  if (content.length > 64000)
-                    throw new ExecutionBudgetError("Tool result exceeded context budget");
-                  return content;
-                }),
-              );
-              continue;
-            }
-            const rawResult = await execution.invoke(call, response.nodeId, signal);
-            signal.throwIfAborted();
-            if (rawResult instanceof ToolReply) {
-              if (!reply || rawResult.mode === "confirmation") reply = rawResult;
-              continue;
-            }
-            let resultForJson = rawResult;
-            if (
-              rawResult &&
-              typeof rawResult === "object" &&
-              !Array.isArray(rawResult) &&
-              "__modelAttachments" in rawResult &&
-              Array.isArray((rawResult as Record<string, unknown>).__modelAttachments)
-            ) {
-              const { __modelAttachments, ...rest } = rawResult as Record<string, unknown>;
-              for (const item of __modelAttachments as ModelAttachment[]) {
-                if (item && item.kind === "image" && typeof item.dataBase64 === "string") {
-                  toolAttachments.push(item);
-                }
-              }
-              resultForJson = rest;
-            }
-            const content = formatToolMessageContent(resultForJson);
-            if (content.length > 64_000)
-              throw new ExecutionBudgetError("Tool result exceeded context budget");
-            contents[index] = content;
+        await runToolBatchStages(stages, 6, async ({ call, index }) => {
+          if (live && ["agent_delegate", "agent_resume", "ask_question"].includes(call.name)) {
+            const key = crypto.randomUUID();
+            slots.set(key, index);
+            live.launch(
+              key,
+              execution.invoke(call, response.nodeId, signal).then((raw) => {
+                const content = formatToolMessageContent(raw);
+                if (content.length > 64000)
+                  throw new ExecutionBudgetError("Tool result exceeded context budget");
+                return content;
+              }),
+            );
+            return;
           }
-        };
-        await Promise.all(Array.from({ length: concurrency }, () => worker()));
+          const rawResult = await execution.invoke(call, response.nodeId, signal);
+          signal.throwIfAborted();
+          if (rawResult instanceof ToolReply) {
+            if (!reply || rawResult.mode === "confirmation") reply = rawResult;
+            return;
+          }
+          let resultForJson = rawResult;
+          if (
+            rawResult &&
+            typeof rawResult === "object" &&
+            !Array.isArray(rawResult) &&
+            "__modelAttachments" in rawResult &&
+            Array.isArray((rawResult as Record<string, unknown>).__modelAttachments)
+          ) {
+            const { __modelAttachments, ...rest } = rawResult as Record<string, unknown>;
+            for (const item of __modelAttachments as ModelAttachment[]) {
+              if (item && item.kind === "image" && typeof item.dataBase64 === "string") {
+                toolAttachments.push(item);
+              }
+            }
+            resultForJson = rest;
+          }
+          const content = formatToolMessageContent(resultForJson);
+          if (content.length > 64_000)
+            throw new ExecutionBudgetError("Tool result exceeded context budget");
+          contents[index] = content;
+        });
         if (live && (slots.size || live.needsWait(response.calls.map((c) => c.name)))) {
           previewIncluded = await live.receive(signal, slots, contents);
           if (live.question && !live.busy && !input.hasPendingMidRunUpdates?.()) {

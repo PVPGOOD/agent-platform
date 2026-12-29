@@ -47,17 +47,13 @@ export const noticeSubscriptionInput = z.strictObject({
 
 export const configurableAgentIdSchema = z.enum([
   "chat.main",
-  "research.agent",
-  "coding.specialist",
+  "worker.fast",
+  "worker.heavy",
   "system.memory",
   "system.guard",
 ]);
 
-export const mcpAssignableAgentIdSchema = z.enum([
-  "chat.main",
-  "research.agent",
-  "coding.specialist",
-]);
+export const mcpAssignableAgentIdSchema = z.enum(["chat.main", "worker.fast", "worker.heavy"]);
 
 export const agentSettingsInput = z.strictObject({
   agentId: configurableAgentIdSchema.optional(),
@@ -78,7 +74,7 @@ export const mcpCheckInput = z.strictObject({
 });
 
 export const agentMcpStatusInput = z.strictObject({
-  agentId: mcpAssignableAgentIdSchema.optional().default("research.agent"),
+  agentId: mcpAssignableAgentIdSchema.optional().default("worker.fast"),
 });
 
 export const agentMcpAssignInput = z.strictObject({

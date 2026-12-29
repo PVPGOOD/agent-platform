@@ -17,8 +17,8 @@ test("the tool catalog advertises only registered templates allowed for the call
     agentCatalog.map(({ agent, kind }) => [agent.id, kind]),
     [
       ["chat.main", "main"],
-      ["research.agent", "subagent"],
-      ["coding.specialist", "subagent"],
+      ["worker.fast", "subagent"],
+      ["worker.heavy", "subagent"],
       ["system.guard", "internal"],
       ["system.router", "internal"],
       ["system.memory", "background"],
@@ -26,9 +26,9 @@ test("the tool catalog advertises only registered templates allowed for the call
   );
   assert.deepEqual(
     delegationTemplates("chat.main").map((entry) => entry.agent.id),
-    ["research.agent", "coding.specialist"],
+    ["worker.fast", "worker.heavy"],
   );
-  for (const id of ["research.agent", "coding.specialist", "system.guard", "unregistered"]) {
+  for (const id of ["worker.fast", "worker.heavy", "system.guard", "unregistered"]) {
     assert.deepEqual(delegationTemplates(id), []);
     assert.ok(!agentToolCatalog(id).some(({ contract }) => contract.name === "agent_delegate"));
   }

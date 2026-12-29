@@ -4,7 +4,6 @@ import {
   ExtensionToolExecutionError,
   ExtensionToolValidationError,
   isLazyToolEntry,
-  MCP_ALWAYS_OFFLOAD_MIN_CHARS,
   MCP_OFFLOAD_THRESHOLD_CHARS,
   PayloadRefTable,
   ToolArtifactStore,
@@ -18,7 +17,7 @@ import { z } from "zod";
 import { ExecutionBudgetError, type TraceSink } from "./runner.js";
 
 const MAX_SUBAGENT_RETURN_CHARS = 12_000;
-const TOOL_EXEC_INLINE_THRESHOLD_CHARS = 8_000;
+const WORKER_INLINE_THRESHOLD_CHARS = 12_000;
 
 export function isMcpOffloadTool(toolName: string, entry?: ToolCatalogEntry): boolean {
   if (toolName === "tool_exec") return true;
@@ -32,26 +31,17 @@ export function mcpOffloadOptions(
   args?: unknown,
 ): MaybeOffloadOptions | undefined {
   const category = entry?.contract.category;
-  // Script output has already been filtered by the worker. Keep useful summaries inline to avoid artifact_read churn.
-  if (toolName === "tool_exec") return { thresholdChars: TOOL_EXEC_INLINE_THRESHOLD_CHARS };
-  if (category === "research" || category === "sandbox") {
+  // Keep compact structured results (search lists, focused source slices, ops JSON, script outputs)
+  // inline up to 12KB to eliminate mandatory artifact_read round-trips. Only offload genuinely large payloads.
+  const focus =
+    args && typeof args === "object" && "focus" in args && typeof args.focus === "string"
+      ? args.focus
+      : undefined;
+  if (toolName === "tool_exec") return { thresholdChars: WORKER_INLINE_THRESHOLD_CHARS };
+  if (category === "research" || category === "sandbox" || category === "external") {
     return {
-      thresholdChars: MCP_ALWAYS_OFFLOAD_MIN_CHARS,
-      offloadLargeCollections: true,
-      alwaysOffload: true,
-      ...(toolName === "web_fetch" &&
-      args &&
-      typeof args === "object" &&
-      "focus" in args &&
-      typeof args.focus === "string"
-        ? { webFocus: args.focus }
-        : {}),
-    };
-  }
-  if (category === "external") {
-    // External admin/ops MCP tools return compact structured JSON; keep <=8k inline to cut artifact_read churn.
-    return {
-      thresholdChars: TOOL_EXEC_INLINE_THRESHOLD_CHARS,
+      thresholdChars: WORKER_INLINE_THRESHOLD_CHARS,
+      ...(focus ? { webFocus: focus } : {}),
     };
   }
   if (isMcpOffloadTool(toolName, entry)) {

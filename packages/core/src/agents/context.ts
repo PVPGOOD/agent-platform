@@ -73,8 +73,6 @@ export function extractSubagentMemoryCard(
     (item) => !(item.horizon === "short" && item.weight < EPISODIC_L1_MIN_WEIGHT),
   );
   const taskText = tasks.join(" ").toLowerCase();
-  const codingHint =
-    /项目|生态|仓库|技术|代码|语言|框架|开发|工具|环境|设备|系统|架构|运维|维护|github|git|pr|编程|前端|后端|agent/i;
   const communicationHint = /沟通|表达|回答|风格|雷点|边界|偏好|结论|篇幅/;
 
   const communicationStyle: string[] = [];
@@ -103,11 +101,8 @@ export function extractSubagentMemoryCard(
       .trim()
       .toLowerCase();
     const slotMatched = slotStem.length >= 2 && taskText.includes(slotStem);
-    const domainMatched =
-      template === "coding"
-        ? codingHint.test(hay)
-        : item.horizon === "medium" || codingHint.test(hay);
-    if (tagMatched || slotMatched || domainMatched) {
+    const horizonMatched = item.horizon === "medium";
+    if (tagMatched || slotMatched || horizonMatched) {
       relevantMemory.push({
         slot: item.slot,
         kind: item.kind,

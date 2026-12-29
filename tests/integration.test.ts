@@ -421,8 +421,8 @@ test("HTTP contracts, provider configuration and real WebSocket message pipeline
       (await call("GET", "/agents")).json().map((item: { id: string }) => item.id),
       [
         "chat.main",
-        "research.agent",
-        "coding.specialist",
+        "worker.fast",
+        "worker.heavy",
         "system.guard",
         "system.router",
         "system.memory",

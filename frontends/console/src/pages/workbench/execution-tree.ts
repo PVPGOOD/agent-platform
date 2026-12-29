@@ -46,8 +46,10 @@ export function fetchExecutionCached(api: ApiClient, runId: string): Promise<Cac
 
 const AGENT_LABELS: Record<string, string> = {
   "chat.main": "对话主 Agent",
-  "research.agent": "深度调研",
-  "coding.specialist": "沙箱编程",
+  "worker.fast": "快工具层",
+  "worker.heavy": "重推理层",
+  "research.agent": "深度调研（旧）",
+  "coding.specialist": "沙箱编程（旧）",
   "system.guard": "工具守卫",
   "system.memory": "记忆整理",
   "system.router": "群聊路由",
