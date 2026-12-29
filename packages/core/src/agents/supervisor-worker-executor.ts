@@ -222,49 +222,74 @@ export async function executeSupervisedWorker(
     const refTable = new PayloadRefTable();
     const workerBudget = new WorkerBudget(childDef.budget.softTotalTokens);
 
-    const result = await host.deps.runner.run(
-      childDef,
-      {
-        input: record.task,
-        workerBudget,
-        get context() {
-          return contextBuilder();
-        },
-        volatileTail: buildWorkerVolatileTail({
-          calls: effectiveToolCalls,
-          rounds: effectiveToolRounds,
-          guides,
-          hasResumed: Boolean(opts.priorState),
-          hasHandoff: Boolean(handoffPayload),
-          currentLocalTime: formatLocalTime(now()),
-        }),
-        signal: control.signal,
-        ...control.hooks(),
-        execution: host.deps.createExecution(
-          host.deps.store,
-          host.deps.runner,
-          opts.archived,
-          record.runId,
-          record.actorId,
-          control.signal,
-          () => {},
-          childDef,
-          childCatalog,
-          {
-            catalogFor: host.deps.catalogFor,
-            configure: host.deps.configure,
-            guardEnabled: host.deps.guardEnabled(),
-            ...(opts.sandboxPaths ? { sandboxPaths: opts.sandboxPaths } : {}),
-            checkpoints,
-            control,
-            evidence,
-            workerSkills: new Set<string>(),
+    let completedWorkerTools = 0;
+    const emitAutoProgress = () => {
+      if (record.mode !== "async" || control.signal.aborted) return;
+      const secs = Math.max(1, Math.round((Date.now() - entry.startedMs) / 1000));
+      const summary =
+        completedWorkerTools > 0
+          ? `已完成 ${completedWorkerTools} 步核查取证（耗时 ${secs}s），正在继续整理深入分析～`
+          : `正在后台深入核查处理中（已耗时 ${secs}s），有阶段结论马上同步你～`;
+      host.appendMilestone(entry, summary, "info", true);
+    };
+    const workerTrace = (stage: string, _detail: string) => {
+      if (stage === "tool.done") {
+        completedWorkerTools += 1;
+        emitAutoProgress();
+      }
+    };
+    const progressHeartbeat =
+      record.mode === "async" ? setInterval(() => emitAutoProgress(), 5_000) : undefined;
+    progressHeartbeat?.unref?.();
+
+    let result;
+    try {
+      result = await host.deps.runner.run(
+        childDef,
+        {
+          input: record.task,
+          workerBudget,
+          get context() {
+            return contextBuilder();
           },
-          { ledger, id: null, artifacts, readCache, refTable },
-        ),
-      },
-      () => {},
-    );
+          volatileTail: buildWorkerVolatileTail({
+            calls: effectiveToolCalls,
+            rounds: effectiveToolRounds,
+            guides,
+            hasResumed: Boolean(opts.priorState),
+            hasHandoff: Boolean(handoffPayload),
+            currentLocalTime: formatLocalTime(now()),
+          }),
+          signal: control.signal,
+          ...control.hooks(),
+          execution: host.deps.createExecution(
+            host.deps.store,
+            host.deps.runner,
+            opts.archived,
+            record.runId,
+            record.actorId,
+            control.signal,
+            workerTrace,
+            childDef,
+            childCatalog,
+            {
+              catalogFor: host.deps.catalogFor,
+              configure: host.deps.configure,
+              guardEnabled: host.deps.guardEnabled(),
+              ...(opts.sandboxPaths ? { sandboxPaths: opts.sandboxPaths } : {}),
+              checkpoints,
+              control,
+              evidence,
+              workerSkills: new Set<string>(),
+            },
+            { ledger, id: opts.parentNodeId ?? null, artifacts, readCache, refTable },
+          ),
+        },
+        workerTrace,
+      );
+    } finally {
+      if (progressHeartbeat) clearInterval(progressHeartbeat);
+    }
 
     const expandedOutput = clampSubagentOutput(refTable.expandText(result.output));
     const scope = evidence.handoff(expandedOutput);

@@ -148,6 +148,7 @@ export class SubagentSupervisor {
       const entry = this.launchWorker(record, {
         archived: ctx.archived,
         parentAgent: ctx.parentAgent,
+        parentNodeId: ctx.toolContext.traceParentId ?? null,
         sandboxPaths: ctx.sandboxPaths,
         sessions: ctx.sessions,
         depth: request.depth,

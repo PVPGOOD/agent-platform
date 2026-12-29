@@ -171,11 +171,13 @@ export interface RunHierarchy {
 
 export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
   const byId = new Map<string, ExecutionNodeView>(nodes.map((n) => [n.id, n]));
-  const root = nodes.find((n) => n.kind === "agent" && n.parentId === null);
+  const root =
+    nodes.find((n) => n.kind === "agent" && n.parentId === null && n.agentId === "chat.main") ??
+    nodes.find((n) => n.kind === "agent" && n.parentId === null);
   const mainAgentId = root?.agentId ?? "chat.main";
 
-  // Identify subagent anchor nodes: prefer `dispatch` nodes; also include any subagent `agent`
-  // node that does not have a `dispatch` ancestor.
+  // Identify subagent anchor nodes: prefer child `agent` nodes under `dispatch`, plus any
+  // detached worker `agent` nodes (e.g. historical async supervisor runs saved with parentId=null).
   const subagentAnchors: ExecutionNodeView[] = [];
   const anchorById = new Map<string, ExecutionNodeView>();
 
@@ -193,6 +195,15 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
     return undefined;
   };
 
+  const detachedWorkerAgents = nodes.filter(
+    (node) =>
+      node.kind === "agent" &&
+      node.id !== root?.id &&
+      node.parentId === null &&
+      node.agentId !== mainAgentId &&
+      node.agentId !== "system.guard",
+  );
+
   for (const node of nodes) {
     if (node.kind === "dispatch") {
       // Anchor each dispatched child agent individually so parallel subagents (e.g. 2-3 research tasks)
@@ -208,7 +219,7 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
           subagentAnchors.push(child);
           anchorById.set(child.id, child);
         }
-      } else {
+      } else if (detachedWorkerAgents.length === 0) {
         subagentAnchors.push(node);
         anchorById.set(node.id, node);
       }
@@ -217,7 +228,7 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
   for (const node of nodes) {
     if (
       node.kind === "agent" &&
-      node.parentId !== null &&
+      node.id !== root?.id &&
       node.agentId !== mainAgentId &&
       node.agentId !== "system.guard" &&
       !anchorById.has(node.id)

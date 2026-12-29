@@ -582,8 +582,9 @@ export class AgentPlatform {
       const runningTurn = activeRun;
       const runStartedAt = Date.now();
       let mainStreamStarted = false;
-      let mainToolStarts = 0;
+      let mainInFlightTools = 0;
       let mainToolDone = 0;
+      let mainSpawnedAsync = false;
       let lastMainProgressAt = 0;
       let mainProgressSent = 0;
       let mainProgressInFlight = false;
@@ -622,15 +623,19 @@ export class AgentPlatform {
           }
         : undefined;
       const traceWithProgress = (stage: string, detail: string) => {
-        if (stage === "tool.start") mainToolStarts += 1;
-        else if (stage === "tool.done") mainToolDone += 1;
-        else if (stage === "delivery.progress" || stage === "delivery.question") {
+        if (stage === "tool.start") mainInFlightTools += 1;
+        else if (stage === "tool.done" || stage === "tool.error" || stage === "tool.failed") {
+          mainInFlightTools = Math.max(0, mainInFlightTools - 1);
+          if (stage === "tool.done") mainToolDone += 1;
+        } else if (stage === "subagent.spawn_async") {
+          mainSpawnedAsync = true;
+        } else if (stage === "delivery.progress" || stage === "delivery.question") {
           lastMainProgressAt = Date.now();
         }
         this.trace(run, stage, detail);
       };
       // Mirror SubagentSupervisor's quiet-window + throttled milestone UX for direct chat.main multi-step runs:
-      // fast replies (<10s) stay silent; long tool-heavy runs emit at most 2 warm stage previews (>=15s apart).
+      // only fire when a tool is actively in-flight after 10s (never colliding with fast async spawn confirmations).
       const progressTimer =
         live && !recoveryReply
           ? setInterval(() => {
@@ -638,7 +643,8 @@ export class AgentPlatform {
                 mainStreamStarted ||
                 mainProgressInFlight ||
                 mainProgressSent >= 2 ||
-                mainToolStarts === 0 ||
+                mainSpawnedAsync ||
+                mainInFlightTools <= 0 ||
                 this.abort.signal.aborted
               ) {
                 return;

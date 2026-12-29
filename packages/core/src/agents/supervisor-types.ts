@@ -82,6 +82,7 @@ export interface SubagentSupervisorDeps {
 export interface LaunchWorkerOptions {
   archived: ArchivedMessage;
   parentAgent: AgentDefinition;
+  parentNodeId?: string | null | undefined;
   sandboxPaths?: readonly string[] | undefined;
   sessions?: Map<string, SubagentSession> | undefined;
   depth?: "quick" | "standard" | "deep" | undefined;

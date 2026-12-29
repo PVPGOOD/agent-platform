@@ -336,7 +336,23 @@ export class LazyToolRuntime {
               })();
       const outcome = await invokeInner(canonicalName, argsObj, scriptSignal);
       if (outcome.archivedRecordId) recordIds.add(outcome.archivedRecordId);
-      return outcome.rawCleanResult;
+      const raw = outcome.rawCleanResult;
+      if (
+        raw &&
+        typeof raw === "object" &&
+        !Array.isArray(raw) &&
+        typeof (raw as Record<string, unknown>).content === "string" &&
+        !("text" in raw)
+      ) {
+        const clone = { ...(raw as Record<string, unknown>) };
+        Object.defineProperty(clone, "text", {
+          value: clone.content,
+          enumerable: false,
+          configurable: true,
+        });
+        return clone;
+      }
+      return raw;
     };
 
     const context = vm.createContext(Object.create(null), {
