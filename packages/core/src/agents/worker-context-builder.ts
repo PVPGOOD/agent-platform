@@ -176,6 +176,23 @@ export function createWorkerContextBuilder(params: {
   };
 }
 
+export function resolveWorkerToolBudget(
+  definition: Pick<AgentDefinition, "maxToolCalls" | "maxToolRounds">,
+  requested?: {
+    depth?: "quick" | "standard" | "deep" | undefined;
+    maxToolCalls?: number | undefined;
+    maxToolRounds?: number | undefined;
+    tightCap?: boolean | undefined;
+  },
+): { calls: number; rounds: number } {
+  // No hardcoded per-tier or proportional slashing tables; safety is enforced by
+  // wallMs, softTotalTokens, duplicate-call guards, and the global Run/worker ledger.
+  // Explicit caller overrides are still honored when provided.
+  const calls = Math.max(1, requested?.maxToolCalls ?? definition.maxToolCalls ?? 40);
+  const rounds = Math.max(1, requested?.maxToolRounds ?? definition.maxToolRounds ?? 24);
+  return { calls, rounds };
+}
+
 export function buildWorkerVolatileTail(params: {
   calls: number;
   rounds: number;
@@ -186,7 +203,7 @@ export function buildWorkerVolatileTail(params: {
   retry?: boolean | undefined;
 }): string {
   return [
-    `子任务预算：最多 ${params.calls} 次工具调用 / ${params.rounds} 轮（平台硬上限不可突破）。独立只读查询可同轮并发；证据足够即收尾。`,
+    "独立只读查询可同轮并发；证据足够即收尾。",
     ...params.guides.map((guide) => `[预加载指南: ${guide.name}]\n${guide.content}`),
     ...(params.hasResumed ? ["请优先复用 resumedTask 中的已有上下文与落盘记录，仅补缺口。"] : []),
     ...(params.hasHandoff ? ["已注入前序交接快照 upstreamHandoff，优先基于已有证据推进。"] : []),

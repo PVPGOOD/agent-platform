@@ -8,6 +8,7 @@ import {
   ToolPolicyError,
   type ToolContext,
 } from "@agent-platform/tools";
+import type { ProgressTriggerReason } from "../runs/progress-state-machine.js";
 import type { SteeringUrgency } from "../runs/steering.js";
 import { formatLocalTime } from "./context.js";
 import type { MemoryService } from "./memory-service.js";
@@ -27,6 +28,7 @@ import {
   createWorkerContextBuilder,
   filterCatalogByToolGroups,
   loadRequestedSkills,
+  resolveWorkerToolBudget,
 } from "./worker-context-builder.js";
 
 export interface SupervisedExecutorHost {
@@ -34,6 +36,7 @@ export interface SupervisedExecutorHost {
   rootSignal: AbortSignal;
   memoryService: MemoryService;
   lookupRecord(workerId: string): SupervisedWorkerRecord | undefined;
+  hasDownstreamDependent(workerId: string): boolean;
   waitForDependency(
     depId: string,
     signal: AbortSignal,
@@ -43,6 +46,7 @@ export interface SupervisedExecutorHost {
     summary: string,
     urgency: SteeringUrgency,
     notifyUser: boolean,
+    triggerReason?: ProgressTriggerReason,
   ): void;
   launchWorker(record: SupervisedWorkerRecord, opts: LaunchWorkerOptions): ActiveWorkerEntry;
 }
@@ -150,21 +154,13 @@ export async function executeSupervisedWorker(
     const childAllowedTools = childCatalog.map((item) => item.contract.name);
     const childLazyRuntime = new LazyToolRuntime(childCatalog);
 
-    const maxCallsCeiling = definition.maxToolCalls ?? 28;
-    const maxRoundsCeiling = definition.maxToolRounds ?? 10;
-    const plannedCalls =
-      opts.depth === "quick" ? 4 : opts.depth === "deep" ? 14 : record.tier === "heavy" ? 12 : 8;
-    const effectiveToolCalls = Math.min(
-      maxCallsCeiling,
-      Math.max(2, opts.maxToolCalls ?? plannedCalls),
-    );
-    const defaultRounds = Math.min(
-      maxRoundsCeiling,
-      opts.depth === "quick" ? 2 : Math.max(3, Math.ceil(effectiveToolCalls / 2)),
-    );
-    const effectiveToolRounds = Math.min(
-      maxRoundsCeiling,
-      Math.max(1, opts.maxToolRounds ?? defaultRounds),
+    const { calls: effectiveToolCalls, rounds: effectiveToolRounds } = resolveWorkerToolBudget(
+      definition,
+      {
+        depth: opts.depth,
+        maxToolCalls: opts.maxToolCalls,
+        maxToolRounds: opts.maxToolRounds,
+      },
     );
 
     const childDef = buildChildAgentDefinition({
@@ -222,29 +218,63 @@ export async function executeSupervisedWorker(
     const refTable = new PayloadRefTable();
     const workerBudget = new WorkerBudget(childDef.budget.softTotalTokens);
 
-    let completedWorkerTools = 0;
-    const emitAutoProgress = () => {
-      if (record.mode !== "async" || control.signal.aborted) return;
-      const secs = Math.max(1, Math.round((Date.now() - entry.startedMs) / 1000));
-      const summary =
-        completedWorkerTools > 0
-          ? `已完成 ${completedWorkerTools} 步核查取证（耗时 ${secs}s），正在继续整理深入分析～`
-          : `正在后台深入核查处理中（已耗时 ${secs}s），有阶段结论马上同步你～`;
-      host.appendMilestone(entry, summary, "info", true);
+    let lastCheckedCheckpoints = 0;
+    const recentToolSteps: string[] = [];
+    const syncLiveEvidence = () => {
+      const scope = evidence.handoff();
+      record.evidenceJson = JSON.stringify({
+        recordIds: [...evidence.records].slice(-8),
+        checkpoints: checkpoints.slice(-4),
+        recentSteps: recentToolSteps.slice(-6),
+        ...scope,
+      });
     };
-    const workerTrace = (stage: string, _detail: string) => {
-      if (stage === "tool.done") {
-        completedWorkerTools += 1;
-        emitAutoProgress();
+    const workerTrace = (stage: string, detail: string) => {
+      if (stage !== "tool.end" || record.mode !== "async" || control.signal.aborted) return;
+      try {
+        const parsed = JSON.parse(detail) as { name?: string; state?: string };
+        if (parsed.state !== "done") return;
+        const toolName = typeof parsed.name === "string" ? parsed.name : "";
+        if (!toolName || toolName === "tool_exec" || toolName === "research_checkpoint") return;
+        recentToolSteps.push(toolName);
+        if (recentToolSteps.length > 12) recentToolSteps.shift();
+      } catch {
+        return;
+      }
+      syncLiveEvidence();
+      if (checkpoints.length > lastCheckedCheckpoints) {
+        lastCheckedCheckpoints = checkpoints.length;
+        host.appendMilestone(
+          entry,
+          `stage_check: reason=major_progress; checkpoints=${checkpoints.length}`,
+          "info",
+          true,
+          "major_progress",
+        );
       }
     };
-    const progressHeartbeat =
-      record.mode === "async" ? setInterval(() => emitAutoProgress(), 5_000) : undefined;
-    progressHeartbeat?.unref?.();
 
-    let result;
-    try {
-      result = await host.deps.runner.run(
+    // Lightweight long-wait watchdog for stateless IM connectors (e.g. QQ).
+    // Never sends hardcoded text; emits a neutral signal gated by the per-worker
+    // state machine + conversation-level cooldown, evaluated via a lean ~600-token call.
+    const waitTimer =
+      record.mode === "async"
+        ? setInterval(() => {
+            if (control.signal.aborted || host.rootSignal.aborted) return;
+            syncLiveEvidence();
+            host.appendMilestone(
+              entry,
+              `stage_check: reason=long_wait; checkpoints=${checkpoints.length}`,
+              "info",
+              true,
+              "long_wait",
+            );
+          }, 15_000)
+        : null;
+    waitTimer?.unref?.();
+
+    const result = await host.deps.runner
+      .run(
         childDef,
         {
           input: record.task,
@@ -286,10 +316,10 @@ export async function executeSupervisedWorker(
           ),
         },
         workerTrace,
-      );
-    } finally {
-      if (progressHeartbeat) clearInterval(progressHeartbeat);
-    }
+      )
+      .finally(() => {
+        if (waitTimer) clearInterval(waitTimer);
+      });
 
     const expandedOutput = clampSubagentOutput(refTable.expandText(result.output));
     const scope = evidence.handoff(expandedOutput);
@@ -345,7 +375,14 @@ export async function executeSupervisedWorker(
       return;
     }
 
-    if ((record.mode === "async" || record.mode === "verify_silent") && host.deps.onComplete) {
+    // Intermediate fan-in workers feed their downstream `dependsOn` join worker instead of
+    // firing premature `[subagent_event:complete]` final replies to the user.
+    const fedDownstream = record.status === "done" && host.hasDownstreamDependent(record.workerId);
+    if (
+      !fedDownstream &&
+      (record.mode === "async" || record.mode === "verify_silent") &&
+      host.deps.onComplete
+    ) {
       await host.deps.onComplete(
         { ...record },
         entry.initialReply ? { initialReply: entry.initialReply } : undefined,

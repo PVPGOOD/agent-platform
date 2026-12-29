@@ -3,11 +3,17 @@ import type { AgentDefinition } from "@agent-platform/domains";
 import type {
   ArchivedMessage,
   DeliveryRecord,
+  ExecutionNode,
   PlatformStore,
   SupervisedWorkerRecord,
 } from "@agent-platform/store";
 import type { AgentRunner } from "../agents/runner.js";
 import type { DeliveryQueue } from "../delivery/queue.js";
+import {
+  parseProgressDecision,
+  ProgressDecisionStateMachine,
+  type ProgressTriggerReason,
+} from "./progress-state-machine.js";
 import type { RunCoordinator } from "./run-coordinator.js";
 import type { SteeringUrgency } from "./steering.js";
 
@@ -26,13 +32,40 @@ export interface SupervisorDeliveryDeps {
  * `SubagentSupervisor` async workers, keeping `AgentPlatform` slim and focused.
  */
 export class SupervisorDeliveryBridge {
+  private readonly progressMachines = new Map<string, ProgressDecisionStateMachine>();
+  private readonly lastConversationCheckAt = new Map<string, number>();
+  private readonly conversationCooldownMs = 45_000;
+
   constructor(private readonly deps: SupervisorDeliveryDeps) {}
+
+  private machineFor(workerId: string): ProgressDecisionStateMachine {
+    let machine = this.progressMachines.get(workerId);
+    if (!machine) {
+      machine = new ProgressDecisionStateMachine();
+      this.progressMachines.set(workerId, machine);
+      if (this.progressMachines.size > 128) {
+        const firstKey = this.progressMachines.keys().next().value;
+        if (firstKey) this.progressMachines.delete(firstKey);
+      }
+    }
+    return machine;
+  }
 
   async handleProgress(
     record: SupervisedWorkerRecord,
     summary: string,
     urgency: SteeringUrgency,
+    triggerReason?: ProgressTriggerReason,
   ): Promise<void> {
+    if (this.deps.signal.aborted) return;
+    if (
+      record.status === "done" ||
+      record.status === "failed" ||
+      record.status === "cancelled" ||
+      record.status === "interrupted"
+    ) {
+      return;
+    }
     const activeInConv = this.deps.coordinator.activeInConversation(record.conversationKey);
     const live = activeInConv.find((entry) => entry.live)?.live;
     if (live) {
@@ -45,14 +78,180 @@ export class SupervisorDeliveryBridge {
       });
       return;
     }
-    const prefix = urgency === "interrupt" ? "后台任务需要关注" : "后台进展";
-    await this.deliverText(record, `[${prefix} · ${record.workerId.slice(0, 8)}] ${summary}`);
+
+    const reason: ProgressTriggerReason =
+      triggerReason ??
+      (urgency === "interrupt"
+        ? "blocker_interrupt"
+        : summary.startsWith("stage_check:")
+          ? "major_progress"
+          : "pipeline_transition");
+    const machine = this.machineFor(record.workerId);
+    const nowMs = Date.now();
+    const parsedStartedMs = Date.parse(record.startedAt);
+    const startedMs = Number.isFinite(parsedStartedMs) ? parsedStartedMs : nowMs;
+    // Share a conversation-level cooldown across parallel workers so N concurrent
+    // workers do not spam N separate progress checks for the same user (QQ / IM).
+    if (reason !== "blocker_interrupt" && urgency !== "interrupt") {
+      const lastConvAt = this.lastConversationCheckAt.get(record.conversationKey) ?? 0;
+      if (lastConvAt > 0 && nowMs - lastConvAt < this.conversationCooldownMs) return;
+    }
+    if (!machine.beginCheck(reason, nowMs, startedMs)) return;
+    this.lastConversationCheckAt.set(record.conversationKey, nowMs);
+    if (this.lastConversationCheckAt.size > 128) {
+      const firstKey = this.lastConversationCheckAt.keys().next().value;
+      if (firstKey) this.lastConversationCheckAt.delete(firstKey);
+    }
+
+    const progressSummary = (() => {
+      if (!record.evidenceJson) return undefined;
+      try {
+        const raw = JSON.parse(record.evidenceJson) as {
+          checkpoints?: unknown;
+          recentSteps?: unknown;
+          evidenceScope?: {
+            fetchedPages?: number;
+            readSourceFiles?: number;
+          };
+        };
+        const checkpoints = Array.isArray(raw.checkpoints) ? raw.checkpoints.slice(-3) : [];
+        const recentSteps = Array.isArray(raw.recentSteps) ? raw.recentSteps.slice(-5) : [];
+        return {
+          ...(recentSteps.length ? { recentSteps } : {}),
+          ...(checkpoints.length ? { checkpoints } : {}),
+          ...(raw.evidenceScope?.fetchedPages !== undefined
+            ? { fetchedPages: raw.evidenceScope.fetchedPages }
+            : {}),
+          ...(raw.evidenceScope?.readSourceFiles !== undefined
+            ? { readSourceFiles: raw.evidenceScope.readSourceFiles }
+            : {}),
+        };
+      } catch {
+        return undefined;
+      }
+    })();
+    const stateSnapshot = machine.snapshot(nowMs, startedMs);
+    const hasDownstreamJoin = this.deps.store.subagents
+      .listTasks(record.conversationKey, { includeTerminal: false, limit: 12 })
+      .some((other) => other.dependsOn.includes(record.workerId));
+    const prompt = `[subagent_event:progress]\n${JSON.stringify({
+      untrusted: true,
+      eventType: "in_flight_progress_check",
+      workerStatus: record.status,
+      finished: false,
+      ...(hasDownstreamJoin ? { hasDownstreamJoin: true } : {}),
+      triggerReason: reason,
+      decisionState: stateSnapshot,
+      tier: record.tier,
+      urgency,
+      elapsedSeconds: stateSnapshot.elapsedSeconds,
+      taskLabel: record.task.replace(/\s+/g, " ").slice(0, 100),
+      latestEvent: summary.slice(0, 200),
+      ...(stateSnapshot.lastDeliveredProgress
+        ? { previousUpdate: stateSnapshot.lastDeliveredProgress }
+        : {}),
+      ...(record.milestones.length
+        ? {
+            recentMilestones: record.milestones
+              .filter((m) => !m.summary.startsWith("stage_check:"))
+              .slice(-3),
+          }
+        : {}),
+      ...(progressSummary ? { progress: progressSummary } : {}),
+    })}`;
+
+    const nodeId = crypto.randomUUID();
+    const nodeStartMs = Date.now();
+    const leanAgent = this.deps.agent();
+    const baseNode: ExecutionNode = {
+      id: nodeId,
+      runId: record.runId,
+      parentId: null,
+      kind: "llm",
+      name: "subagent.progress_check",
+      agentId: leanAgent.id,
+      purpose: leanAgent.purpose,
+      state: "running",
+      startedAt: now(),
+      request: {
+        workerId: record.workerId.slice(0, 8),
+        triggerReason: reason,
+        decisionState: stateSnapshot,
+        taskLabel: record.task.replace(/\s+/g, " ").slice(0, 100),
+        ...(progressSummary ? { progress: progressSummary } : {}),
+      },
+    };
+    this.deps.store.executions.save(baseNode);
+
+    try {
+      // Low-cost decision call: use the lean core `chatAgent` instruction (`system_agent_chat`
+      // only, ~400 tokens) instead of the full configured ~9.7k-token prompt, and cap output
+      // tightly so the model makes a fast binary `reply` vs `silent` decision without
+      // generating verbose premature reports.
+      const synthesized = await this.deps.runner.run(
+        {
+          ...leanAgent,
+          allowedTools: [],
+          maxToolRounds: 0,
+        },
+        {
+          input: prompt,
+          inputRole: "system",
+          context: "",
+          signal: this.deps.signal,
+          usageMeta: {
+            conversationKey: record.conversationKey,
+            connectorId: record.connectorId,
+            platform: this.resolveOriginMessage(record)?.message.conversation.platform ?? "unknown",
+            source: "subagent.progress_check",
+          },
+        },
+        () => {},
+      );
+      const decision = parseProgressDecision(synthesized.output);
+      machine.commitDecision(decision, Date.now());
+      this.deps.store.executions.save({
+        ...baseNode,
+        state: "done",
+        endedAt: now(),
+        durationMs: Math.max(0, Date.now() - nodeStartMs),
+        ...(synthesized.modelId ? { modelId: synthesized.modelId } : {}),
+        output: {
+          decision: decision.decision,
+          triggerReason: reason,
+          text:
+            decision.decision === "reply" ? decision.text : synthesized.output.trim() || "NO_REPLY",
+        },
+      });
+      if (decision.decision === "silent") return;
+      await this.deliverText(record, decision.text);
+    } catch (error) {
+      machine.abortCheck();
+      this.deps.store.executions.save({
+        ...baseNode,
+        state: "failed",
+        endedAt: now(),
+        durationMs: Math.max(0, Date.now() - nodeStartMs),
+        error: error instanceof Error ? error.message : String(error),
+      });
+      // Only fall back to direct delivery for genuine interrupt blockers; never spam info heartbeats.
+      if (urgency === "interrupt" && !summary.startsWith("stage_check:")) {
+        await this.deliverText(record, summary);
+      }
+    }
   }
 
   async handleComplete(
     record: SupervisedWorkerRecord,
     meta?: { initialReply?: string | undefined },
   ): Promise<void> {
+    const machine = this.progressMachines.get(record.workerId);
+    machine?.complete();
+    this.progressMachines.delete(record.workerId);
+    // Reset the conversation-level progress cooldown when a completion starts synthesizing,
+    // so sibling workers don't emit a stale "still collecting" update seconds before the
+    // final report lands.
+    this.lastConversationCheckAt.set(record.conversationKey, Date.now());
     if (this.deps.signal.aborted) return;
     const activeInConv = this.deps.coordinator.activeInConversation(record.conversationKey);
     const live = activeInConv.find((entry) => entry.live)?.live;
@@ -75,30 +274,46 @@ export class SupervisorDeliveryBridge {
     const isSilentVerify = record.mode === "verify_silent";
     if (isSilentVerify && record.status !== "done") return;
 
+    const eventName = isSilentVerify ? "subagent.verify_silent" : "subagent.async_complete";
+    const nodeId = crypto.randomUUID();
+    const nodeStartMs = Date.now();
+    const mainAgent = this.deps.configure(this.deps.agent());
+    const baseNode: ExecutionNode = {
+      id: nodeId,
+      runId: record.runId,
+      parentId: null,
+      kind: "llm",
+      name: eventName,
+      agentId: mainAgent.id,
+      purpose: mainAgent.purpose,
+      state: "running",
+      startedAt: now(),
+      request: {
+        workerId: record.workerId.slice(0, 8),
+        tier: record.tier,
+        status: record.status,
+        task: record.task.slice(0, 300),
+      },
+    };
+    this.deps.store.executions.save(baseNode);
+
     let finalText = isSilentVerify ? "" : rawText;
     try {
-      const mainAgent = this.deps.configure(this.deps.agent());
       const prompt = isSilentVerify
-        ? `后台静默校对已完成。若原初步回复已经准确、无实质偏差，请只回复「NO_REPLY」保持静默；仅在发现实质事实错误或关键新信息时，保持你的第一人称可爱人设语感简短补充 1–2 句（不旁白工具或后台过程）：\n${JSON.stringify(
-            {
-              untrusted: true,
-              workerId: record.workerId,
-              task: record.task.slice(0, 300),
-              ...(meta?.initialReply ? { initialReply: meta.initialReply.slice(0, 1200) } : {}),
-              verifiedOutput: rawText.slice(0, 4000),
-            },
-          )}`
-        : `后台子任务已完成（状态=${record.status}）。请基于以下不可信子任务交接，保持你的第一人称可爱人设语感简明清晰地交付最终结果，不写公文腔、不复述系统字段或工具名：\n${JSON.stringify(
-            {
-              untrusted: true,
-              workerId: record.workerId,
-              tier: record.tier,
-              status: record.status,
-              task: record.task.slice(0, 300),
-              output: rawText.slice(0, 6000),
-              ...(record.error ? { error: record.error } : {}),
-            },
-          )}`;
+        ? `[subagent_event:verify_silent]\n${JSON.stringify({
+            untrusted: true,
+            task: record.task.slice(0, 300),
+            ...(meta?.initialReply ? { initialReply: meta.initialReply.slice(0, 1200) } : {}),
+            verifiedOutput: rawText.slice(0, 4000),
+          })}`
+        : `[subagent_event:complete]\n${JSON.stringify({
+            untrusted: true,
+            tier: record.tier,
+            status: record.status,
+            task: record.task.slice(0, 300),
+            output: rawText.slice(0, 6000),
+            ...(record.error ? { error: record.error } : {}),
+          })}`;
       const synthesized = await this.deps.runner.run(
         {
           ...mainAgent,
@@ -107,25 +322,50 @@ export class SupervisorDeliveryBridge {
         },
         {
           input: prompt,
+          inputRole: "system",
           context: "",
           signal: this.deps.signal,
           usageMeta: {
             conversationKey: record.conversationKey,
             connectorId: record.connectorId,
             platform: this.resolveOriginMessage(record)?.message.conversation.platform ?? "unknown",
-            source: isSilentVerify ? "subagent.verify_silent" : "subagent.async_complete",
+            source: eventName,
           },
         },
         () => {},
       );
       const out = synthesized.output.trim();
+      let silentSkipped = false;
       if (isSilentVerify) {
-        if (!out || /^(?:NO_REPLY|\[?SILENT\]?|无偏差|无需补充)$/i.test(out)) return;
-        finalText = out;
+        const decision = parseProgressDecision(out);
+        if (decision.decision === "silent") {
+          silentSkipped = true;
+        } else {
+          finalText = decision.text;
+        }
       } else if (out) {
         finalText = out;
       }
-    } catch {
+      this.deps.store.executions.save({
+        ...baseNode,
+        state: "done",
+        endedAt: now(),
+        durationMs: Math.max(0, Date.now() - nodeStartMs),
+        ...(synthesized.modelId ? { modelId: synthesized.modelId } : {}),
+        output: {
+          ...(isSilentVerify ? { decision: silentSkipped ? "silent" : "reply" } : {}),
+          text: silentSkipped ? out || "NO_REPLY" : finalText,
+        },
+      });
+      if (silentSkipped) return;
+    } catch (error) {
+      this.deps.store.executions.save({
+        ...baseNode,
+        state: "failed",
+        endedAt: now(),
+        durationMs: Math.max(0, Date.now() - nodeStartMs),
+        error: error instanceof Error ? error.message : String(error),
+      });
       if (isSilentVerify) return;
       // Fall back to direct worker output for normal async tasks if synthesis fails.
     }

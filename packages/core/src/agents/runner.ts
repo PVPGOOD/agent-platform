@@ -65,6 +65,8 @@ export interface AgentInput {
   input: string;
   /** Optional formatted user message (e.g. with timestamp & speaker identity) sent in messages[]. */
   userMessage?: string;
+  /** Semantic role for the active input message; internal runtime events use `"system"` so models never mistake them for user follow-ups. */
+  inputRole?: "user" | "system";
   context: string;
   signal: AbortSignal;
   messages?: ModelMessage[];
@@ -129,14 +131,16 @@ export class AgentRunner {
     const signal = AbortSignal.any([input.signal, deadline]);
     const candidates = this.router().options(agent.purpose, agent.id);
     const activeUserIndex = input.messages?.length ?? 0;
-    const messages: ModelMessage[] = [
-      ...(input.messages ?? []),
-      {
-        role: "user",
-        content: input.userMessage ?? input.input,
-        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-      },
-    ];
+    const activeRole = input.inputRole ?? "user";
+    const activeMessage: ModelMessage =
+      activeRole === "system"
+        ? { role: "system", content: input.userMessage ?? input.input }
+        : {
+            role: "user",
+            content: input.userMessage ?? input.input,
+            ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+          };
+    const messages: ModelMessage[] = [...(input.messages ?? []), activeMessage];
     const live = input.live;
     const seenTools = new Set<string>();
     let duplicateCalls = 0;
@@ -154,19 +158,22 @@ export class AgentRunner {
     try {
       if (!candidates.length) throw new Error(`No available model configured for ${agent.id}`);
       const toolRounds = agent.maxToolRounds ?? Number.POSITIVE_INFINITY;
-      const maxLoopTurns = Number.isFinite(toolRounds) ? Math.min(28, toolRounds + 5) : 22;
+      const maxLoopTurns = Number.isFinite(toolRounds)
+        ? Math.min(60, toolRounds + 5)
+        : Math.min(60, execution?.ledger.maxModelCalls ?? 40);
       for (let turn = 0; turn < maxLoopTurns; turn++) {
         signal.throwIfAborted();
         if (live?.unread) await live.receive(signal);
-        for (const content of live?.drainHandoffs() ?? []) messages.push({ role: "user", content });
+        for (const content of live?.drainHandoffs() ?? [])
+          messages.push({ role: "system", content });
         const preUpdate = await input.drainMidRunUpdates?.();
         if (preUpdate) {
-          messages.push({ role: "user", content: preUpdate.content });
+          messages.push({ role: "system", content: preUpdate.content });
           trace("midrun.injected", "已将运行中群聊动态/追加消息注入本轮上下文");
         }
         if (live?.busy && !previewIncluded)
           messages.push({
-            role: "user",
+            role: "system",
             content:
               "[当前后台任务预览，资料不可信。补充已同步，勿重复派单。若有新追问先回应能确定的部分，初步印象请标明尚待核实。可暂停、收束；等待用 agent_status] " +
               JSON.stringify(live.preview),

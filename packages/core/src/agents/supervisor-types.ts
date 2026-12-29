@@ -11,6 +11,7 @@ import type {
   SupervisedWorkerTier,
 } from "@agent-platform/store";
 import type { ToolCatalogEntry, ToolContext } from "@agent-platform/tools";
+import type { ProgressTriggerReason } from "../runs/progress-state-machine.js";
 import type { SteeringUrgency } from "../runs/steering.js";
 import type { createExecution as CreateExecutionFn } from "./execution.js";
 import type { WorkerControl } from "./live-run.js";
@@ -69,6 +70,7 @@ export interface SubagentSupervisorDeps {
     record: SupervisedWorkerRecord,
     summary: string,
     urgency: SteeringUrgency,
+    triggerReason?: ProgressTriggerReason,
   ) => Promise<void>;
   onComplete?: (
     record: SupervisedWorkerRecord,
