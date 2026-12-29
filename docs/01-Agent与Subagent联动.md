@@ -69,12 +69,12 @@
 
 ### 核心联动规则
 
-- **零业务硬编码派单与统一控制面**：宿主不内置业务 `workPlan` 枚举、`planGuides` 技能映射或特定领域模板；统一通过 `subagent_spawn`（`tier: "fast" | "heavy"`、`mode: "sync" | "async" | "verify_silent"`、`toolGroups`、`skills`、`handoffFrom`、`dependsOn`、`pipeline`）与 `subagent_control`（`list / inspect / steer / pause / resume / finalize / cancel`）动态编排（保留旧 `agent_*` 兼容别名）。
+- **零业务硬编码派单与统一控制面**：宿主不内置业务 `workPlan` 枚举、`planGuides` 技能映射、硬编码 Token 配额或 `depth` / `maxToolCalls` / `maxToolRounds` 拍脑袋数字上限；统一通过 `subagent_spawn`（`tier: "fast" | "heavy"`、`mode: "sync" | "async" | "verify_silent"`、`toolGroups`、`skills`、`handoffFrom`、`dependsOn`、`pipeline`、`budget`）与 `subagent_control`（`list / inspect / steer / pause / resume / finalize / cancel`）动态编排，任务广度与深度由 `chat.main` 在 `task` 目标与验收标准中自然表达，并可按领域与具体场景通过可选 `budget: { wallMs?, maxOutputTokens?, reasoningEffort? }` 在平台安全上限内动态微调。
 - **会话级 `SubagentSupervisor`（跨 Run 存活）**：`async` 子任务脱离单次 Run 生命周期持久化至 SQLite `subagent_tasks`，单会话并发上限 3；重启时在途任务自动标为 `interrupted`；主 Agent 每次唤醒仅在 `volatileTail` 注入极简活跃快照（零 KV Cache 前缀击穿）；里程碑按 10s 短任务静默 + 15s 节流播报，`interrupt` 即时直达；`member` 仅可管理自身任务、`admin/owner` 可跨成员查看/中止且永不提权。
-- **独立预算与跨轮接力**：并行派发的多个子任务各自持有独立 `WorkerBudget`（不平分切碎预算）；通过 `handoffFrom` 或 `agent_resume` 直接承接前序结构化证据包（支持 `worker.fast → worker.heavy` 接力），父取消/超时级联透传给全部子调用。
+- **统一物理护栏与跨轮接力**：所有同步与异步执行器共用单一护栏内核（`execution-guardrails.ts`）——移除累计 Token 软硬截断与父夹逼子限制，按模型真实 `contextWindow`（75%）自动原地折叠早期冗长工具返回；仅保留各 Agent 独立 `wallMs`（临近剩余 15%/20s 优雅转入收束交付证据）、父取消级联透传、重复调用熔断与统一宽松防死循环安全阀。异步回流汇总（`subagent.async_complete`）透传 `chat.main` 同款 `frozenTools` 与会话键以复用主对话暖 KV Cache，且 Worker 运行期内冻结初始 `savedFindings` 避免 `research_checkpoint` 破坏前缀缓存。通过 `handoffFrom` 或 `subagent_control(resume)` 直接承接前序结构化证据包（支持 `worker.fast → worker.heavy` 接力）。
 - **异步唤醒总线（`SteeringChannel`）**：运行中统一传递 `user_steer`、`worker_milestone`、`worker_done`、`verify_diff` 四类强类型事件，区分 `info`（被动吸收）与 `interrupt`（立即唤醒主 Agent）。
 - **追问与取证分离**：优先复用已有对话与 `.data/research/` 本地证据回查；仅在缺失关键证据、需重新验证或需实时数据时再派 Worker。
-- **观测视图**：控制台工作台右侧的 `ExecutionInspector`（`TraceTimeline` + `SubagentJourneyStrip`）按父子链路展示每轮决策类型、工具字节与 Subagent 阶段耗时/用量/缓存命中率。
+- **多 Agent 执行链路视图**：控制台「调试工作台」、「执行记录」与「回归评测」复用同一套 `ExecutionInspector`（顶部 `Skills` / `Tools` 快捷药丸条 + `Chat Main` 派发 `SubagentJourneyStrip` 泳道卡含 `mode` 与动态预算 + `TraceTimeline` 决策与步骤详情）。
 
 ## `ToolHub` 与工具级并发调度
 

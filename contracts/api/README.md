@@ -6,17 +6,17 @@
 
 ## 模块导航
 
-| 文件                                                       | 覆盖域                                                              |
-| ---------------------------------------------------------- | ------------------------------------------------------------------- |
-| `src/client.ts`                                            | 浏览器端 `ApiClient`（请求封装、鉴权过期回调与响应校验）            |
-| `src/auth.ts` / `src/audit.ts` / `src/webhooks.ts`         | Better Auth 会话、安全审计明细与 Webhook 告警                       |
-| `src/providers.ts` / `src/models.ts` / `src/agents.ts`     | 供应商连接（含 OpenRouter/DeepSeek 等）、模型目录与 Agent 绑定      |
-| `src/mcp.ts` / `src/mcp-ui.ts` / `src/extensions.ts`       | 外部/内置 MCP、Agent 分配（含 `autoServers`）、声明式 UI 与扩展管理 |
-| `src/execution.ts` / `src/runtime.ts` / `src/broadcast.ts` | 运行状态、执行树、Token 用量与缓存预警、系统事件广播                |
-| `src/users-groups.ts`                                      | 统一平台用户、跨群账号关联/合并撤销、群实体与更新订阅               |
-| `src/memory.ts`                                            | 分层记忆条目、修订历史、退役恢复与 `session_digests`                |
-| `src/knowledge.ts`                                         | 官方入口目录、精选 RSS 订阅与历史回答检索                           |
-| `src/data.ts`                                              | 7 大逻辑域状态、快照、压缩导入导出、冷盘归档与单表清理              |
+| 文件                                                                             | 覆盖域                                                                   |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `src/client.ts`                                                                  | 浏览器端 `ApiClient`（请求封装、鉴权过期回调与响应校验）                 |
+| `src/auth.ts` / `src/audit.ts` / `src/webhooks.ts`                               | Better Auth 会话、安全审计明细与 Webhook 告警                            |
+| `src/providers.ts` / `src/models.ts` / `src/agents.ts`                           | 供应商连接（含 OpenRouter/DeepSeek 等）、模型目录与 Agent 绑定           |
+| `src/mcp.ts` / `src/mcp-ui.ts` / `src/extensions.ts`                             | 外部/内置 MCP、Agent 分配（含 `autoServers`）、声明式 UI 与扩展管理      |
+| `src/execution.ts` / `src/runtime.ts` / `src/broadcast.ts` / `src/regression.ts` | 运行状态、执行树、Token 用量与缓存预警、系统事件广播、回归报告与评测调度 |
+| `src/users-groups.ts`                                                            | 统一平台用户、跨群账号关联/合并撤销、群实体与更新订阅                    |
+| `src/memory.ts`                                                                  | 分层记忆条目、修订历史、退役恢复与 `session_digests`                     |
+| `src/knowledge.ts`                                                               | 官方入口目录、精选 RSS 订阅与历史回答检索                                |
+| `src/data.ts`                                                                    | 7 大逻辑域状态、快照、压缩导入导出、冷盘归档与单表清理                   |
 
 ## 边界约定
 
