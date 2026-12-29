@@ -665,3 +665,161 @@ test("scoreAgenticBenchRun computes weighted 5-dimension 0-100 score card cleanl
   });
   assert.ok(slowShallow.total < 40);
 });
+
+test("chat.main hides legacy agent_* duplicates and keeps large subagent_spawn output inline", async () => {
+  const store = new PlatformStore(":memory:");
+  let seenMainToolNames: string[] = [];
+  let seenSpawnToolResult = "";
+  const bigReport = "核心证据段落：".concat("SQLite WAL 读写并发细节。".repeat(650));
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    async health() {
+      return { ok: true };
+    },
+    async *stream(req) {
+      if (req.purpose === "synth") {
+        if (!seenMainToolNames.length) {
+          seenMainToolNames = (req.tools ?? []).map((t) => t.name);
+        }
+        const toolMsg = req.messages?.find((m) => m.role === "tool" && m.name === "subagent_spawn");
+        if (!toolMsg) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "spawn-1",
+              name: "subagent_spawn",
+              args: { tier: "fast", mode: "sync", task: "深度核实 WAL" },
+            },
+          };
+        } else {
+          seenSpawnToolResult = toolMsg.content;
+          yield { type: "text_delta", text: "收到子任务长报告啦" };
+        }
+      } else {
+        yield { type: "text_delta", text: bigReport };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+
+  const dummySearchTool: ToolCatalogEntry = {
+    assigned: true,
+    contract: {
+      name: "web_search",
+      description: "mock search",
+      requiredRole: "member",
+      risk: "read",
+      sideEffects: false,
+      idempotent: true,
+      scope: "conversation",
+      timeoutMs: 5_000,
+      category: "research",
+    },
+    bind: () => ({
+      contract: dummySearchTool.contract,
+      parseInput: (v) => v,
+      handler: async () => ({ sources: [] }),
+    }),
+  };
+
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    {
+      ready: () => true,
+      async send() {
+        return { messageId: "m-inline" };
+      },
+    },
+    "bot",
+    undefined,
+    (id) => [...agentToolCatalog(id), ...(id === "worker.fast" ? [dummySearchTool] : [])],
+    undefined,
+    () => false,
+  );
+
+  try {
+    platform.receive("mock", event(1, "帮我查一下 WAL 细节"));
+    await platform.idle();
+    assert.ok(seenMainToolNames.includes("subagent_spawn"));
+    assert.ok(seenMainToolNames.includes("subagent_control"));
+    assert.ok(!seenMainToolNames.includes("agent_delegate"));
+    assert.ok(!seenMainToolNames.includes("agent_resume"));
+    assert.ok(!seenMainToolNames.includes("agent_destroy"));
+    assert.ok(seenSpawnToolResult.includes("核心证据段落"));
+    assert.ok(!seenSpawnToolResult.includes('"offloaded":true'));
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("ToolArtifactStore buildOffloadEnvelope points wrapped {text,sources,data} payloads to valid jsonPath", async () => {
+  const { ToolArtifactStore } = await import("@agent-platform/tools");
+  const artifacts = new ToolArtifactStore("wrapped-doc-test");
+  const longBody = "SQLite WAL mode allows concurrent readers and one writer.\n".repeat(300);
+  const nestedPayload = {
+    text: `Title\nSource: https://sqlite.org/wal.html\n\n${longBody}`,
+    sources: [
+      { url: "https://sqlite.org/wal.html", title: "WAL", snippet: longBody.slice(0, 120) },
+    ],
+    data: { url: "https://sqlite.org/wal.html", content: longBody, modeUsed: "http" },
+  };
+  const offloaded = artifacts.maybeOffload("web_fetch", nestedPayload, {
+    thresholdChars: 2_000,
+    webFocus: "concurrent readers",
+  });
+  assert.ok(offloaded?.offloaded);
+  assert.equal(offloaded.readContent?.jsonPath, "data.content");
+  const readBack = artifacts.read({
+    artifactId: offloaded.artifactId,
+    jsonPath: offloaded.readContent!.jsonPath,
+    startLine: 1,
+    endLine: 5,
+  });
+  assert.ok(readBack.content.includes("SQLite WAL mode"));
+
+  const textOnlyPayload = {
+    text: longBody,
+    sources: [{ url: "https://example.com/doc", title: "Doc" }],
+    data: { ok: true },
+  };
+  const offloadedText = artifacts.maybeOffload("custom_read", textOnlyPayload, {
+    thresholdChars: 2_000,
+  });
+  assert.ok(offloadedText?.offloaded);
+  assert.equal(offloadedText.readContent?.jsonPath, "text");
+});
+
+test("codeInspectInHostWorkspace finds TS symbols in temp workspace outside repo node_modules", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { codeInspectInHostWorkspace } = await import("@agent-platform/tools");
+  const root = mkdtempSync(join(tmpdir(), "host-code-inspect-"));
+  try {
+    mkdirSync(join(root, "demo", "src"), { recursive: true });
+    writeFileSync(
+      join(root, "demo", "src", "scheduler.ts"),
+      `export function partitionToolBatch(items: string[]) { return items; }\nexport class SubagentSupervisor { run() { return 1; } }\n`,
+      "utf8",
+    );
+    const result = (await codeInspectInHostWorkspace(
+      {
+        cwd: "demo",
+        action: "find_symbol",
+        query: "SubagentSupervisor",
+        kind: "all",
+        language: "typescript",
+        limit: 10,
+      },
+      { workspaceDir: root, timeoutSeconds: 15 },
+    )) as { totalMatches: number; items: { name: string; file: string }[] };
+    assert.equal(result.totalMatches, 1);
+    assert.equal(result.items[0]?.name, "SubagentSupervisor");
+    assert.equal(result.items[0]?.file, "src/scheduler.ts");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

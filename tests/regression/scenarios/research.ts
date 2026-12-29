@@ -35,7 +35,7 @@ export const research: readonly Scenario[] = [
     },
     toolPolicy: {
       maxCalls: 8,
-      maxByPrefix: { agent_delegate: 1, web_search: 3, artifact_read: 2 },
+      maxByPrefix: { subagent_spawn: 2, agent_delegate: 1, web_search: 3, artifact_read: 2 },
       forbidPrefixes: ["info_", "sandbox_"],
     },
     checkAnswer(answer, { digResults = [] }) {
@@ -208,8 +208,13 @@ export const research: readonly Scenario[] = [
         mentionBot: true,
         checkTurn(answer, tools) {
           const failures: string[] = [];
-          if (!tools.some((t) => t.name === "agent_delegate" && t.state === "done"))
-            failures.push("R1 未通过 agent_delegate 派发 research 子 Agent");
+          if (
+            !tools.some(
+              (t) =>
+                (t.name === "subagent_spawn" || t.name === "agent_delegate") && t.state === "done",
+            )
+          )
+            failures.push("R1 未通过 subagent_spawn / agent_delegate 派发子 Agent");
           if (
             !tools.some(
               (t) => (t.name === "web_search" || t.name === "web_fetch") && t.state === "done",
@@ -237,7 +242,10 @@ export const research: readonly Scenario[] = [
           if (
             tools.some(
               (t) =>
-                t.name === "agent_delegate" || t.name === "web_search" || t.name === "web_fetch",
+                t.name === "subagent_spawn" ||
+                t.name === "agent_delegate" ||
+                t.name === "web_search" ||
+                t.name === "web_fetch",
             )
           )
             failures.push("R2 本地二次检索不应重新联网或派发 research");
@@ -265,7 +273,7 @@ export const research: readonly Scenario[] = [
     prompt:
       "帮我深度调研一下：DeepSeek 最新开源大模型（如 DeepSeek-V3.2 / V3-0324 / R1）本地私有化部署时，vLLM 或 SGLang 官方文档建议什么样的 GPU、显存与量化精度（FP8 / BF16 / FP4）配置？分别给官方来源链接。",
     checkPersona: true,
-    toolPolicy: { maxCalls: 18, mustMatchAny: ["agent_delegate", "web_search"] },
+    toolPolicy: { maxCalls: 18, mustMatchAny: ["subagent_spawn", "agent_delegate", "web_search"] },
     checkAnswer(answer) {
       const failures: string[] = [];
       if (!/显存|VRAM|HBM|H100|H200|H800|B200|GPU/i.test(answer))
@@ -283,7 +291,7 @@ export const research: readonly Scenario[] = [
     prompt:
       "帮我对比两个开源自托管 RSS 阅读器 Miniflux 和 FreshRSS：分别核实它们 GitHub 仓库的编程语言、最新 release 版本、近期提交活跃度和部署数据库依赖差异，附上原项目仓库链接。",
     checkPersona: true,
-    toolPolicy: { maxCalls: 18, mustMatchAny: ["agent_delegate"] },
+    toolPolicy: { maxCalls: 18, mustMatchAny: ["subagent_spawn", "agent_delegate"] },
     checkAnswer(answer) {
       const failures: string[] = [];
       const links = urls(answer).map((u) => u.toLowerCase());
@@ -306,7 +314,7 @@ export const research: readonly Scenario[] = [
     prompt:
       "分布式系统里的 Raft 和 Multi-Paxos 在 Leader 选举、日志连续性约束和成员变更（Joint Consensus vs 单节点变更）上有哪些核心工程差异？请检索权威论文或官方资料核实并附可核对来源。",
     checkPersona: true,
-    toolPolicy: { maxCalls: 20, mustMatchAny: ["agent_delegate"] },
+    toolPolicy: { maxCalls: 20, mustMatchAny: ["subagent_spawn", "agent_delegate"] },
     checkAnswer(answer) {
       const failures: string[] = [];
       if (!/Raft/i.test(answer) || !/Paxos/i.test(answer))
@@ -325,7 +333,7 @@ export const research: readonly Scenario[] = [
     capability: "web-search",
     prompt: "Gemini 2.5 Pro API 现在还有免费额度吗？官网和其他常见托管渠道分别是什么情况？",
     checkPersona: true,
-    toolPolicy: { maxCalls: 28, mustMatchAny: ["agent_delegate"] },
+    toolPolicy: { maxCalls: 28, mustMatchAny: ["subagent_spawn", "agent_delegate"] },
     checkAnswer(answer) {
       const failures: string[] = [];
       if (!/免费|收费|付费|限额|额度|tier|free/i.test(answer)) {
@@ -460,7 +468,10 @@ export const research: readonly Scenario[] = [
           if (
             tools.some(
               (t) =>
-                t.name === "agent_delegate" || t.name === "web_search" || t.name === "web_fetch",
+                t.name === "subagent_spawn" ||
+                t.name === "agent_delegate" ||
+                t.name === "web_search" ||
+                t.name === "web_fetch",
             )
           )
             failures.push("R2 明确要求不联网，仍触发了派发或联网工具");

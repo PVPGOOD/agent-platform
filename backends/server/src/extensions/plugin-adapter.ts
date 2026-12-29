@@ -462,6 +462,24 @@ export class ExtensionPluginMcpAdapter implements BuiltinMcpPlugin {
                 ? compactIfJson(res.text)
                 : res.text;
             if (res.data !== undefined && compactText) {
+              // Avoid duplicating large document payloads (`text` + `data.content`) that bloat
+              // inline context and break top-level document shape detection on offload.
+              const dataObj =
+                res.data && typeof res.data === "object" && !Array.isArray(res.data)
+                  ? (res.data as Record<string, unknown>)
+                  : null;
+              const dataContent =
+                dataObj && typeof dataObj.content === "string" ? dataObj.content : null;
+              if (
+                dataObj &&
+                dataContent !== null &&
+                dataContent.length >= 120 &&
+                compactText.includes(dataContent.slice(0, 120))
+              ) {
+                return res.sources && res.sources.length > 1 && !("sources" in dataObj)
+                  ? { ...dataObj, sources: res.sources }
+                  : dataObj;
+              }
               return {
                 text: compactText,
                 ...(res.sources ? { sources: res.sources } : {}),

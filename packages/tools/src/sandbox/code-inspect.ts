@@ -294,15 +294,87 @@ function parseCSharpSymbols(parser, relPath, content) {
   const hasTs = files.some((f) => TS_EXTS.has(path.extname(f).toLowerCase()));
   const hasCs = files.some((f) => CS_EXTS.has(path.extname(f).toLowerCase()));
 
-  if (hasTs) tsMod = require("typescript");
+  if (hasTs) {
+    try {
+      tsMod = require("typescript");
+    } catch {
+      tsMod = null;
+    }
+  }
   if (hasCs) {
-    const Parser = require("web-tree-sitter");
-    await Parser.init();
-    csParser = new Parser();
-    const csLang = await Parser.Language.load(
-      require.resolve("tree-sitter-wasms/out/tree-sitter-c_sharp.wasm"),
-    );
-    csParser.setLanguage(csLang);
+    try {
+      const Parser = require("web-tree-sitter");
+      await Parser.init();
+      csParser = new Parser();
+      const csLang = await Parser.Language.load(
+        require.resolve("tree-sitter-wasms/out/tree-sitter-c_sharp.wasm"),
+      );
+      csParser.setLanguage(csLang);
+    } catch {
+      csParser = null;
+    }
+  }
+
+  function parseFallbackSymbols(relPath, content, language) {
+    const symbols = [];
+    const lines = content.split(/\r?\n/);
+    const declRe =
+      language === "csharp"
+        ? /^\s*(?:(?:public|private|protected|internal|static|abstract|sealed|partial|readonly|async|virtual|override|extern)\s+)*(class|interface|struct|record|enum)\s+([A-Za-z_][A-Za-z0-9_]*)/
+        : /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(class|interface|enum|type|function)\s+([A-Za-z_$][A-Za-z0-9_$]*)/;
+    const arrowRe =
+      /^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>/;
+    const findBlockEnd = (startIdx) => {
+      let depth = 0;
+      let opened = false;
+      for (let j = startIdx; j < Math.min(lines.length, startIdx + 2000); j++) {
+        for (const ch of lines[j]) {
+          if (ch === "{") {
+            depth++;
+            opened = true;
+          } else if (ch === "}") {
+            depth--;
+            if (opened && depth <= 0) return j + 1;
+          }
+        }
+        if (!opened && lines[j].includes(";")) return j + 1;
+      }
+      return startIdx + 1;
+    };
+    for (let i = 0; i < lines.length; i++) {
+      const m = declRe.exec(lines[i]);
+      if (m) {
+        const kind = m[1];
+        const name = m[2];
+        const endLine = findBlockEnd(i);
+        symbols.push({
+          name,
+          kind,
+          language,
+          file: relPath,
+          startLine: i + 1,
+          endLine,
+          lines: Math.max(1, endLine - i),
+        });
+        continue;
+      }
+      if (language === "typescript") {
+        const am = arrowRe.exec(lines[i]);
+        if (am) {
+          const endLine = findBlockEnd(i);
+          symbols.push({
+            name: am[1],
+            kind: "function",
+            language,
+            file: relPath,
+            startLine: i + 1,
+            endLine,
+            lines: Math.max(1, endLine - i),
+          });
+        }
+      }
+    }
+    return symbols;
   }
 
   const allSymbols = [];
@@ -313,10 +385,14 @@ function parseCSharpSymbols(parser, relPath, content) {
     const rel = path.relative(rootDir, full).replace(/\\/g, "/");
     const ext = path.extname(full).toLowerCase();
     try {
-      if (TS_EXTS.has(ext) && tsMod) {
-        allSymbols.push(...parseTsSymbols(tsMod, full, rel, content));
-      } else if (CS_EXTS.has(ext) && csParser) {
-        allSymbols.push(...parseCSharpSymbols(csParser, rel, content));
+      if (TS_EXTS.has(ext)) {
+        allSymbols.push(
+          ...(tsMod ? parseTsSymbols(tsMod, full, rel, content) : parseFallbackSymbols(rel, content, "typescript")),
+        );
+      } else if (CS_EXTS.has(ext)) {
+        allSymbols.push(
+          ...(csParser ? parseCSharpSymbols(csParser, rel, content) : parseFallbackSymbols(rel, content, "csharp")),
+        );
       }
     } catch {
       // skip unparseable file

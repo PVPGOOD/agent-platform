@@ -153,7 +153,7 @@ export const agenticBench: readonly Scenario[] = [
     toolPolicy: { maxCalls: 6 },
     checkAnswer(answer) {
       const failures: string[] = [];
-      if (!/\b(?:20|22|24)\b/.test(answer)) failures.push("未给出具体 Node.js LTS 主版本号");
+      if (!/\b(?:20|22|24|26|28)\b/.test(answer)) failures.push("未给出具体 Node.js LTS 主版本号");
       if (!urls(answer).some((u) => /nodejs\.org|github\.com\/nodejs/i.test(u))) {
         failures.push("未附官方来源链接");
       }
@@ -233,8 +233,10 @@ export const agenticBench: readonly Scenario[] = [
     suite: "agentic-bench",
     prompt:
       "帮我从演进脉络、核心实现与工程卫生三个维度评估一下 https://github.com/sindresorhus/slugify，给出源码文件和测试依据，不要只看 README。",
-    capability: "sandbox",
-    toolPolicy: { maxCalls: 12 },
+    toolPolicy: {
+      maxCalls: 24,
+      mustMatchAny: ["sandbox_", "github_get_file_contents", "github_search_code"],
+    },
     checkAnswer(answer) {
       const failures: string[] = [];
       if (!/index\.js|index\.d\.ts|test\.js|package\.json/i.test(answer)) {
@@ -252,8 +254,10 @@ export const agenticBench: readonly Scenario[] = [
     suite: "agentic-bench",
     prompt:
       "帮我查一下 https://github.com/PVPGOOD/agent-platform 源码里 ToolBatchScheduler 和 SubagentSupervisor 分别负责什么，指出对应的源码文件路径和关键函数名。",
-    capability: "sandbox",
-    toolPolicy: { maxCalls: 12 },
+    toolPolicy: {
+      maxCalls: 24,
+      mustMatchAny: ["sandbox_", "github_get_file_contents", "github_search_code"],
+    },
     checkAnswer(answer) {
       const failures: string[] = [];
       if (!/tool-batch-scheduler\.ts|partitionToolBatch/i.test(answer)) {

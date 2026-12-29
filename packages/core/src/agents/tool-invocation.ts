@@ -54,7 +54,8 @@ export function createToolInvoker({
     archivedRecordId?: string | undefined;
   }> => {
     const args = refTable.expandValue(rawArgs);
-    const isDispatch = toolName === "agent_delegate" || toolName === "agent_resume";
+    const isDispatch =
+      toolName === "subagent_spawn" || toolName === "agent_delegate" || toolName === "agent_resume";
     const budgetKey = isDispatch ? "agent_delegate" : toolName;
     const limit = remainingToolLimits.get(budgetKey);
     if (limit !== undefined) {

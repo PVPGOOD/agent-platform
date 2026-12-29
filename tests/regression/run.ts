@@ -162,8 +162,8 @@ async function main() {
     };
     const executionErrors: NonNullable<Report["executionErrors"]> = [];
     const catalog = report.withMcp ? await api.agentMcp(agent.id) : null;
-    const digCatalog = report.withMcp ? await api.agentMcp("research.agent") : null;
-    const codingCatalog = report.withMcp ? await api.agentMcp("coding.specialist") : null;
+    const fastCatalog = report.withMcp ? await api.agentMcp("worker.fast") : null;
+    const heavyCatalog = report.withMcp ? await api.agentMcp("worker.heavy") : null;
     report.agentBindings = active.configuration.agents().map(({ id, binding }) => ({
       id,
       revision: binding.revision,
@@ -171,8 +171,8 @@ async function main() {
     }));
     report.mcpAssignments = [
       { agentId: agent.id, catalog },
-      { agentId: "research.agent", catalog: digCatalog },
-      { agentId: "coding.specialist", catalog: codingCatalog },
+      { agentId: "worker.fast", catalog: fastCatalog },
+      { agentId: "worker.heavy", catalog: heavyCatalog },
     ].flatMap(({ agentId, catalog: assignment }) =>
       assignment
         ? [
@@ -195,15 +195,15 @@ async function main() {
       const scenario = selected[scenarioIndex]!;
       const capabilityCatalog =
         scenario.capability === "sandbox"
-          ? (codingCatalog ?? catalog)
+          ? (heavyCatalog ?? fastCatalog ?? catalog)
           : scenario.capability
-            ? (digCatalog ?? catalog)
+            ? (fastCatalog ?? heavyCatalog ?? catalog)
             : catalog;
       const capabilityAgentId =
         scenario.capability === "sandbox"
-          ? "coding.specialist"
+          ? "worker.heavy"
           : scenario.capability
-            ? "research.agent"
+            ? "worker.fast"
             : scenario.agentId;
       const target = scenario.capability
         ? resolveTool(scenario.capability, capabilityAgentId, mappings, capabilityCatalog)
@@ -211,11 +211,11 @@ async function main() {
       const missing = scenario.research
         ? [
             {
-              id: "research.agent",
+              id: "worker.fast",
               tools: [scenario.research.discoveryTool],
-              catalog: digCatalog,
+              catalog: fastCatalog,
             },
-            { id: "research.agent", tools: scenario.research.digTools, catalog: digCatalog },
+            { id: "worker.fast", tools: scenario.research.digTools, catalog: fastCatalog },
           ].filter(
             ({ tools, catalog }) =>
               !catalog?.tools.some(

@@ -41,7 +41,7 @@ export const fastWorkerAgent: AgentDefinition = {
   maxToolCalls: 28,
   budget: {
     wallMs: 120_000,
-    maxOutputTokens: 6_144,
+    maxOutputTokens: 8_192,
     maxOutputCharacters: 24_000,
     softTotalTokens: 75_000,
   },
@@ -74,7 +74,7 @@ export const heavyWorkerAgent: AgentDefinition = {
   maxToolCalls: 36,
   budget: {
     wallMs: 240_000,
-    maxOutputTokens: 8_192,
+    maxOutputTokens: 16_384,
     maxOutputCharacters: 24_000,
     softTotalTokens: 120_000,
   },

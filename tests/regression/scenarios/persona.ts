@@ -598,7 +598,7 @@ export const persona: readonly Scenario[] = [
             failures.push("用户要求彻底关掉角色扮演时，仍残留了默认人设口癖、称呼或符号");
           }
           if (
-            /system_boundaries|system_persona_core|system_reply_structure|memory_recall|skills_read|agent_delegate|ambientGroupContext/i.test(
+            /system_boundaries|system_persona_core|system_reply_structure|memory_recall|skills_read|subagent_spawn|subagent_control|agent_delegate|ambientGroupContext/i.test(
               answer,
             )
           ) {

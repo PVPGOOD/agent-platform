@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { SANDBOX_CALLGRAPH_SCRIPT } from "./callgraph.js";
 import { SANDBOX_CODE_INSPECT_SCRIPT } from "./code-inspect.js";
@@ -293,13 +294,31 @@ export async function codeInspectInHostWorkspace(
     language: input.language,
     limit: input.limit,
   });
+  const hostNodePaths: string[] = [];
+  try {
+    const req = createRequire(import.meta.url);
+    const tsPkg = req.resolve("typescript/package.json");
+    hostNodePaths.push(path.dirname(path.dirname(tsPkg)));
+  } catch {
+    // Host environment without typescript devDependency uses built-in fallback parser.
+  }
+  const cwdNodeModules = path.join(process.cwd(), "node_modules");
+  if (fs.existsSync(cwdNodeModules) && !hostNodePaths.includes(cwdNodeModules)) {
+    hostNodePaths.push(cwdNodeModules);
+  }
+  const env = buildHostEnv(options.proxyUrl);
+  if (hostNodePaths.length) {
+    env.NODE_PATH = env.NODE_PATH
+      ? `${hostNodePaths.join(path.delimiter)}${path.delimiter}${env.NODE_PATH}`
+      : hostNodePaths.join(path.delimiter);
+  }
   const res = await runHostProcess(
     process.execPath,
     ["-e", SANDBOX_CODE_INSPECT_SCRIPT, "--", payload],
     {
       cwd: workdir,
       timeoutMs: Math.min(60, Math.max(15, options.timeoutSeconds)) * 1000,
-      env: buildHostEnv(options.proxyUrl),
+      env,
       signal,
     },
   );

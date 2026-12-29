@@ -163,14 +163,50 @@ export async function runScenario(
     }
     if (turn.waitForMemory) await platform.idle();
     else if (midIds.length) await platform.idle({ flushMemory: needsMemory });
+
+    // If the turn spawned async background subagent(s), wait for supervisor completion & final delivery
+    // so scenarios evaluate the real delivered async report (while preserving fast initial deliveryMs).
+    let effectiveRun = run;
+    if (run && expected === "reply") {
+      const asyncTasks = store.subagents
+        .listTasks(input.conversationKey)
+        .filter(
+          (t) => t.mode === "async" && (t.runId === run!.id || t.startedAt >= run!.createdAt),
+        );
+      if (asyncTasks.length > 0) {
+        const initialDeliveryIds = new Set(readDeliveries().map((d) => d.id));
+        await Promise.race([platform.supervisor.whenIdle(), setTimeout(150_000)]);
+        // Allow brief flush/echo window for SupervisorDeliveryBridge's final outbound message.
+        await waitFor(() => {
+          const added = readDeliveries().filter(
+            (d) => !initialDeliveryIds.has(d.id) && d.state === "sent",
+          );
+          return added.length > 0;
+        }, 5_000).catch(() => {});
+        const asyncTexts = readDeliveries()
+          .filter((d) => !initialDeliveryIds.has(d.id) && d.state === "sent")
+          .map((d) =>
+            d.action.payload.segments
+              .filter((s) => s.type === "text")
+              .map((s) => s.text)
+              .join("")
+              .trim(),
+          )
+          .filter(Boolean);
+        if (asyncTexts.length > 0) {
+          effectiveRun = { ...run, output: asyncTexts.at(-1)! };
+        }
+      }
+    }
+
     const deliveries = readDeliveries();
     const deliveryRows = deliveryEvidence(deliveries);
     const echoIds = deliveryRows.flatMap(({ state, messageId, echoAt }) =>
       state === "sent" && messageId && echoAt ? [messageId] : [],
     );
-    const nodes = run ? store.executions.list(run.id) : [];
+    const nodes = effectiveRun ? store.executions.list(effectiveRun.id) : [];
     const observed =
-      run &&
+      effectiveRun &&
       evaluate(
         defineScenario({
           id: scenario.id,
@@ -179,7 +215,7 @@ export async function runScenario(
           prompt: turn.text,
           checkAnswer: () => [],
         }),
-        run,
+        effectiveRun,
         nodes,
         deliveryMs,
       );
@@ -188,22 +224,27 @@ export async function runScenario(
         failures.push(
           `${label}：${[...(observed?.failures ?? ["未执行"]), ...(observed?.runError ? [observed.runError] : [])].join("；")}`,
         );
-    } else if (run?.state === "failed" || run?.output || nodes.length || deliveries.length) {
+    } else if (
+      effectiveRun?.state === "failed" ||
+      effectiveRun?.output ||
+      nodes.length ||
+      deliveries.length
+    ) {
       failures.push(`${label}应保持沉默`);
     }
     evidence.push({
-      answer: run?.output ?? null,
+      answer: effectiveRun?.output ?? null,
       messageId: input.id,
       sentAt: input.message.sentAt,
       receivedAt: input.receivedAt ?? null,
       conversationKind: conv.kind,
       expected,
-      runId: run?.id ?? null,
-      scene: run?.trace.find(({ stage }) => stage === "scene")?.detail ?? null,
+      runId: effectiveRun?.id ?? null,
+      scene: effectiveRun?.trace.find(({ stage }) => stage === "scene")?.detail ?? null,
       timeline:
-        run?.trace.map(({ stage, at }) => ({
+        effectiveRun?.trace.map(({ stage, at }) => ({
           stage,
-          elapsedMs: Date.parse(at) - Date.parse(input.receivedAt ?? run!.createdAt),
+          elapsedMs: Date.parse(at) - Date.parse(input.receivedAt ?? effectiveRun!.createdAt),
         })) ?? [],
       deliveryStates: deliveries.map(({ state }) => state),
       deliveryMs,
@@ -222,14 +263,14 @@ export async function runScenario(
       modelCalls: observed?.metrics.modelCalls ?? [],
       tools: observed?.tools ?? [],
     });
-    if (run?.output) {
-      failures.push(...(turn.checkTurn?.(run.output, observed!.tools) ?? []));
+    if (effectiveRun?.output) {
+      failures.push(...(turn.checkTurn?.(effectiveRun.output, observed!.tools) ?? []));
       failures.push(
         ...(turn.checkTurnDetailed?.({
           loadedSkillPaths: nodes.flatMap(loadedSkillPaths),
-          answer: run.output,
+          answer: effectiveRun.output,
           tools: observed!.tools,
-          run,
+          run: effectiveRun,
           deliveries,
           allRuns: store.runs
             .list()
@@ -239,7 +280,7 @@ export async function runScenario(
       );
     }
     return {
-      run,
+      run: effectiveRun,
       nodes,
       deliveryMs,
       outputFormat: messageOutputFormat(input),
