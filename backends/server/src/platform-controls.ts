@@ -271,7 +271,7 @@ export class PlatformControls {
       ),
       define(
         "agent_get_settings",
-        "查看主/子 Agent 模型、温度、思考强度、上下文上限与 revision。",
+        "查看主/子 Agent 模型、温度、思考强度、超时/输出/上下文预算与 revision。",
         agentSettingsInput,
         "admin",
         (input) => agentGetSettings(rt, input),
@@ -281,7 +281,7 @@ export class PlatformControls {
       ),
       define(
         "agent_configure",
-        "提议修改 Agent 模型、思考强度、温度或守卫开关（先查 revision，需确认）。",
+        "提议修改 Agent 模型、思考强度、温度、超时/输出/上下文预算或守卫开关（先查 revision，需确认）。",
         agentConfigureInput,
         "proposal",
         (input, ctx) => configureAgent(rt, input, ctx),

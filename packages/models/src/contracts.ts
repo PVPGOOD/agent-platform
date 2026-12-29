@@ -25,7 +25,7 @@ export interface ModelRequest {
   input: string;
   system: string;
   context?: string;
-  maxOutputTokens: number;
+  maxOutputTokens?: number | undefined;
   temperature?: number;
   reasoningEffort?: ReasoningEffort;
   messages?: ModelMessage[];

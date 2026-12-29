@@ -22,8 +22,6 @@ const NESTED_ORCHESTRATION_TOOLS = new Set([
   "tool_call",
   "subagent_spawn",
   "subagent_control",
-  "agent_delegate",
-  "agent_resume",
   "ask_question",
 ]);
 
@@ -66,9 +64,8 @@ export function createToolInvoker({
     archivedRecordId?: string | undefined;
   }> => {
     const args = refTable.expandValue(rawArgs);
-    const isDispatch =
-      toolName === "subagent_spawn" || toolName === "agent_delegate" || toolName === "agent_resume";
-    const budgetKey = isDispatch ? "agent_delegate" : toolName;
+    const isDispatch = toolName === "subagent_spawn";
+    const budgetKey = isDispatch ? "subagent_spawn" : toolName;
     const limit = remainingToolLimits.get(budgetKey);
     if (limit !== undefined) {
       if (limit <= 0) {

@@ -49,16 +49,16 @@ test("ZIP attachments: delegate to coding, extract same-name archives independen
       else if (req.purpose !== "synth") text = "{}";
       else if (last?.content.includes("本地附件")) {
         redirected = true;
-        yield call("agent_delegate", {
-          template: "coding",
-          plan: "inventory",
+        yield call("subagent_spawn", {
+          tier: "heavy",
+          mode: "sync",
           tasks: ["解压本轮附件并读取校验码"],
         });
       } else if (last?.content.includes("LIST-ONLY")) {
-        yield call("agent_resume", {
-          sessionId: JSON.parse(last.content).sessionId,
-          plan: "inventory",
-          task: "现在可以解压没？请解压并读取校验码",
+        yield call("subagent_control", {
+          action: "resume",
+          workerId: JSON.parse(last.content).sessionId,
+          message: "现在可以解压没？请解压并读取校验码",
         });
       } else if (!last) {
         const path = (
@@ -79,17 +79,17 @@ test("ZIP attachments: delegate to coding, extract same-name archives independen
         } else {
           paths.add(path);
           if (paths.size === 1)
-            yield call("agent_delegate", { template: "research", tasks: ["搜索同名仓库"] });
+            yield call("subagent_spawn", { tier: "fast", mode: "sync", tasks: ["搜索同名仓库"] });
           else if (paths.size === 2)
-            yield call("agent_delegate", {
-              template: "coding",
-              plan: "inventory",
+            yield call("subagent_spawn", {
+              tier: "heavy",
+              mode: "sync",
               tasks: ["仅列根目录"],
             });
           else
-            yield call("agent_delegate", {
-              template: "coding",
-              plan: "archive",
+            yield call("subagent_spawn", {
+              tier: "heavy",
+              mode: "sync",
               tasks: ["检查本轮上传的压缩包并解压读取校验码"],
             });
         }
@@ -157,7 +157,7 @@ test("ZIP attachments: delegate to coding, extract same-name archives independen
         .find((m) => m.message.messageId === reply.json().messageId)!;
       const run = active.store.runs.forMessage(message.id)!;
       const nodes = active.store.executions.list(run.id);
-      if (index === 1) assert.ok(nodes.some((n) => n.name === "agent_resume"));
+      if (index === 1) assert.ok(nodes.some((n) => n.name === "subagent_control"));
       const exec = nodes.find((n) => n.name === "sandbox_extract_archive");
       assert.ok(exec, JSON.stringify(nodes.map((n) => [n.name, n.state, n.error])));
       assert.ok(!nodes.some((n) => ["sandbox_exec", "sandbox_host_exec"].includes(n.name)));

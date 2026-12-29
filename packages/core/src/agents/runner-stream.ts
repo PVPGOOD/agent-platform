@@ -2,6 +2,7 @@ import { now } from "@agent-platform/protocol";
 import { parseStreamingSegments, type AgentDefinition } from "@agent-platform/domains";
 import type { ModelProvider, ModelRequest, ModelToolCall } from "@agent-platform/models";
 import type { ExecutionNode } from "@agent-platform/store";
+import { EXECUTION_GUARDRAILS, resolveMaxOutputCharacters } from "./execution-guardrails.js";
 import type {
   AgentInput,
   ExecutionEnvironment,
@@ -211,10 +212,12 @@ export async function streamModelGeneration(params: {
         (sum, call) => sum + call.name.length + JSON.stringify(call.args ?? {}).length,
         0,
       );
+      const maxOutputChars = resolveMaxOutputCharacters(agent.budget);
+      const maxOutputTokens = agent.budget.maxOutputTokens;
       if (
-        text.length + callChars > agent.budget.maxOutputCharacters ||
-        outputTokens > agent.budget.maxOutputTokens ||
-        calls.length > 40
+        text.length + callChars > maxOutputChars ||
+        (maxOutputTokens !== undefined && outputTokens > maxOutputTokens) ||
+        calls.length > EXECUTION_GUARDRAILS.maxToolCallsPerStream
       )
         throw new ExecutionBudgetError("Agent output budget exceeded");
       if (
@@ -248,13 +251,6 @@ export async function streamModelGeneration(params: {
     if (text || calls.length) throw new OutputStartedError();
     throw error;
   } finally {
-    if (execution) {
-      execution.ledger.outputTokens += outputTokens || Math.ceil(text.length / 2);
-      if (execution.ledger.outputTokens > execution.ledger.maxOutputTokens) {
-        node.state = "failed";
-        node.error = "Aggregate Run output budget exceeded";
-      }
-    }
     node.endedAt = now();
     node.durationMs = Math.round(performance.now() - started);
     execution?.save(node);
@@ -296,7 +292,5 @@ export async function streamModelGeneration(params: {
         // Usage telemetry must never break execution.
       }
     }
-    if (execution && execution.ledger.outputTokens > execution.ledger.maxOutputTokens)
-      throw new ExecutionBudgetError("Aggregate Run output budget exceeded");
   }
 }

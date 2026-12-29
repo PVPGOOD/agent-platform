@@ -1,5 +1,6 @@
 import type { ModelMessage } from "@agent-platform/models";
 import type { ExecutionNode } from "@agent-platform/store";
+import { EXECUTION_GUARDRAILS } from "./execution-guardrails.js";
 
 type Sample = Pick<ExecutionNode, "usage" | "contextWindow">;
 
@@ -26,6 +27,7 @@ export class WorkerContext {
   private latest: Sample = {};
   private pending = false;
   private savedChars = 0;
+  private autoCompactions = 0;
   private eligible = 0;
   private notified = false;
   constructor(private readonly pressure?: () => boolean | undefined) {}
@@ -65,6 +67,7 @@ export class WorkerContext {
       compactableChars: this.eligible,
       ...(this.pending ? { compactPending: true } : {}),
       ...(this.savedChars ? { removedChars: this.savedChars } : {}),
+      ...(this.autoCompactions ? { autoCompactions: this.autoCompactions } : {}),
     };
   }
 
@@ -74,10 +77,18 @@ export class WorkerContext {
     return { status: "queued" };
   }
 
-  prepare(messages: ModelMessage[], softLimit?: number, finishing = false) {
+  prepare(messages: ModelMessage[], finishing = false) {
     const indices = candidates(messages);
     this.eligible = indices.reduce((n, i) => n + messages[i]!.content.length - 1000, 0);
-    if (this.pending) {
+    const { usage, contextWindow } = this.latest;
+    const autoCompactPressure = Boolean(
+      contextWindow &&
+      usage &&
+      usage.input >= contextWindow * EXECUTION_GUARDRAILS.workerAutoCompactRatio,
+    );
+    const shouldCompact = this.pending || (!finishing && autoCompactPressure && indices.length > 0);
+    if (shouldCompact) {
+      const automatic = !this.pending;
       this.pending = false;
       let removed = 0;
       for (const i of indices) {
@@ -88,14 +99,13 @@ export class WorkerContext {
         messages[i] = { ...m, content };
       }
       this.savedChars += removed;
+      if (automatic && removed > 0) this.autoCompactions++;
       this.eligible = 0;
       return removed;
     }
-    const { usage, contextWindow } = this.latest;
     const pressure =
       (contextWindow && usage && usage.input >= contextWindow * 0.7) ||
-      (softLimit && this.input + this.output >= softLimit * 0.6) ||
-      (Date.now() - this.started >= 45000 && this.requests >= 3);
+      (Date.now() - this.started >= 45_000 && this.requests >= 3);
     if (!finishing && !this.notified && pressure) {
       this.notified = !!this.pressure?.();
     }

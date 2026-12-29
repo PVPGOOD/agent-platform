@@ -1,5 +1,5 @@
 import { hasRole, type Role } from "@agent-platform/protocol";
-import type { AgentDefinition } from "@agent-platform/domains";
+import type { AgentDefinition, WorkerBudgetOverride } from "@agent-platform/domains";
 import type {
   ArchivedMessage,
   PlatformStore,
@@ -33,16 +33,15 @@ export interface SubagentSpawnRequest {
   dependsOn?: string[] | undefined;
   pipeline?: SupervisedWorkerPipeline | undefined;
   initialReply?: string | undefined;
-  depth?: "quick" | "standard" | "deep" | undefined;
   progress?: string | undefined;
-  maxToolCalls?: number | undefined;
-  maxToolRounds?: number | undefined;
+  budget?: WorkerBudgetOverride | undefined;
 }
 
 export interface SubagentControlRequest {
   action: "list" | "inspect" | "steer" | "pause" | "resume" | "finalize" | "cancel";
   workerId?: string | undefined;
   message?: string | undefined;
+  budget?: WorkerBudgetOverride | undefined;
 }
 
 export interface SpawnExecutionContext {
@@ -87,10 +86,8 @@ export interface LaunchWorkerOptions {
   parentNodeId?: string | null | undefined;
   sandboxPaths?: readonly string[] | undefined;
   sessions?: Map<string, SubagentSession> | undefined;
-  depth?: "quick" | "standard" | "deep" | undefined;
-  maxToolCalls?: number | undefined;
-  maxToolRounds?: number | undefined;
   initialReply?: string | undefined;
+  budget?: WorkerBudgetOverride | undefined;
   priorState?: {
     previousOutput?: string | undefined;
     previousMilestones?: SupervisedWorkerMilestone[] | undefined;

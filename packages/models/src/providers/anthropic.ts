@@ -93,12 +93,13 @@ export class AnthropicProvider implements ModelProvider {
     const systemBlocks: Anthropic.TextBlockParam[] | undefined = frame.system
       ? [{ type: "text", text: frame.system, cache_control: cacheControl }]
       : undefined;
+    const effectiveMaxTokens = request.maxOutputTokens ?? 16_384;
     const stream = await this.client.messages.create(
       {
         model: request.modelId,
         ...(systemBlocks ? { system: systemBlocks } : {}),
         messages: history,
-        max_tokens: request.maxOutputTokens,
+        max_tokens: effectiveMaxTokens,
         stream: true,
         ...(frame.tools.length
           ? {
@@ -120,7 +121,7 @@ export class AnthropicProvider implements ModelProvider {
         ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
         ...(request.reasoningEffort === "none"
           ? { thinking: { type: "disabled" as const } }
-          : request.reasoningEffort && request.maxOutputTokens > 1024
+          : request.reasoningEffort && effectiveMaxTokens > 1024
             ? {
                 thinking: {
                   type: "enabled" as const,
@@ -130,7 +131,7 @@ export class AnthropicProvider implements ModelProvider {
                       : request.reasoningEffort === "medium"
                         ? 4096
                         : 8192,
-                    request.maxOutputTokens - 256,
+                    effectiveMaxTokens - 256,
                   ),
                 },
               }

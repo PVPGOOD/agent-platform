@@ -13,6 +13,7 @@ import {
 import {
   AgentRunner,
   TransportError,
+  createExecutionLedger,
   type ExecutionEnvironment,
   type Transport,
 } from "@agent-platform/core";
@@ -215,7 +216,7 @@ export class SystemBroadcastService {
           budget: {
             ...agent.budget,
             wallMs: Math.min(8_000, agent.budget.wallMs),
-            maxOutputTokens: Math.min(384, agent.budget.maxOutputTokens),
+            maxOutputTokens: Math.min(384, agent.budget.maxOutputTokens ?? 384),
           },
         },
         {
@@ -792,14 +793,7 @@ export class SystemBroadcastService {
         runId: `sys-update-${crypto.randomUUID()}`,
         parentId: null,
         depth: 0,
-        ledger: {
-          modelCalls: 0,
-          toolCalls: 0,
-          outputTokens: 0,
-          maxModelCalls: 4,
-          maxToolCalls: 4,
-          maxOutputTokens: 2_048,
-        },
+        ledger: createExecutionLedger({ maxModelCalls: 4, maxToolCalls: 4 }),
         save: () => {},
         tools: [
           {
@@ -866,7 +860,7 @@ export class SystemBroadcastService {
             budget: {
               ...agent.budget,
               wallMs: Math.min(10_000, agent.budget.wallMs),
-              maxOutputTokens: Math.min(512, agent.budget.maxOutputTokens),
+              maxOutputTokens: Math.min(512, agent.budget.maxOutputTokens ?? 512),
             },
           },
           {

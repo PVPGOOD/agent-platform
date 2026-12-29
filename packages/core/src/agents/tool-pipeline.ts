@@ -52,20 +52,12 @@ export function mcpOffloadOptions(
   return undefined;
 }
 
-const SKIP_OFFLOAD_TOOLS = new Set([
-  "skills_read",
-  "subagent_spawn",
-  "subagent_control",
-  "agent_delegate",
-  "agent_resume",
-]);
+const SKIP_OFFLOAD_TOOLS = new Set(["skills_read", "subagent_spawn", "subagent_control"]);
 
 const SKIP_REF_COMPACT_TOOLS = new Set([
   "skills_read",
   "subagent_spawn",
   "subagent_control",
-  "agent_delegate",
-  "agent_resume",
   "tool_discover",
   "tool_call",
   "math_calculate",

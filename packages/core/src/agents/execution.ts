@@ -1,3 +1,5 @@
+import { hasRole, type Role } from "@agent-platform/protocol";
+import type { ModelTool } from "@agent-platform/models";
 import { restoreGuides } from "./skill-reuse.js";
 import type { LiveRun, WorkerControl } from "./live-run.js";
 import type { SubagentSupervisor } from "./subagent-supervisor.js";
@@ -31,17 +33,34 @@ import type {
 } from "@agent-platform/store";
 
 import { MemoryService } from "./memory-service.js";
-import {
-  AgentRunner,
-  type ExecutionEnvironment,
-  type ExecutionLedger,
-  type TraceSink,
-} from "./runner.js";
+import { createExecutionLedger, type ExecutionLedger } from "./execution-guardrails.js";
+import { AgentRunner, type ExecutionEnvironment, type TraceSink } from "./runner.js";
 import { createToolInvoker } from "./tool-invocation.js";
 import { lookupHandlers } from "./lookup-handlers.js";
 import { z } from "zod";
 
 const guardVerdict = z.strictObject({ allow: z.boolean() });
+
+/** Returns the exact eager `ModelTool` definitions visible to an agent for a given role. */
+export function eagerModelTools(
+  catalog: readonly ToolCatalogEntry[],
+  allowedTools: readonly string[],
+  role: Role,
+): ModelTool[] {
+  const allowed = new Set(allowedTools);
+  return catalog
+    .filter(
+      (entry) =>
+        !isLazyToolEntry(entry) &&
+        allowed.has(entry.contract.name) &&
+        hasRole(role, entry.contract.requiredRole),
+    )
+    .map(({ contract, inputSchema }) => ({
+      name: contract.name,
+      description: contract.description,
+      inputSchema: inputSchema ?? { type: "object", additionalProperties: false },
+    }));
+}
 
 export interface ExecutionScope {
   store: PlatformStore;
@@ -135,14 +154,7 @@ export function createExecution(
     lastArtifactPruneAt = Date.now();
     ToolArtifactStore.pruneExpired(artifacts.baseDir);
   }
-  const ledger: ExecutionLedger = parent?.ledger ?? {
-    modelCalls: 0,
-    toolCalls: 0,
-    outputTokens: 0,
-    maxModelCalls: 80,
-    maxToolCalls: 160,
-    maxOutputTokens: Math.max(agent.budget.maxOutputTokens * 12, 120_000),
-  };
+  const ledger: ExecutionLedger = parent?.ledger ?? createExecutionLedger();
   const usageMeta = {
     conversationKey: archived.conversationKey,
     connectorId: archived.connectorId,
@@ -296,7 +308,6 @@ export function createExecution(
           };
         },
       ),
-    delegate: (...args) => dispatch(...args),
     subagentSpawn: async (input, toolContext) => {
       const tasks = input.tasks?.length ? input.tasks : input.task ? [input.task] : [];
       if (!tasks.length) return { status: "invalid", gap: "必须提供 task 或 tasks" };
@@ -321,10 +332,8 @@ export function createExecution(
             dependsOn: input.dependsOn,
             pipeline: input.pipeline,
             initialReply: input.initialReply,
-            depth: input.depth,
             progress: input.progress,
-            maxToolCalls: input.maxToolCalls,
-            maxToolRounds: input.maxToolRounds,
+            budget: input.budget,
           },
           {
             archived,
@@ -340,16 +349,14 @@ export function createExecution(
         );
       }
       return dispatch(input.tier, tasks, toolContext, {
-        depth: input.depth,
         toolGroups: input.toolGroups,
         skills: input.skills,
         handoffFrom: input.handoffFrom,
         progress: input.progress,
-        maxToolCalls: input.maxToolCalls,
-        maxToolRounds: input.maxToolRounds,
+        budget: input.budget,
       });
     },
-    subagentControl: async (input) => {
+    subagentControl: async (input, toolContext) => {
       if (options.supervisor) {
         const res = options.supervisor.control(input, {
           archived,
@@ -359,58 +366,58 @@ export function createExecution(
           runId,
           sandboxPaths: options.sandboxPaths,
         });
-        if (!(
-          res &&
-          typeof res === "object" &&
-          "status" in res &&
-          res.status === "not_found" &&
-          input.workerId &&
-          live?.worker(input.workerId)
-        )) {
-          return res;
-        }
+        const notFound =
+          res && typeof res === "object" && "status" in res && res.status === "not_found";
+        if (!notFound) return res;
       }
       if (input.action === "list") return { status: "ok", workers: live?.preview ?? [] };
       const worker = input.workerId ? live?.worker(input.workerId) : undefined;
-      if (!worker) return { status: "not_found", gap: "当前无匹配的运行中子任务" };
-      if (input.action === "inspect") return { status: "ok", worker: worker.preview() };
-      if (input.action === "steer") {
-        if (!input.message?.trim()) return { status: "invalid", gap: "steer 必须提供 message" };
-        worker.append(input.message.trim(), "interrupt");
-        return { status: "steered", workerId: worker.id };
+      if (worker) {
+        if (input.action === "inspect") return { status: "ok", worker: worker.preview() };
+        if (input.action === "steer") {
+          if (!input.message?.trim()) return { status: "invalid", gap: "steer 必须提供 message" };
+          worker.append(input.message.trim(), "interrupt");
+          return { status: "steered", workerId: worker.id };
+        }
+        if (input.action === "pause" || input.action === "finalize") {
+          return worker.stop(input.action);
+        }
+        if (input.action === "cancel") return worker.stop("destroy");
       }
-      if (input.action === "pause" || input.action === "finalize") {
-        return worker.stop(input.action);
+      if (input.workerId && sessions.has(input.workerId)) {
+        const sessionId = input.workerId;
+        if (input.action === "resume") {
+          const task = input.message?.trim();
+          if (!task) return { status: "invalid", gap: "resume 必须提供 message 说明续接目标" };
+          return withSession(sessionId, async (session) =>
+            dispatch(
+              session.template,
+              [task],
+              toolContext,
+              input.budget ? { budget: input.budget } : undefined,
+              session,
+            ),
+          );
+        }
+        if (input.action === "cancel") {
+          return withSession(sessionId, async () => {
+            if (!store.subagents.close(sessionId, archived.conversationKey, actorId))
+              return { status: "unavailable" };
+            sessions.delete(sessionId);
+            trace("subagent.destroy", sessionId);
+            return { status: "cancelled", sessionId };
+          });
+        }
       }
-      if (input.action === "cancel") return worker.stop("destroy");
-      return { status: "unavailable", gap: "当前运行态不支持该操作" };
-    },
-    resume: (id, task, ctx, budget) =>
-      withSession(id, async (session) => dispatch(session.template, [task], ctx, budget, session)),
-    status: () => live?.preview ?? [],
-    compact: (id) => {
-      const worker = live?.worker(id);
-      return worker && !worker.stopped
-        ? worker.context.requestCompact()
-        : { status: "unavailable" };
+      return { status: "not_found", gap: "当前无匹配的运行中或可续接子任务" };
     },
     send: async (text, choices) =>
-      live && (!choices || context.allowedTools.includes("agent_delegate"))
+      live && (!choices || context.allowedTools.includes("subagent_spawn"))
         ? live.send(
             refTable.expandText(text),
             choices?.map((s) => refTable.expandText(s)),
           )
         : { sent: false },
-    stop: (id, mode) => live?.worker(id)?.stop(mode) ?? { status: "unavailable" },
-    destroy: async (id) =>
-      live?.worker(id)?.stop("destroy") ??
-      withSession(id, async () => {
-        if (!store.subagents.close(id, archived.conversationKey, actorId))
-          return { status: "unavailable" };
-        sessions.delete(id);
-        trace("subagent.destroy", id);
-        return { status: "destroyed", sessionId: id };
-      }),
   };
   async function withSession(id: string, work: (session: SubagentSession) => Promise<unknown>) {
     const session = sessions.get(id);
@@ -420,17 +427,6 @@ export function createExecution(
       work(session),
     );
   }
-  const hiddenLegacySubagentTools = context.allowedTools.includes("subagent_spawn")
-    ? new Set([
-        "agent_delegate",
-        "agent_resume",
-        "agent_destroy",
-        "agent_status",
-        "agent_compact",
-        "agent_pause",
-        "agent_finalize",
-      ])
-    : null;
   for (const entry of catalog) registry.register(entry.bind(handlers));
   execution = {
     runId,
@@ -441,11 +437,8 @@ export function createExecution(
     save,
     get tools() {
       // Only expose eager core builtin tools to the model; MCP & platform tools stay behind
-      // lazy `tool_discover` / `tool_call` / `tool_exec`, and legacy `agent_*` aliases stay
-      // registered for compatibility without duplicating `subagent_spawn` / `subagent_control` in LLM schemas.
-      return registry
-        .definitions(context)
-        .filter((def) => !lazyToolNames.has(def.name) && !hiddenLegacySubagentTools?.has(def.name));
+      // lazy `tool_discover` / `tool_call` / `tool_exec`.
+      return registry.definitions(context).filter((def) => !lazyToolNames.has(def.name));
     },
     invoke: async (call, parentId, callSignal) => {
       const outcome = await invokeSingle(call.name, call.args, parentId, callSignal, {
@@ -455,12 +448,7 @@ export function createExecution(
       return outcome.modelPayload;
     },
     isReadOnlyCall: (call) => {
-      if (
-        call.name === "tool_exec" ||
-        call.name === "agent_destroy" ||
-        call.name === "subagent_spawn"
-      )
-        return false;
+      if (call.name === "tool_exec" || call.name === "subagent_spawn") return false;
       if (call.name === "subagent_control") {
         const action =
           call.args && typeof call.args === "object"

@@ -742,9 +742,10 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
             type: "tool_call",
             call: {
               id: "inventory",
-              name: "agent_delegate",
+              name: "subagent_spawn",
               args: {
-                template: "heavy",
+                tier: "heavy",
+                mode: "sync",
                 toolGroups: ["sandbox"],
                 skills: ["workspace-inventory"],
                 tasks: ["只查看根目录"],
@@ -814,8 +815,8 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
             type: "tool_call",
             call: {
               id: "del-code",
-              name: "agent_delegate",
-              args: { template: "coding", tasks: ["检查沙箱"], maxToolRounds: 6 },
+              name: "subagent_spawn",
+              args: { tier: "heavy", mode: "sync", tasks: ["检查沙箱"] },
             },
           };
         } else {
@@ -828,8 +829,8 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
             type: "tool_call",
             call: {
               id: "del-res",
-              name: "agent_delegate",
-              args: { template: "research", tasks: ["任务A", "任务B"] },
+              name: "subagent_spawn",
+              args: { tier: "fast", mode: "sync", tasks: ["任务A", "任务B"] },
             },
           };
         } else {
@@ -874,7 +875,7 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
     assert.ok(!researchSawTools.includes("sandbox.git_pr"));
     // 2. Duplicate tool call was skipped cleanly rather than crashing.
     assert.match(duplicateErrorSeen, /已跳过与此前完全相同的重复工具调用/);
-    // 3. Large >16KB agent_delegate output was NOT offloaded into an unreadable artifact for chat.main.
+    // 3. Large >16KB subagent_spawn output was NOT offloaded into an unreadable artifact for chat.main.
     assert.ok(delegateResultSeen.length > 16_000);
     assert.doesNotMatch(delegateResultSeen, /"offloaded":true/);
     assert.match(delegateResultSeen, /VERIFIED_FACT/);
@@ -963,11 +964,11 @@ test("prompt and tool upgrades preserve a large active history without invoking 
       domain: "chat",
       purpose: "synth",
       instruction: activeInstruction,
-      allowedTools: ["agent_delegate"],
+      allowedTools: ["subagent_spawn"],
       budget: { wallMs: 30_000, maxOutputTokens: 1024, maxOutputCharacters: 4000 },
     }),
     (id) =>
-      id === "research.agent"
+      id === "worker.fast"
         ? [
             {
               ...researchTool,

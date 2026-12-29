@@ -63,7 +63,9 @@ export class GoogleProvider implements ModelProvider {
       contents,
       config: {
         systemInstruction: frame.system,
-        maxOutputTokens: request.maxOutputTokens,
+        ...(request.maxOutputTokens === undefined
+          ? {}
+          : { maxOutputTokens: request.maxOutputTokens }),
         abortSignal: signal,
         ...(frame.tools.length
           ? {

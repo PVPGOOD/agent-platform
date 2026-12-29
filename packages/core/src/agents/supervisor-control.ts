@@ -222,6 +222,7 @@ export function executeSupervisorControl(
       archived: ctx.archived,
       parentAgent: ctx.parentAgent,
       sandboxPaths: ctx.sandboxPaths,
+      budget: request.budget,
       priorState: {
         previousOutput: record.output,
         previousMilestones: record.milestones,

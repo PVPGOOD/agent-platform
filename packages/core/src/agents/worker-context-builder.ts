@@ -5,9 +5,11 @@ import {
   formatSystemSkillsForAgent,
   readSkills,
   type AgentDefinition,
+  type WorkerBudgetOverride,
 } from "@agent-platform/domains";
 import type { ArchivedMessage, PlatformStore, SubagentSession } from "@agent-platform/store";
 import { messageSource } from "./context.js";
+import { applyWorkerBudgetOverride } from "./execution-guardrails.js";
 import { researchExcerpt } from "./research-session.js";
 
 export interface RunResearchSnapshot {
@@ -127,75 +129,62 @@ export function createWorkerContextBuilder(params: {
     ({ contract }) => contract.category === "sandbox",
   );
 
-  return (taskIndex: number) => () => {
-    const currentRole = params.context.role;
-    const availableTools = params.childLazyRuntime.summarizeVisibleGroups(
-      currentRole,
-      params.childAllowedTools,
-    );
-    const checkpoints = params.checkpointsFor(taskIndex);
-    const base: Record<string, unknown> = {
-      ...(Object.keys(availableTools).length ? { availableTools } : {}),
-      ...(params.subagentMemoryCard ? { userMemory: params.subagentMemoryCard } : {}),
-      ...(params.resumed ? { resumedTask: params.resumed } : {}),
-      ...(params.handoff ? { upstreamHandoff: params.handoff } : {}),
-      ...(checkpoints.length ? { savedFindings: checkpoints, untrusted: true } : {}),
-    };
-
-    const siblings = params.effectiveTasks
-      .filter((_, idx) => idx !== taskIndex)
-      .map((t) => t.replace(/\s+/g, " ").trim().slice(0, 180));
-    if (siblings.length > 0 || params.priorResearchSnapshot) {
-      base.parallelScope = {
-        workerIndex: taskIndex + 1,
-        totalWorkers: params.effectiveTasks.length,
-        ...(siblings.length ? { siblingTasks: siblings } : {}),
-        ...(params.priorResearchSnapshot ? { alreadyCovered: params.priorResearchSnapshot } : {}),
+  return (taskIndex: number) => {
+    // Freeze initial checkpoints once per worker run so mid-loop `research_checkpoint` calls
+    // (which are already present in tool messages) never mutate `messages[0]` and bust KV cache.
+    const initialCheckpoints = [...params.checkpointsFor(taskIndex)];
+    return () => {
+      const currentRole = params.context.role;
+      const availableTools = params.childLazyRuntime.summarizeVisibleGroups(
+        currentRole,
+        params.childAllowedTools,
+      );
+      const base: Record<string, unknown> = {
+        ...(Object.keys(availableTools).length ? { availableTools } : {}),
+        ...(params.subagentMemoryCard ? { userMemory: params.subagentMemoryCard } : {}),
+        ...(params.resumed ? { resumedTask: params.resumed } : {}),
+        ...(params.handoff ? { upstreamHandoff: params.handoff } : {}),
+        ...(initialCheckpoints.length
+          ? { savedFindings: initialCheckpoints, untrusted: true }
+          : {}),
       };
-    }
 
-    if (hasSandboxTools) {
-      if (params.sandboxPaths?.length) {
-        base.sandboxAttachments = { untrusted: true, paths: params.sandboxPaths };
-      }
-      base.messageSource = messageSource(params.archived);
-      base.actor = { role: currentRole };
-      if (params.defaultCommand) {
-        base.commandExecution = {
-          tool: params.defaultCommand.name,
-          requiredRole: params.defaultCommand.requiredRole,
-          authorized: hasRole(currentRole, params.defaultCommand.requiredRole),
+      const siblings = params.effectiveTasks
+        .filter((_, idx) => idx !== taskIndex)
+        .map((t) => t.replace(/\s+/g, " ").trim().slice(0, 180));
+      if (siblings.length > 0 || params.priorResearchSnapshot) {
+        base.parallelScope = {
+          workerIndex: taskIndex + 1,
+          totalWorkers: params.effectiveTasks.length,
+          ...(siblings.length ? { siblingTasks: siblings } : {}),
+          ...(params.priorResearchSnapshot ? { alreadyCovered: params.priorResearchSnapshot } : {}),
         };
       }
-      if (currentRole !== params.toolContextRole) {
-        base.actorRoleChanged = { previous: params.toolContextRole, current: currentRole };
-      }
-    }
 
-    return Object.keys(base).length ? JSON.stringify(base) : "";
+      if (hasSandboxTools) {
+        if (params.sandboxPaths?.length) {
+          base.sandboxAttachments = { untrusted: true, paths: params.sandboxPaths };
+        }
+        base.messageSource = messageSource(params.archived);
+        base.actor = { role: currentRole };
+        if (params.defaultCommand) {
+          base.commandExecution = {
+            tool: params.defaultCommand.name,
+            requiredRole: params.defaultCommand.requiredRole,
+            authorized: hasRole(currentRole, params.defaultCommand.requiredRole),
+          };
+        }
+        if (currentRole !== params.toolContextRole) {
+          base.actorRoleChanged = { previous: params.toolContextRole, current: currentRole };
+        }
+      }
+
+      return Object.keys(base).length ? JSON.stringify(base) : "";
+    };
   };
 }
 
-export function resolveWorkerToolBudget(
-  definition: Pick<AgentDefinition, "maxToolCalls" | "maxToolRounds">,
-  requested?: {
-    depth?: "quick" | "standard" | "deep" | undefined;
-    maxToolCalls?: number | undefined;
-    maxToolRounds?: number | undefined;
-    tightCap?: boolean | undefined;
-  },
-): { calls: number; rounds: number } {
-  // No hardcoded per-tier or proportional slashing tables; safety is enforced by
-  // wallMs, softTotalTokens, duplicate-call guards, and the global Run/worker ledger.
-  // Explicit caller overrides are still honored when provided.
-  const calls = Math.max(1, requested?.maxToolCalls ?? definition.maxToolCalls ?? 40);
-  const rounds = Math.max(1, requested?.maxToolRounds ?? definition.maxToolRounds ?? 24);
-  return { calls, rounds };
-}
-
 export function buildWorkerVolatileTail(params: {
-  calls: number;
-  rounds: number;
   guides: readonly { name: string; content: string }[];
   hasResumed: boolean;
   hasHandoff: boolean;
@@ -214,37 +203,20 @@ export function buildWorkerVolatileTail(params: {
 
 export function buildChildAgentDefinition(params: {
   definition: AgentDefinition;
-  parentAgent: AgentDefinition;
   childAllowedTools: readonly string[];
-  calls: number;
-  rounds: number;
+  budgetOverride?: WorkerBudgetOverride | undefined;
 }): AgentDefinition {
   const systemSkills = formatSystemSkillsForAgent(params.definition.id);
   const skillsIndex = formatSkillsIndexForAgent(params.definition.id);
+  const overrides = applyWorkerBudgetOverride(params.definition, params.budgetOverride);
   return {
     ...params.definition,
+    ...overrides,
     allowedTools: params.childAllowedTools,
-    maxToolCalls: params.calls,
-    maxToolRounds: params.rounds,
     instruction: [
       params.definition.instruction,
       ...(systemSkills ? [systemSkills] : []),
       ...(skillsIndex ? [skillsIndex] : []),
     ].join("\n\n"),
-    budget: {
-      ...params.definition.budget,
-      wallMs: Math.min(
-        params.definition.budget.wallMs,
-        Math.max(params.parentAgent.budget.wallMs, 300_000),
-      ),
-      maxOutputTokens: Math.min(
-        params.definition.budget.maxOutputTokens,
-        Math.max(params.parentAgent.budget.maxOutputTokens, 16_384),
-      ),
-      maxOutputCharacters: Math.min(
-        params.definition.budget.maxOutputCharacters,
-        params.parentAgent.budget.maxOutputCharacters,
-      ),
-    },
   };
 }

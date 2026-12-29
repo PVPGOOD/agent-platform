@@ -1,4 +1,5 @@
-export type { Domain, AgentDefinition } from "./contracts.js";
+export type { AgentBudget, WorkerBudgetOverride, Domain, AgentDefinition } from "./contracts.js";
+export { isSameAgentBudget, migrateStoredAgentBudget, normalizeAgentBudget } from "./budget.js";
 export { chatAgent } from "./chat/agent.js";
 export {
   ATRI_CORE_EXAMPLES,

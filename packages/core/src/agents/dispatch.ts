@@ -1,19 +1,15 @@
-import { WorkerBudget } from "./worker-budget.js";
-import {
-  LazyToolRuntime,
-  ToolPolicyError,
-  type BuiltinToolHandlers,
-  type ToolContext,
-} from "@agent-platform/tools";
+import { LazyToolRuntime, ToolPolicyError, type ToolContext } from "@agent-platform/tools";
 import {
   delegationTemplates,
   resolveTemplateAlias,
   type AgentDefinition,
+  type WorkerBudgetOverride,
 } from "@agent-platform/domains";
 import { now } from "@agent-platform/protocol";
 import type { SubagentSession } from "@agent-platform/store";
 import { TaskEvidence } from "./task-evidence.js";
 import { formatLocalTime } from "./context.js";
+import { isLedgerSafetyCapReached } from "./execution-guardrails.js";
 import { ExecutionBudgetError, type AgentRunner } from "./runner.js";
 import type { ExecutionScope } from "./execution.js";
 import type { MemoryService } from "./memory-service.js";
@@ -26,7 +22,6 @@ import {
   filterCatalogByToolGroups,
   formatResumedSession,
   loadRequestedSkills,
-  resolveWorkerToolBudget,
 } from "./worker-context-builder.js";
 import { buildWorkerHandoffs } from "./worker-handoff.js";
 
@@ -38,6 +33,14 @@ interface DispatcherContext extends ExecutionScope {
   nested: boolean;
   createExecution: typeof import("./execution.js").createExecution;
   subagentToolCatalog: typeof import("./execution.js").subagentToolCatalog;
+}
+
+export interface SubagentDispatchOptions {
+  toolGroups?: string[] | undefined;
+  skills?: string[] | undefined;
+  handoffFrom?: string | undefined;
+  progress?: string | undefined;
+  budget?: WorkerBudgetOverride | undefined;
 }
 
 export function createDispatcher({
@@ -60,7 +63,6 @@ export function createDispatcher({
   createExecution,
   subagentToolCatalog,
 }: DispatcherContext) {
-  const workerBudgets = new Map<string, WorkerBudget>();
   const runResearchUrls = new Set<string>();
   const runResearchQueries = new Set<string>();
   const runResearchRecords: { recordId: string; tool: string; query: string; urls: string[] }[] =
@@ -72,7 +74,7 @@ export function createDispatcher({
     rawName: string,
     tasks: string[],
     toolContext: ToolContext,
-    requestedBudget?: Parameters<BuiltinToolHandlers["delegate"]>[3],
+    requestedBudget?: SubagentDispatchOptions,
     previous?: SubagentSession,
   ) {
     const canonicalName = resolveTemplateAlias(rawName);
@@ -83,19 +85,6 @@ export function createDispatcher({
 
     const definition = options.configure(template.agent);
     const policy = template.policy;
-    const priorBudget = previous && workerBudgets.get(previous.sessionId);
-    if (priorBudget && !priorBudget.canRestart) {
-      trace(
-        `${canonicalName}.budget_exhausted`,
-        JSON.stringify({ sessionId: previous.sessionId, spent: priorBudget.spent }),
-      );
-      return {
-        status: "budget_reached",
-        sessionId: previous.sessionId,
-        recordIds: previous.rounds[0]?.recordIds,
-        gap: "该子任务本轮已用完执行预算，请直接基于已有交接作答并标注缺口。",
-      };
-    }
 
     const allowed = subagentToolCatalog(definition, policy, options.catalogFor(definition.id));
     const configuredCatalog = filterCatalogByToolGroups(allowed, requestedBudget?.toolGroups);
@@ -155,10 +144,6 @@ export function createDispatcher({
     const taskState = effectiveTasks.map((task) => {
       const sessionId = previous?.sessionId ?? crypto.randomUUID();
       const checkpoints: string[] = [];
-      const workerBudget = priorBudget ?? new WorkerBudget(definition.budget.softTotalTokens);
-      if (!options.live?.question) {
-        workerBudgets.set(sessionId, workerBudget);
-      }
       const control = new WorkerControl(
         sessionId,
         task,
@@ -169,7 +154,6 @@ export function createDispatcher({
       );
       return {
         sessionId,
-        workerBudget,
         workerSkills: new Set<string>(),
         resumeSkills: previous?.skillKeys ?? [],
         checkpoints,
@@ -178,12 +162,6 @@ export function createDispatcher({
       };
     });
 
-    const depth = requestedBudget?.depth;
-    const deep =
-      depth === "deep" ||
-      canonicalName === "heavy" ||
-      (requestedBudget?.maxToolRounds ?? 0) > 4 ||
-      (requestedBudget?.maxToolCalls ?? 0) > 8;
     const defaultCommand = configuredCatalog.find(
       (entry) => entry.defaultWorkspaceCommand,
     )?.contract;
@@ -193,11 +171,7 @@ export function createDispatcher({
         : defaultCommand?.name === "sandbox_exec"
           ? "sandbox_host_exec"
           : undefined;
-    const childCatalog = (
-      deep
-        ? configuredCatalog
-        : configuredCatalog.filter((entry) => entry.contract.name !== "research_checkpoint")
-    ).filter((entry) => entry.contract.name !== wrongExecTool);
+    const childCatalog = configuredCatalog.filter((entry) => entry.contract.name !== wrongExecTool);
     const childAllowedTools = childCatalog.map((entry) => entry.contract.name);
     const childLazyRuntime = new LazyToolRuntime(childCatalog);
     const subagentMemoryCard = memoryService.buildSubagentCard(
@@ -230,26 +204,11 @@ export function createDispatcher({
       checkpointsFor: (idx) => taskState[idx]?.checkpoints ?? [],
     });
 
-    // Each concurrent worker gets its own healthy budget (no brittle 16 / N or per-tier hardcoding).
-    const { calls: effectiveToolCalls, rounds: effectiveToolRounds } = resolveWorkerToolBudget(
+    const child = buildChildAgentDefinition({
       definition,
-      {
-        depth,
-        maxToolCalls: requestedBudget?.maxToolCalls,
-        maxToolRounds: requestedBudget?.maxToolRounds,
-        tightCap: Boolean(priorBudget),
-      },
-    );
-
-    const buildChild = (calls: number, rounds: number): AgentDefinition =>
-      buildChildAgentDefinition({
-        definition,
-        parentAgent: agent,
-        childAllowedTools,
-        calls,
-        rounds,
-      });
-    const child = buildChild(effectiveToolCalls, effectiveToolRounds);
+      childAllowedTools,
+      budgetOverride: requestedBudget?.budget,
+    });
 
     if (guides.length) {
       trace(
@@ -261,33 +220,28 @@ export function createDispatcher({
       previous ? "subagent.resume" : "subagent.dispatch",
       JSON.stringify({
         template: canonicalName,
-        ...(depth ? { depth } : {}),
         ...(requestedBudget?.toolGroups?.length ? { toolGroups: requestedBudget.toolGroups } : {}),
         ...(requestedBudget?.handoffFrom ? { handoffFrom: requestedBudget.handoffFrom } : {}),
+        ...(requestedBudget?.budget ? { budget: requestedBudget.budget } : {}),
         ...(guides.length ? { guides: guides.map((g) => g.name) } : {}),
         sessionIds: taskState.map((t) => t.sessionId),
         count: effectiveTasks.length,
-        maxToolCalls: effectiveToolCalls,
-        maxToolRounds: effectiveToolRounds,
       }),
     );
 
     const runSingleTask = async (task: string, taskIndex: number) => {
-      const { control, workerBudget } = taskState[taskIndex]!;
+      const { control } = taskState[taskIndex]!;
       const contextGetter = childContextFor(taskIndex);
-      const attempt = (childDef: AgentDefinition, calls: number, rounds: number, retry = false) =>
+      const attempt = (childDef: AgentDefinition, retry = false) =>
         runner.run(
           childDef,
           {
             input: task,
-            workerBudget,
             ...(previous ? { resumedFromRunId: previous.runId } : {}),
             get context() {
               return contextGetter();
             },
             volatileTail: buildWorkerVolatileTail({
-              calls,
-              rounds,
               guides,
               hasResumed: Boolean(resumed),
               hasHandoff: Boolean(handoff),
@@ -314,29 +268,15 @@ export function createDispatcher({
         );
 
       try {
-        return await attempt(child, effectiveToolCalls, effectiveToolRounds);
+        return await attempt(child);
       } catch (firstError) {
         control.signal.throwIfAborted();
-        if (
-          firstError instanceof ToolPolicyError ||
-          options.live?.question ||
-          !workerBudget.canRestart
-        )
-          throw firstError;
-        const remainingLedgerTools = Math.max(0, ledger.maxToolCalls - ledger.toolCalls);
+        if (firstError instanceof ToolPolicyError || options.live?.question) throw firstError;
         const remainingLedgerModels = Math.max(0, ledger.maxModelCalls - ledger.modelCalls);
         if (remainingLedgerModels < 2) throw firstError;
-        const retryCalls = Math.min(
-          remainingLedgerTools,
-          Math.max(2, Math.floor(effectiveToolCalls * 0.5)),
-        );
-        const retryRounds = Math.max(1, Math.floor(effectiveToolRounds * 0.5));
         const reason = firstError instanceof Error ? firstError.message : "unknown error";
-        trace(
-          "subagent.retry_decayed",
-          JSON.stringify({ template: canonicalName, reason, retryCalls, retryRounds }),
-        );
-        return attempt(buildChild(retryCalls, retryRounds), retryCalls, retryRounds, true);
+        trace("subagent.retry", JSON.stringify({ template: canonicalName, reason }));
+        return attempt(child, true);
       }
     };
 
@@ -386,10 +326,7 @@ export function createDispatcher({
 
     await notice;
     toolContext.signal.throwIfAborted();
-    const ledgerExhausted =
-      ledger.modelCalls >= ledger.maxModelCalls ||
-      ledger.toolCalls >= ledger.maxToolCalls ||
-      ledger.outputTokens >= ledger.maxOutputTokens;
+    const ledgerExhausted = isLedgerSafetyCapReached(ledger);
     for (const [index, outcome] of outcomes.entries()) {
       if (taskState[index]?.control.stopped) continue;
       if (

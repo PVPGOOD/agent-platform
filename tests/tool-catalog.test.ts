@@ -8,7 +8,7 @@ import {
   sandboxPatchFileSchema,
   ToolPolicyError,
   ToolRegistry,
-  type DelegateBudget,
+  type SubagentSpawnInput,
   type ToolContext,
 } from "@agent-platform/tools";
 
@@ -30,21 +30,21 @@ test("the tool catalog advertises only registered templates allowed for the call
   );
   for (const id of ["worker.fast", "worker.heavy", "system.guard", "unregistered"]) {
     assert.deepEqual(delegationTemplates(id), []);
-    assert.ok(!agentToolCatalog(id).some(({ contract }) => contract.name === "agent_delegate"));
+    assert.ok(!agentToolCatalog(id).some(({ contract }) => contract.name === "subagent_spawn"));
   }
 
   const audit: boolean[] = [];
   const registry = new ToolRegistry((entry) => audit.push(entry.ok));
   let calls = 0;
-  let lastBudget: DelegateBudget | undefined;
+  let lastInput: SubagentSpawnInput | undefined;
   for (const entry of agentToolCatalog("chat.main")) {
     registry.register(
       entry.bind({
         read: () => [],
-        delegate: async (template, tasks, _ctx, budget) => {
+        subagentSpawn: async (input) => {
           calls++;
-          lastBudget = budget;
-          return { template, tasks };
+          lastInput = input;
+          return { tier: input.tier, tasks: input.tasks };
         },
       }),
     );
@@ -54,30 +54,41 @@ test("the tool catalog advertises only registered templates allowed for the call
     role: "admin",
     conversationId: "test-conversation",
     runId: "test-run",
-    allowedTools: ["agent_delegate"],
+    allowedTools: ["subagent_spawn"],
     signal: new AbortController().signal,
   };
-  const allowed = { template: "research", tasks: ["verify official docs"] };
+  const allowed = { tier: "fast", tasks: ["verify official docs"] };
   await assert.rejects(
-    registry.call("agent_delegate", { ...allowed, template: "system.guard" }, context),
+    registry.call("subagent_spawn", { ...allowed, tier: "system.guard" }, context),
   );
   await assert.rejects(
-    registry.call("agent_delegate", allowed, { ...context, allowedTools: [] }),
+    registry.call("subagent_spawn", allowed, { ...context, allowedTools: [] }),
     ToolPolicyError,
   );
   assert.equal(calls, 0);
-  assert.deepEqual(await registry.call("agent_delegate", allowed, context), allowed);
+  assert.deepEqual(await registry.call("subagent_spawn", allowed, context), allowed);
   assert.equal(calls, 1);
   assert.deepEqual(
     await registry.call(
-      "agent_delegate",
-      { ...allowed, maxToolCalls: 16, maxToolRounds: 6 },
+      "subagent_spawn",
+      { ...allowed, budget: { wallMs: 90_000, maxOutputTokens: 16_384, reasoningEffort: "high" } },
       context,
     ),
     allowed,
   );
-  assert.deepEqual(lastBudget, { maxToolCalls: 16, maxToolRounds: 6 });
-  assert.deepEqual(audit, [false, false, true, true]);
+  assert.deepEqual(lastInput?.budget, {
+    wallMs: 90_000,
+    maxOutputTokens: 16_384,
+    reasoningEffort: "high",
+  });
+  await assert.rejects(
+    registry.call(
+      "subagent_spawn",
+      { ...allowed, depth: "quick", maxToolCalls: 16, maxToolRounds: 6 },
+      context,
+    ),
+  );
+  assert.deepEqual(audit, [false, false, true, true, false]);
 });
 
 test("compact patch signatures show required edit fields without copying nested schemas", () => {

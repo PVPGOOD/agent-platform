@@ -38,10 +38,7 @@ export const fastWorkerAgent: AgentDefinition = {
     "tool_exec",
   ],
   budget: {
-    wallMs: 120_000,
-    maxOutputTokens: 8_192,
-    maxOutputCharacters: 24_000,
-    softTotalTokens: 180_000,
+    wallMs: 180_000,
   },
   get instruction() {
     return loadWorkerInstruction(
@@ -69,10 +66,7 @@ export const heavyWorkerAgent: AgentDefinition = {
     "tool_exec",
   ],
   budget: {
-    wallMs: 240_000,
-    maxOutputTokens: 16_384,
-    maxOutputCharacters: 24_000,
-    softTotalTokens: 360_000,
+    wallMs: 360_000,
   },
   get instruction() {
     return loadWorkerInstruction(

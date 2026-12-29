@@ -16,7 +16,7 @@ import type {
 import { AgentRunner } from "../agents/runner.js";
 import { LazyToolRuntime } from "@agent-platform/tools";
 import { prepareTurnEvidence } from "./turn-evidence.js";
-import { createExecution, subagentToolCatalog } from "../agents/execution.js";
+import { createExecution, eagerModelTools, subagentToolCatalog } from "../agents/execution.js";
 import { SubagentSupervisor } from "../agents/subagent-supervisor.js";
 import { SupervisorDeliveryBridge } from "./supervisor-delivery.js";
 import { actorContext, formatLocalTime, type SystemEventContextItem } from "../agents/context.js";
@@ -128,6 +128,8 @@ export class AgentPlatform {
       coordinator: this.coordinator,
       agent,
       configure,
+      mainTools: (definition, role) =>
+        eagerModelTools(this.tools(definition.id), definition.allowedTools, role),
       signal: this.abort.signal,
     });
     this.supervisor = new SubagentSupervisor({
@@ -406,10 +408,6 @@ export class AgentPlatform {
         : "";
       const agent: AgentDefinition = {
         ...configured,
-        budget: {
-          ...configured.budget,
-          wallMs: Math.max(configured.budget.wallMs, 300_000),
-        },
         ...(extraInstruction
           ? { instruction: `${configured.instruction}\n${extraInstruction}` }
           : {}),
@@ -570,7 +568,7 @@ export class AgentPlatform {
           ? "若引用里有多个可选对象，用户只用单数指代且未明确选哪一个，只用一句简短问句列出候选名称让用户选择，等确认后再执行。"
           : "",
         execOptions?.selection
-          ? "只聚焦选定方向。需补查时在 agent_resume 的 progress 中先回应浅查所得（用 researchSession.sessionId，不用 id；若没有会话才新建）。聚焦关键事实和一手出处，按默认预算查一轮。收到交接后直接回答，只有关键矛盾才回查。"
+          ? "只聚焦选定方向。需补查时通过 subagent_spawn（携带 handoffFrom: researchSession.sessionId）或 subagent_control(resume) 推进；聚焦关键事实和一手出处，收到交接后直接回答，只有关键矛盾才回查。"
           : "",
         session
           ? "仅回答本次推进的问题。先看对话与 researchSession，足够就直接答。缺原文细节时自己用 research_read 或 research_search 查已有记录。只有新证据缺口或需要更新才派子执行器补查。"
@@ -624,7 +622,6 @@ export class AgentPlatform {
           },
           ...(!recoveryReply && turnGuidance ? { volatileTail: turnGuidance } : {}),
           signal: this.abort.signal,
-          toolUseLimits: new Map([["agent_delegate", 2]]),
           ...(onSegment ? { onSegment } : {}),
           ...(hasPendingMidRunUpdates ? { hasPendingMidRunUpdates } : {}),
           ...(midRunHooks

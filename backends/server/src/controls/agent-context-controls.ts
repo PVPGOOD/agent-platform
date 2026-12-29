@@ -87,12 +87,20 @@ export function agentGetSettings(rt: ControlRuntime, input: z.infer<typeof agent
     temperature,
     reasoningEffort,
     ...(guardEnabled !== undefined ? { guardEnabled } : {}),
-    maxContextTokens: budget.maxContextTokens ?? null,
-    primaryModelContextWindow,
-    effectiveContextBudget: resolveContextBudget(
-      primaryModelContextWindow,
-      budget.maxContextTokens,
-    ),
+    wallMs: budget.wallMs,
+    maxOutputTokens: budget.maxOutputTokens ?? null,
+    ...(target.id === chatAgent.id
+      ? {
+          maxContextTokens: budget.maxContextTokens ?? null,
+          primaryModelContextWindow,
+          effectiveContextBudget: resolveContextBudget(
+            primaryModelContextWindow,
+            budget.maxContextTokens,
+          ),
+        }
+      : {
+          primaryModelContextWindow,
+        }),
     ...(!input.agentId
       ? {
           otherAgents: allAgents
@@ -105,6 +113,8 @@ export function agentGetSettings(rt: ControlRuntime, input: z.infer<typeof agent
               modelNames: formatNames(item.binding.models),
               temperature: item.binding.temperature,
               reasoningEffort: item.binding.reasoningEffort ?? null,
+              wallMs: item.binding.budget.wallMs,
+              maxOutputTokens: item.binding.budget.maxOutputTokens ?? null,
               ...(item.binding.guardEnabled !== undefined
                 ? { guardEnabled: item.binding.guardEnabled }
                 : {}),
@@ -127,8 +137,16 @@ export function configureAgent(
   if (targetAgentId !== "system.guard" && input.guardEnabled !== undefined) {
     return { error: "仅 system.guard 支持 guardEnabled 开关" };
   }
-  const { agentId: _agentId, maxContextTokens, ...rest } = input;
+  if (targetAgentId !== chatAgent.id && input.maxContextTokens !== undefined) {
+    return { error: "仅 chat.main 支持工作上下文上限（maxContextTokens）" };
+  }
+  const { agentId: _agentId, wallMs, maxOutputTokens, maxContextTokens, ...rest } = input;
   const nextBudget = { ...current.budget };
+  if (wallMs !== undefined) nextBudget.wallMs = wallMs;
+  if (maxOutputTokens !== undefined) {
+    if (maxOutputTokens === null) delete nextBudget.maxOutputTokens;
+    else nextBudget.maxOutputTokens = maxOutputTokens;
+  }
   if (maxContextTokens !== undefined) {
     if (maxContextTokens === null) delete nextBudget.maxContextTokens;
     else nextBudget.maxContextTokens = maxContextTokens;
@@ -160,6 +178,16 @@ export function configureAgent(
     );
   if (current.temperature !== next.data.temperature)
     changes.push(`温度：${current.temperature ?? "自动"} → ${next.data.temperature ?? "自动"}`);
+  if (current.budget.wallMs !== next.data.budget.wallMs) {
+    changes.push(
+      `执行超时：${Math.round(current.budget.wallMs / 1000)}s → ${Math.round(next.data.budget.wallMs / 1000)}s`,
+    );
+  }
+  if (current.budget.maxOutputTokens !== next.data.budget.maxOutputTokens) {
+    const prevOut = current.budget.maxOutputTokens ?? "模型默认";
+    const nextOut = next.data.budget.maxOutputTokens ?? "模型默认";
+    changes.push(`单次输出上限：${prevOut} → ${nextOut}`);
+  }
   if (current.budget.maxContextTokens !== next.data.budget.maxContextTokens) {
     const prevCap = current.budget.maxContextTokens ?? "默认";
     const nextCap = next.data.budget.maxContextTokens ?? "默认";

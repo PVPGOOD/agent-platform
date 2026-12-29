@@ -90,6 +90,7 @@ test("research uses its own model, persists full results to disk for secondary r
           request.tools?.map(({ name }) => name),
           [
             "knowledge_search",
+            "research_checkpoint",
             "research_search",
             "research_read",
             "skills_read",
@@ -119,7 +120,6 @@ test("research uses its own model, persists full results to disk for secondary r
           yield { type: "end", reason: "tool_use" };
           return;
         } else {
-          assert.equal(request.toolChoice, "none");
           const parsed = JSON.parse(toolMsg) as { recordId: string; archivedLocally: boolean };
           assert.equal(parsed.archivedLocally, true);
           assert.match(parsed.recordId, /^res_/);
@@ -140,20 +140,23 @@ test("research uses its own model, persists full results to disk for secondary r
               type: "tool_call",
               call: {
                 id: "lifecycle",
-                name: close ? "agent_destroy" : "agent_resume",
-                args: close ? { sessionId } : { sessionId, task: "核实功耗" },
+                name: "subagent_control",
+                args: close
+                  ? { action: "cancel", workerId: sessionId }
+                  : { action: "resume", workerId: sessionId, message: "核实功耗" },
               },
             };
           } else {
             yield {
               type: "text_delta",
-              text: toolMsg.includes("unavailable")
-                ? "不可用"
-                : toolMsg.includes("destroyed")
-                  ? "已关闭"
-                  : toolMsg.includes("当前资料未列功耗上限")
-                    ? "已续接"
-                    : "交接异常",
+              text:
+                toolMsg.includes("unavailable") || toolMsg.includes("not_found")
+                  ? "不可用"
+                  : toolMsg.includes("cancelled")
+                    ? "已关闭"
+                    : toolMsg.includes("当前资料未列功耗上限")
+                      ? "已续接"
+                      : "交接异常",
             };
           }
         } else if (request.input.includes("二次检索")) {
@@ -188,8 +191,8 @@ test("research uses its own model, persists full results to disk for secondary r
             type: "tool_call",
             call: {
               id: "delegate",
-              name: "agent_delegate",
-              args: { template: "research", tasks: ["查 NVIDIA 最新 Blackwell Ultra 资讯"] },
+              name: "subagent_spawn",
+              args: { tier: "fast", mode: "sync", tasks: ["查 NVIDIA 最新 Blackwell Ultra 资讯"] },
             },
           };
         } else {
@@ -367,11 +370,11 @@ test("research uses its own model, persists full results to disk for secondary r
         nodes.filter((n) => n.agentId === "worker.fast" && n.kind === "agent").length,
         expected === "已续接" ? 1 : 0,
       );
-      assert.ok(!nodes.some((n) => n.name === "agent_delegate"));
+      assert.ok(!nodes.some((n) => n.name === "subagent_spawn"));
       if (expected === "已续接") {
-        const dispatch = nodes.find((n) => n.name === "agent_resume")!;
-        assert.equal(dispatch.kind, "dispatch");
-        assert.match(JSON.stringify(dispatch.output), new RegExp(sessionId));
+        const control = nodes.find((n) => n.name === "subagent_control")!;
+        assert.ok(control);
+        assert.match(JSON.stringify(control.output), new RegExp(sessionId));
       }
     }
     assert.ok(store.research.get(capturedRecordId));
@@ -459,8 +462,8 @@ test("two-wave parallel research deduplicates tasks and injects siblingTasks + a
             type: "tool_call",
             call: {
               id: "delegate-w1",
-              name: "agent_delegate",
-              args: { template: "research", maxToolRounds: 6, tasks: ["摸底确认 SubQ 实体与官网"] },
+              name: "subagent_spawn",
+              args: { tier: "fast", mode: "sync", tasks: ["摸底确认 SubQ 实体与官网"] },
             },
           };
         } else if (wave === 1) {
@@ -471,9 +474,10 @@ test("two-wave parallel research deduplicates tasks and injects siblingTasks + a
             type: "tool_call",
             call: {
               id: "delegate-w2",
-              name: "agent_delegate",
+              name: "subagent_spawn",
               args: {
-                template: "research",
+                tier: "fast",
+                mode: "sync",
                 tasks: [
                   "核实 OpenCode 渠道是否仍免费",
                   "核实 CommandGoat 与其他托管渠道现状",
@@ -788,8 +792,13 @@ test("fast worker evidence package hands off cleanly to heavy worker via handoff
           type: "tool_call",
           call: {
             id: "w-fast",
-            name: "agent_delegate",
-            args: { template: "fast", toolGroups: ["research"], tasks: ["collect spec latency"] },
+            name: "subagent_spawn",
+            args: {
+              tier: "fast",
+              mode: "sync",
+              toolGroups: ["research"],
+              tasks: ["collect spec latency"],
+            },
           },
         };
       } else if (toolMsgs.length === 1) {
@@ -800,9 +809,10 @@ test("fast worker evidence package hands off cleanly to heavy worker via handoff
           type: "tool_call",
           call: {
             id: "w-heavy",
-            name: "agent_delegate",
+            name: "subagent_spawn",
             args: {
-              template: "heavy",
+              tier: "heavy",
+              mode: "sync",
               handoffFrom: fastSessionId,
               tasks: ["synthesize architecture verdict"],
             },

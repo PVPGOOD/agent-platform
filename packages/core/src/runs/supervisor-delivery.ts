@@ -1,5 +1,6 @@
-import { now } from "@agent-platform/protocol";
+import { now, type Role } from "@agent-platform/protocol";
 import type { AgentDefinition } from "@agent-platform/domains";
+import type { ModelTool } from "@agent-platform/models";
 import type {
   ArchivedMessage,
   DeliveryRecord,
@@ -24,6 +25,7 @@ export interface SupervisorDeliveryDeps {
   coordinator: RunCoordinator;
   agent: () => AgentDefinition;
   configure: (definition: AgentDefinition) => AgentDefinition;
+  mainTools?: (definition: AgentDefinition, role: Role) => readonly ModelTool[];
   signal: AbortSignal;
 }
 
@@ -216,6 +218,10 @@ export class SupervisorDeliveryBridge {
         endedAt: now(),
         durationMs: Math.max(0, Date.now() - nodeStartMs),
         ...(synthesized.modelId ? { modelId: synthesized.modelId } : {}),
+        ...(synthesized.providerId ? { providerId: synthesized.providerId } : {}),
+        ...(synthesized.remoteModelId ? { remoteModelId: synthesized.remoteModelId } : {}),
+        ...(synthesized.usage ? { usage: synthesized.usage } : {}),
+        simulated: synthesized.simulated,
         output: {
           decision: decision.decision,
           triggerReason: reason,
@@ -314,16 +320,20 @@ export class SupervisorDeliveryBridge {
             output: rawText.slice(0, 6000),
             ...(record.error ? { error: record.error } : {}),
           })}`;
+      // Reuse `chat.main`'s exact eager tool schema list (with `maxToolRounds: 0`) so
+      // `toolsHash + systemHash + promptCacheKey` stay byte-identical to `chat.main`, hitting
+      // the same warm upstream replica & ~90%+ KV cache instead of cold-starting 12k tokens.
+      const frozenTools = this.deps.mainTools?.(mainAgent, record.role as Role);
       const synthesized = await this.deps.runner.run(
         {
           ...mainAgent,
-          allowedTools: [],
           maxToolRounds: 0,
         },
         {
           input: prompt,
           inputRole: "system",
           context: "",
+          ...(frozenTools?.length ? { frozenTools } : {}),
           signal: this.deps.signal,
           usageMeta: {
             conversationKey: record.conversationKey,
@@ -352,6 +362,10 @@ export class SupervisorDeliveryBridge {
         endedAt: now(),
         durationMs: Math.max(0, Date.now() - nodeStartMs),
         ...(synthesized.modelId ? { modelId: synthesized.modelId } : {}),
+        ...(synthesized.providerId ? { providerId: synthesized.providerId } : {}),
+        ...(synthesized.remoteModelId ? { remoteModelId: synthesized.remoteModelId } : {}),
+        ...(synthesized.usage ? { usage: synthesized.usage } : {}),
+        simulated: synthesized.simulated,
         output: {
           ...(isSilentVerify ? { decision: silentSkipped ? "silent" : "reply" } : {}),
           text: silentSkipped ? out || "NO_REPLY" : finalText,

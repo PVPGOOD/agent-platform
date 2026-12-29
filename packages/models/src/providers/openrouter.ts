@@ -165,7 +165,7 @@ export class OpenRouterProvider implements ModelProvider {
       messages,
       stream: true,
       streamOptions: { includeUsage: true },
-      maxTokens: request.maxOutputTokens,
+      ...(request.maxOutputTokens === undefined ? {} : { maxTokens: request.maxOutputTokens }),
       ...(p?.sessionAffinity !== false && frame.promptCacheKey
         ? { sessionId: frame.promptCacheKey }
         : {}),

@@ -129,7 +129,7 @@ export async function prepareTurnEvidence({
         )
       : undefined);
   const researchThreads =
-    !recoveryReply && agent.allowedTools.includes("agent_delegate")
+    !recoveryReply && agent.allowedTools.includes("subagent_spawn")
       ? store.runs.recentDeliveredResearch(archived, run.actorId, quotedResearchRun)
       : [];
   const researchThreadHints = researchThreads.map(({ id, messageId, createdAt }) => {
@@ -282,7 +282,7 @@ export async function prepareTurnEvidence({
   const selectedResearch = visibleResearchThreads.length ? researchThreads[match] : undefined;
   const reuseAllowed =
     !recoveryReply &&
-    agent.allowedTools.includes("agent_delegate") &&
+    agent.allowedTools.includes("subagent_spawn") &&
     turnIntent?.relation !== "new_topic";
   const active = reuseAllowed
     ? store.subagents

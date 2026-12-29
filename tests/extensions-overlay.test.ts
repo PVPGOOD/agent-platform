@@ -712,7 +712,7 @@ test("ExtensionPluginMcpAdapter validates static inputs in parseInput and conver
       const audits: ToolAudit[] = [];
       const registry = new ToolRegistry((entry) => audits.push(entry), undefined, false);
       for (const entry of adapter.tools()) {
-        registry.register(entry.bind({ read: () => ({}), delegate: async () => ({}) }));
+        registry.register(entry.bind({ read: () => ({}) }));
       }
       const ctx = {
         actorId: "u1",

@@ -1,5 +1,15 @@
 export { AgentRunner } from "./agents/runner.js";
 export {
+  EXECUTION_GUARDRAILS,
+  applyWorkerBudgetOverride,
+  createExecutionLedger,
+  isLedgerSafetyCapReached,
+  resolveMaxLoopTurns,
+  resolveMaxOutputCharacters,
+  resolveRequestMaxOutputTokens,
+  type ExecutionLedger,
+} from "./agents/execution-guardrails.js";
+export {
   partitionToolBatch,
   runToolBatchStages,
   type ToolBatchStage,

@@ -152,10 +152,8 @@ export class SubagentSupervisor {
         parentNodeId: ctx.toolContext.traceParentId ?? null,
         sandboxPaths: ctx.sandboxPaths,
         sessions: ctx.sessions,
-        depth: request.depth,
-        maxToolCalls: request.maxToolCalls,
-        maxToolRounds: request.maxToolRounds,
         initialReply: request.initialReply,
+        budget: request.budget,
       });
       ctx.trace?.(
         "subagent.spawn_async",
