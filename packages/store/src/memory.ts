@@ -22,6 +22,7 @@ export interface MemoryMeta {
   activation: MemoryActivation;
   scopeMode: MemoryScopeMode;
   tags: string[];
+  sensitive?: boolean;
 }
 
 export interface MemorySubjectSummary {
@@ -78,6 +79,7 @@ type RawEntry = Key &
     activation: string | null;
     scopeMode: string | null;
     tags: string | null;
+    sensitive: number | null;
   };
 export type MemoryEntry = Key &
   Version &
@@ -157,6 +159,22 @@ function parseTags(raw: string | null | undefined): string[] {
   }
 }
 
+const SENSITIVE_TAG_RE = /^(?:sensitive|private|私密|隐私)$/i;
+
+function resolveSensitive(
+  explicit: boolean | undefined,
+  subject: string,
+  scopeMode: MemoryScopeMode,
+  isPrivate: boolean,
+  tags: readonly string[],
+): boolean {
+  if (subject === "group") return false;
+  if (explicit === true) return true;
+  if (tags.some((tag) => SENSITIVE_TAG_RE.test(tag.trim()))) return true;
+  if (isPrivate && scopeMode === "conversation") return true;
+  return false;
+}
+
 function hydrate(row: RawEntry): MemoryEntry {
   const horizon = parseHorizon(row.horizon, row.slot, row.kind);
   const activation = parseActivation(row.activation, row.slot, row.kind, row.subject);
@@ -185,13 +203,14 @@ function hydrate(row: RawEntry): MemoryEntry {
     activation,
     scopeMode,
     tags: parseTags(row.tags),
+    sensitive: Boolean(row.sensitive),
   };
 }
 
 const entries = `SELECT m.id, m.conversation_key AS conversationId,
   coalesce(pg.name, (SELECT json_extract(cm.data,'$.message.conversation.name') FROM messages cm WHERE cm.conversation_key=m.conversation_key ORDER BY cm.rowid DESC LIMIT 1)) AS conversationName,
   m.subject, m.kind, m.slot,
-  m.horizon, m.activation, m.scope_mode AS scopeMode, m.tags,
+  m.horizon, m.activation, m.scope_mode AS scopeMode, m.tags, m.sensitive,
   pu.display_name AS subjectName, v.revision, v.content, v.status, v.source, v.evidence_id AS evidenceId,
   v.valid_from AS validFrom, v.valid_to AS validTo FROM memory_items m
   JOIN memory_versions v ON v.item_id=m.id
@@ -437,7 +456,8 @@ export class MemoryRepository {
     const isPrivate = message.message.conversation.kind === "private";
     const privateFilter = isPrivate
       ? ""
-      : ` AND NOT EXISTS (
+      : ` AND m.sensitive = 0
+          AND NOT EXISTS (
             SELECT 1 FROM messages pm
             WHERE pm.conversation_key = m.conversation_key
               AND json_extract(pm.data, '$.message.conversation.kind') = 'private'
@@ -479,7 +499,8 @@ export class MemoryRepository {
     const isPrivate = message.message.conversation.kind === "private";
     const privateFilter = isPrivate
       ? ""
-      : ` AND NOT EXISTS (
+      : ` AND m.sensitive = 0
+          AND NOT EXISTS (
             SELECT 1 FROM messages pm
             WHERE pm.conversation_key = m.conversation_key
               AND json_extract(pm.data, '$.message.conversation.kind') = 'private'
@@ -527,11 +548,11 @@ export class MemoryRepository {
       (item) => item.status === "active" && item.subject === "group",
     );
     const privateFilter = excludePrivateOther
-      ? ` AND (m.conversation_key = ? OR NOT EXISTS (
+      ? ` AND (m.conversation_key = ? OR (m.sensitive = 0 AND NOT EXISTS (
             SELECT 1 FROM messages pm
             WHERE pm.conversation_key = m.conversation_key
               AND json_extract(pm.data, '$.message.conversation.kind') = 'private'
-          ))`
+          )))`
       : "";
     const userStmt = this.db.sql.prepare(
       `${entries} WHERE m.subject = ? AND m.kind IN ('profile','preference')
@@ -883,13 +904,14 @@ export class MemoryRepository {
   private updateMeta(id: string, meta: MemoryMeta): void {
     this.db.sql
       .prepare(
-        `UPDATE memory_items SET horizon=?, activation=?, scope_mode=?, tags=?, meta_version=? WHERE id=?`,
+        `UPDATE memory_items SET horizon=?, activation=?, scope_mode=?, tags=?, sensitive=?, meta_version=? WHERE id=?`,
       )
       .run(
         meta.horizon,
         meta.activation,
         meta.scopeMode,
         JSON.stringify(normalizeTags(meta.tags)),
+        meta.sensitive ? 1 : 0,
         CURRENT_META_VERSION,
         id,
       );
@@ -915,23 +937,49 @@ export class MemoryRepository {
     const subject = group ? "group" : this.resolveMessageSubject(message);
     const key = { subject, kind, slot };
     const isPrivate = message.message.conversation.kind === "private";
+    const resolvedScopeMode = parseScopeMode(meta?.scopeMode, subject, isPrivate);
+    const resolvedTags = normalizeTags(meta?.tags);
+    const resolvedSensitive = resolveSensitive(
+      meta?.sensitive,
+      subject,
+      resolvedScopeMode,
+      isPrivate,
+      resolvedTags,
+    );
     const resolvedMeta: MemoryMeta = {
       horizon: parseHorizon(meta?.horizon, slot, kind),
       activation: parseActivation(meta?.activation, slot, kind, subject),
-      scopeMode: parseScopeMode(meta?.scopeMode, subject, isPrivate),
-      tags: normalizeTags(meta?.tags),
+      scopeMode: resolvedScopeMode,
+      tags: resolvedTags,
+      sensitive: resolvedSensitive,
     };
     const id = this.findOrCreate(message.conversationKey, key, resolvedMeta);
     const current = this.history(message.conversationKey, id)[0];
     if (current?.status === "disputed" || (group && current?.source === "operator")) return false;
     if (current?.validTo === null && current.content === content && !recordEvidenceUpdate) {
       // Refresh metadata if explicitly supplied and changed without rewriting identical content.
-      if (meta && (meta.horizon || meta.activation || meta.scopeMode || meta.tags)) {
+      if (
+        meta &&
+        (meta.horizon ||
+          meta.activation ||
+          meta.scopeMode ||
+          meta.tags ||
+          meta.sensitive !== undefined)
+      ) {
+        const nextScope = group ? "conversation" : (meta.scopeMode ?? current.scopeMode);
+        const nextTags = meta.tags ? normalizeTags(meta.tags) : current.tags;
         this.updateMeta(id, {
           horizon: meta.horizon ?? current.horizon,
           activation: meta.activation ?? current.activation,
-          scopeMode: group ? "conversation" : (meta.scopeMode ?? current.scopeMode),
-          tags: meta.tags ? normalizeTags(meta.tags) : current.tags,
+          scopeMode: nextScope,
+          tags: nextTags,
+          sensitive: resolveSensitive(
+            meta.sensitive ?? current.sensitive,
+            subject,
+            nextScope,
+            isPrivate,
+            nextTags,
+          ),
         });
       }
       return false;
@@ -945,17 +993,27 @@ export class MemoryRepository {
         .get(id, message.id)
     )
       return false;
+    const finalScopeMode = group
+      ? "conversation"
+      : (meta?.scopeMode ?? current?.scopeMode ?? resolvedMeta.scopeMode);
+    const finalTags = meta?.tags?.length
+      ? normalizeTags(meta.tags)
+      : current?.tags.length
+        ? current.tags
+        : resolvedMeta.tags;
+    const finalSensitive = resolveSensitive(
+      meta?.sensitive ?? current?.sensitive,
+      subject,
+      finalScopeMode,
+      isPrivate,
+      finalTags,
+    );
     this.updateMeta(id, {
       horizon: meta?.horizon ?? current?.horizon ?? resolvedMeta.horizon,
       activation: meta?.activation ?? current?.activation ?? resolvedMeta.activation,
-      scopeMode: group
-        ? "conversation"
-        : (meta?.scopeMode ?? current?.scopeMode ?? resolvedMeta.scopeMode),
-      tags: meta?.tags?.length
-        ? normalizeTags(meta.tags)
-        : current?.tags.length
-          ? current.tags
-          : resolvedMeta.tags,
+      scopeMode: finalScopeMode,
+      tags: finalTags,
+      sensitive: finalSensitive,
     });
     this.write(
       id,
@@ -967,6 +1025,30 @@ export class MemoryRepository {
     );
     const insert = this.db.sql.prepare("INSERT INTO memory_evidence VALUES (?,?,?)");
     for (const messageId of evidence) insert.run(id, (current?.revision ?? 0) + 1, messageId);
+    // Deduplicate cross-conversation active global slots for the same user (retire stale duplicates
+    // in other conversations and identical-slot profile/preference twins).
+    if (!group && !finalSensitive && finalScopeMode === "global") {
+      const closedAt = now();
+      const dupes = this.db.sql
+        .prepare(
+          `SELECT m.id, v.revision
+           FROM memory_items m
+           JOIN memory_versions v ON v.item_id = m.id AND v.valid_to IS NULL
+           WHERE m.subject = ?
+             AND m.id <> ?
+             AND m.scope_mode = 'global'
+             AND m.sensitive = 0
+             AND lower(m.slot) = lower(?)
+             AND (m.kind = ? OR (m.kind IN ('profile','preference') AND v.content = ?))`,
+        )
+        .all(subject, id, slot, kind, content) as { id: string; revision: number }[];
+      for (const dupe of dupes) {
+        this.db.sql
+          .prepare("UPDATE memory_versions SET valid_to = ? WHERE item_id = ? AND revision = ?")
+          .run(closedAt, dupe.id, dupe.revision);
+        this.graph.remove(dupe.id);
+      }
+    }
     return true;
   }
 
@@ -990,11 +1072,20 @@ export class MemoryRepository {
         resolvedSubject = canonical;
       }
       const isPrivate = this.isPrivateConversation(conversation);
+      const resolvedScopeMode = parseScopeMode(meta?.scopeMode, resolvedSubject, isPrivate);
+      const resolvedTags = normalizeTags(meta?.tags);
       const resolvedMeta: MemoryMeta = {
         horizon: parseHorizon(meta?.horizon, key.slot, key.kind),
         activation: parseActivation(meta?.activation, key.slot, key.kind, resolvedSubject),
-        scopeMode: parseScopeMode(meta?.scopeMode, resolvedSubject, isPrivate),
-        tags: normalizeTags(meta?.tags),
+        scopeMode: resolvedScopeMode,
+        tags: resolvedTags,
+        sensitive: resolveSensitive(
+          meta?.sensitive,
+          resolvedSubject,
+          resolvedScopeMode,
+          isPrivate,
+          resolvedTags,
+        ),
       };
       const id = this.findOrCreate(
         conversation,
@@ -1235,8 +1326,8 @@ export class MemoryRepository {
     return String(
       this.db.sql
         .prepare(
-          `INSERT INTO memory_items (id, conversation_key, subject, kind, slot, horizon, activation, scope_mode, tags, meta_version)
-           VALUES (?,?,?,?,?,?,?,?,?,?)
+          `INSERT INTO memory_items (id, conversation_key, subject, kind, slot, horizon, activation, scope_mode, tags, sensitive, meta_version)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(conversation_key,subject,kind,slot) DO UPDATE SET slot=excluded.slot RETURNING id`,
         )
         .get(
@@ -1249,6 +1340,7 @@ export class MemoryRepository {
           meta.activation,
           meta.scopeMode,
           JSON.stringify(normalizeTags(meta.tags)),
+          meta.sensitive ? 1 : 0,
           CURRENT_META_VERSION,
         )?.id,
     );
