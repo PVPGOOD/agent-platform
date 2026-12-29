@@ -14,8 +14,12 @@ import {
   runViewSchema,
   simulatorMessageSchema,
   simulatorResultSchema,
+  subagentControlActionSchema,
+  subagentControlResultSchema,
+  supervisedWorkerViewSchema,
   toolViewSchema,
 } from "@agent-platform/api-contracts";
+import { chatAgent } from "@agent-platform/domains";
 import { messageText } from "@agent-platform/protocol";
 import { BUILTIN_MOCK_CONNECTOR_ID, connectorHttpUrl } from "../../connectors/manager.js";
 import { HttpError } from "../../errors.js";
@@ -67,6 +71,67 @@ export function registerWorkbenchRoutes(ctx: RouteContext): void {
         return { deleted: true };
     }
   });
+  route("GET", "/conversations/:id/subagents", z.array(supervisedWorkerViewSchema), (request) => {
+    const conversationKey = id(request);
+    return store.subagents.listTasks(conversationKey, { limit: 12 }).map((rec) => ({
+      workerId: rec.workerId,
+      conversationKey: rec.conversationKey,
+      runId: rec.runId,
+      tier: rec.tier,
+      mode: rec.mode,
+      status: rec.status,
+      task: rec.task,
+      toolGroups: rec.toolGroups,
+      skills: rec.skills,
+      milestones: rec.milestones.filter((m) => !m.summary.startsWith("stage_check:")),
+      error: rec.error ?? null,
+      startedAt: rec.startedAt,
+      updatedAt: rec.updatedAt,
+      endedAt: rec.endedAt ?? null,
+    }));
+  });
+  route(
+    "POST",
+    "/subagents/:id/control",
+    subagentControlResultSchema,
+    (request) => {
+      const workerId = id(request);
+      const body = subagentControlActionSchema.parse(request.body);
+      const task = store.subagents.getTask(workerId);
+      if (!task) throw new HttpError(404, "NOT_FOUND", "子任务不存在");
+      const run = store.runs.get(task.runId);
+      const origin =
+        (run ? store.archive.messageById(task.conversationKey, run.messageId) : undefined) ??
+        store.archive.messages(task.conversationKey).at(-1);
+      if (!origin) throw new HttpError(404, "NOT_FOUND", "找不到对应会话消息");
+      const res = platform.supervisor.control(
+        {
+          action: body.action,
+          workerId,
+          ...(body.message ? { message: body.message } : {}),
+        },
+        {
+          archived: origin,
+          actorId: "console",
+          role: "owner",
+          parentAgent: configuration.agent(chatAgent),
+          runId: task.runId,
+        },
+      );
+      const detail =
+        "gap" in res && typeof res.gap === "string"
+          ? res.gap
+          : "message" in res && typeof res.message === "string"
+            ? res.message
+            : undefined;
+      return {
+        status: String(res.status ?? "ok"),
+        workerId,
+        ...(detail ? { detail } : {}),
+      };
+    },
+    subagentControlActionSchema,
+  );
   route("GET", "/conversations/:id/ingest-state", ingestStateSchema, (request) => {
     const conversationKey = id(request);
     const conv = store.archive.conversations().find((item) => item.id === conversationKey);

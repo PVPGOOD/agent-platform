@@ -12,6 +12,7 @@ import { useMessageFeed } from "./workbench/useMessageFeed.js";
 import { ConversationDirectory } from "./workbench/ConversationDirectory.js";
 import { ConversationDialogs } from "./workbench/ConversationDialogs.js";
 import { WorkbenchHeader } from "./workbench/WorkbenchHeader.js";
+import { SubagentControlBar } from "./workbench/SubagentControlBar.js";
 import { MessageComposer } from "./workbench/MessageComposer.js";
 import { MessageLog } from "./workbench/MessageLog.js";
 import { ExecutionInspector } from "./workbench/ExecutionInspector.js";
@@ -164,6 +165,11 @@ export function Workbench({
         <DockPanels visible={shown} compact={compact}>
           <section ref={panel} className="surface conversation-panel" aria-label="连接器会话">
             <WorkbenchHeader api={api} conversation={conversation} />
+            <SubagentControlBar
+              api={api}
+              conversationId={currentId ?? null}
+              onInspectRun={inspect}
+            />
             <MessageLog
               api={api}
               feed={feed}

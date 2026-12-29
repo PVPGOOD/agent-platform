@@ -15,3 +15,4 @@ export * from "./auth.js";
 export * from "./audit.js";
 export * from "./webhooks.js";
 export * from "./extensions.js";
+export * from "./subagents.js";
