@@ -142,6 +142,8 @@ export class OpenRouterProvider implements ModelProvider {
               }
             : {}),
         });
+      } else if (m.role === "system") {
+        messages.push({ role: "system", content: content(m.content, mark) });
       } else if (m.attachments?.length) {
         const parts: ChatContentItems[] = m.content ? [{ type: "text", text: m.content }] : [];
         for (const a of m.attachments) {

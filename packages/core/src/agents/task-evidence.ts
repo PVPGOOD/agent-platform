@@ -49,6 +49,17 @@ export class TaskEvidence {
     matches: number;
   }[] = [];
   private readonly history: Record<string, unknown>[] = [];
+  private readonly repos = new Map<
+    string,
+    {
+      cwd: string;
+      remoteUrl?: string;
+      branch?: string;
+      headSha?: string;
+      totalFiles?: number;
+      languages?: Record<string, number>;
+    }
+  >();
   private readonly filePaths = new Set<string>();
   private readFiles = 0;
   private failedReads = 0;
@@ -105,6 +116,43 @@ export class TaskEvidence {
     }
 
     // Host-owned sandbox & research primitives.
+    if (name === "sandbox_git_prepare") {
+      const cwd = (args as { cwd?: string } | null)?.cwd?.trim();
+      if (cwd && data.prepared === true) {
+        const prev = this.repos.get(cwd) ?? { cwd };
+        this.repos.set(cwd, {
+          ...prev,
+          ...(typeof data.remoteUrl === "string" ? { remoteUrl: data.remoteUrl } : {}),
+          ...(typeof data.branch === "string" ? { branch: data.branch } : {}),
+          ...(typeof data.headSha === "string" ? { headSha: data.headSha.slice(0, 12) } : {}),
+        });
+      }
+      return;
+    }
+    if (name === "sandbox_repo_topology") {
+      const cwd =
+        (typeof data.root === "string" && data.root.trim()) ||
+        (args as { cwd?: string } | null)?.cwd?.trim();
+      if (cwd) {
+        const stats =
+          data.stats && typeof data.stats === "object"
+            ? (data.stats as { totalFiles?: unknown; languages?: unknown })
+            : undefined;
+        const prev = this.repos.get(cwd) ?? { cwd };
+        this.repos.set(cwd, {
+          ...prev,
+          ...(typeof stats?.totalFiles === "number" ? { totalFiles: stats.totalFiles } : {}),
+          ...(stats?.languages && typeof stats.languages === "object"
+            ? {
+                languages: Object.fromEntries(
+                  Object.entries(stats.languages as Record<string, number>).slice(0, 6),
+                ),
+              }
+            : {}),
+        });
+      }
+      return;
+    }
     if (name === "sandbox_git_insights") {
       const cwd = (args as { cwd?: string } | null)?.cwd;
       const scope = { cwd: cwd?.slice(0, 180), selection: data.selection };
@@ -219,6 +267,7 @@ export class TaskEvidence {
       !sources.length &&
       !this.excerpts.size &&
       !this.history.length &&
+      !this.repos.size &&
       !this.searches.length &&
       !this.failedReads &&
       !this.partialRecords.size &&
@@ -228,6 +277,7 @@ export class TaskEvidence {
     return {
       evidenceScope: {
         ...(hasMetrics ? { metrics: this.metrics() } : {}),
+        ...(this.repos.size ? { repos: [...this.repos.values()].slice(0, 4) } : {}),
         ...(sources.length ? { sources } : {}),
         untrusted: true,
         ...(this.excerpts.size

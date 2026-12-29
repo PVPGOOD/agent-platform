@@ -5,24 +5,50 @@ import { STATE_BADGE, cacheRate } from "./trace-helpers.js";
 
 /**
  * Compact scannable overview of every subagent lifecycle in the current Run:
- * task brief -> step progression bar (LLM / Tool / Error) -> usage & jump action.
+ * lane switcher (`全部` / `主 Agent` / individual subagent cards) with
+ * step progression bar and usage metrics.
  */
 export function SubagentJourneyStrip({
   subagents,
   selectedId,
+  activeLane = "all",
   onSelect,
+  onSelectLane,
 }: {
   subagents: readonly SubagentGroup[];
   selectedId: string;
+  activeLane?: string;
   onSelect(id: string): void;
+  onSelectLane?(lane: string): void;
 }) {
   if (!subagents.length) return null;
 
   return (
     <section className="subagent-journey" aria-label="Subagent 历程总览">
       <div className="subagent-journey-head">
-        <span className="caption">Subagent 历程</span>
-        <span className="caption numeric">{number(subagents.length)} 个子任务</span>
+        <span className="caption">Subagent 历程 · {number(subagents.length)} 个子任务</span>
+        {onSelectLane && (
+          <div className="subagent-lane-tabs" role="tablist" aria-label="按 Agent 筛选链路">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeLane === "all"}
+              className={activeLane === "all" ? "is-active" : ""}
+              onClick={() => onSelectLane("all")}
+            >
+              全部
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeLane === "main"}
+              className={activeLane === "main" ? "is-active" : ""}
+              onClick={() => onSelectLane("main")}
+            >
+              主 Agent
+            </button>
+          </div>
+        )}
       </div>
       <div className="subagent-journey-grid">
         {subagents.map((sub, index) => {
@@ -32,14 +58,19 @@ export function SubagentJourneyStrip({
             sub.steps.reduce((acc, s) => acc + Math.max(0, s.durationMs ?? 0), 0),
           );
           const mark = sub.usageEstimated ? "≈" : "";
-          const isSelected = selectedId === sub.id;
+          const isSelected = activeLane === sub.id || selectedId === sub.id;
           return (
             <button
               key={sub.id}
               type="button"
               className={`subagent-journey-card ${isSelected ? "is-selected" : ""}`}
               aria-pressed={isSelected}
-              onClick={() => onSelect(sub.id)}
+              onClick={() => {
+                onSelect(sub.id);
+                if (onSelectLane) {
+                  onSelectLane(activeLane === sub.id ? "all" : sub.id);
+                }
+              }}
             >
               <div className="subagent-journey-top">
                 <span className="subagent-journey-title">

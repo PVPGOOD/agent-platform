@@ -52,10 +52,18 @@ export function mcpOffloadOptions(
   return undefined;
 }
 
-const SKIP_OFFLOAD_TOOLS = new Set(["skills_read", "agent_delegate", "agent_resume"]);
+const SKIP_OFFLOAD_TOOLS = new Set([
+  "skills_read",
+  "subagent_spawn",
+  "subagent_control",
+  "agent_delegate",
+  "agent_resume",
+]);
 
 const SKIP_REF_COMPACT_TOOLS = new Set([
   "skills_read",
+  "subagent_spawn",
+  "subagent_control",
   "agent_delegate",
   "agent_resume",
   "tool_discover",
@@ -143,7 +151,7 @@ export function sanitizeToolError(error: unknown): string {
       return `远端接口返回 HTTP ${httpMatch[1]}，请改用其他来源或跳过该目标`;
     }
     if (
-      /^解压失败|未找到|找不到|不存在|无效的|沙箱|路径|分支|不能包含|不支持|上限|截断|脚本|jsonPath|artifactId|recordId|Division by zero|Non-finite/i.test(
+      /^解压失败|代码符号分析失败|生成项目拓扑失败|生成调用链失败|工作目录|未找到|找不到|不存在|无效的|沙箱|路径|分支|不能包含|不支持|上限|截断|脚本|jsonPath|artifactId|recordId|Division by zero|Non-finite/i.test(
         raw,
       )
     ) {

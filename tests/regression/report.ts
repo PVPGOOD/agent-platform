@@ -38,15 +38,22 @@ function checkResearchPlan(
       node.state === "done" &&
       mainTurn(node) >= 0,
   );
+  const isWorkerAgent = (agentId: string | undefined) =>
+    agentId === "worker.fast" ||
+    agentId === "worker.heavy" ||
+    agentId === "research.agent" ||
+    agentId === "research.dig";
+  const isDispatchTool = (name: string) =>
+    name === "subagent_spawn" ||
+    name === "subagent_control" ||
+    name === "agent_delegate" ||
+    name === "agent_resume";
   const dispatches = nodes.filter(
     (node) =>
       node.kind === "dispatch" &&
-      (node.name === "agent_delegate" || node.name === "agent_resume") &&
+      isDispatchTool(node.name) &&
       mainTurn(node) >= 0 &&
-      nodes.some(
-        ({ parentId, agentId }) =>
-          parentId === node.id && (agentId === "research.agent" || agentId === "research.dig"),
-      ),
+      nodes.some(({ parentId, agentId }) => parentId === node.id && isWorkerAgent(agentId)),
   );
   const firstDispatch = dispatches[0];
   const sources = new Set<string>();
@@ -60,9 +67,7 @@ function checkResearchPlan(
     nodes
       .filter(
         ({ parentId, kind, agentId }) =>
-          parentId === dispatch.id &&
-          kind === "agent" &&
-          (agentId === "research.agent" || agentId === "research.dig"),
+          parentId === dispatch.id && kind === "agent" && isWorkerAgent(agentId),
       )
       .map((child) => {
         const turns = new Set(
@@ -95,9 +100,9 @@ function checkResearchPlan(
         };
       }),
   );
-  // Single-stage research.agent handles discovery + deep verification inside the subagent itself.
+  // Single-stage worker handles discovery + deep verification inside the subagent itself.
   const delegatedResearchMode =
-    discoveries.length === 0 && children.some(({ agentId }) => agentId === "research.agent");
+    discoveries.length === 0 && children.some(({ agentId }) => isWorkerAgent(agentId));
   if (delegatedResearchMode) {
     for (const child of children) {
       for (const node of child.results) {
@@ -159,7 +164,9 @@ export function researchPages(nodes: readonly ExecutionNode[]): ResearchPage[] {
   const pages = new Map<string, ResearchPage>();
   for (const node of nodes) {
     if (
-      node.agentId !== "research.agent" ||
+      (node.agentId !== "worker.fast" &&
+        node.agentId !== "worker.heavy" &&
+        node.agentId !== "research.agent") ||
       node.kind !== "tool" ||
       node.name !== "web_fetch" ||
       node.state !== "done" ||
@@ -262,8 +269,20 @@ export function evaluate(
         failures.push(`调用了非预期工具：${tool.name}`);
   }
   const maxCalls = scenario.toolPolicy?.maxCalls ?? scenario.maxToolCalls;
-  if (maxCalls !== undefined && tools.length > maxCalls)
-    failures.push(`工具调用次数过多（${tools.length} 次 > ${maxCalls}）`);
+  // Do not double-count `tool_call` dispatch wrappers alongside their already-recorded inner tool calls.
+  const effectiveToolCalls = tools.filter(
+    (tool) =>
+      tool.name !== "tool_call" ||
+      !tools.some(
+        (other) =>
+          other !== tool &&
+          other.agentId === tool.agentId &&
+          other.modelTurnId === tool.modelTurnId &&
+          other.name !== "tool_call",
+      ),
+  );
+  if (maxCalls !== undefined && effectiveToolCalls.length > maxCalls)
+    failures.push(`工具调用次数过多（${effectiveToolCalls.length} 次 > ${maxCalls}）`);
   if (scenario.toolPolicy) {
     const policy = scenario.toolPolicy;
     const matchTool = (name: string, pattern: string) =>

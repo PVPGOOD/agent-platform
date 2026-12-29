@@ -319,11 +319,19 @@ export async function createApplication(
       paused.connectors?.includes(connectorId) || paused.conversations?.includes(conversationKey),
     );
   });
-  configuration.onMainModelSwitch = (event) =>
+  configuration.onMainModelSwitch = (event) => {
+    broadcasts.notifyContext(
+      "model.switched",
+      "主对话模型已切换",
+      `主模型已由 ${event.fromModelId} 切换为 ${event.toModelId}（已按策略调度上下文衔接压缩）。`,
+      { scope: "all_groups" },
+      { fromModelId: event.fromModelId, toModelId: event.toModelId },
+    );
     platform.compactForModelSwitch(event.previousRouter, {
       fromModelId: event.fromModelId,
       toModelId: event.toModelId,
     });
+  };
   let serving = !deployment?.trial;
   app.addHook("onRequest", async (request) => {
     if (!serving) throw new HttpError(503, "STARTING", "平台正在启动");

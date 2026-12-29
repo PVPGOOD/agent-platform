@@ -474,6 +474,25 @@ export class ResearchRepository {
           }
         }
         text = lines.join("\n");
+      } else if (rootPayload && typeof rootPayload === "object" && !Array.isArray(rootPayload)) {
+        const obj = rootPayload as Record<string, unknown>;
+        const docField =
+          typeof obj.content === "string" && obj.content.includes("\n")
+            ? "content"
+            : typeof obj.text === "string" && obj.text.includes("\n")
+              ? "text"
+              : null;
+        if (docField) {
+          // Expand multi-line document fields (`content` / `text`) into real lines so
+          // `startLine`..`endLine` pagination and `grep` work naturally without JSON escape bloat.
+          const { [docField]: body, ...metadata } = obj;
+          const metaLines = Object.keys(metadata).length
+            ? serializeValueToJsonl(metadata).lines
+            : [];
+          text = [...metaLines, ...String(body).split(/\r?\n/)].join("\n");
+        } else {
+          text = serializeValueToJsonl(rootPayload).lines.join("\n");
+        }
       } else {
         text =
           typeof rootPayload === "string"

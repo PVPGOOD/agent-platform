@@ -33,7 +33,6 @@ export const chatAgent: AgentDefinition = {
     "send_message",
     "ask_question",
   ],
-  maxToolRounds: 8,
   budget: {
     wallMs: 300_000,
     maxOutputTokens: 16_384,

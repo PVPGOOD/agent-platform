@@ -79,7 +79,19 @@ export function registerMcpRoutes(ctx: RouteContext): void {
     "PUT",
     "/agents/:id/mcp",
     agentMcpViewSchema,
-    (request) => agentMcp.save(id(request), agentMcpSelectionSchema.parse(request.body)),
+    (request) => {
+      const agentId = id(request);
+      const before = agentMcp.view(agentId);
+      const res = agentMcp.save(agentId, agentMcpSelectionSchema.parse(request.body));
+      broadcasts.notifyContext(
+        "mcp.changed",
+        `Agent「${agentId}」工具分配已更新`,
+        `Agent「${agentId}」的可用 MCP 工具已由 ${before.toolIds.length} 个更新为 ${res.toolIds.length} 个。`,
+        { scope: "all_groups" },
+        { agentId, beforeCount: before.toolIds.length, afterCount: res.toolIds.length },
+      );
+      return res;
+    },
     agentMcpSelectionSchema,
   );
   route(
@@ -112,9 +124,23 @@ export function registerMcpRoutes(ctx: RouteContext): void {
     },
     builtinMcpPatchSchema,
   );
-  route("POST", "/mcp/builtins/:id/check", builtinMcpViewSchema, (request) =>
-    builtinMcps.check(id(request)),
-  );
+  route("POST", "/mcp/builtins/:id/check", builtinMcpViewSchema, async (request) => {
+    const serverId = id(request);
+    const before = builtinMcps.list().find((item) => item.id === serverId);
+    const beforeCount = before?.tools.length ?? 0;
+    const res = await builtinMcps.check(serverId);
+    const afterCount = res.tools.length;
+    broadcasts.notifyContext(
+      "mcp.changed",
+      `内置 MCP「${res.navLabel}」已完成同步检查`,
+      beforeCount !== afterCount
+        ? `内置 MCP「${res.navLabel}（${serverId}）」工具数已由 ${beforeCount} 个同步更新为 ${afterCount} 个（状态：${res.status}${res.statusSummary ? `，${res.statusSummary}` : ""}）。`
+        : `内置 MCP「${res.navLabel}（${serverId}）」已完成连接检查，当前共 ${afterCount} 个工具（状态：${res.status}${res.statusSummary ? `，${res.statusSummary}` : ""}）。`,
+      { scope: "all_groups" },
+      { serverId, kind: "builtin", beforeCount, afterCount, status: res.status },
+    );
+    return res;
+  });
   route(
     "POST",
     "/mcp/builtins/:id/ui/:viewId",
@@ -147,12 +173,37 @@ export function registerMcpRoutes(ctx: RouteContext): void {
     },
     z.unknown(),
   );
-  route("POST", "/mcp/:id/refresh", mcpCatalogSchema, (request) => mcp.refresh(id(request)));
+  route("POST", "/mcp/:id/refresh", mcpCatalogSchema, async (request) => {
+    const serverId = id(request);
+    const catalog = await mcp.refresh(serverId);
+    const server = catalog.servers.find((s) => s.id === serverId);
+    broadcasts.notifyContext(
+      "mcp.changed",
+      `外部 MCP「${serverId}」工具目录已刷新`,
+      `外部 MCP「${serverId}」已重新同步工具列表，当前共发现 ${server?.tools.length ?? 0} 个工具。`,
+      { scope: "all_groups" },
+      { serverId, kind: "external", totalToolCount: server?.tools.length ?? 0 },
+    );
+    return catalog;
+  });
   route(
     "PUT",
     "/mcp/tools/:id",
     mcpCatalogSchema,
-    (request) => mcp.review(id(request), mcpReviewSchema.parse(request.body)),
+    (request) => {
+      const toolId = id(request);
+      const parsed = mcpReviewSchema.parse(request.body);
+      const res = mcp.review(toolId, parsed);
+      const approved = Boolean(parsed.approval);
+      broadcasts.notifyContext(
+        "mcp.changed",
+        `外部 MCP 工具审核状态已更新`,
+        `外部工具「${toolId}」审核状态已更新（${approved ? "已批准" : "已撤销"}）。`,
+        { scope: "all_groups" },
+        { toolId, approved },
+      );
+      return res;
+    },
     mcpReviewSchema,
   );
 }

@@ -162,6 +162,7 @@ export class LiveRun {
       this.busy &&
       names.some((name) =>
         [
+          "subagent_control",
           "agent_status",
           "agent_compact",
           "agent_pause",

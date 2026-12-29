@@ -243,7 +243,7 @@ export class PlatformControls {
         compactInput,
         "admin_write",
         (input, ctx) => compactContext(rt, input, ctx),
-        60_000,
+        90_000,
       ),
       define(
         "platform_adjust_context",

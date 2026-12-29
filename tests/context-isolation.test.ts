@@ -62,7 +62,8 @@ test("research_search and research_read isolate records per conversation, hide i
     // Research archive is persisted as compact .jsonl by default.
     assert.ok(recA.filePath.endsWith(".jsonl"));
 
-    // Conversation A reads its own record without leaking envelope metadata (conversationKey/runId).
+    // Conversation A reads its own record without leaking envelope metadata (conversationKey/runId),
+    // and multi-line document payloads expand into real lines for clean startLine..endLine pagination.
     const ownRead = store.research.read({
       recordId: recA.recordId,
       conversationKey: "mock:group-a",
@@ -70,6 +71,17 @@ test("research_search and research_read isolate records per conversation, hide i
     assert.ok("content" in ownRead);
     assert.doesNotMatch(ownRead.content, /conversationKey|run-secret-a/);
     assert.match(ownRead.content, /limit is set to 200/);
+    assert.ok(ownRead.totalLines >= 4);
+
+    const pagedRead = store.research.read({
+      recordId: recA.recordId,
+      conversationKey: "mock:group-a",
+      startLine: 3,
+      endLine: 4,
+    });
+    assert.ok("content" in pagedRead);
+    assert.match(pagedRead.content, /Currently that limit is set to 200/);
+    assert.match(pagedRead.content, /Recovered at 17:06 UTC/);
 
     // Mixed-language multi-term search falls back to OR so English records match Chinese+English queries.
     const mixedHits = store.research.search({
@@ -1779,6 +1791,68 @@ test("memory batching defers under 15 messages, flushes before compaction, and r
     );
   } finally {
     await platform.stop();
+    store.close();
+  }
+});
+
+test("memory_items sensitive column physically isolates group recall and deduplicates cross-conversation global slots", () => {
+  const store = new PlatformStore(":memory:");
+  try {
+    const g1Evt = event(1, "我平时爱喝大杯加浓美式", false);
+    g1Evt.payload.message.conversation.conversationId = "group-1";
+    const g2Evt = event(2, "我平时也喝大杯加浓美式，偶尔换燕麦拿铁", false);
+    g2Evt.payload.message.conversation.conversationId = "group-2";
+    const dmEvt = event(3, "我私下记录一个体检隐私指标", false);
+    dmEvt.payload.message.conversation = {
+      platform: "mock",
+      conversationId: "dm-1",
+      kind: "private",
+      name: "DM",
+    };
+
+    const m1 = store.archive.ingest("mock", g1Evt)!;
+    const m2 = store.archive.ingest("mock", g2Evt)!;
+    const mDm = store.archive.ingest("mock", dmEvt)!;
+
+    // 1) Cross-conversation global slot dedup: capturing same global slot in group-2 retires group-1 duplicate.
+    assert.equal(
+      store.memory.capture(m1, "preference", "咖啡偏好", "大杯加浓美式", [m1.id], {
+        scopeMode: "global",
+      }),
+      true,
+    );
+    assert.equal(
+      store.memory.capture(m2, "preference", "咖啡偏好", "大杯加浓美式或燕麦拿铁", [m2.id], {
+        scopeMode: "global",
+      }),
+      true,
+    );
+    const activeGroup1 = store.memory.list(m1.conversationKey);
+    const activeGroup2 = store.memory.list(m2.conversationKey);
+    assert.equal(activeGroup1.filter((x) => x.slot === "咖啡偏好").length, 0);
+    assert.equal(activeGroup2.filter((x) => x.slot === "咖啡偏好").length, 1);
+
+    // 2) Physical sensitive column blocks group recall/search even if scopeMode were global.
+    assert.equal(
+      store.memory.capture(mDm, "profile", "体检记录", "私密健康指标", [mDm.id], {
+        scopeMode: "global",
+        sensitive: true,
+      }),
+      true,
+    );
+    const dmItems = store.memory.list(mDm.conversationKey);
+    assert.equal(dmItems[0]?.sensitive, true);
+    const recalledInGroup = store.memory.recall(m2);
+    assert.ok(!recalledInGroup.some((x) => x.slot === "体检记录"));
+    const searchedInGroup = store.memory.search(
+      m2.conversationKey,
+      store.users.resolveMessageUserId(m2),
+      "体检",
+      10,
+      true,
+    );
+    assert.equal(searchedInGroup.length, 0);
+  } finally {
     store.close();
   }
 });

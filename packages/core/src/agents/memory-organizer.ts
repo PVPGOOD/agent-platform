@@ -90,6 +90,25 @@ function formatTimeGap(prevIso: string | undefined, currIso: string): string | u
   return `${days}天`;
 }
 
+/**
+ * Pure structural (zero word-list) pre-filter before calling the background LLM memory organizer.
+ * Skips batches containing only whitespace, punctuation, emoji/symbols, or empty media placeholders
+ * so non-textual reactions never waste model input tokens.
+ */
+export function isLowSignalMemoryBatch(batch: readonly ArchivedMessage[]): boolean {
+  if (!batch.length) return true;
+  for (const item of batch) {
+    if (item.self) continue;
+    const raw = messageText(item.message).trim();
+    if (!raw) continue;
+    const stripped = raw
+      .replace(/\[(?:图片|表情|语音|视频|文件)\]/g, "")
+      .replace(/[\p{P}\p{S}\s]+/gu, "");
+    if (stripped.length > 0) return false;
+  }
+  return true;
+}
+
 export function estimateMemoryMessageTokens(message: ArchivedMessage): number {
   return estimateTextTokens(messageText(message.message).slice(0, MEMORY_MESSAGE_CHARACTERS));
 }
@@ -360,9 +379,16 @@ export async function organizeMemory(
       }
       continue;
     }
+    // Prevent ephemeral short-lived group chatter (`background/short`) from polluting
+    // every turn's global L1 prompt; keep it contextual unless explicitly medium/long.
+    const effectiveHorizon = item.horizon;
+    const effectiveActivation =
+      item.kind === "background" && (!effectiveHorizon || effectiveHorizon === "short")
+        ? "contextual"
+        : item.activation;
     const saved = store.memory.capture(anchor, item.kind, slot, content, rawIds, {
-      ...(item.horizon ? { horizon: item.horizon } : {}),
-      ...(item.activation ? { activation: item.activation } : {}),
+      ...(effectiveHorizon ? { horizon: effectiveHorizon } : {}),
+      ...(effectiveActivation ? { activation: effectiveActivation } : {}),
       ...(item.tags ? { tags: item.tags } : {}),
     });
     if (saved) recordAccepted(anchor.id);

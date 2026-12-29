@@ -552,7 +552,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
     ),
     define(
       "tool_discover",
-      "懒加载查询当前角色可见的 MCP 与平台工具分组、精简参数 Schema 与脚本调用名；不传参列分组概览，传 group/tools/query 查参数。",
+      "仅查询当前 Agent 自身可直接调用的懒加载工具分组与参数；外部联网、GitHub、沙箱与重型检索一律直接用 subagent_spawn 派发子执行器，派单前不要先调 tool_discover。",
       toolDiscoverSchema,
       async (input, context, handlers) =>
         handlers.discoverTools ? handlers.discoverTools(input, context) : { groups: [], tools: [] },
@@ -581,7 +581,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
       ? [
           define(
             "subagent_spawn",
-            "按能力档位（fast/heavy）与运行态（sync/async/verify_silent）派发 1–4 项子任务；async 立即返回不阻塞主对话，支持 toolGroups 裁剪、skills 预加载、handoffFrom 交接、dependsOn 扇出汇合与 pipeline 自动接力。",
+            "直接按能力档位（fast/heavy）与运行态（sync/async/verify_silent）派发 1–4 项子任务（无需先调用 tool_discover）；async 立即返回不阻塞主对话，支持 toolGroups 裁剪、skills 预加载、handoffFrom 交接、dependsOn 扇出汇合与 pipeline 自动接力。",
             z
               .object({
                 tier: z
@@ -591,7 +591,7 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
                   .enum(["sync", "async", "verify_silent"])
                   .default("sync")
                   .describe(
-                    "运行态：sync（同步等待结果）、async（跨轮后台异步并实时进度通知）、verify_silent（先答后验静默校对）",
+                    "运行态：sync（仅限预计数秒内完成的单点快查，同步等待）；async（多对象/长耗时/深挖任务首选：立即结束本轮释放对话，后台运行期间平台按状态机自动发 [subagent_event:progress] 让你决定回复或沉默，完成后自动以 [subagent_event:complete] 唤醒你交付最终答复）；verify_silent（先答后验静默校对）",
                   ),
                 task: z
                   .string()
@@ -605,7 +605,9 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
                   .min(1)
                   .max(4)
                   .optional()
-                  .describe("1–4 项并行子任务（与 task 二选一）"),
+                  .describe(
+                    "1–4 项互斥并行子任务（单次调用即可并发派发，仅占 1 轮；多个独立目标/仓库/URL 时拆成多项并行，与 task 二选一）",
+                  ),
                 toolGroups: toolGroupsSchema,
                 skills: skillsSchema,
                 handoffFrom: z
@@ -629,9 +631,11 @@ export function builtinToolCatalog(templates: readonly string[]): ToolCatalogEnt
                   .string()
                   .trim()
                   .min(1)
-                  .max(1200)
+                  .max(400)
                   .optional()
-                  .describe("可选：verify_silent 模式下主 Agent 已给出的首句初步回复"),
+                  .describe(
+                    "可选：verify_silent 模式下用 1–2 句精炼记录待核实的核心结论要点（≤150 字，切勿把完整长回复提前写进参数里）",
+                  ),
                 depth: delegateSchema.shape.depth,
                 progress: delegateSchema.shape.progress,
                 maxToolCalls: delegateSchema.shape.maxToolCalls,

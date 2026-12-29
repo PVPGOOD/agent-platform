@@ -344,16 +344,35 @@ export async function compactContext(
   }
   const run = rt.store.runs.get(ctx.runId);
   if (!run) throw new ToolPolicyError("无法定位本次会话运行记录");
+  const beforeCursor = rt.store.memory.compactedThrough(ctx.conversationId);
+  const beforeStats = rt.store.archive.uncompactedStats(
+    ctx.conversationId,
+    beforeCursor,
+    run.messageId,
+  );
   const { modelId, ...result } = await rt.contextControl.compact(
     ctx.conversationId,
     run.messageId,
     ctx.signal,
     input,
   );
+  const afterCursor = rt.store.memory.compactedThrough(ctx.conversationId);
+  const afterStats = rt.store.archive.uncompactedStats(
+    ctx.conversationId,
+    afterCursor,
+    run.messageId,
+  );
+  const savedEstimatedTokens = Math.max(
+    0,
+    beforeStats.estimatedTokens - afterStats.estimatedTokens,
+  );
   const summaryCount = rt.store.memory.listDigests(ctx.conversationId, 50).length;
   const modelName = rt.modelLabel(modelId);
   return {
     ...result,
+    beforeEstimatedTokens: beforeStats.estimatedTokens,
+    afterEstimatedTokens: afterStats.estimatedTokens,
+    savedEstimatedTokens,
     summaryCount,
     ...(modelName ? { modelName } : {}),
   };

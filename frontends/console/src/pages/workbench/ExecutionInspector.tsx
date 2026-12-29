@@ -5,6 +5,7 @@ import {
   Activity,
   ArrowLeft,
   BookOpen,
+  Copy,
   FileText,
   Maximize2,
   Minimize2,
@@ -55,6 +56,7 @@ import {
   thinkingWasTruncated,
   type ChainSelection,
 } from "./trace-helpers.js";
+import { AnswerMarkdown } from "./AnswerMarkdown.js";
 import { SubagentJourneyStrip } from "./SubagentJourneyStrip.js";
 import { CliToolChain, SubagentSection } from "./TraceTimeline.js";
 
@@ -523,12 +525,23 @@ export function ExecutionInspector({
   const stepTrigger = useRef<HTMLElement | null>(null);
   const stepBack = useRef<HTMLButtonElement>(null);
   const [settledRunId, setSettledRunId] = useState<string | null>(null);
+  const [activeLane, setActiveLane] = useState("all");
+  const [answerModal, setAnswerModal] = useState<{ title: string; text: string } | null>(null);
+  const answerDialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const el = answerDialogRef.current;
+    if (!el) return;
+    if (answerModal && !el.open) el.showModal();
+    if (!answerModal && el.open) el.close();
+  }, [answerModal]);
   const compact = useCompact();
   const useModal = mode === "drawer" && compact;
   const dialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     setSelectedId("");
+    setActiveLane("all");
     setStepOpen(false);
     setSettledRunId(null);
   }, [runId]);
@@ -553,13 +566,18 @@ export function ExecutionInspector({
 
   const run = resource.data?.run;
   const nodes = resource.data?.execution.nodes ?? [];
+  const hasRunningNodes = useMemo(() => nodes.some((node) => node.state === "running"), [nodes]);
 
   useEffect(() => {
     if (!run || run.id !== runId) return;
-    if (run.state === "done" || run.state === "failed") {
+    // Do not freeze polling when detached async subagent nodes are still running
+    // after the parent `chat.main` run finishes releasing the turn.
+    if ((run.state === "done" || run.state === "failed") && !hasRunningNodes) {
       setSettledRunId(runId);
+    } else if (hasRunningNodes && settledRunId === runId) {
+      setSettledRunId(null);
     }
-  }, [run, runId]);
+  }, [run, runId, hasRunningNodes, settledRunId]);
 
   const hierarchy = useMemo(() => (nodes.length ? buildRunHierarchy(nodes) : null), [nodes]);
   const nodesById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
@@ -646,12 +664,31 @@ export function ExecutionInspector({
     </div>
   );
 
+  const asyncEventNodes = useMemo(
+    () =>
+      nodes.filter(
+        (node) =>
+          node.name === "subagent.progress_check" ||
+          node.name === "subagent.async_complete" ||
+          node.name === "subagent.verify_silent",
+      ),
+    [nodes],
+  );
+  const focusedSubagent =
+    activeLane !== "all" && activeLane !== "main"
+      ? hierarchy?.subagents.find((sub) => sub.id === activeLane)
+      : undefined;
+
   const content = (
     <>
       <div className="inspector-heading">
         <div className="inspector-heading-title">
           <h2>{mode === "panel" ? "执行详情" : "执行链路"}</h2>
-          {runStateBadge && <Badge tone={runStateBadge.tone}>{runStateBadge.label}</Badge>}
+          {hasRunningNodes && run?.state === "done" ? (
+            <Badge tone="accent">子任务进行中</Badge>
+          ) : (
+            runStateBadge && <Badge tone={runStateBadge.tone}>{runStateBadge.label}</Badge>
+          )}
         </div>
         <div className="inspector-head-actions">
           {nodes.length > 0 && (
@@ -796,34 +833,144 @@ export function ExecutionInspector({
                     <SubagentJourneyStrip
                       subagents={hierarchy.subagents}
                       selectedId={selectedNode?.id ?? ""}
+                      activeLane={
+                        focusedSubagent
+                          ? focusedSubagent.id
+                          : activeLane === "main"
+                            ? "main"
+                            : "all"
+                      }
                       onSelect={selectStep}
+                      onSelectLane={setActiveLane}
                     />
                   )}
-                  {run?.trace
-                    .filter((entry) => entry.stage === "persona.reference")
-                    .map((entry) => (
-                      <div className="caption word-wrap" key={entry.at}>
-                        自动加载语感 · {entry.detail}
-                      </div>
-                    ))}
-                  <CliToolChain
-                    entries={mainToolChain}
-                    selection={selection}
-                    prompts={resource.data?.execution.prompts}
-                  />
-                  {branches.get("")?.map((sub) => (
-                    <SubagentSection key={sub.id} sub={sub} selection={selection} />
-                  ))}
-                  {!mainToolChain.length && !branches.get("")?.length && (
-                    <p className="caption cli-empty-note">尚无调用步骤</p>
-                  )}
-                  {run?.state === "done" && run.output?.trim() && (
-                    <div className="cli-answer-preview">
-                      <TraceIcon path={kinds.llm.icon} />
-                      <p>
-                        <strong>回复</strong> {run.output.trim().replace(/\s+/g, " ")}
-                      </p>
-                    </div>
+                  {focusedSubagent ? (
+                    <SubagentSection sub={focusedSubagent} selection={selection} />
+                  ) : (
+                    <>
+                      {run?.trace
+                        .filter((entry) => entry.stage === "persona.reference")
+                        .map((entry) => (
+                          <div className="caption word-wrap" key={entry.at}>
+                            自动加载语感 · {entry.detail}
+                          </div>
+                        ))}
+                      <CliToolChain
+                        entries={mainToolChain}
+                        selection={selection}
+                        prompts={resource.data?.execution.prompts}
+                      />
+                      {activeLane !== "main" &&
+                        branches
+                          .get("")
+                          ?.map((sub) => (
+                            <SubagentSection key={sub.id} sub={sub} selection={selection} />
+                          ))}
+                      {!mainToolChain.length &&
+                        (activeLane === "main" || !branches.get("")?.length) && (
+                          <p className="caption cli-empty-note">尚无调用步骤</p>
+                        )}
+                      {run?.state === "done" && run.output?.trim() && (
+                        <div className="cli-answer-preview cli-answer-preview--with-action">
+                          <TraceIcon path={kinds.llm.icon} />
+                          <p>
+                            <strong>回复</strong> {run.output.trim().replace(/\s+/g, " ")}
+                          </p>
+                          <button
+                            type="button"
+                            className="cli-answer-open"
+                            onClick={() =>
+                              setAnswerModal({ title: "主回合回复", text: run.output!.trim() })
+                            }
+                          >
+                            弹窗查看
+                          </button>
+                        </div>
+                      )}
+                      {asyncEventNodes.length > 0 && (
+                        <section
+                          className="async-events-section"
+                          aria-label="后台阶段决策与最终答复"
+                        >
+                          <div className="async-events-head">
+                            <span className="caption">后台阶段决策与最终答复</span>
+                            <span className="caption numeric">{asyncEventNodes.length} 条</span>
+                          </div>
+                          <div className="async-events-list">
+                            {asyncEventNodes.map((ev) => {
+                              const outObj =
+                                ev.output && typeof ev.output === "object"
+                                  ? (ev.output as Record<string, unknown>)
+                                  : null;
+                              const decision =
+                                typeof outObj?.decision === "string" ? outObj.decision : "";
+                              const text = typeof outObj?.text === "string" ? outObj.text : "";
+                              const isComplete = ev.name === "subagent.async_complete";
+                              const isVerify = ev.name === "subagent.verify_silent";
+                              const label = isComplete
+                                ? "最终答复"
+                                : isVerify
+                                  ? "静默校对"
+                                  : "阶段决策";
+                              const badgeTone =
+                                ev.state === "failed"
+                                  ? "danger"
+                                  : decision === "silent"
+                                    ? "neutral"
+                                    : isComplete
+                                      ? "success"
+                                      : "accent";
+                              const badgeText =
+                                ev.state === "failed"
+                                  ? "失败"
+                                  : ev.state === "running"
+                                    ? "决策中"
+                                    : decision === "silent"
+                                      ? "沉默"
+                                      : isComplete
+                                        ? "已交付"
+                                        : "已回复";
+                              return (
+                                <div
+                                  key={ev.id}
+                                  className={`async-event-row ${selectedNode?.id === ev.id ? "is-selected" : ""}`}
+                                >
+                                  <button
+                                    type="button"
+                                    className="async-event-main"
+                                    onClick={() => selectStep(ev.id)}
+                                  >
+                                    <span className="async-event-top">
+                                      <strong>{label}</strong>
+                                      <Badge tone={badgeTone}>{badgeText}</Badge>
+                                      {ev.durationMs != null && (
+                                        <span className="caption numeric">
+                                          {formatDuration(ev.durationMs)}
+                                        </span>
+                                      )}
+                                    </span>
+                                    {text && (
+                                      <span className="async-event-preview">
+                                        {text.replace(/\s+/g, " ").slice(0, 120)}
+                                      </span>
+                                    )}
+                                  </button>
+                                  {text && decision !== "silent" && (
+                                    <button
+                                      type="button"
+                                      className="cli-answer-open"
+                                      onClick={() => setAnswerModal({ title: label, text })}
+                                    >
+                                      弹窗查看
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </section>
+                      )}
+                    </>
                   )}
                   {usageSummary}
                 </section>
@@ -904,6 +1051,46 @@ export function ExecutionInspector({
             )}
           </div>
         </div>
+      )}
+      {answerModal && (
+        <dialog
+          ref={answerDialogRef}
+          className="answer-modal"
+          aria-label={answerModal.title}
+          onCancel={(event) => {
+            event.preventDefault();
+            setAnswerModal(null);
+          }}
+          onClick={(event) => {
+            if (event.target === answerDialogRef.current) setAnswerModal(null);
+          }}
+        >
+          <div className="answer-modal-head">
+            <h3>{answerModal.title}</h3>
+            <div className="answer-modal-actions">
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(answerModal.text);
+                }}
+              >
+                <Copy size={14} strokeWidth={1.75} aria-hidden="true" />
+                复制
+              </Button>
+              <Button
+                variant="ghost"
+                iconOnly
+                aria-label="关闭弹窗"
+                onClick={() => setAnswerModal(null)}
+              >
+                <X size={16} strokeWidth={1.75} aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+          <div className="answer-modal-body">
+            <AnswerMarkdown text={answerModal.text} />
+          </div>
+        </dialog>
       )}
     </>
   );

@@ -420,6 +420,17 @@ export function createExecution(
       work(session),
     );
   }
+  const hiddenLegacySubagentTools = context.allowedTools.includes("subagent_spawn")
+    ? new Set([
+        "agent_delegate",
+        "agent_resume",
+        "agent_destroy",
+        "agent_status",
+        "agent_compact",
+        "agent_pause",
+        "agent_finalize",
+      ])
+    : null;
   for (const entry of catalog) registry.register(entry.bind(handlers));
   execution = {
     runId,
@@ -430,8 +441,11 @@ export function createExecution(
     save,
     get tools() {
       // Only expose eager core builtin tools to the model; MCP & platform tools stay behind
-      // lazy `tool_discover` / `tool_call` / `tool_exec` to shrink schema tokens and preserve KV Cache.
-      return registry.definitions(context).filter((def) => !lazyToolNames.has(def.name));
+      // lazy `tool_discover` / `tool_call` / `tool_exec`, and legacy `agent_*` aliases stay
+      // registered for compatibility without duplicating `subagent_spawn` / `subagent_control` in LLM schemas.
+      return registry
+        .definitions(context)
+        .filter((def) => !lazyToolNames.has(def.name) && !hiddenLegacySubagentTools?.has(def.name));
     },
     invoke: async (call, parentId, callSignal) => {
       const outcome = await invokeSingle(call.name, call.args, parentId, callSignal, {

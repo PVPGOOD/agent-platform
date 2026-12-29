@@ -1,4 +1,10 @@
 import {
+  subagentControlActionSchema,
+  subagentControlResultSchema,
+  supervisedWorkerViewSchema,
+  type SubagentControlActionInput,
+} from "./subagents.js";
+import {
   authLoginSchema,
   authChangePasswordSchema,
   authChangePasswordResultSchema,
@@ -1066,6 +1072,20 @@ export class ApiClient {
       ingestStateSchema,
       "PUT",
       ingestStatePatchSchema.parse(input),
+    );
+  }
+  conversationSubagents(conversationId: string) {
+    return this.request(
+      `/conversations/${encodeURIComponent(conversationId)}/subagents`,
+      z.array(supervisedWorkerViewSchema),
+    );
+  }
+  controlSubagent(workerId: string, input: SubagentControlActionInput) {
+    return this.request(
+      `/subagents/${encodeURIComponent(workerId)}/control`,
+      subagentControlResultSchema,
+      "POST",
+      subagentControlActionSchema.parse(input),
     );
   }
 }

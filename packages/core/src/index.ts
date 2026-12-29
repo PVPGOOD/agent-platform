@@ -79,6 +79,15 @@ export {
 } from "./agents/chat-sanitize.js";
 export { distillPlaybook, type PlaybookDistillResult } from "./agents/playbook-distiller.js";
 export {
+  ProgressDecisionStateMachine,
+  parseProgressDecision,
+  type ProgressDecision,
+  type ProgressDecisionState,
+  type ProgressStateMachineConfig,
+  type ProgressStateSnapshot,
+  type ProgressTriggerReason,
+} from "./runs/progress-state-machine.js";
+export {
   SteeringChannel,
   formatSteeringJsonl,
   type SteeringEvent,

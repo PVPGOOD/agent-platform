@@ -1,6 +1,7 @@
 import { hasRole, now } from "@agent-platform/protocol";
 import type { ExecutionNode } from "@agent-platform/store";
 import {
+  ConversationConcurrencyLimiter,
   ToolPolicyError,
   ToolReply,
   type ToolRegistry,
@@ -14,6 +15,17 @@ import {
   readCacheKey,
   sanitizeToolError,
 } from "./tool-pipeline.js";
+
+const conversationToolLimiter = new ConversationConcurrencyLimiter(10);
+const NESTED_ORCHESTRATION_TOOLS = new Set([
+  "tool_exec",
+  "tool_call",
+  "subagent_spawn",
+  "subagent_control",
+  "agent_delegate",
+  "agent_resume",
+  "ask_question",
+]);
 
 /** One execution path for model calls, lazy MCP calls and nested script operations. */
 export function createToolInvoker({
@@ -54,7 +66,8 @@ export function createToolInvoker({
     archivedRecordId?: string | undefined;
   }> => {
     const args = refTable.expandValue(rawArgs);
-    const isDispatch = toolName === "agent_delegate" || toolName === "agent_resume";
+    const isDispatch =
+      toolName === "subagent_spawn" || toolName === "agent_delegate" || toolName === "agent_resume";
     const budgetKey = isDispatch ? "agent_delegate" : toolName;
     const limit = remainingToolLimits.get(budgetKey);
     if (limit !== undefined) {
@@ -102,12 +115,20 @@ export function createToolInvoker({
         trace("tool.cache_hit", `${toolName} 命中同 Run 只读缓存，跳过重复执行`);
         result = await readCache.get(cacheKey)!;
       } else {
-        const promise = registry.call(toolName, args, {
-          ...context,
-          role,
-          signal: callSignal,
-          traceParentId: node.id,
-        });
+        const execCall = () =>
+          registry.call(toolName, args, {
+            ...context,
+            role,
+            signal: callSignal,
+            traceParentId: node.id,
+          });
+        const shouldLimit =
+          !NESTED_ORCHESTRATION_TOOLS.has(toolName) &&
+          toolContract !== undefined &&
+          toolContract.category !== "builtin";
+        const promise = shouldLimit
+          ? conversationToolLimiter.run(archived.conversationKey, execCall, callSignal)
+          : execCall();
         if (cacheKey) {
           readCache.set(cacheKey, promise);
           promise.catch(() => {

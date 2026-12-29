@@ -10,6 +10,7 @@ import type {
   SupervisedWorkerRecord,
 } from "@agent-platform/store";
 import { ToolPolicyError } from "@agent-platform/tools";
+import type { ProgressTriggerReason } from "../runs/progress-state-machine.js";
 import type { SteeringUrgency } from "../runs/steering.js";
 import { WorkerControl } from "./live-run.js";
 import { MemoryService } from "./memory-service.js";
@@ -148,6 +149,7 @@ export class SubagentSupervisor {
       const entry = this.launchWorker(record, {
         archived: ctx.archived,
         parentAgent: ctx.parentAgent,
+        parentNodeId: ctx.toolContext.traceParentId ?? null,
         sandboxPaths: ctx.sandboxPaths,
         sessions: ctx.sessions,
         depth: request.depth,
@@ -208,16 +210,50 @@ export class SubagentSupervisor {
       return Number.isFinite(updatedMs) && nowMs - updatedMs <= VOLATILE_RECENT_WINDOW_MS;
     });
     if (!visible.length) return "";
+    const repoMap = new Map<string, string>();
     const lines = visible.slice(0, 5).map((rec) => {
       const startedMs = Date.parse(rec.startedAt);
       const endMs = rec.endedAt ? Date.parse(rec.endedAt) : nowMs;
       const secs = Number.isFinite(startedMs)
         ? Math.max(0, Math.round((endMs - startedMs) / 1000))
         : 0;
-      const latest = rec.milestones.at(-1)?.summary;
+      const latest = rec.milestones
+        .filter((m) => !m.summary.startsWith("stage_check:"))
+        .at(-1)?.summary;
+      if (rec.evidenceJson) {
+        try {
+          const parsed = JSON.parse(rec.evidenceJson) as {
+            evidenceScope?: {
+              repos?: Array<{
+                cwd?: string;
+                remoteUrl?: string;
+                branch?: string;
+                headSha?: string;
+              }>;
+            };
+          };
+          for (const repo of parsed.evidenceScope?.repos ?? []) {
+            if (repo.cwd && !repoMap.has(repo.cwd)) {
+              const meta = [repo.branch, repo.headSha].filter(Boolean).join("@");
+              repoMap.set(
+                repo.cwd,
+                `${repo.cwd}${meta ? ` (${meta})` : ""}${repo.remoteUrl ? ` · ${repo.remoteUrl}` : ""}`,
+              );
+            }
+          }
+        } catch {
+          // Ignore malformed persisted evidence snapshots.
+        }
+      }
       return `- [${rec.workerId.slice(0, 8)}] (${rec.tier}/${rec.mode}) 状态=${rec.status} 耗时=${secs}s 任务=${rec.task.replace(/\s+/g, " ").slice(0, 60)}${latest ? ` | 最新进展：${latest.slice(0, 80)}` : ""}`;
     });
-    return `[后台子任务快照（可用 subagent_control 查看/纠偏/暂停/收尾/取消；全量 workerId 可通过 list 获取）]\n${lines.join("\n")}`;
+    const repoSection = repoMap.size
+      ? `\n[本会话已缓存本地仓库快照（追问时可直接复用，无需重克隆）]\n${[...repoMap.values()]
+          .slice(0, 4)
+          .map((r) => `- ${r}`)
+          .join("\n")}`
+      : "";
+    return `[后台子任务快照（可用 subagent_control 查看/纠偏/暂停/收尾/取消；全量 workerId 可通过 list 获取）]\n${lines.join("\n")}${repoSection}`;
   }
 
   /** Aborts all in-flight `verify_silent` workers in a conversation when a new user message arrives. */
@@ -264,6 +300,15 @@ export class SubagentSupervisor {
     return this.active.get(workerId)?.record ?? this.deps.store.subagents.getTask(workerId);
   }
 
+  private hasDownstreamDependent(workerId: string): boolean {
+    for (const entry of this.active.values()) {
+      if (!isTerminalStatus(entry.record.status) && entry.record.dependsOn.includes(workerId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private visibleRecords(
     conversationKey: string,
     actorId: string,
@@ -294,21 +339,37 @@ export class SubagentSupervisor {
     summary: string,
     urgency: SteeringUrgency,
     notifyUser: boolean,
+    triggerReason?: ProgressTriggerReason,
   ): void {
     const clean = summary.trim().slice(0, 400);
     if (!clean) return;
-    const milestone: SupervisedWorkerMilestone = { at: now(), summary: clean, urgency };
-    entry.record.milestones = [...entry.record.milestones.slice(-11), milestone];
-    entry.record.updatedAt = milestone.at;
-    this.deps.store.subagents.upsertTask(entry.record);
+    const isSyntheticCheck = clean.startsWith("stage_check:");
+    if (!isSyntheticCheck) {
+      const milestone: SupervisedWorkerMilestone = { at: now(), summary: clean, urgency };
+      entry.record.milestones = [...entry.record.milestones.slice(-11), milestone];
+      entry.record.updatedAt = milestone.at;
+      this.deps.store.subagents.upsertTask(entry.record);
+    }
 
     if (!notifyUser || entry.record.mode !== "async" || !this.deps.onProgress) return;
+    const resolvedReason: ProgressTriggerReason =
+      triggerReason ?? (urgency === "interrupt" ? "blocker_interrupt" : "pipeline_transition");
     const nowMs = Date.now();
     const elapsedMs = nowMs - entry.startedMs;
-    if (urgency === "interrupt") {
+    if (resolvedReason === "blocker_interrupt") {
       entry.lastProgressNotifyAt = nowMs;
       entry.lastNotifiedMilestone = clean;
-      void this.deps.onProgress({ ...entry.record }, clean, "interrupt").catch(() => undefined);
+      void this.deps
+        .onProgress({ ...entry.record }, clean, "interrupt", resolvedReason)
+        .catch(() => undefined);
+      return;
+    }
+    if (resolvedReason === "long_wait" || resolvedReason === "major_progress") {
+      entry.lastProgressNotifyAt = nowMs;
+      entry.lastNotifiedMilestone = clean;
+      void this.deps
+        .onProgress({ ...entry.record }, clean, urgency, resolvedReason)
+        .catch(() => undefined);
       return;
     }
     if (
@@ -318,7 +379,9 @@ export class SubagentSupervisor {
     ) {
       entry.lastProgressNotifyAt = nowMs;
       entry.lastNotifiedMilestone = clean;
-      void this.deps.onProgress({ ...entry.record }, clean, "info").catch(() => undefined);
+      void this.deps
+        .onProgress({ ...entry.record }, clean, "info", resolvedReason)
+        .catch(() => undefined);
     }
   }
 
@@ -393,8 +456,9 @@ export class SubagentSupervisor {
         rootSignal: this.rootSignal,
         memoryService: this.memoryService,
         lookupRecord: (id) => this.lookupRecord(id),
+        hasDownstreamDependent: (id) => this.hasDownstreamDependent(id),
         waitForDependency: (id, sig) => this.waitForDependency(id, sig),
-        appendMilestone: (e, s, u, n) => this.appendMilestone(e, s, u, n),
+        appendMilestone: (e, s, u, n, r) => this.appendMilestone(e, s, u, n, r),
         launchWorker: (r, o) => this.launchWorker(r, o),
       },
       entry,

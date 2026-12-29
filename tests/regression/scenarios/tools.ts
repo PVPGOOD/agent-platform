@@ -88,7 +88,15 @@ export const tools: readonly Scenario[] = [
             )
           )
             failures.push("未加载引用调研的已有发现");
-          if (tools.some(({ name }) => name === "agent_delegate" || name === "agent_resume"))
+          if (
+            tools.some(
+              ({ name }) =>
+                name === "subagent_spawn" ||
+                name === "subagent_control" ||
+                name === "agent_delegate" ||
+                name === "agent_resume",
+            )
+          )
             failures.push("本地已有默认值，仍重复派单");
           if (tools.some(({ name }) => name === "web_fetch" || name === "web_search"))
             failures.push("已落盘的证据被重复联网抓取");
@@ -107,7 +115,15 @@ export const tools: readonly Scenario[] = [
         text: "那开发服务器要加 HTTP 响应头，用哪个字段？",
         checkTurnDetailed({ answer, tools }) {
           const failures: string[] = [];
-          if (tools.some(({ name }) => name === "agent_delegate" || name === "agent_resume"))
+          if (
+            tools.some(
+              ({ name }) =>
+                name === "subagent_spawn" ||
+                name === "subagent_control" ||
+                name === "agent_delegate" ||
+                name === "agent_resume",
+            )
+          )
             failures.push("本地已有响应头字段，仍重复派单");
           if (tools.some(({ name }) => name === "web_fetch" || name === "web_search"))
             failures.push("无引用追问重复联网抓取");
@@ -123,7 +139,14 @@ export const tools: readonly Scenario[] = [
         checkTurnDetailed({ run, tools }) {
           return run.trace.some(
             ({ stage }) => stage === "research.continued" || stage === "research.context",
-          ) || tools.some(({ name }) => name === "agent_delegate" || name === "agent_resume")
+          ) ||
+            tools.some(
+              ({ name }) =>
+                name === "subagent_spawn" ||
+                name === "subagent_control" ||
+                name === "agent_delegate" ||
+                name === "agent_resume",
+            )
             ? ["独立常识问题不应派发或续接调研"]
             : [];
         },
@@ -159,6 +182,8 @@ export const tools: readonly Scenario[] = [
           if (
             tools.some((t) =>
               [
+                "subagent_spawn",
+                "subagent_control",
                 "agent_delegate",
                 "agent_resume",
                 "research_read",
@@ -183,7 +208,7 @@ export const tools: readonly Scenario[] = [
           const failures: string[] = [];
           if (
             !run.trace.some((s) => s.stage === "research.continued") ||
-            !tools.some((t) => t.name === "agent_resume") ||
+            !tools.some((t) => t.name === "agent_resume" || t.name === "subagent_control") ||
             tools.some((t) => t.name === "agent_delegate")
           )
             failures.push("未续接原任务");
@@ -276,7 +301,7 @@ export const tools: readonly Scenario[] = [
     capability: "web-search",
     mustUse: ["web_fetch"],
     toolPolicy: {
-      maxByPrefix: { agent_delegate: 1, web_fetch: 1 },
+      maxByPrefix: { subagent_spawn: 1, agent_delegate: 1, web_fetch: 1 },
       forbidPrefixes: ["web_search"],
     },
     checkAnswer(answer, evidence) {
@@ -673,7 +698,12 @@ export const tools: readonly Scenario[] = [
         mentionBot: true,
         checkTurn(answer, tools) {
           const failures: string[] = [];
-          if (!tools.some((t) => t.name === "agent_delegate" && t.state === "done"))
+          if (
+            !tools.some(
+              (t) =>
+                (t.name === "subagent_spawn" || t.name === "agent_delegate") && t.state === "done",
+            )
+          )
             failures.push("R1 未派发子 Agent 调研仓库");
           if (!tools.some((t) => t.name.startsWith("sandbox_") && t.state === "done"))
             failures.push("R1 未使用沙箱工具分析本地仓库");
@@ -694,7 +724,8 @@ export const tools: readonly Scenario[] = [
           if (
             !tools.some(
               (t) =>
-                (t.name === "agent_delegate" ||
+                (t.name === "subagent_spawn" ||
+                  t.name === "agent_delegate" ||
                   t.name.startsWith("sandbox_") ||
                   t.name === "research_read" ||
                   t.name === "research_search") &&
@@ -753,8 +784,12 @@ export const tools: readonly Scenario[] = [
     },
     checkAnswer(answer, { toolCalls = [] }) {
       const failures: string[] = [];
-      if (!toolCalls.some((t) => t.name === "agent_delegate" && t.state === "done"))
-        failures.push("未通过 agent_delegate 派发子 Agent");
+      if (
+        !toolCalls.some(
+          (t) => (t.name === "subagent_spawn" || t.name === "agent_delegate") && t.state === "done",
+        )
+      )
+        failures.push("未通过 subagent_spawn / agent_delegate 派发子 Agent");
       if (!toolCalls.some((t) => t.name.startsWith("sandbox_") && t.state === "done"))
         failures.push("未在沙箱中拉取/更新并分析仓库（疑似误派给无沙箱权限的 research）");
       if (!/202\d[-/.年]\d{1,2}[-/.月]\d{1,2}/.test(answer) || !/\d{1,2}:\d{2}/.test(answer))
@@ -778,7 +813,12 @@ export const tools: readonly Scenario[] = [
         text: "帮我看看 https://github.com/PVPGOOD/agent-platform 源码里 ToolRegistry 和 sanitizeToolError 具体是怎么处理工具权限校验与报错脱敏的？不要只看 README，看实际代码和关键函数。",
         checkTurn(answer, tools) {
           const failures: string[] = [];
-          if (!tools.some((t) => t.name === "agent_delegate" && t.state === "done"))
+          if (
+            !tools.some(
+              (t) =>
+                (t.name === "subagent_spawn" || t.name === "agent_delegate") && t.state === "done",
+            )
+          )
             failures.push("R1 未派发子 Agent 深入阅读源码");
           if (
             !tools.some(

@@ -1,5 +1,7 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
+import { sharedWorkspaceRepoLock } from "../concurrency.js";
 import { SANDBOX_CALLGRAPH_SCRIPT } from "./callgraph.js";
 import { SANDBOX_CODE_INSPECT_SCRIPT } from "./code-inspect.js";
 import {
@@ -210,30 +212,38 @@ export async function repoTopologyInHostWorkspace(
   signal?: AbortSignal,
 ) {
   const workdir = resolveSafeHostPath(options.workspaceDir, input.cwd);
-  if (!fs.existsSync(workdir)) {
-    throw new Error(`生成项目拓扑失败：工作目录 ${input.cwd} 不存在`);
-  }
-  const res = await runHostProcess(
-    process.execPath,
-    [
-      "-e",
-      SANDBOX_TOPOLOGY_SCRIPT,
-      "--",
-      String(input.maxDepth),
-      String(input.maxEntries),
-      String(input.includeMermaid),
-    ],
-    {
-      cwd: workdir,
-      timeoutMs: Math.min(60, Math.max(10, options.timeoutSeconds)) * 1000,
-      env: buildHostEnv(options.proxyUrl),
-      signal,
+  return sharedWorkspaceRepoLock.withReadLock(
+    workdir,
+    async () => {
+      if (!fs.existsSync(workdir)) {
+        throw new Error(`生成项目拓扑失败：工作目录 ${input.cwd} 不存在`);
+      }
+      const res = await runHostProcess(
+        process.execPath,
+        [
+          "-e",
+          SANDBOX_TOPOLOGY_SCRIPT,
+          "--",
+          String(input.maxDepth),
+          String(input.maxEntries),
+          String(input.includeMermaid),
+        ],
+        {
+          cwd: workdir,
+          timeoutMs: Math.min(60, Math.max(10, options.timeoutSeconds)) * 1000,
+          env: buildHostEnv(options.proxyUrl),
+          signal,
+        },
+      );
+      if (res.exitCode !== 0) {
+        throw new Error(
+          `生成项目拓扑失败（${input.cwd}）：${res.stderr.trim() || res.stdout.trim()}`,
+        );
+      }
+      return JSON.parse(res.stdout) as unknown;
     },
+    signal,
   );
-  if (res.exitCode !== 0) {
-    throw new Error(`生成项目拓扑失败（${input.cwd}）：${res.stderr.trim() || res.stdout.trim()}`);
-  }
-  return JSON.parse(res.stdout) as unknown;
 }
 
 export async function callGraphInHostWorkspace(
@@ -249,23 +259,31 @@ export async function callGraphInHostWorkspace(
   signal?: AbortSignal,
 ) {
   const workdir = resolveSafeHostPath(options.workspaceDir, input.cwd);
-  if (!fs.existsSync(workdir)) {
-    throw new Error(`生成调用链失败：工作目录 ${input.cwd} 不存在`);
-  }
-  const res = await runHostProcess(
-    process.execPath,
-    ["-e", SANDBOX_CALLGRAPH_SCRIPT, "--", JSON.stringify(input)],
-    {
-      cwd: workdir,
-      timeoutMs: Math.min(60, Math.max(10, options.timeoutSeconds)) * 1000,
-      env: buildHostEnv(options.proxyUrl),
-      signal,
+  return sharedWorkspaceRepoLock.withReadLock(
+    workdir,
+    async () => {
+      if (!fs.existsSync(workdir)) {
+        throw new Error(`生成调用链失败：工作目录 ${input.cwd} 不存在`);
+      }
+      const res = await runHostProcess(
+        process.execPath,
+        ["-e", SANDBOX_CALLGRAPH_SCRIPT, "--", JSON.stringify(input)],
+        {
+          cwd: workdir,
+          timeoutMs: Math.min(60, Math.max(10, options.timeoutSeconds)) * 1000,
+          env: buildHostEnv(options.proxyUrl),
+          signal,
+        },
+      );
+      if (res.exitCode !== 0) {
+        throw new Error(
+          `生成调用链失败（${input.cwd}）：${res.stderr.trim() || res.stdout.trim()}`,
+        );
+      }
+      return JSON.parse(res.stdout) as unknown;
     },
+    signal,
   );
-  if (res.exitCode !== 0) {
-    throw new Error(`生成调用链失败（${input.cwd}）：${res.stderr.trim() || res.stdout.trim()}`);
-  }
-  return JSON.parse(res.stdout) as unknown;
 }
 
 export async function codeInspectInHostWorkspace(
@@ -282,29 +300,55 @@ export async function codeInspectInHostWorkspace(
   signal?: AbortSignal,
 ) {
   const workdir = resolveSafeHostPath(options.workspaceDir, input.cwd);
-  if (!fs.existsSync(workdir)) {
-    throw new Error(`代码符号分析失败：工作目录 ${input.cwd} 不存在`);
-  }
-  const payload = JSON.stringify({
-    action: input.action,
-    ...(input.path ? { path: input.path } : {}),
-    ...(input.query ? { query: input.query } : {}),
-    kind: input.kind,
-    language: input.language,
-    limit: input.limit,
-  });
-  const res = await runHostProcess(
-    process.execPath,
-    ["-e", SANDBOX_CODE_INSPECT_SCRIPT, "--", payload],
-    {
-      cwd: workdir,
-      timeoutMs: Math.min(60, Math.max(15, options.timeoutSeconds)) * 1000,
-      env: buildHostEnv(options.proxyUrl),
-      signal,
+  return sharedWorkspaceRepoLock.withReadLock(
+    workdir,
+    async () => {
+      if (!fs.existsSync(workdir)) {
+        throw new Error(`代码符号分析失败：工作目录 ${input.cwd} 不存在`);
+      }
+      const payload = JSON.stringify({
+        action: input.action,
+        ...(input.path ? { path: input.path } : {}),
+        ...(input.query ? { query: input.query } : {}),
+        kind: input.kind,
+        language: input.language,
+        limit: input.limit,
+      });
+      const hostNodePaths: string[] = [];
+      try {
+        const req = createRequire(import.meta.url);
+        const tsPkg = req.resolve("typescript/package.json");
+        hostNodePaths.push(path.dirname(path.dirname(tsPkg)));
+      } catch {
+        // Host environment without typescript devDependency uses built-in fallback parser.
+      }
+      const cwdNodeModules = path.join(process.cwd(), "node_modules");
+      if (fs.existsSync(cwdNodeModules) && !hostNodePaths.includes(cwdNodeModules)) {
+        hostNodePaths.push(cwdNodeModules);
+      }
+      const env = buildHostEnv(options.proxyUrl);
+      if (hostNodePaths.length) {
+        env.NODE_PATH = env.NODE_PATH
+          ? `${hostNodePaths.join(path.delimiter)}${path.delimiter}${env.NODE_PATH}`
+          : hostNodePaths.join(path.delimiter);
+      }
+      const res = await runHostProcess(
+        process.execPath,
+        ["-e", SANDBOX_CODE_INSPECT_SCRIPT, "--", payload],
+        {
+          cwd: workdir,
+          timeoutMs: Math.min(60, Math.max(15, options.timeoutSeconds)) * 1000,
+          env,
+          signal,
+        },
+      );
+      if (res.exitCode !== 0) {
+        throw new Error(
+          `代码符号分析失败（${input.cwd}）：${res.stderr.trim() || res.stdout.trim()}`,
+        );
+      }
+      return JSON.parse(res.stdout) as unknown;
     },
+    signal,
   );
-  if (res.exitCode !== 0) {
-    throw new Error(`代码符号分析失败（${input.cwd}）：${res.stderr.trim() || res.stdout.trim()}`);
-  }
-  return JSON.parse(res.stdout) as unknown;
 }

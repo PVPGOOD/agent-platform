@@ -9,21 +9,47 @@ import type {
 
 export function mcpStatus(rt: ControlRuntime) {
   const servers: Record<string, unknown>[] = [];
+  const agentViews = rt.services?.agentMcp
+    ? (["chat.main", "worker.fast", "worker.heavy"] as const).map((agentId) => {
+        try {
+          const view = rt.services!.agentMcp!.view(agentId);
+          return { agentId, assignedSet: new Set(view.toolIds) };
+        } catch {
+          return { agentId, assignedSet: new Set<string>() };
+        }
+      })
+    : [];
+  const countByAgent = (toolIds: readonly string[]) => {
+    if (!agentViews.length || !toolIds.length) return undefined;
+    const out: Record<string, number> = {};
+    for (const { agentId, assignedSet } of agentViews) {
+      out[agentId] = toolIds.filter((id) => assignedSet.has(id)).length;
+    }
+    return out;
+  };
   if (rt.services?.builtinMcps) {
     for (const view of rt.services.builtinMcps.list()) {
+      const assignedToAgents = countByAgent(view.tools.map((t) => t.name));
       servers.push({
         id: view.id,
         kind: "builtin",
         name: view.navLabel,
         enabled: view.enabled,
+        status: view.status,
+        ...(view.statusSummary ? { statusSummary: view.statusSummary } : {}),
         revision: view.revision,
         toolsets: view.toolsets.map(({ id, label, enabled }) => ({ id, label, enabled })),
         toolCount: view.tools.length,
+        ...(assignedToAgents ? { assignedToAgents } : {}),
       });
     }
   }
   if (rt.services?.mcp) {
     for (const server of rt.services.mcp.catalog().servers) {
+      const approvedIds = server.tools
+        .filter((t) => t.supported && Boolean(t.approval))
+        .map((t) => t.id);
+      const assignedToAgents = countByAgent(approvedIds);
       servers.push({
         id: server.id,
         kind: "external",
@@ -31,8 +57,9 @@ export function mcpStatus(rt: ControlRuntime) {
         enabled: server.enabled,
         status: server.status,
         revision: server.revision,
-        approvedToolCount: server.tools.filter((t) => t.supported && Boolean(t.approval)).length,
+        approvedToolCount: approvedIds.length,
         totalToolCount: server.tools.length,
+        ...(assignedToAgents ? { assignedToAgents } : {}),
       });
     }
   }

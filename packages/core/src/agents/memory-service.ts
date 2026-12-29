@@ -80,7 +80,8 @@ const SENSITIVE_TAG_RE = /^(?:sensitive|private|私密|隐私)$/i;
 
 function toAccessEntry(entry: MemoryEntry, sourceIsPrivate: boolean): MemoryHintEntry {
   const isGroup = entry.subject === "group";
-  const sensitive = entry.tags.some((tag) => SENSITIVE_TAG_RE.test(tag.trim()));
+  const sensitive =
+    Boolean(entry.sensitive) || entry.tags.some((tag) => SENSITIVE_TAG_RE.test(tag.trim()));
   const scope = isGroup
     ? "group"
     : sourceIsPrivate && entry.scopeMode === "conversation"
@@ -125,8 +126,9 @@ export class MemoryService {
     return entries.filter((entry) => {
       const entryIsPrivate =
         entry.subject !== "group" &&
-        entry.scopeMode === "conversation" &&
-        (sourceIsPrivate || entry.tags.some((tag) => SENSITIVE_TAG_RE.test(tag.trim())));
+        (Boolean(entry.sensitive) ||
+          (entry.scopeMode === "conversation" &&
+            (sourceIsPrivate || entry.tags.some((tag) => SENSITIVE_TAG_RE.test(tag.trim())))));
       return canReadMemory(toAccessEntry(entry, entryIsPrivate), viewer, nowMs);
     });
   }

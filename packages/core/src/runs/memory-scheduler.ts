@@ -4,6 +4,7 @@ import { messageText, now } from "@agent-platform/protocol";
 import type { ArchivedMessage, PlatformStore } from "@agent-platform/store";
 import {
   estimateMemoryMessageTokens,
+  isLowSignalMemoryBatch,
   MEMORY_BATCH_DEBOUNCE_MS,
   MEMORY_BATCH_MAX_WAIT_MS,
   MEMORY_BATCH_MESSAGES,
@@ -173,6 +174,19 @@ export class MemoryBatchScheduler {
     const current = batch.at(-1);
     if (!current) {
       removeCompleted();
+      this.armBatch(key);
+      return;
+    }
+    if (isLowSignalMemoryBatch(batch)) {
+      for (const { id } of batch) {
+        this.deps.store.settings.audit("memory.skipped_low_signal", {
+          messageId: id,
+          batchId: current.id,
+          batchSize: batch.length,
+        });
+      }
+      removeCompleted();
+      this.firstSeen.delete(key);
       this.armBatch(key);
       return;
     }

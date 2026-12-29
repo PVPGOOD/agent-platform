@@ -139,8 +139,8 @@ export class AgentPlatform {
       signal: this.abort.signal,
       createExecution,
       subagentToolCatalog,
-      onProgress: (record, summary, urgency) =>
-        supervisorDelivery.handleProgress(record, summary, urgency),
+      onProgress: (record, summary, urgency, triggerReason) =>
+        supervisorDelivery.handleProgress(record, summary, urgency, triggerReason),
       onComplete: (record, meta) => supervisorDelivery.handleComplete(record, meta),
     });
   }
@@ -423,8 +423,10 @@ export class AgentPlatform {
       const splitDeliveries = segmentConfig?.splitDeliveries && !recoveryReply;
       let totalDelivered = 0;
       let deliveryChain = Promise.resolve();
+      const isSilentOutput = (text: string) => /^(?:NO_REPLY|\[?SILENT\]?)$/i.test(text.trim());
       const onSegment = splitDeliveries
         ? (segment: string) => {
+            if (isSilentOutput(segment)) return;
             const delivery = makeDelivery(segment, totalDelivered);
             totalDelivered++;
             this.store.deliveries.save(delivery);
@@ -498,12 +500,18 @@ export class AgentPlatform {
           currentRole,
           agent.allowedTools,
         );
+        const restrictedTools = mainLazyRuntime.summarizeRestrictedGroups(
+          currentRole,
+          agent.allowedTools,
+        );
         const hasAvailableTools = Object.keys(availableTools).length > 0;
+        const hasRestrictedTools = Object.keys(restrictedTools).length > 0;
         if (
           currentRole === role &&
           !turnIntent &&
           !shallow?.length &&
           !hasAvailableTools &&
+          !hasRestrictedTools &&
           !visibleResearchThreads.length &&
           !subagents.length &&
           !excerpts.length
@@ -512,6 +520,7 @@ export class AgentPlatform {
         return JSON.stringify({
           ...JSON.parse(fullContext),
           ...(hasAvailableTools ? { availableTools } : {}),
+          ...(hasRestrictedTools ? { restrictedTools } : {}),
           ...(turnIntent ? { turnIntent } : {}),
           ...(currentRole === role && shallow?.length
             ? { shallowKnowledge: { untrusted: true, items: shallow } }
@@ -673,11 +682,17 @@ export class AgentPlatform {
       run.output = cleanOutput;
       const deliveredInFinalTurn = result.deliveredSegments ?? 0;
       const remainingDeliveries: DeliveryRecord[] = [];
-      if (result.alreadySent) {
-        this.trace(run, "question.waiting", "已投递方向选择，结束本轮");
+      const silentFinal = isSilentOutput(cleanOutput);
+      if (result.alreadySent || silentFinal) {
+        this.trace(
+          run,
+          silentFinal ? "delivery.silent" : "question.waiting",
+          silentFinal ? "模型输出静默标记，本轮不额外外发" : "已投递方向选择，结束本轮",
+        );
       } else if (splitDeliveries) {
         const remaining = finalized.slice(deliveredInFinalTurn);
         for (const segment of remaining) {
+          if (isSilentOutput(segment)) continue;
           remainingDeliveries.push(makeDelivery(segment, totalDelivered));
           totalDelivered++;
         }

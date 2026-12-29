@@ -26,6 +26,7 @@ import {
   filterCatalogByToolGroups,
   formatResumedSession,
   loadRequestedSkills,
+  resolveWorkerToolBudget,
 } from "./worker-context-builder.js";
 import { buildWorkerHandoffs } from "./worker-handoff.js";
 
@@ -229,22 +230,15 @@ export function createDispatcher({
       checkpointsFor: (idx) => taskState[idx]?.checkpoints ?? [],
     });
 
-    const maxCallsCeiling = definition.maxToolCalls ?? 28;
-    const maxRoundsCeiling = definition.maxToolRounds ?? 10;
-    const plannedCalls =
-      depth === "quick" ? 4 : depth === "deep" ? 14 : canonicalName === "heavy" ? 12 : 8;
-    // Each concurrent worker gets its own healthy budget (no brittle 16 / N slicing).
-    const effectiveToolCalls = Math.min(
-      priorBudget ? Math.min(maxCallsCeiling, 6) : maxCallsCeiling,
-      Math.max(2, requestedBudget?.maxToolCalls ?? plannedCalls),
-    );
-    const defaultRounds = Math.min(
-      maxRoundsCeiling,
-      depth === "quick" ? 2 : Math.max(3, Math.ceil(effectiveToolCalls / 2)),
-    );
-    const effectiveToolRounds = Math.min(
-      priorBudget ? Math.min(maxRoundsCeiling, 3) : maxRoundsCeiling,
-      Math.max(1, requestedBudget?.maxToolRounds ?? defaultRounds),
+    // Each concurrent worker gets its own healthy budget (no brittle 16 / N or per-tier hardcoding).
+    const { calls: effectiveToolCalls, rounds: effectiveToolRounds } = resolveWorkerToolBudget(
+      definition,
+      {
+        depth,
+        maxToolCalls: requestedBudget?.maxToolCalls,
+        maxToolRounds: requestedBudget?.maxToolRounds,
+        tightCap: Boolean(priorBudget),
+      },
     );
 
     const buildChild = (calls: number, rounds: number): AgentDefinition =>

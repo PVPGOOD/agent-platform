@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Bot, ChevronRight, LoaderCircle } from "lucide-react";
 import type { ApiClient, ExecutionNodeView, RunView } from "@agent-platform/api-contracts";
 import { useResource } from "../../hooks/useResource.js";
-import { formatDuration } from "../../lib/format.js";
+import { Badge } from "../../components/ui/Feedback.js";
+import { formatDuration, formatTokens, number } from "../../lib/format.js";
 import { AnswerMarkdown } from "./AnswerMarkdown.js";
-import { agentDisplayName, buildRunHierarchy } from "./execution-tree.js";
+import { agentDisplayName, buildRunHierarchy, type SubagentGroup } from "./execution-tree.js";
 import { summarizeToolRequest } from "./ToolCallTraceItem.js";
+import { STATE_BADGE, cacheRate } from "./trace-helpers.js";
 
 interface LiveLlmOutput {
   text: string;
@@ -35,7 +37,33 @@ function readLlmOutput(node: ExecutionNodeView | undefined): LiveLlmOutput {
   };
 }
 
-function describeStatus(run: RunView, nodes: ExecutionNodeView[], mainAgentId: string): string {
+function describeSubagentAction(sub: SubagentGroup): string {
+  const runningTool = sub.steps.findLast(
+    (step) => step.kind === "tool" && step.state === "running",
+  );
+  if (runningTool) {
+    const target = summarizeToolRequest(runningTool.request);
+    return target ? `调用 ${runningTool.name}（${target}）…` : `调用 ${runningTool.name}…`;
+  }
+  const runningLlm = sub.steps.findLast((step) => step.kind === "llm" && step.state === "running");
+  if (runningLlm) {
+    return readLlmOutput(runningLlm).text ? "正在汇总…" : "正在思考…";
+  }
+  if (sub.state === "failed") return "执行失败";
+  if (sub.state === "done") return "已完成";
+  return `${number(sub.llmCalls)} LLM · ${number(sub.tools.length)} 工具`;
+}
+
+function describeStatus(
+  run: RunView,
+  nodes: ExecutionNodeView[],
+  mainAgentId: string,
+  subagents: readonly SubagentGroup[],
+): string {
+  const runningSubagents = subagents.filter((sub) => sub.state === "running");
+  if (runningSubagents.length > 1) {
+    return `并行运行 ${runningSubagents.length} 个子 Agent…`;
+  }
   const running = nodes.filter((node) => node.state === "running");
   const runningTools = running.filter((node) => node.kind === "tool");
   if (runningTools.length > 1)
@@ -144,8 +172,9 @@ export function PendingRunBubble({
       : [];
   const displayText = displayParts.join("\n\n");
 
-  const statusLabel = describeStatus(run, nodes, mainAgentId);
+  const statusLabel = describeStatus(run, nodes, mainAgentId, hierarchy.subagents);
   const elapsed = Math.max(0, nowMs - new Date(run.createdAt).getTime());
+  const visibleSubagents = hierarchy.subagents;
 
   useEffect(() => {
     if (displayText || nodes.length) onProgress();
@@ -169,6 +198,53 @@ export function PendingRunBubble({
           </span>
           <span className="caption numeric live-elapsed">{formatDuration(elapsed)}</span>
         </div>
+        {visibleSubagents.length > 0 && (
+          <div className="live-subagent-list" aria-label="并发子 Agent 进度预览">
+            {visibleSubagents.map((sub, index) => {
+              const badge = STATE_BADGE[sub.state];
+              const actionText = describeSubagentAction(sub);
+              const metaParts = [
+                `${number(sub.llmCalls)} LLM · ${number(sub.tools.length)} 工具`,
+                ...(sub.usageCalls > 0
+                  ? [
+                      `${sub.usageEstimated ? "≈" : ""}${formatTokens(sub.inputTokens + sub.outputTokens)} tok`,
+                    ]
+                  : []),
+                ...(sub.cacheReportedInputTokens > 0
+                  ? [`Hit ${cacheRate(sub.cachedInputTokens, sub.cacheReportedInputTokens)}`]
+                  : []),
+              ];
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  className={`live-subagent-row is-${sub.state}`}
+                  onClick={(event) => onInspect(run.id, event.currentTarget)}
+                >
+                  <div className="live-subagent-top">
+                    <span className="live-subagent-title">
+                      <span className="caption numeric">#{index + 1}</span>
+                      <strong>{sub.label}</strong>
+                      <Badge tone={badge.tone}>{badge.label}</Badge>
+                    </span>
+                    <span className="caption numeric">
+                      {sub.durationMs != null ? formatDuration(sub.durationMs) : ""}
+                    </span>
+                  </div>
+                  {sub.task && (
+                    <span className="live-subagent-task" title={sub.task}>
+                      {sub.task}
+                    </span>
+                  )}
+                  <div className="live-subagent-meta caption numeric">
+                    <span className="live-subagent-action">{actionText}</span>
+                    <span>{metaParts.join(" · ")}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
         {displayText && (
           <div className="live-answer">
             <AnswerMarkdown text={displayText} />
