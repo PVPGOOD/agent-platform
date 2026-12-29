@@ -244,6 +244,7 @@ export const clearableTableSchema = z.enum([
   "research_records",
   "research_tainted_turns",
   "subagent_sessions",
+  "subagent_tasks",
   "deliveries",
   "memory_evidence",
 ]);

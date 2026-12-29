@@ -682,9 +682,9 @@ export class MemoryRepository {
     if (message.self) return false;
     const trimmedSlot = slot.trim();
     if (!trimmedSlot) return false;
+    const group = kind !== "profile" && kind !== "preference";
+    const subject = group ? "group" : this.resolveMessageSubject(message);
     return this.db.transaction(() => {
-      const group = kind !== "profile" && kind !== "preference";
-      const subject = group ? "group" : this.resolveMessageSubject(message);
       const isPrivate = message.message.conversation.kind === "private";
       const privateFilter =
         group || isPrivate
@@ -708,11 +708,11 @@ export class MemoryRepository {
               .prepare(
                 `SELECT m.id, v.revision, v.source, v.status FROM memory_items m
                  JOIN memory_versions v ON v.item_id=m.id
-                 WHERE m.subject = ? AND m.kind IN ('profile','preference')
+                 WHERE m.subject = ? AND m.kind = ?
                    AND (m.conversation_key=? OR m.scope_mode='global')
                    AND lower(m.slot)=lower(?) AND v.valid_to IS NULL${privateFilter}`,
               )
-              .all(subject, message.conversationKey, trimmedSlot)
+              .all(subject, kind, message.conversationKey, trimmedSlot)
       ) as { id: string; revision: number; source: Version["source"]; status: Status }[];
       let retired = 0;
       const at = now();

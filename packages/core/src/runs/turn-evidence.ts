@@ -298,9 +298,7 @@ export async function prepareTurnEvidence({
       )
     : [];
   const selected = active.find(
-    (s) =>
-      s.template === "research" &&
-      s.runId === (execOptions?.selectionRunId ?? selectedResearch?.id),
+    (s) => s.runId === (execOptions?.selectionRunId ?? selectedResearch?.id),
   );
   const session = selected
     ? {

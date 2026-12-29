@@ -64,13 +64,38 @@ export function findWebFocus(text: string, focus: string) {
   return best;
 }
 
-export function webEvidence(tool: string, payload: unknown, terms: readonly string[] = []) {
+export function isDocumentPayload(payload: unknown): payload is Record<string, unknown> & {
+  url: string;
+  content: string;
+} {
+  if (!payload || typeof payload !== "object") return false;
+  const obj = payload as Record<string, unknown>;
+  return typeof obj.url === "string" && typeof obj.content === "string";
+}
+
+export function detectSourceListField(
+  payload: unknown,
+): "items" | "sources" | "results" | undefined {
+  if (!payload || typeof payload !== "object" || isDocumentPayload(payload)) return undefined;
+  const obj = payload as Record<string, unknown>;
+  if (Array.isArray(obj.items)) return "items";
+  if (Array.isArray(obj.sources)) return "sources";
+  if (Array.isArray(obj.results)) return "results";
+  return undefined;
+}
+
+export function webEvidence(_tool: string, payload: unknown, terms: readonly string[] = []) {
   if (!payload || typeof payload !== "object") return [];
   const result = payload as Record<string, unknown>;
-  const feed = tool === "info_digest" || tool === "info_search";
-  const hits = feed ? result.items : (result.sources ?? result.results);
-  const sources = tool === "web_fetch" ? [result] : Array.isArray(hits) ? hits : [];
-  return sources.slice(0, feed ? 30 : 20).flatMap((item: unknown, index) => {
+  const singleDoc = isDocumentPayload(result);
+  const listField = singleDoc ? undefined : detectSourceListField(result);
+  const sources = singleDoc
+    ? [result]
+    : listField && Array.isArray(result[listField])
+      ? (result[listField] as unknown[])
+      : [];
+  const maxItems = listField === "items" ? 30 : 20;
+  return sources.slice(0, maxItems).flatMap((item: unknown, index) => {
     if (!item || typeof item !== "object") return [];
     const { url, title, content, snippet, publishedAt, published, summary } = item as Record<
       string,
@@ -80,17 +105,19 @@ export function webEvidence(tool: string, payload: unknown, terms: readonly stri
     const parsed = URL.parse(url);
     if (!parsed || parsed.username || parsed.password) return [];
     const body =
-      tool === "web_fetch" && typeof content === "string"
+      singleDoc && typeof content === "string"
         ? content
-        : feed && typeof summary === "string"
+        : listField === "items" && typeof summary === "string"
           ? summary
           : typeof snippet === "string"
             ? snippet
             : typeof content === "string"
               ? content
-              : "";
+              : typeof summary === "string"
+                ? summary
+                : "";
     const text = body.replace(/\s+/g, " ").trim();
-    if (tool === "web_fetch" && !text) return [];
+    if (singleDoc && !text) return [];
     const heading = typeof title === "string" ? title.trim().slice(0, 160) : "";
     const searchable = `${heading} ${url} ${text}`.toLowerCase();
     const matched = terms.filter((term) => searchable.includes(term));

@@ -14,10 +14,16 @@ import {
   validateSkillsDirectory,
 } from "@agent-platform/domains";
 import { PlatformStore } from "@agent-platform/store";
+import {
+  ExtensionToolExecutionError,
+  ExtensionToolValidationError,
+  ToolRegistry,
+  type ToolAudit,
+} from "@agent-platform/tools";
 import { McpExtensions } from "../backends/server/src/mcp.js";
+import { ExtensionPluginMcpAdapter } from "../backends/server/src/extensions/plugin-adapter.js";
 import { AgentMcp } from "../backends/server/src/agent-mcp.js";
 import { BuiltinMcpRegistry, type BuiltinMcpPlugin } from "../backends/server/src/builtin-mcp.js";
-import { SearchMcpConfiguration } from "../backends/server/src/search-mcp.js";
 import { CredentialVault } from "../backends/server/src/credentials.js";
 import { readConfig } from "../backends/server/src/config.js";
 import { parseOfficialMcpCatalog } from "../backends/server/src/official-mcp.js";
@@ -509,11 +515,9 @@ test("ExtensionManager autoUpdatePack waits for idle, applies silently, busts ES
   }));
 
 test("AgentMcp autoServers framework auto-assigns current and future tools while respecting per-tool exclusions", () =>
-  withTempDir((dir) => {
+  withTempDir(() => {
     const store = new PlatformStore(":memory:");
-    const vault = new CredentialVault(join(dir, "master.key"));
     const mcp = new McpExtensions(store, {});
-    const search = new SearchMcpConfiguration(store, vault);
     let toolNames = ["ops_status", "ops_list"];
     const makeEntry = (name: string) => {
       const contract = {
@@ -564,7 +568,7 @@ test("AgentMcp autoServers framework auto-assigns current and future tools while
       tools: () => toolNames.map(makeEntry),
     };
     const builtins = new BuiltinMcpRegistry().register(plugin);
-    const agentMcp = new AgentMcp(store, mcp, search, builtins);
+    const agentMcp = new AgentMcp(store, mcp, builtins);
 
     try {
       // Simulate a legacy custom snapshot containing only 1 older tool.
@@ -661,3 +665,84 @@ test("memory.listSubjects surfaces orphaned imported memory subjects", () => {
     store.close();
   }
 });
+
+test("ExtensionPluginMcpAdapter validates static inputs in parseInput and converts isError payloads to ExtensionToolExecutionError", () =>
+  withTempDir(async (dir) => {
+    const pluginFile = join(dir, "demo-plugin.mjs");
+    writeFileSync(
+      pluginFile,
+      `export const manifest = {
+        schemaVersion: 1,
+        id: "demo-ext",
+        name: "Demo Ext",
+        category: "external",
+        defaultEnabled: true,
+        secretSlots: [],
+        tools: [
+          {
+            name: "demo_ping",
+            description: "Ping target",
+            requiredRole: "member",
+            risk: "read",
+            inputSchema: {
+              type: "object",
+              required: ["target"],
+              properties: {
+                target: { type: "string", minLength: 1, maxLength: 10 },
+              },
+            },
+          },
+        ],
+      };
+      export async function call(_toolName, args) {
+        if (args.target === "bad") return { data: { isError: true, error: "agent not found" } };
+        return { text: "pong:" + args.target };
+      }`,
+      "utf8",
+    );
+    const store = new PlatformStore(":memory:");
+    try {
+      const vault = new CredentialVault(join(dir, "master.key"));
+      const adapter = await ExtensionPluginMcpAdapter.create({
+        entryFilePath: pluginFile,
+        catalogDir: dir,
+        store,
+        vault,
+      });
+      const audits: ToolAudit[] = [];
+      const registry = new ToolRegistry((entry) => audits.push(entry), undefined, false);
+      for (const entry of adapter.tools()) {
+        registry.register(entry.bind({ read: () => ({}), delegate: async () => ({}) }));
+      }
+      const ctx = {
+        actorId: "u1",
+        role: "owner" as const,
+        conversationId: "c1",
+        runId: "r1",
+        allowedTools: ["demo_ping"],
+        signal: new AbortController().signal,
+      };
+
+      assert.equal(await registry.call("demo_ping", { target: "ok" }, ctx), "pong:ok");
+      assert.equal(audits.at(-1)?.ok, true);
+
+      await assert.rejects(
+        registry.call("demo_ping", { target: "01234567890" }, ctx),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.cause instanceof ExtensionToolValidationError &&
+          /target:string\[<=10\]/.test(err.message),
+      );
+      assert.equal(audits.at(-1)?.ok, false);
+
+      await assert.rejects(
+        registry.call("demo_ping", { target: "bad" }, ctx),
+        (err: unknown) =>
+          err instanceof ExtensionToolExecutionError && err.message === "agent not found",
+      );
+      assert.equal(audits.at(-1)?.ok, false);
+      assert.match(audits.at(-1)?.reason ?? "", /agent not found/);
+    } finally {
+      store.close();
+    }
+  }));

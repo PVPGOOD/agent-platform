@@ -21,6 +21,8 @@ export const chatAgent: AgentDefinition = {
     "artifact_read",
     "tool_discover",
     "tool_call",
+    "subagent_spawn",
+    "subagent_control",
     "agent_delegate",
     "agent_resume",
     "agent_destroy",

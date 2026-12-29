@@ -7,6 +7,7 @@ import { group } from "./scenarios/group.js";
 import { leakage } from "./scenarios/leakage.js";
 import { skills } from "./scenarios/skills.js";
 import { memory } from "./scenarios/memory.js";
+import { agenticBench } from "./scenarios/agentic-bench.js";
 
 export const scenarios: readonly Scenario[] = [
   ...persona,
@@ -17,4 +18,5 @@ export const scenarios: readonly Scenario[] = [
   ...leakage,
   ...skills,
   ...memory,
+  ...agenticBench,
 ];

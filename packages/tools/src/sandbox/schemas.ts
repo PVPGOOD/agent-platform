@@ -13,7 +13,7 @@ const relativeCwd = z
       !value.startsWith("/") &&
       !value.includes("\\") &&
       !value.split("/").some((segment) => segment === ".."),
-    "cwd 必须是 /workspace 下的相对路径且不能包含 ..",
+    "必须是工作区（/workspace）下的相对路径且不能包含 ..",
   );
 
 export const sandboxExecInput = z.strictObject({
@@ -25,7 +25,7 @@ export const sandboxExecInput = z.strictObject({
     .describe("要在 Alpine 沙箱容器 /workspace 中执行的 bash 命令"),
   cwd: relativeCwd
     .optional()
-    .describe("可选：/workspace 下的相对子目录，例如 'moshiro'，默认 /workspace"),
+    .describe("可选：/workspace 下的相对子目录，例如 'my-project'，默认 /workspace"),
   timeoutSeconds: z
     .number()
     .int()
@@ -47,7 +47,7 @@ export const sandboxHostExecInput = z.strictObject({
   command: z.string().trim().min(1).max(4000).describe("要在宿主机工作目录中执行的命令"),
   cwd: relativeCwd
     .optional()
-    .describe("可选：工作目录下的相对子目录，例如 'agent-platform'，默认工作区根目录"),
+    .describe("可选：工作目录下的相对子目录，例如 'my-project'，默认工作区根目录"),
   timeoutSeconds: z
     .number()
     .int()
@@ -74,7 +74,7 @@ export const sandboxRepoTopologyName = "sandbox_repo_topology";
 export const sandboxRepoTopologyDescription =
   "对 Alpine 沙箱 /workspace 内的现有项目目录一键生成结构化拓扑报告：包含去噪目录节点树、.NET/Node/Go/Rust/Python 模块清单与内部依赖边、工程卫生与 CI/CD/测试摘要（hygiene: License/Security/Contributing/CI workflows 触发器与测试/发版/安全扫描标记/测试目录与数量/依赖自动化/锁文件/二进制产物）、Mermaid 依赖拓扑图、语言统计、核心文档与入口文件清单。适合在 git clone 后第一时间建立项目全局与质量认知。";
 export const sandboxRepoTopologyInput = z.strictObject({
-  cwd: relativeCwd.describe("必填：/workspace 下的相对项目目录，例如 'moshiro'"),
+  cwd: relativeCwd.describe("必填：/workspace 下的相对项目目录，例如 'my-project'"),
   maxDepth: z.number().int().min(1).max(8).default(4).describe("目录树最大展开深度（1–8），默认 4"),
   maxEntries: z
     .number()
@@ -97,7 +97,7 @@ export const sandboxCallGraphName = "sandbox_call_graph";
 export const sandboxCallGraphDescription =
   "快速生成本地工作区项目的静态 ASCII 调用链与模块导入依赖图（支持 TS/JS、C#、Python、Go、Rust）：可按入口文件（entry）追踪模块调用/依赖链并识别高扇入核心文件，或按函数/类/方法名（symbol）双向追踪上游调用者与下游被调链（带 file:line 锚点）。";
 export const sandboxCallGraphInput = z.strictObject({
-  cwd: relativeCwd.describe("必填：工作区下的相对项目目录，例如 'agent-platform'"),
+  cwd: relativeCwd.describe("必填：工作区下的相对项目目录，例如 'my-project'"),
   entry: relativeCwd
     .optional()
     .describe("可选：模块导入链的起点文件（留空则自动识别项目入口文件）"),
@@ -127,31 +127,53 @@ export const sandboxRenderDiagramInput = z.strictObject({
   outputPath: relativeCwd
     .min(1)
     .default("outputs/architecture.png")
-    .describe("相对工作区的输出路径（建议 outputs/*.png），如 'outputs/myparser-providers.png'"),
+    .describe("相对工作区的输出路径（建议 outputs/*.png），如 'outputs/architecture.png'"),
   title: z.string().trim().min(1).max(120).describe("图表主标题"),
   subtitle: z.string().trim().max(200).optional().describe("可选副标题或数据口径说明"),
-  direction: z.enum(["LR", "TB"]).default("LR").describe("布局方向：LR（从左到右，默认）或 TB（从上到下）"),
-  theme: z.enum(["dark", "light"]).default("light").describe("主题：light（亮色，默认，对齐 tokens.css paper 表面）或 dark（深灰）"),
+  direction: z
+    .enum(["LR", "TB"])
+    .default("LR")
+    .describe("布局方向：LR（从左到右，默认）或 TB（从上到下）"),
+  theme: z
+    .enum(["dark", "light"])
+    .default("light")
+    .describe("主题：light（亮色，默认，对齐 tokens.css paper 表面）或 dark（深灰）"),
   layout: z
     .enum(["auto", "tree", "architecture"])
     .default("auto")
-    .describe("布局模式：auto（有 groups 时走分层子系统架构，否则走左树+右调用链+源码）、tree（强制左目录树+右调用链+源码）、architecture（强制分层子系统架构图）"),
+    .describe(
+      "布局模式：auto（有 groups 时走分层子系统架构，否则走左树+右调用链+源码）、tree（强制左目录树+右调用链+源码）、architecture（强制分层子系统架构图）",
+    ),
   groups: z
     .array(
       z.strictObject({
         id: z.string().trim().min(1).max(80),
-        label: z.string().trim().min(1).max(80).describe("子系统名称，如 FRONTEND / CONSOLE、AGENT RUNTIME"),
-        sublabel: z.string().trim().max(120).optional().describe("可选目录范围，如 frontends/console/"),
+        label: z
+          .string()
+          .trim()
+          .min(1)
+          .max(80)
+          .describe("子系统名称，如 FRONTEND / CONSOLE、AGENT RUNTIME"),
+        sublabel: z
+          .string()
+          .trim()
+          .max(120)
+          .optional()
+          .describe("可选目录范围，如 frontends/console/"),
         direction: z
           .enum(["LR", "TB"])
           .optional()
-          .describe("可选：组内布局方向。TB 表示递进调用（默认跟随全局），LR 表示平行/横向展开（如多个平级 Provider 或工具）"),
+          .describe(
+            "可选：组内布局方向。TB 表示递进调用（默认跟随全局），LR 表示平行/横向展开（如多个平级 Provider 或工具）",
+          ),
         nodeIds: z.array(z.string().trim().min(1).max(80)).min(1).max(16),
       }),
     )
     .max(8)
     .optional()
-    .describe("可选：传入后切换为子系统分组全景架构视图（前后端、运行时、模型工具、持久化分区展示）"),
+    .describe(
+      "可选：传入后切换为子系统分组全景架构视图（前后端、运行时、模型工具、持久化分区展示）",
+    ),
   nodes: z
     .array(
       z.strictObject({
@@ -160,21 +182,35 @@ export const sandboxRenderDiagramInput = z.strictObject({
         kind: z
           .enum(["fn", "class", "method", "interface", "type", "const", "module", "file"])
           .optional()
-          .describe("可选（推荐填写）：符号/节点类型，如 fn、class、method、interface、type、const、module、file"),
+          .describe(
+            "可选（推荐填写）：符号/节点类型，如 fn、class、method、interface、type、const、module、file",
+          ),
         signature: z
           .string()
           .trim()
           .max(160)
           .optional()
-          .describe("可选（推荐填写）：跨语言参数与返回类型签名，如 TS '(req: ModelRequest) => CompiledFrame'、C# 'Task<Result> ParseAsync(string url)'、Python '(x: str) -> None'"),
+          .describe(
+            "可选（推荐填写）：跨语言参数与返回类型签名，如 TS '(req: ModelRequest) => CompiledFrame'、C# 'Task<Result> ParseAsync(string url)'、Python '(x: str) -> None'",
+          ),
         sublabel: z
           .string()
           .trim()
           .max(240)
           .optional()
           .describe("可选：节点职责说明/摘要短句（不要传 summary 字段，请用 sublabel）"),
-        location: z.string().trim().max(120).optional().describe("可选：源码位置，如 packages/models/src/cache.ts:38"),
-        code: z.string().trim().max(600).optional().describe("可选：1–5 行关键代码片段（等宽代码块展示）"),
+        location: z
+          .string()
+          .trim()
+          .max(120)
+          .optional()
+          .describe("可选：源码位置，如 packages/models/src/cache.ts:38"),
+        code: z
+          .string()
+          .trim()
+          .max(600)
+          .optional()
+          .describe("可选：1–5 行关键代码片段（等宽代码块展示）"),
         tag: z.string().trim().max(32).optional(),
         role: z.enum(["entry", "hub", "module", "shared", "default"]).optional(),
       }),
@@ -203,7 +239,7 @@ export const sandboxCodeInspectName = "sandbox_code_inspect";
 export const sandboxCodeInspectDescription =
   "基于上游 TypeScript 编译器与 Tree-sitter WASM（首版支持 TypeScript/JavaScript 与 C#，可按语言扩展）对沙箱 /workspace 里的项目做 AST 符号与结构分析：支持 largest_symbols（类/接口/record/函数按行数体积排行，如查找哪个类体积最大）、outline（文件符号大纲）、find_symbol（查找定义位置与行数）、references（全仓引用频次与热点文件）。";
 export const sandboxCodeInspectInput = z.strictObject({
-  cwd: relativeCwd.describe("必填：/workspace 下的相对项目目录，例如 'moshiro'"),
+  cwd: relativeCwd.describe("必填：/workspace 下的相对项目目录，例如 'my-project'"),
   action: z
     .enum(["largest_symbols", "outline", "find_symbol", "references"])
     .default("largest_symbols")
@@ -250,7 +286,7 @@ export const sandboxGitInsightsName = "sandbox_git_insights";
 export const sandboxGitInsightsDescription =
   "直接基于工作区本地 .git 分析完整历史与代码 Diff（检测到浅克隆时自动 unshallow，无需 Docker 也不消耗 GitHub API）：项目评估首选 profile（阶段提交、逐月普通/合并提交、贡献身份、busFactor 贡献集中度、maintenance 近30/90/180天提交/活跃作者/最长间隔/合并比/recentTags、recentFocus 近期提交前缀/高频目录/Merge PR 主线），支持 overview（最早维护时间与总览）、recent_commits（近期 commit 精确时间戳含时区、改动文件统计与时段分布）、diff（指定提交或范围的真实代码改动与提交时间）、authors（贡献者排行）、activity（按月提交频率）、hotspots（高频改动文件）、file_history（单文件演进历史）。";
 export const sandboxGitInsightsInput = z.strictObject({
-  cwd: relativeCwd.describe("必填：工作区下的相对 git 仓库目录，例如 'agent-platform'"),
+  cwd: relativeCwd.describe("必填：工作区下的相对 git 仓库目录，例如 'my-project'"),
   action: z
     .enum([
       "profile",
@@ -355,7 +391,7 @@ export const sandboxPatchFileSchema = (() => {
 
 export const sandboxImportFileName = "sandbox_import_file";
 export const sandboxImportFileDescription =
-  "从连接器（如 ShiroBot QQ 连接器）下载用户发送的附件/文件到 Alpine 沙箱 /workspace 中，便于模型直接在容器内查看、分析、打补丁或运行脚本。";
+  "从当前连接器下载用户发送的附件/文件到工作区目录中，便于直接查看、分析、打补丁或运行脚本。";
 export const sandboxImportFileInput = z.strictObject({
   mediaId: z
     .string()
@@ -374,7 +410,7 @@ export const sandboxImportFileSchema = (() => {
 
 export const sandboxExportFileName = "sandbox_export_file";
 export const sandboxExportFileDescription =
-  "将 Alpine 沙箱 /workspace 中修改或生成的文件上传到连接器（如 ShiroBot QQ 连接器），默认直接发送到当前聊天群/会话（sendToChat=true），并返回 mediaId 与下载链接。提示：QQ 发图片（kind='image'）仅支持 PNG/JPG/GIF/WEBP（SVG 可先在容器内转成 PNG 再用 kind='image'，或直接用 kind='file' 作为文件发送）。";
+  "将工作区中修改或生成的文件上传到当前连接器，默认直接发送到当前会话（sendToChat=true），并返回 mediaId 与下载链接。提示：发图片（kind='image'）仅支持 PNG/JPG/GIF/WEBP（SVG 可先转 PNG 再用 kind='image'，或直接用 kind='file' 发送）。";
 export const sandboxExportFileInput = z.strictObject({
   path: relativeCwd.min(1).describe("必填：/workspace 下要上传的相对文件路径"),
   fileName: z
@@ -420,7 +456,7 @@ export const sandboxGitPrepareName = "sandbox_git_prepare";
 export const sandboxGitPrepareDescription =
   "在工作区目录（宿主机工作目录或容器 /workspace）中克隆或同步 Git 仓库：若目录尚不存在则从指定 GitHub 仓库（owner/repo 或 HTTPS URL）克隆；若已存在则 fetch 最新远端（无需调 GitHub API）。省略 branch 时进入只读同步模式，直接 fast-forward 到最新基准主干并汇报是否已是最新；传入 branch 时从基准分支切出特性分支（禁止 main/master）用于改代码开 PR。";
 export const sandboxGitPrepareInput = z.strictObject({
-  cwd: relativeCwd.min(1).describe("必填：/workspace 下的相对项目目录，例如 'agent-platform'"),
+  cwd: relativeCwd.min(1).describe("必填：/workspace 下的相对项目目录，例如 'my-project'"),
   repo: z
     .string()
     .trim()

@@ -87,6 +87,20 @@ export function createMemoryStorageBacking() {
   };
 }
 
+export class ExtensionToolValidationError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ExtensionToolValidationError";
+  }
+}
+
+export class ExtensionToolExecutionError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ExtensionToolExecutionError";
+  }
+}
+
 /** Lightweight zero-dep JSON Schema validator for host-managed extension tools. */
 export function validateToolArgs(
   schema: ExtensionToolSchema,
@@ -94,7 +108,7 @@ export function validateToolArgs(
 ): Record<string, unknown> {
   if (rawArgs === undefined || rawArgs === null) rawArgs = {};
   if (typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
-    throw new Error("Tool arguments must be a JSON object");
+    throw new ExtensionToolValidationError("Tool arguments must be a JSON object");
   }
   const input = rawArgs as Record<string, unknown>;
   const out: Record<string, unknown> = {};
@@ -102,7 +116,7 @@ export function validateToolArgs(
   if (schema.additionalProperties !== true) {
     for (const key of Object.keys(input)) {
       if (!Object.hasOwn(schema.properties, key)) {
-        throw new Error(`Unexpected tool argument: ${key}`);
+        throw new ExtensionToolValidationError(`Unexpected tool argument: ${key}`);
       }
     }
   } else {
@@ -114,44 +128,57 @@ export function validateToolArgs(
     if (value === undefined) {
       if (rule.default !== undefined) value = rule.default;
       else if (schema.required?.includes(key)) {
-        throw new Error(`Missing required tool argument: ${key}`);
+        throw new ExtensionToolValidationError(`Missing required tool argument: ${key}`);
       } else {
         continue;
       }
     }
 
     if (rule.type === "string") {
-      if (typeof value !== "string") throw new Error(`Argument "${key}" must be a string`);
+      if (typeof value !== "string")
+        throw new ExtensionToolValidationError(`Argument "${key}" must be a string`);
       if (rule.minLength !== undefined && value.length < rule.minLength)
-        throw new Error(`Argument "${key}" length must be >= ${rule.minLength}`);
+        throw new ExtensionToolValidationError(
+          `Argument "${key}" length must be >= ${rule.minLength}`,
+        );
       if (rule.maxLength !== undefined && value.length > rule.maxLength)
-        throw new Error(`Argument "${key}" length must be <= ${rule.maxLength}`);
+        throw new ExtensionToolValidationError(
+          `Argument "${key}" length must be <= ${rule.maxLength}`,
+        );
     } else if (rule.type === "number" || rule.type === "integer") {
       if (typeof value !== "number" || !Number.isFinite(value))
-        throw new Error(`Argument "${key}" must be a finite number`);
+        throw new ExtensionToolValidationError(`Argument "${key}" must be a finite number`);
       if (rule.type === "integer" && !Number.isInteger(value))
-        throw new Error(`Argument "${key}" must be an integer`);
+        throw new ExtensionToolValidationError(`Argument "${key}" must be an integer`);
       if (rule.minimum !== undefined && value < rule.minimum)
-        throw new Error(`Argument "${key}" must be >= ${rule.minimum}`);
+        throw new ExtensionToolValidationError(`Argument "${key}" must be >= ${rule.minimum}`);
       if (rule.maximum !== undefined && value > rule.maximum)
-        throw new Error(`Argument "${key}" must be <= ${rule.maximum}`);
+        throw new ExtensionToolValidationError(`Argument "${key}" must be <= ${rule.maximum}`);
     } else if (rule.type === "boolean") {
-      if (typeof value !== "boolean") throw new Error(`Argument "${key}" must be a boolean`);
+      if (typeof value !== "boolean")
+        throw new ExtensionToolValidationError(`Argument "${key}" must be a boolean`);
     } else if (rule.type === "array") {
-      if (!Array.isArray(value)) throw new Error(`Argument "${key}" must be an array`);
+      if (!Array.isArray(value))
+        throw new ExtensionToolValidationError(`Argument "${key}" must be an array`);
       if (rule.maxItems !== undefined && value.length > rule.maxItems)
-        throw new Error(`Argument "${key}" items must be <= ${rule.maxItems}`);
+        throw new ExtensionToolValidationError(
+          `Argument "${key}" items must be <= ${rule.maxItems}`,
+        );
       if (rule.items?.type) {
         for (const item of value) {
           if (typeof item !== rule.items.type) {
-            throw new Error(`Argument "${key}" items must be ${rule.items.type}`);
+            throw new ExtensionToolValidationError(
+              `Argument "${key}" items must be ${rule.items.type}`,
+            );
           }
         }
       }
     }
 
     if (rule.enum && !rule.enum.includes(value as string | number | boolean)) {
-      throw new Error(`Argument "${key}" must be one of: ${rule.enum.join(", ")}`);
+      throw new ExtensionToolValidationError(
+        `Argument "${key}" must be one of: ${rule.enum.join(", ")}`,
+      );
     }
     out[key] = value;
   }

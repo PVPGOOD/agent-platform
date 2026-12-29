@@ -14,7 +14,6 @@ import type { AgentMcp } from "../agent-mcp.js";
 import type { BuiltinMcpRegistry } from "../builtin-mcp.js";
 import type { ConfigurationService } from "../configuration.js";
 import type { McpExtensions } from "../mcp.js";
-import type { SearchMcpConfiguration } from "../search-mcp.js";
 import type { SystemBroadcastService } from "../system-broadcast.js";
 import type { ModelPricingCatalog } from "../pricing-catalog.js";
 import type { UpdateControl } from "../updates.js";
@@ -48,17 +47,13 @@ export const noticeSubscriptionInput = z.strictObject({
 
 export const configurableAgentIdSchema = z.enum([
   "chat.main",
-  "research.agent",
-  "coding.specialist",
+  "worker.fast",
+  "worker.heavy",
   "system.memory",
   "system.guard",
 ]);
 
-export const mcpAssignableAgentIdSchema = z.enum([
-  "chat.main",
-  "research.agent",
-  "coding.specialist",
-]);
+export const mcpAssignableAgentIdSchema = z.enum(["chat.main", "worker.fast", "worker.heavy"]);
 
 export const agentSettingsInput = z.strictObject({
   agentId: configurableAgentIdSchema.optional(),
@@ -79,7 +74,7 @@ export const mcpCheckInput = z.strictObject({
 });
 
 export const agentMcpStatusInput = z.strictObject({
-  agentId: mcpAssignableAgentIdSchema.optional().default("research.agent"),
+  agentId: mcpAssignableAgentIdSchema.optional().default("worker.fast"),
 });
 
 export const agentMcpAssignInput = z.strictObject({
@@ -145,7 +140,6 @@ export interface ContextControl {
 
 export interface PlatformControlServices {
   mcp?: McpExtensions | undefined;
-  searchMcp?: SearchMcpConfiguration | undefined;
   builtinMcps?: BuiltinMcpRegistry | undefined;
   agentMcp?: AgentMcp | undefined;
   broadcasts?: SystemBroadcastService | undefined;

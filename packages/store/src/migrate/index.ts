@@ -1,5 +1,6 @@
 import { migration001Initial } from "../migrations/001-initial.js";
 import { migration002MemoryV2 } from "../migrations/002-memory-v2.js";
+import { migration003SubagentSupervisor } from "../migrations/003-subagent-supervisor.js";
 import type { SchemaMigration } from "./types.js";
 
 /**
@@ -9,6 +10,7 @@ import type { SchemaMigration } from "./types.js";
 export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
   migration001Initial,
   migration002MemoryV2,
+  migration003SubagentSupervisor,
 ];
 
 export {

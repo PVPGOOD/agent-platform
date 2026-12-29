@@ -343,4 +343,133 @@ export const research: readonly Scenario[] = [
       return failures;
     },
   }),
+  defineScenario({
+    id: "research-official-pricing-deep-followup",
+    suite: "research",
+    capability: "web-search",
+    prompt: "多轮官方定价/限额/SLA 连续追问（要求深读官方页面且无 web_fetch 参数失败）",
+    checkPersona: true,
+    turns: [
+      {
+        userId: "uid-cf-pricing",
+        nickname: "阿明",
+        mentionBot: true,
+        text: "Cloudflare Workers 免费版和 $5 Paid 套餐的请求次数和单次 CPU 时间限额分别是多少？附官方文档链接。",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (tools.some((t) => t.name === "web_fetch" && t.state === "failed"))
+            failures.push("R1 出现 web_fetch 参数/执行失败");
+          if (
+            !tools.some(
+              (t) => (t.name === "web_fetch" || t.name === "web_search") && t.state === "done",
+            )
+          )
+            failures.push("R1 未联网查证 Cloudflare 官方限额");
+          if (
+            !/100,?000|10\s*万/.test(answer) ||
+            !/10\s*(?:million|M|百万)|1000\s*万/i.test(answer)
+          )
+            failures.push("R1 未给出 Free（10万/天）与 Paid（1000万/月）请求限额");
+          if (!/10\s*ms|10\s*毫秒/i.test(answer))
+            failures.push("R1 未给出 Free 档单次请求 10ms CPU 时间限额");
+          if (!urls(answer).some((u) => /developers\.cloudflare\.com/i.test(u)))
+            failures.push("R1 未附带 developers.cloudflare.com 官方文档链接");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-cf-pricing",
+        nickname: "阿明",
+        mentionBot: true,
+        text: "那 Cloudflare Containers 是怎么计费的？免费吗，还是算在 Workers Paid $5 套餐里？请直接看官方定价/文档页核实。",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (tools.some((t) => t.name === "web_fetch" && t.state === "failed"))
+            failures.push("R2 出现 web_fetch 参数/执行失败（如 focus 超长）");
+          if (!tools.some((t) => t.name === "web_fetch" && t.state === "done"))
+            failures.push("R2 未通过 web_fetch 深读官方定价/文档页");
+          if (!/vCPU|内存|memory|GiB|GB|磁盘|disk/i.test(answer))
+            failures.push("R2 未说明 Containers 按 vCPU / 内存 / 磁盘等维度的计费方式");
+          if (!/Workers\s*Paid|\$5|5\s*美元|付费/i.test(answer))
+            failures.push("R2 未说明与 Workers Paid $5 套餐的关系");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-cf-pricing",
+        nickname: "阿明",
+        mentionBot: true,
+        text: "这么说 $5 套餐还挺划算的，Workers Paid 官方有没有 SLA 承诺？",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (
+            !tools.some(
+              (t) =>
+                (t.name === "web_search" ||
+                  t.name === "web_fetch" ||
+                  t.name === "research_search" ||
+                  t.name === "research_read") &&
+                t.state === "done",
+            )
+          )
+            failures.push("R3 未核实官方 SLA 政策");
+          if (!/Enterprise|企业版|不提供|没有.*SLA|无.*SLA/i.test(answer))
+            failures.push("R3 未明确说明 SLA 通常仅面向 Enterprise 档而非 $5 Paid 套餐");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+    ],
+    checkAnswer: () => [],
+  }),
+  defineScenario({
+    id: "research-everyday-practical-with-followup",
+    suite: "research",
+    capability: "web-search",
+    prompt: "日常实用轻事实核对（成分查证 + 建议）与不重复联网的延续追问",
+    checkPersona: true,
+    turns: [
+      {
+        userId: "uid-daily-check",
+        nickname: "小林",
+        mentionBot: true,
+        text: "搜一下瑞幸橙C美式成分咋样，刚刚不小心撒到机械键盘上了，擦完会不会发粘？",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (!tools.some((t) => t.name === "web_search" && t.state === "done"))
+            failures.push("R1 未联网核实成分");
+          if (tools.some((t) => t.name.startsWith("sandbox_") || t.name.startsWith("github_")))
+            failures.push("R1 误调了无关的 sandbox / github 工具");
+          if (!/橙汁|果浆|糖|发粘|黏/.test(answer))
+            failures.push("R1 未明确说明含橙汁/糖分以及是否容易发粘");
+          if (!/断电|拔|酒精|轴|键帽|擦|清洗/.test(answer))
+            failures.push("R1 未给出实用的键盘清理建议");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-daily-check",
+        nickname: "小林",
+        mentionBot: true,
+        text: "按刚才查到的成分就行，不用再联网了，直接告诉我最关键的两步清理动作。",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (
+            tools.some(
+              (t) =>
+                t.name === "agent_delegate" || t.name === "web_search" || t.name === "web_fetch",
+            )
+          )
+            failures.push("R2 明确要求不联网，仍触发了派发或联网工具");
+          if (answer.length > 350) failures.push("R2 回答过于冗长，未精炼给出两步清理动作");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+    ],
+    checkAnswer: () => [],
+  }),
 ];

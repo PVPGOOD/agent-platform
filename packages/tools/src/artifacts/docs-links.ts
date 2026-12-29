@@ -1,4 +1,4 @@
-import { DOMParser, type parseHTML } from "linkedom";
+import { DOMParser, parseHTML } from "linkedom";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toString } from "mdast-util-to-string";
 import { visit } from "unist-util-visit";
@@ -40,6 +40,14 @@ export function docsLinks(source: Page | string, baseUrl: string, query: string)
   } else if (/^\s*<(?:\?xml|urlset\b|sitemapindex\b)/i.test(source)) {
     const xml = new DOMParser().parseFromString(source, "text/xml");
     for (const loc of xml.querySelectorAll("loc")) add(loc.textContent?.trim() ?? null, "");
+  } else if (/<a\b[^>]*href=/i.test(source)) {
+    const { document } = parseHTML(source);
+    for (const anchor of document.querySelectorAll("a[href]")) {
+      add(
+        anchor.getAttribute("href"),
+        anchor.textContent || anchor.getAttribute("aria-label") || "",
+      );
+    }
   } else if (source.includes("](")) {
     visit(fromMarkdown(source), "link", (node) => add(node.url, toString(node)));
   }

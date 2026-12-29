@@ -1,6 +1,8 @@
 import {
   ONDEMAND_SKILLS,
+  resolveAgentIdAlias,
   resolveCurrentGuideKey,
+  resolveTemplateAlias,
   skillAllowedForAgent,
 } from "@agent-platform/domains";
 import type { SubagentSession } from "@agent-platform/store";
@@ -13,10 +15,12 @@ export function restoreGuides(
   sessions: readonly SubagentSession[],
   resume: string[] = [],
 ) {
+  const canonicalAgent = resolveAgentIdAlias(agentId);
   const candidates = sessions.flatMap((s) => {
+    const canonicalTemplate = resolveTemplateAlias(s.template);
     const sameWorker =
-      (s.template === "coding" && agentId === "coding.specialist") ||
-      (s.template === "research" && agentId === "research.agent");
+      (canonicalTemplate === "heavy" && canonicalAgent === "worker.heavy") ||
+      (canonicalTemplate === "fast" && canonicalAgent === "worker.fast");
     return sameWorker ? (s.skillKeys ?? []) : [];
   });
 

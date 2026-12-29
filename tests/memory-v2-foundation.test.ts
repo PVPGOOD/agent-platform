@@ -19,7 +19,7 @@ import {
   sanitizeChatText,
   segmentBySilence,
 } from "@agent-platform/core";
-import type { ArchivedMessage } from "@agent-platform/store";
+import { PlatformStore, type ArchivedMessage } from "@agent-platform/store";
 
 function makeArchived(
   id: string,
@@ -463,4 +463,44 @@ test("assembleContext dynamically scores activeMemoryHits across arbitrary A->B-
   assert.equal(ctx.activeMemoryHits[0]!.slot, "咖啡口味");
   assert.equal(ctx.activeMemoryHits[1]!.slot, "校园演出");
   assert.ok(ctx.activeMemoryHits[0]!.relevance > ctx.activeMemoryHits[1]!.relevance);
+});
+
+test("memory.retire filters strictly by kind so cross-kind supersede never retires the newly written entry", () => {
+  const store = new PlatformStore(":memory:");
+  try {
+    const base1 = makeArchived("m-1", "我平时喝浅烘手冲", "2026-12-26T09:00:00.000Z");
+    const base2 = makeArchived("m-2", "以后点咖啡我都偏爱浅烘冰美式", "2026-12-26T09:05:00.000Z");
+    const m1 = store.archive.ingest("mock-1", {
+      v: 1,
+      kind: "event",
+      seq: 1,
+      ts: base1.message.sentAt,
+      payload: { type: "message.created", self: false, message: base1.message },
+    });
+    const m2 = store.archive.ingest("mock-1", {
+      v: 1,
+      kind: "event",
+      seq: 2,
+      ts: base2.message.sentAt,
+      payload: { type: "message.created", self: false, message: base2.message },
+    });
+    assert.ok(m1 && m2);
+    assert.equal(store.memory.capture(m1, "profile", "咖啡习惯", "平时喝浅烘手冲", [m1.id]), true);
+    assert.equal(
+      store.memory.capture(m2, "preference", "咖啡习惯", "偏爱浅烘冰美式", [m2.id]),
+      true,
+    );
+
+    const retired = store.memory.retire(m2, "profile", "咖啡习惯", "更新/合并至 咖啡习惯");
+    assert.equal(retired, true);
+
+    const active = store.memory
+      .list(m2.conversationKey)
+      .filter((entry) => entry.slot === "咖啡习惯");
+    assert.equal(active.length, 1);
+    assert.equal(active[0]!.kind, "preference");
+    assert.equal(active[0]!.content, "偏爱浅烘冰美式");
+  } finally {
+    store.close();
+  }
 });

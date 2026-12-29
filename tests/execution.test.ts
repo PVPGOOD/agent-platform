@@ -92,7 +92,7 @@ test("subagents execute independent requests under a persisted dispatch node", a
     { ready: () => true, send: async () => ({ messageId: crypto.randomUUID() }) },
     "bot",
     undefined,
-    (id) => [...agentToolCatalog(id), ...(id === "research.agent" ? [researchTool] : [])],
+    (id) => [...agentToolCatalog(id), ...(id === "worker.fast" ? [researchTool] : [])],
     undefined,
     () => false,
   );
@@ -122,17 +122,17 @@ test("subagents execute independent requests under a persisted dispatch node", a
     const caller = mainChain.find((entry) => entry.node.id === dispatch.parentId);
     assert.ok(caller?.children.some((entry) => entry.node.id === dispatch.id));
     assert.ok(mainChain.some((entry) => entry.node.id === continuation.id));
-    const subs = nodes.filter((node) => node.kind === "agent" && node.agentId === "research.agent");
+    const subs = nodes.filter((node) => node.kind === "agent" && node.agentId === "worker.fast");
     assert.equal(subs.length, 2);
     assert.ok(subs.every((node) => node.parentId === dispatch.id && node.state === "done"));
-    const calls = nodes.filter((node) => node.kind === "llm" && node.agentId === "research.agent");
+    const calls = nodes.filter((node) => node.kind === "llm" && node.agentId === "worker.fast");
     assert.equal(calls.length, 2);
     for (const call of calls) {
       const request = call.request as ModelRequest;
       const parsedContext = request.context
         ? (JSON.parse(request.context) as Record<string, unknown>)
         : {};
-      assert.deepEqual(Object.keys(parsedContext).sort(), ["availableTools", "researchScope"]);
+      assert.deepEqual(Object.keys(parsedContext).sort(), ["availableTools", "parallelScope"]);
       assert.equal(request.messages?.length, 1);
     }
   } finally {

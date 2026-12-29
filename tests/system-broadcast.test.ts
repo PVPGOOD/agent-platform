@@ -213,21 +213,21 @@ test("Agent platform tools expose token usage and MCP switch with confirmation a
     assert.ok(parsedCtx.systemEvents?.some((e) => e.kind === "mcp.changed"));
 
     // 6. Admin inspects & assigns subagent MCP tools via platform_agent_mcp_status / platform_agent_mcp_assign.
-    nextToolCall = { name: "platform_agent_mcp_status", args: { agentId: "research.agent" } };
-    const agentMcpStat = await ask("admin-1", "查看 research.agent 工具分配");
+    nextToolCall = { name: "platform_agent_mcp_status", args: { agentId: "worker.fast" } };
+    const agentMcpStat = await ask("admin-1", "查看 worker.fast 工具分配");
     const agentMcpOut = agentMcpStat.nodes.find((n) => n.name === "platform_agent_mcp_status")
       ?.output as { assignedToolIds: string[]; availableTools: { id: string }[] };
     assert.ok(agentMcpOut.availableTools.some((t) => t.id === "github_repo_info"));
 
     nextToolCall = {
       name: "platform_agent_mcp_assign",
-      args: { agentId: "research.agent", toolIds: ["github_repo_info"] },
+      args: { agentId: "worker.fast", toolIds: ["github_repo_info"] },
     };
-    const assignPropose = await ask("admin-1", "只给 research 保留 github_repo_info");
+    const assignPropose = await ask("admin-1", "只给 worker.fast 保留 github_repo_info");
     const assignCode = /确认\s+([0-9A-F]{8})/.exec(assignPropose.run.output ?? "");
     assert.ok(assignCode);
     const assignConfirm = await ask("admin-1", `确认 ${assignCode[1]}`);
-    assert.match(assignConfirm.run.output ?? "", /已更新 research\.agent 的 MCP 工具分配/);
+    assert.match(assignConfirm.run.output ?? "", /已更新 worker\.fast 的 MCP 工具分配/);
     assert.match(assignConfirm.run.output ?? "", /进度与结果/);
 
     // 7. Admin inspects & configures system.guard via extended agent_get_settings / agent_configure.

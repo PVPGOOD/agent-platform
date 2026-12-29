@@ -112,6 +112,11 @@ export function createHostHttp(opts?: HostHttpOptions): ExtensionHost["http"] {
         url = new URL(location, url);
         continue;
       }
+      const contentLength = Number.parseInt(response.headers.get("content-length") ?? "", 10);
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        await response.body?.cancel();
+        throw new Error(`Host fetch response exceeds limit (${maxBytes} bytes)`);
+      }
       const bytes = await readBoundedBytes(response, maxBytes);
       return {
         ok: response.ok,

@@ -699,7 +699,7 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
             call: {
               id: "s1",
               name: "tool_call",
-              args: { tool: "web.search", args: { query: "deep" } },
+              args: { tool: "research.web_search", args: { query: "deep" } },
             },
           };
         } else if (toolMsgs.length === 1) {
@@ -709,7 +709,7 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
             call: {
               id: "s2",
               name: "tool_call",
-              args: { tool: "web.search", args: { query: "deep" } },
+              args: { tool: "research.web_search", args: { query: "deep" } },
             },
           };
         } else {
@@ -731,7 +731,12 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
             call: {
               id: "inventory",
               name: "agent_delegate",
-              args: { template: "coding", plan: "inventory", tasks: ["只查看根目录"] },
+              args: {
+                template: "heavy",
+                toolGroups: ["sandbox"],
+                skills: ["workspace-inventory"],
+                tasks: ["只查看根目录"],
+              },
             },
           };
         else {
@@ -833,7 +838,7 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
     // Deliberately pass BOTH sandbox + research tools to both subagents to verify policy filtering!
     (id) => [
       ...agentToolCatalog(id),
-      ...(id === "research.agent" || id === "coding.specialist"
+      ...(id === "worker.fast" || id === "worker.heavy"
         ? [
             fakeSearchTool,
             fakeSandboxTool,
@@ -851,8 +856,8 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
   try {
     platform.receive("mock", event(1, "帮我深度调研一下"));
     await platform.idle();
-    // 1. research.agent can use read-only sandbox tools when assigned, but write tools remain blocked.
-    assert.ok(researchSawTools.includes("web.search"));
+    // 1. worker.fast can use read-only sandbox tools when assigned, but write tools remain blocked.
+    assert.ok(researchSawTools.includes("research.web_search"));
     assert.ok(researchSawTools.includes("sandbox.exec"));
     assert.ok(!researchSawTools.includes("sandbox.git_pr"));
     // 2. Duplicate tool call was skipped cleanly rather than crashing.
@@ -877,10 +882,13 @@ test("specialist tool category boundary, non-offloaded delegate output, and grac
     platform.receive("mock", event(3, "清单检查"));
     await platform.idle();
     assert.ok(inventoryRequest);
-    assert.match(inventoryRequest.cache?.volatileTail ?? "", /已加载 workspace-inventory/);
-    assert.deepEqual(JSON.parse(inventoryRequest.context!).availableTools.sandbox, [
-      "repo_topology",
-    ]);
+    assert.match(inventoryRequest.cache?.volatileTail ?? "", /\[预加载指南: workspace-inventory\]/);
+    const inventoryGroups = JSON.parse(inventoryRequest.context!).availableTools as Record<
+      string,
+      string[]
+    >;
+    assert.ok(inventoryGroups.sandbox?.includes("repo_topology"));
+    assert.equal(inventoryGroups.web, undefined);
     assert.match(inventoryHandoff, /"cacheHitPct":62.5/);
     assert.match(inventoryHandoff, /"lastInput":2000/);
     assert.equal(store.runs.list()[0]!.state, "done");

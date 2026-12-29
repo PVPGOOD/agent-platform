@@ -15,7 +15,7 @@ export interface SkillDefinition {
   whenToUse: string;
   resumeHint?: string;
   content: string;
-  /** Optional agent ID allowlist (e.g. ["chat.main", "research.agent"]). Empty/omitted means all agents. */
+  /** Optional agent ID allowlist (e.g. ["chat.main", "worker.fast"]). Empty/omitted means all agents. */
   agents?: readonly string[];
   references?: readonly string[];
   /** Optional declared helper scripts under scripts/ (metadata only; never auto-executed by host). */
@@ -415,9 +415,22 @@ applySkillsSnapshot();
 export const SYSTEM_SKILLS: readonly SkillDefinition[] = systemSkillsMutable;
 export const ONDEMAND_SKILLS: readonly SkillDefinition[] = ondemandSkillsMutable;
 
+const LEGACY_SKILL_AGENT_EQUIV: Readonly<Record<string, readonly string[]>> = {
+  "worker.fast": ["worker.fast", "research.agent"],
+  "worker.heavy": ["worker.heavy", "coding.specialist"],
+  "research.agent": ["research.agent", "worker.fast"],
+  "coding.specialist": ["coding.specialist", "worker.heavy"],
+};
+
 export function skillAllowedForAgent(skill: SkillDefinition, agentId?: string): boolean {
   if (!agentId || !skill.agents?.length) return true;
-  return skill.agents.includes(agentId);
+  if (skill.agents.includes(agentId)) return true;
+  // If a skill already declares explicit new worker tier(s), enforce exact match without legacy cross-mapping.
+  const usesExplicitWorkerTier =
+    skill.agents.includes("worker.fast") || skill.agents.includes("worker.heavy");
+  if (usesExplicitWorkerTier) return false;
+  const equiv = LEGACY_SKILL_AGENT_EQUIV[agentId];
+  return equiv ? equiv.some((candidate) => skill.agents!.includes(candidate)) : false;
 }
 
 export function skillsForAgent(agentId: string): readonly SkillDefinition[] {

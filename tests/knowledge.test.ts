@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PlatformStore, type DeliveryRecord } from "@agent-platform/store";
-import { InfoFeedsClient } from "@agent-platform/tools";
+import { createHostHttp } from "@agent-platform/tools";
 import { event } from "./helpers.js";
 
 test("knowledge retains indexed articles after refresh failure and ranks newer matches first", () => {
@@ -284,18 +284,17 @@ test("knowledge finds official model docs and live status independently of RSS a
   }
 });
 
-test("RSS refresh rejects a redirect to a local address before requesting it", async () => {
+test("Host HTTP rejects a redirect to a local address before requesting it", async () => {
   const requested: string[] = [];
-  const client = new InfoFeedsClient({
-    resolveDns: async () => ["93.184.215.14"],
-    request: async (input) => {
+  const http = createHostHttp({
+    fetchImpl: async (input) => {
       requested.push(String(input));
       return new Response(null, { status: 302, headers: { location: "https://127.0.0.1/feed" } });
     },
+    assertPublicUrl: async (url) => {
+      if (url.hostname === "127.0.0.1") throw new Error("禁止访问本地回环地址");
+    },
   });
-  await assert.rejects(
-    client.fetchRss({ id: "source", name: "Source", url: "https://example.org/feed", tags: [] }),
-    /回环/,
-  );
+  await assert.rejects(http.fetchPublic("https://example.org/feed"), /回环/);
   assert.deepEqual(requested, ["https://example.org/feed"]);
 });

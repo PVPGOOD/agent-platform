@@ -6,8 +6,5 @@ export * from "./tool-hub.js";
 export * from "./lazy-tools.js";
 export * from "./artifacts/index.js";
 export * from "./mcp/index.js";
-export * from "./web/index.js";
-export * from "./github/index.js";
 export * from "./sandbox/index.js";
-export * from "./feeds/index.js";
 export * from "./host/index.js";

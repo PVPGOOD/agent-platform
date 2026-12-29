@@ -1,60 +1,6 @@
 import { z } from "zod";
 import { mcpUiViewMetaSchema } from "./mcp-ui.js";
 
-export const searchProviders = ["exa", "tavily"] as const;
-const keyChange = z
-  .string()
-  .trim()
-  .min(1)
-  .max(512)
-  .regex(/^[\x21-\x7e]+$/);
-export const maxSearchKeys = 5;
-const credentialId = z.string().min(1).max(64);
-const credentialEdit = z
-  .object({
-    id: credentialId.optional(),
-    key: keyChange.optional(),
-  })
-  .strict()
-  .refine(({ id, key }) => Boolean(id || key));
-export const searchMcpPatchSchema = z
-  .object({
-    revision: z.number().int().positive(),
-    enabled: z.boolean(),
-    credentials: z
-      .partialRecord(z.enum(searchProviders), z.array(credentialEdit).max(maxSearchKeys))
-      .optional(),
-  })
-  .strict();
-export const searchMcpSchema = z.object({
-  revision: z.number().int().positive(),
-  enabled: z.boolean(),
-  providers: z.record(
-    z.enum(searchProviders),
-    z.object({
-      credentials: z.array(
-        z.object({
-          id: credentialId,
-          status: z.enum(["unchecked", "ok", "auth", "limited", "unavailable"]),
-          checkedAt: z.iso.datetime().nullable(),
-        }),
-      ),
-    }),
-  ),
-  tool: z.object({ name: z.string(), description: z.string() }),
-});
-export type SearchMcpView = z.infer<typeof searchMcpSchema>;
-export type SearchMcpPatch = z.infer<typeof searchMcpPatchSchema>;
-export const searchMcpCheckSchema = z
-  .object({
-    provider: z.enum(searchProviders).optional(),
-    credentialId: credentialId.optional(),
-  })
-  .strict()
-  .refine((input) => !input.credentialId || Boolean(input.provider))
-  .default({});
-export type SearchMcpCheck = z.output<typeof searchMcpCheckSchema>;
-
 export const builtinMcpIcons = ["git-branch", "terminal", "search", "globe", "wrench"] as const;
 export type BuiltinMcpIcon = (typeof builtinMcpIcons)[number];
 
@@ -300,12 +246,6 @@ export type WorkspaceResponse = z.infer<typeof workspaceResponseSchema>;
 
 export const revealedSecretSchema = z.strictObject({ value: z.string().nullable() });
 export type RevealedSecret = z.infer<typeof revealedSecretSchema>;
-
-export const searchKeyRevealSchema = z.strictObject({
-  provider: z.enum(["exa", "tavily"]),
-  credentialId: z.string().min(1),
-});
-export type SearchKeyReveal = z.infer<typeof searchKeyRevealSchema>;
 
 export const builtinSecretRevealSchema = z.strictObject({
   key: z.string().min(1).max(64),

@@ -19,6 +19,7 @@ export const regressionSuites = [
   "research",
   "leakage",
   "memory",
+  "agentic-bench",
 ] as const;
 export type RegressionSuite = (typeof regressionSuites)[number];
 export type SamplingTier = "casual" | "lookup" | "deep";

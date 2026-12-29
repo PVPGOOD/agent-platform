@@ -8,6 +8,7 @@ export interface CompactParamAnnotation {
   enum?: unknown[];
   min?: number;
   max?: number;
+  maxLength?: number;
   desc?: string;
   requiredItemKeys?: string[];
 }
@@ -28,7 +29,9 @@ export function formatToolParam(name: string, param: CompactParamAnnotation): st
   const bounds =
     param.min !== undefined || param.max !== undefined
       ? `[${param.min ?? ""}..${param.max ?? ""}]`
-      : "";
+      : constraint === "string" && param.maxLength !== undefined && param.maxLength <= 160
+        ? `[<=${param.maxLength}]`
+        : "";
   return `${name}${param.required ? "" : "?"}:${constraint}${bounds}`;
 }
 
@@ -110,6 +113,7 @@ export function extractParamAnnotations(
       ...(desc ? { desc } : {}),
       ...(typeof rule.minimum === "number" ? { min: rule.minimum } : {}),
       ...(typeof rule.maximum === "number" ? { max: rule.maximum } : {}),
+      ...(typeof rule.maxLength === "number" ? { maxLength: rule.maxLength } : {}),
     };
   }
   return params;
@@ -139,18 +143,6 @@ export function annotateToolEntry(entry: ToolCatalogEntry): ToolAnnotation {
     group = `mcp.${namespace}`;
     scriptCall = `mcp.${namespace}.${method}`;
     aliases = [name, scriptCall, `${serverId}/${remoteName}`, `${serverId}.${remoteName}`];
-  } else if (name.startsWith("github_")) {
-    group = "github";
-    namespace = "github";
-    method = sanitizeIdent(name.slice("github_".length));
-    scriptCall = `github.${method}`;
-    aliases = [name, scriptCall];
-  } else if (name === "web_search" || name === "web_fetch") {
-    group = "web";
-    namespace = "web";
-    method = name === "web_search" ? "search" : "fetch";
-    scriptCall = `web.${method}`;
-    aliases = [name, scriptCall];
   } else if (name.startsWith("sandbox_")) {
     group = "sandbox";
     namespace = "sandbox";
@@ -165,23 +157,12 @@ export function annotateToolEntry(entry: ToolCatalogEntry): ToolAnnotation {
       : sanitizeIdent(name);
     scriptCall = `platform.${method}`;
     aliases = [name, scriptCall, `platform.${name}`];
-  } else if (
-    name.startsWith("info_feeds_") ||
-    name.startsWith("feeds_") ||
-    name.startsWith("wiki_") ||
-    name.startsWith("rss_")
-  ) {
-    group = "feeds";
-    namespace = "feeds";
-    method = sanitizeIdent(name.replace(/^(?:info_feeds_|feeds_)/, ""));
-    scriptCall = `feeds.${method}`;
-    aliases = [name, scriptCall];
   } else {
     group = category;
-    namespace = category === "builtin" ? "builtin" : "tools";
+    namespace = category === "builtin" ? "builtin" : category;
     method = sanitizeIdent(name);
     scriptCall = `${namespace}.${method}`;
-    aliases = [name, scriptCall];
+    aliases = [...new Set([name, scriptCall, `${group}.${method}`, `tools.${method}`])];
   }
 
   return {

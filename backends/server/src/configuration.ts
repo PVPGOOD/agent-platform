@@ -28,11 +28,13 @@ import {
 import {
   DEFAULT_CHAT_PERSONA,
   DEFAULT_RESPONSE_SEGMENT,
+  LEGACY_AGENT_ID_ALIASES,
   chatAgentRegistration,
   composeChatInstruction,
   configurableAgents,
   isBuiltInDefaultPersona,
   isDefaultResponseSegment,
+  resolveAgentIdAlias,
   resolvePersonaTier,
   type AgentDefinition,
 } from "@agent-platform/domains";
@@ -117,7 +119,19 @@ export class ConfigurationService {
       });
   }
   private read(): Configuration {
-    return this.store.settings.get<Configuration>("configuration")!;
+    const config = this.store.settings.get<Configuration>("configuration")!;
+    if (config.specialistBindings) {
+      const staleIds = Object.keys(LEGACY_AGENT_ID_ALIASES).filter(
+        (legacyId) => legacyId in config.specialistBindings!,
+      );
+      if (staleIds.length) {
+        for (const legacyId of staleIds) delete config.specialistBindings[legacyId];
+        if (!Object.keys(config.specialistBindings).length) delete config.specialistBindings;
+        this.save(config);
+        this.store.settings.audit("agent.binding.migrated_to_default", { removed: staleIds });
+      }
+    }
+    return config;
   }
   private save(config: Configuration): void {
     this.store.settings.set("configuration", config);
@@ -129,7 +143,7 @@ export class ConfigurationService {
     return this.read().models;
   }
   private specialistBinding(config: Configuration, id: string): StoredBinding | undefined {
-    return config.specialistBindings?.[id];
+    return config.specialistBindings?.[resolveAgentIdAlias(id)];
   }
   private views(config: Configuration): AgentView[] {
     return configurableAgents.map(({ agent, configuration, kind }) => {
@@ -296,7 +310,8 @@ export class ConfigurationService {
     this.save(config);
     return model;
   }
-  bind(id: string, raw: unknown): AgentView {
+  bind(rawId: string, raw: unknown): AgentView {
+    const id = resolveAgentIdAlias(rawId);
     const input = agentBindingSchema.parse(raw);
     const config = this.read();
     const current = this.views(config).find((entry) => entry.id === id);
@@ -389,11 +404,17 @@ export class ConfigurationService {
       if (matchesInheritedDefault) {
         if (config.specialistBindings) {
           delete config.specialistBindings[id];
+          for (const [legacyId, targetId] of Object.entries(LEGACY_AGENT_ID_ALIASES)) {
+            if (targetId === id) delete config.specialistBindings[legacyId];
+          }
           if (!Object.keys(config.specialistBindings).length) delete config.specialistBindings;
         }
         inheritsModels = true;
       } else {
         (config.specialistBindings ??= {})[id] = binding;
+        for (const [legacyId, targetId] of Object.entries(LEGACY_AGENT_ID_ALIASES)) {
+          if (targetId === id) delete config.specialistBindings[legacyId];
+        }
       }
     }
     this.save(config);

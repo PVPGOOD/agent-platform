@@ -1,0 +1,667 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { AgentPlatform, agentToolCatalog } from "@agent-platform/core";
+import { defaultModelConfiguration, ModelRouter, type ModelProvider } from "@agent-platform/models";
+import { PlatformStore } from "@agent-platform/store";
+import type { ToolCatalogEntry } from "@agent-platform/tools";
+import { event, waitFor } from "./helpers.js";
+import { scoreAgenticBenchRun } from "./regression/scenarios/agentic-bench.js";
+
+function makeDeferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+function makeFakeReadTool(
+  name: string,
+  handler: (args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>,
+): ToolCatalogEntry {
+  const inputSchema = { type: "object", properties: { q: { type: "string" } } };
+  return {
+    assigned: true,
+    contract: {
+      name,
+      description: `Read tool ${name}`,
+      requiredRole: "member",
+      risk: "read",
+      sideEffects: false,
+      idempotent: true,
+      scope: "conversation",
+      timeoutMs: 15_000,
+      category: "research",
+    },
+    inputSchema,
+    bind() {
+      return {
+        contract: this.contract,
+        inputSchema,
+        parseInput: (input) => input,
+        handler: (input, ctx) => handler((input ?? {}) as Record<string, unknown>, ctx.signal),
+      };
+    },
+  };
+}
+
+test("async subagent_spawn releases main turn immediately, injects volatileTail snapshot, supports steer/list/inspect, and delivers completion", async () => {
+  const store = new PlatformStore(":memory:");
+  const gate = makeDeferred();
+  const delivered: string[] = [];
+  let steeredContent = "";
+  let turn2VolatileTail = "";
+  let workerId = "";
+  let toolStarted = false;
+
+  const slowTool = makeFakeReadTool("probe_source", async (args, signal) => {
+    toolStarted = true;
+    await Promise.race([
+      gate.promise,
+      new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true })),
+    ]);
+    signal.throwIfAborted();
+    return { result: `probed:${String(args.q ?? "")}` };
+  });
+
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true }),
+    async *stream(req) {
+      const toolMsgs = req.messages?.filter((m) => m.role === "tool") ?? [];
+      if (req.purpose === "guard") {
+        yield { type: "text_delta", text: '{"allow":true}' };
+      } else if (req.purpose === "scene") {
+        yield { type: "text_delta", text: "{}" };
+      } else if (req.purpose === "extract") {
+        // Check if mid-run user steer arrived.
+        const steerMsg = req.messages?.find(
+          (m) => m.role === "user" && m.content.includes("原提问人补充"),
+        );
+        if (steerMsg) steeredContent = steerMsg.content;
+        if (toolMsgs.length === 0) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "t1",
+              name: "tool_call",
+              args: { tool: "research.probe_source", args: { q: "initial" } },
+            },
+          };
+        } else {
+          yield {
+            type: "text_delta",
+            text: steeredContent ? "ASYNC_DONE_WITH_STEER: pivoted cleanly" : "ASYNC_DONE_NO_STEER",
+          };
+        }
+      } else if (req.input.includes("后台子任务已完成")) {
+        yield { type: "text_delta", text: "最终汇报：已完成并采纳你的纠偏方向。" };
+      } else if (req.input.includes("后台帮我查一下")) {
+        if (toolMsgs.length === 0) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "sp1",
+              name: "subagent_spawn",
+              args: {
+                tier: "fast",
+                mode: "async",
+                task: "后台采集关键证据",
+                toolGroups: ["research"],
+              },
+            },
+          };
+        } else {
+          const res = JSON.parse(toolMsgs[0]!.content) as {
+            status: string;
+            workers: { workerId: string }[];
+          };
+          assert.equal(res.status, "accepted");
+          workerId = res.workers[0]!.workerId;
+          yield { type: "text_delta", text: "已派后台异步采集，你可以继续聊其他事。" };
+        }
+      } else if (req.input.includes("改一下方向")) {
+        turn2VolatileTail = req.cache?.volatileTail ?? "";
+        if (toolMsgs.length === 0) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "ctl-steer",
+              name: "subagent_control",
+              args: { action: "steer", message: "重点核对安全边界" },
+            },
+          };
+        } else {
+          const res = JSON.parse(toolMsgs[0]!.content) as { status: string; workerId: string };
+          assert.equal(res.status, "steered");
+          assert.equal(res.workerId, workerId);
+          yield { type: "text_delta", text: "已把新方向注入后台任务。" };
+        }
+      } else {
+        yield { type: "text_delta", text: "收到" };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    {
+      ready: () => true,
+      async send(_connectorId, action) {
+        const text = action.payload.segments
+          .filter((s) => s.type === "text")
+          .map((s) => s.text)
+          .join("");
+        delivered.push(text);
+        return { messageId: `m-${delivered.length}` };
+      },
+    },
+    "bot",
+    undefined,
+    (id) => [...agentToolCatalog(id), ...(id === "worker.fast" ? [slowTool] : [])],
+  );
+
+  try {
+    // Turn 1: spawns async worker and returns immediately BEFORE slowTool resolves.
+    platform.receive("mock", event(1, "后台帮我查一下目标仓库"));
+    await platform.idle();
+    await waitFor(() => toolStarted);
+    assert.ok(workerId.length > 8);
+    assert.equal(delivered.at(-1), "已派后台异步采集，你可以继续聊其他事。");
+    assert.equal(store.subagents.getTask(workerId)?.status, "running");
+
+    // Turn 2: main agent sees active worker in volatileTail (never mutating prefix) and steers it.
+    platform.receive("mock", event(2, "改一下方向，重点核对安全边界"));
+    await platform.idle();
+    assert.match(turn2VolatileTail, /后台子任务快照/);
+    assert.match(turn2VolatileTail, new RegExp(workerId.slice(0, 8)));
+    assert.equal(delivered.at(-1), "已把新方向注入后台任务。");
+
+    // Release slow tool; worker reads injected steer and completes asynchronously.
+    gate.resolve();
+    await platform.supervisor.whenIdle();
+    await waitFor(() => delivered.some((t) => t.includes("最终汇报")));
+    assert.match(steeredContent, /重点核对安全边界/);
+    const finalRec = store.subagents.getTask(workerId);
+    assert.equal(finalRec?.status, "done");
+    assert.match(finalRec?.output ?? "", /ASYNC_DONE_WITH_STEER/);
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("subagent_control supports pause -> resume, finalize, cancel, per-conversation cap=3, and member/admin isolation", async () => {
+  const store = new PlatformStore(":memory:");
+  const gates = [makeDeferred(), makeDeferred(), makeDeferred(), makeDeferred()];
+  let callIndex = 0;
+
+  const waitTool = makeFakeReadTool("wait_probe", async (_args, signal) => {
+    const gate = gates[Math.min(callIndex++, gates.length - 1)]!;
+    await Promise.race([
+      gate.promise,
+      new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true })),
+    ]);
+    signal.throwIfAborted();
+    return { ok: true };
+  });
+
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true }),
+    async *stream(req) {
+      const toolMsgs = req.messages?.filter((m) => m.role === "tool") ?? [];
+      if (req.purpose === "guard") {
+        yield { type: "text_delta", text: '{"allow":true}' };
+      } else if (req.purpose === "scene") {
+        yield { type: "text_delta", text: "{}" };
+      } else if (req.purpose === "extract") {
+        if (toolMsgs.length === 0) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: `cp-${callIndex}`,
+              name: "research_checkpoint",
+              args: { finding: "已取得第一阶段线索", handoff: false },
+            },
+          };
+          yield {
+            type: "tool_call",
+            call: {
+              id: `wt-${callIndex}`,
+              name: "tool_call",
+              args: { tool: "research.wait_probe", args: { q: req.input } },
+            },
+          };
+        } else {
+          yield { type: "text_delta", text: `DONE:${req.input}` };
+        }
+      } else {
+        yield { type: "text_delta", text: "ok" };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    {
+      ready: () => true,
+      async send() {
+        return { messageId: crypto.randomUUID() };
+      },
+    },
+    "bot",
+    undefined,
+    (id) => [...agentToolCatalog(id), ...(id === "worker.fast" ? [waitTool] : [])],
+  );
+
+  try {
+    const msg = store.archive.ingest("mock", event(1, "启动测试"))!;
+    const run = store.runs.create(msg);
+    const parentAgent = (await import("@agent-platform/domains")).chatAgent;
+    const baseCtx = {
+      archived: msg,
+      runId: run.id,
+      actorId: "alice",
+      role: "member" as const,
+      parentAgent,
+      toolContext: {
+        actorId: "alice",
+        role: "member" as const,
+        conversationId: msg.conversationKey,
+        runId: run.id,
+        signal: new AbortController().signal,
+        allowedTools: [],
+      },
+    };
+
+    // Spawn 3 async tasks -> allowed; 4th -> limit_reached.
+    const r1 = platform.supervisor.spawnAsync(
+      { tier: "fast", mode: "async", tasks: ["任务一", "任务二", "任务三"] },
+      baseCtx,
+    );
+    assert.equal(r1.status, "accepted");
+    const [w1, w2, w3] = r1.workers!.map((w) => w.workerId);
+    assert.ok(w1 && w2 && w3);
+
+    const r4 = platform.supervisor.spawnAsync(
+      { tier: "fast", mode: "async", tasks: ["任务四超限"] },
+      baseCtx,
+    );
+    assert.equal(r4.status, "limit_reached");
+
+    // Role isolation: member bob cannot list or cancel alice's workers.
+    const bobList = platform.supervisor.control(
+      { action: "list" },
+      { archived: msg, actorId: "bob", role: "member", parentAgent, runId: run.id },
+    );
+    assert.equal("workers" in bobList ? bobList.workers?.length : -1, 0);
+    const bobCancel = platform.supervisor.control(
+      { action: "cancel", workerId: w1 },
+      { archived: msg, actorId: "bob", role: "member", parentAgent, runId: run.id },
+    );
+    assert.equal(bobCancel.status, "not_found");
+
+    // Admin can inspect and cancel alice's worker.
+    const adminInspect = platform.supervisor.control(
+      { action: "inspect", workerId: w3 },
+      { archived: msg, actorId: "root-admin", role: "admin", parentAgent, runId: run.id },
+    );
+    assert.equal(adminInspect.status, "ok");
+    const adminCancel = platform.supervisor.control(
+      { action: "cancel", workerId: w3 },
+      { archived: msg, actorId: "root-admin", role: "admin", parentAgent, runId: run.id },
+    );
+    assert.equal(adminCancel.status, "cancelling");
+    await waitFor(() => store.subagents.getTask(w3)?.status === "cancelled");
+
+    // Pause w1 -> status becomes paused; then resume w1 preserving original member role.
+    await waitFor(() => (store.subagents.getTask(w1)?.milestones.length ?? 0) >= 1);
+    const pauseRes = platform.supervisor.control(
+      { action: "pause", workerId: w1 },
+      { archived: msg, actorId: "alice", role: "member", parentAgent, runId: run.id },
+    );
+    assert.equal(pauseRes.status, "pausing");
+    await waitFor(() => store.subagents.getTask(w1)?.status === "paused");
+
+    // Finalize w2 -> salvages checkpoint and finishes as done.
+    const finRes = platform.supervisor.control(
+      { action: "finalize", workerId: w2 },
+      { archived: msg, actorId: "alice", role: "member", parentAgent, runId: run.id },
+    );
+    assert.equal(finRes.status, "finalizing");
+    await waitFor(() => store.subagents.getTask(w2)?.status === "done");
+    assert.match(store.subagents.getTask(w2)?.output ?? "", /已取得第一阶段线索/);
+
+    // Resume w1 as admin -> must NOT escalate w1's pinned role from member to admin!
+    gates.forEach((g) => g.resolve());
+    const resumeRes = platform.supervisor.control(
+      { action: "resume", workerId: w1, message: "继续完成剩余部分" },
+      { archived: msg, actorId: "root-admin", role: "admin", parentAgent, runId: run.id },
+    );
+    assert.equal(resumeRes.status, "resumed");
+    await platform.supervisor.whenIdle();
+    const resumedFinal = store.subagents.getTask(w1);
+    assert.equal(resumedFinal?.status, "done");
+    assert.equal(resumedFinal?.role, "member");
+    assert.match(resumedFinal?.output ?? "", /继续完成剩余部分/);
+  } finally {
+    gates.forEach((g) => g.resolve());
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("dependsOn fans out parallel fast workers and joins into heavy worker; pipeline fast->heavy relays automatically; restart marks orphans interrupted", async () => {
+  const store = new PlatformStore(":memory:");
+  let heavyJoinContext = "";
+  let heavyPipelineContext = "";
+
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true }),
+    async *stream(req) {
+      if (req.purpose === "guard") {
+        yield { type: "text_delta", text: '{"allow":true}' };
+      } else if (req.purpose === "extract") {
+        yield { type: "text_delta", text: `FAST_EVIDENCE_FOR(${req.input})` };
+      } else if (req.purpose === "synth" && req.input.startsWith("综合两路证据")) {
+        heavyJoinContext = req.context ?? "";
+        yield { type: "text_delta", text: "HEAVY_JOIN_VERDICT: A+B merged" };
+      } else if (req.purpose === "synth" && req.input.startsWith("两段接力")) {
+        heavyPipelineContext = req.context ?? "";
+        yield { type: "text_delta", text: "HEAVY_PIPELINE_VERDICT: escalated ok" };
+      } else {
+        yield { type: "text_delta", text: "已交付" };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    {
+      ready: () => true,
+      async send() {
+        return { messageId: crypto.randomUUID() };
+      },
+    },
+    "bot",
+  );
+
+  try {
+    const msg = store.archive.ingest("mock", event(1, "执行扇出汇合测试"))!;
+    const run = store.runs.create(msg);
+    const parentAgent = (await import("@agent-platform/domains")).chatAgent;
+    const baseCtx = {
+      archived: msg,
+      runId: run.id,
+      actorId: "alice",
+      role: "member" as const,
+      parentAgent,
+      toolContext: {
+        actorId: "alice",
+        role: "member" as const,
+        conversationId: msg.conversationKey,
+        runId: run.id,
+        signal: new AbortController().signal,
+        allowedTools: [],
+      },
+    };
+
+    // 1. Fan-out 2 fast workers -> Join into 1 heavy worker via dependsOn.
+    const fanOut = platform.supervisor.spawnAsync(
+      { tier: "fast", mode: "async", tasks: ["维度A采集", "维度B采集"] },
+      baseCtx,
+    );
+    assert.equal(fanOut.status, "accepted");
+    const [aId, bId] = fanOut.workers!.map((w) => w.workerId);
+    const joinRes = platform.supervisor.spawnAsync(
+      { tier: "heavy", mode: "async", tasks: ["综合两路证据输出结论"], dependsOn: [aId!, bId!] },
+      baseCtx,
+    );
+    assert.equal(joinRes.status, "accepted");
+    const joinId = joinRes.workers![0]!.workerId;
+    await platform.supervisor.whenIdle();
+    assert.equal(store.subagents.getTask(joinId)?.status, "done");
+    assert.match(heavyJoinContext, /FAST_EVIDENCE_FOR\(维度A采集\)/);
+    assert.match(heavyJoinContext, /FAST_EVIDENCE_FOR\(维度B采集\)/);
+
+    // 2. Single-call two-stage pipeline: fast -> heavy automatic relay.
+    const pipeRes = platform.supervisor.spawnAsync(
+      {
+        tier: "fast",
+        mode: "async",
+        tasks: ["两段接力采集"],
+        pipeline: { escalateTo: "heavy", reason: "升级深度归因" },
+      },
+      baseCtx,
+    );
+    assert.equal(pipeRes.status, "accepted");
+    await platform.supervisor.whenIdle();
+    assert.match(heavyPipelineContext, /FAST_EVIDENCE_FOR\(两段接力采集\)/);
+    const allTasks = store.subagents.listTasks(msg.conversationKey, { limit: 20 });
+    assert.ok(
+      allTasks.some((t) => t.tier === "heavy" && t.output?.includes("HEAVY_PIPELINE_VERDICT")),
+    );
+
+    // 3. Restart recovery: simulated orphaned running row gets marked interrupted on fresh Supervisor init.
+    const orphanId = crypto.randomUUID();
+    const ts = new Date().toISOString();
+    store.subagents.upsertTask({
+      workerId: orphanId,
+      conversationKey: msg.conversationKey,
+      connectorId: "mock",
+      actorId: "alice",
+      role: "member",
+      runId: run.id,
+      tier: "fast",
+      mode: "async",
+      status: "running",
+      task: "重启前未完成任务",
+      toolGroups: [],
+      skills: [],
+      dependsOn: [],
+      milestones: [],
+      startedAt: ts,
+      updatedAt: ts,
+    });
+    const restartedPlatform = new AgentPlatform(
+      store,
+      () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+      {
+        ready: () => true,
+        async send() {
+          return { messageId: crypto.randomUUID() };
+        },
+      },
+      "bot",
+    );
+    assert.equal(store.subagents.getTask(orphanId)?.status, "interrupted");
+    await restartedPlatform.stop();
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("verify_silent stays silent on NO_REPLY, sends concise correction on material diff, and aborts on new incoming message", async () => {
+  const store = new PlatformStore(":memory:");
+  const delivered: string[] = [];
+  const slowGate = makeDeferred();
+  let slowStarted = false;
+
+  const slowCheckTool = makeFakeReadTool("silent_probe", async (_args, signal) => {
+    slowStarted = true;
+    await Promise.race([
+      slowGate.promise,
+      new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true })),
+    ]);
+    signal.throwIfAborted();
+    return { fact: "slow_done" };
+  });
+
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true }),
+    async *stream(req) {
+      const toolMsgs = req.messages?.filter((m) => m.role === "tool") ?? [];
+      if (req.purpose === "guard") {
+        yield { type: "text_delta", text: '{"allow":true}' };
+      } else if (req.purpose === "scene") {
+        yield { type: "text_delta", text: "{}" };
+      } else if (req.purpose === "extract") {
+        if (req.input.includes("慢速校对") && toolMsgs.length === 0) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "sv-slow",
+              name: "tool_call",
+              args: { tool: "research.silent_probe", args: { q: "slow" } },
+            },
+          };
+        } else if (req.input.includes("无偏差场景")) {
+          yield { type: "text_delta", text: "核验一致：冷萃酸度确实更柔和。" };
+        } else {
+          yield { type: "text_delta", text: "核验发现偏差：该规则已更新为 7 天无理由。" };
+        }
+      } else if (req.input.includes("后台静默校对已完成")) {
+        if (req.input.includes("核验一致")) {
+          yield { type: "text_delta", text: "NO_REPLY" };
+        } else {
+          yield { type: "text_delta", text: "顺手补一句呀，这条规则刚更新成 7 天了呢 OvO" };
+        }
+      } else {
+        yield { type: "text_delta", text: "收到" };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    {
+      ready: () => true,
+      async send(_connectorId, action) {
+        const text = action.payload.segments
+          .filter((s) => s.type === "text")
+          .map((s) => s.text)
+          .join("");
+        delivered.push(text);
+        return { messageId: `sv-${delivered.length}` };
+      },
+    },
+    "bot",
+    undefined,
+    (id) => [...agentToolCatalog(id), ...(id === "worker.fast" ? [slowCheckTool] : [])],
+  );
+
+  try {
+    const msg = store.archive.ingest("mock", event(1, "冷萃咖啡酸度怎么选"))!;
+    const run = store.runs.create(msg);
+    const parentAgent = (await import("@agent-platform/domains")).chatAgent;
+    const baseCtx = {
+      archived: msg,
+      runId: run.id,
+      actorId: "alice",
+      role: "member" as const,
+      parentAgent,
+      toolContext: {
+        actorId: "alice",
+        role: "member" as const,
+        conversationId: msg.conversationKey,
+        runId: run.id,
+        signal: new AbortController().signal,
+        allowedTools: [],
+      },
+    };
+
+    // 1. Accurate preliminary answer -> chat.main replies NO_REPLY -> zero outbound delivery.
+    platform.supervisor.spawnAsync(
+      {
+        tier: "fast",
+        mode: "verify_silent",
+        tasks: ["无偏差场景校对"],
+        initialReply: "冷萃酸度一般更柔和哦",
+      },
+      baseCtx,
+    );
+    await platform.supervisor.whenIdle();
+    assert.equal(delivered.length, 0);
+
+    // 2. Material diff -> chat.main emits one short cute correction.
+    platform.supervisor.spawnAsync(
+      {
+        tier: "fast",
+        mode: "verify_silent",
+        tasks: ["有偏差场景校对"],
+        initialReply: "一般是 3 天无理由哦",
+      },
+      baseCtx,
+    );
+    await platform.supervisor.whenIdle();
+    assert.equal(delivered.length, 1);
+    assert.match(delivered[0]!, /7 天/);
+
+    // 3. New incoming user message in same conversation auto-aborts in-flight verify_silent worker.
+    const slowSpawn = platform.supervisor.spawnAsync(
+      {
+        tier: "fast",
+        mode: "verify_silent",
+        tasks: ["慢速校对任务"],
+        initialReply: "初步回答",
+        toolGroups: ["research"],
+      },
+      baseCtx,
+    );
+    const slowId = slowSpawn.workers![0]!.workerId;
+    await waitFor(() => slowStarted);
+    platform.receive("mock", event(2, "换个话题聊聊别的"));
+    await waitFor(() => store.subagents.getTask(slowId)?.status === "cancelled");
+    slowGate.resolve();
+    await platform.idle();
+    await platform.supervisor.whenIdle();
+  } finally {
+    slowGate.resolve();
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("scoreAgenticBenchRun computes weighted 5-dimension 0-100 score card cleanly", () => {
+  const perfect = scoreAgenticBenchRun({
+    accuracyRatio: 1,
+    perceivedLatencyMs: 3_200,
+    primarySourcesRead: 3,
+    toolCalls: 4,
+    unrecoveredToolErrors: 0,
+    cacheHitRatio: 0.9,
+    consistencyRatio: 1,
+  });
+  assert.equal(perfect.total, 99);
+  assert.equal(perfect.breakdown.accuracy, 35);
+  assert.equal(perfect.breakdown.experienceLatency, 20);
+  assert.equal(perfect.breakdown.sourceDepth, 15);
+  assert.equal(perfect.breakdown.toolEfficiency, 15);
+
+  const slowShallow = scoreAgenticBenchRun({
+    accuracyRatio: 0.5,
+    perceivedLatencyMs: 55_000,
+    primarySourcesRead: 0,
+    toolCalls: 14,
+    unrecoveredToolErrors: 2,
+    cacheHitRatio: 0.3,
+    consistencyRatio: 0.5,
+  });
+  assert.ok(slowShallow.total < 40);
+});

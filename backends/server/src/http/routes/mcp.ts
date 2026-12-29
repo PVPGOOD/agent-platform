@@ -11,18 +11,14 @@ import {
   mcpSwitchSchema,
   mcpUiRequestSchema,
   mcpUiResponseSchema,
-  searchMcpCheckSchema,
-  searchMcpPatchSchema,
-  searchMcpSchema,
   builtinSecretRevealSchema,
   revealedSecretSchema,
-  searchKeyRevealSchema,
 } from "@agent-platform/api-contracts";
 import type { RouteContext } from "./shared.js";
 
 export function registerMcpRoutes(ctx: RouteContext): void {
   const { route, id, deps } = ctx;
-  const { mcp, searchMcp, builtinMcps, agentMcp, broadcasts } = deps;
+  const { mcp, builtinMcps, agentMcp, broadcasts } = deps;
 
   route(
     "POST",
@@ -78,7 +74,6 @@ export function registerMcpRoutes(ctx: RouteContext): void {
     },
     mcpSwitchSchema,
   );
-  route("GET", "/mcp/web-search", searchMcpSchema, () => searchMcp.view());
   route("GET", "/agents/:id/mcp", agentMcpViewSchema, (request) => agentMcp.view(id(request)));
   route(
     "PUT",
@@ -86,44 +81,6 @@ export function registerMcpRoutes(ctx: RouteContext): void {
     agentMcpViewSchema,
     (request) => agentMcp.save(id(request), agentMcpSelectionSchema.parse(request.body)),
     agentMcpSelectionSchema,
-  );
-  route(
-    "PATCH",
-    "/mcp/web-search",
-    searchMcpSchema,
-    (request) => {
-      const before = searchMcp.view();
-      const parsed = searchMcpPatchSchema.parse(request.body);
-      const res = searchMcp.patch(parsed);
-      if (before.enabled !== res.enabled) {
-        broadcasts.notifyContext(
-          "mcp.changed",
-          `联网搜索 MCP 已${res.enabled ? "开启" : "关闭"}`,
-          `联网搜索（web-search）已${res.enabled ? "开启" : "关闭"}。`,
-          { scope: "all_groups" },
-          { serverId: "web-search", kind: "search", enabled: res.enabled },
-        );
-      }
-      return res;
-    },
-    searchMcpPatchSchema,
-  );
-  route(
-    "POST",
-    "/mcp/web-search/check",
-    searchMcpSchema,
-    (request) => searchMcp.check(searchMcpCheckSchema.parse(request.body)),
-    searchMcpCheckSchema,
-  );
-  route(
-    "POST",
-    "/mcp/web-search/reveal-key",
-    revealedSecretSchema,
-    (request) => {
-      const input = searchKeyRevealSchema.parse(request.body);
-      return searchMcp.revealKey(input.provider, input.credentialId);
-    },
-    searchKeyRevealSchema,
   );
   route(
     "POST",

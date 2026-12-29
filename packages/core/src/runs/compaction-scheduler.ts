@@ -343,7 +343,7 @@ export class CompactionScheduler {
           result = {
             compacted: tainted.compactedTurns > 0,
             ...(tainted.compactedTurns === 0
-              ? { reason: "当前活跃窗口内没有待压缩的联网调研污染回合" }
+              ? { reason: "当前活跃窗口内没有待压缩的外部研究污染回合" }
               : {}),
             compactedMessages: 0,
             compactedResearchTurns: tainted.compactedTurns,

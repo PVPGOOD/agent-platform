@@ -2,7 +2,7 @@ import type { Purpose, ReasoningEffort } from "@agent-platform/models";
 import type { AgentPersona } from "./chat/persona.js";
 import type { ResponseSegmentConfig } from "./chat/segments.js";
 
-export type Domain = "research" | "coding" | "chat";
+export type Domain = "worker" | "research" | "coding" | "chat";
 export interface AgentDefinition {
   id: string;
   domain: Domain;

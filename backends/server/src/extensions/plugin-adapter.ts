@@ -13,7 +13,9 @@ import {
   type ToolCatalogEntry,
 } from "@agent-platform/tools";
 import {
+  ExtensionToolExecutionError,
   loadExtensionPlugin,
+  validateToolArgs,
   type ExtensionToolManifest,
   type LoadedExtensionPlugin,
 } from "@agent-platform/tools/host";
@@ -400,10 +402,12 @@ export class ExtensionPluginMcpAdapter implements BuiltinMcpPlugin {
     const list = this.activeTools(state).filter(
       (t) => !hasToolsets || !t.toolset || activeSet.has(t.toolset),
     );
+    const staticToolNames = new Set(this.plugin.manifest.tools.map((t) => t.name));
     return list.map((spec) => {
       const isExternal = this.plugin.manifest.category === "external";
       const prefix = `${this.id}_`;
       const remoteName = spec.name.startsWith(prefix) ? spec.name.slice(prefix.length) : spec.name;
+      const isStatic = staticToolNames.has(spec.name);
       const contract = {
         name: spec.name,
         description: spec.description,
@@ -426,7 +430,8 @@ export class ExtensionPluginMcpAdapter implements BuiltinMcpPlugin {
         bind: () => ({
           contract,
           inputSchema: schema,
-          parseInput: (input: unknown) => input,
+          parseInput: (input: unknown) =>
+            isStatic ? validateToolArgs(spec.inputSchema, input) : input,
           handler: async (input: unknown, context: { signal: AbortSignal }) => {
             const current = this.read();
             if (!current.enabled) {
@@ -437,6 +442,21 @@ export class ExtensionPluginMcpAdapter implements BuiltinMcpPlugin {
               config: current.values ?? {},
               enabledToolsets: current.toolsets ?? [],
             });
+            if (
+              res.data &&
+              typeof res.data === "object" &&
+              !Array.isArray(res.data) &&
+              (res.data as Record<string, unknown>).isError === true
+            ) {
+              const rec = res.data as Record<string, unknown>;
+              const errText =
+                typeof rec.error === "string" && rec.error.trim()
+                  ? rec.error.trim()
+                  : typeof res.text === "string" && res.text.trim()
+                    ? res.text.trim()
+                    : `${spec.name} 返回错误`;
+              throw new ExtensionToolExecutionError(errText);
+            }
             const compactText =
               spec.risk === "read" && typeof res.text === "string"
                 ? compactIfJson(res.text)

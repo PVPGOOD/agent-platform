@@ -676,6 +676,9 @@ test("Host workspace mode runs git insights (recent_commits + diff), read/write/
     assert.ok(health.gitVersion?.toLowerCase().includes("git"));
 
     const status = await client.status(opts);
+    assert.equal(status.mode, "host");
+    assert.equal("workspaceDir" in status ? status.workspaceDir : undefined, "/workspace");
+    assert.ok(!String(status.summary ?? "").includes(workspaceRoot));
     assert.equal(status.cachedRepos?.length, 1);
     assert.equal(status.cachedRepos?.[0]?.dir, "demo-repo");
 
@@ -801,8 +804,8 @@ test("Skills support Markdown variants and conversation files stay out of model 
     "workspace-verification",
     "repository-assessment",
   ];
-  assert.deepEqual(readSkills(guides, { agentId: "research.agent" }).missing, guides);
-  assert.deepEqual(readSkills(guides, { agentId: "coding.specialist" }).missing, []);
+  assert.deepEqual(readSkills(guides, { agentId: "worker.fast" }).missing, guides);
+  assert.deepEqual(readSkills(guides, { agentId: "worker.heavy" }).missing, []);
   assert.equal(readSkills(guides, { agentId: "chat.main" }).skills.length, 0);
   // 1. readSkills handles <skill>/SKILL.md, <skill>.md, and backslash reference paths
   const skillRes = readSkills(

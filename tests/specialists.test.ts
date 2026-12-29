@@ -11,7 +11,7 @@ import {
 } from "@agent-platform/models";
 import { PlatformStore } from "@agent-platform/store";
 import { PayloadRefTable, type ToolCatalogEntry } from "@agent-platform/tools";
-import { restoreBenchmarkLinks, TaskEvidence } from "../packages/core/src/agents/task-evidence.js";
+import { TaskEvidence } from "../packages/core/src/agents/task-evidence.js";
 import { researchSession } from "../packages/core/src/agents/research-session.js";
 import { event, waitFor } from "./helpers.js";
 
@@ -77,14 +77,14 @@ test("research uses its own model, persists full results to disk for secondary r
           request.cache?.volatileTail ?? "",
           /已读指南要点[\s\S]*github-api-guide[\s\S]*筛选窗口/,
         );
-        const prior = JSON.parse(request.context!).resumedResearch.rounds[0];
+        const prior = JSON.parse(request.context!).resumedTask.rounds[0];
         assert.deepEqual(prior.recordIds, [capturedRecordId]);
         assert.match(prior.findings[0], /尚未核实功耗上限/);
         yield { type: "text_delta", text: "当前资料未列功耗上限" };
       } else if (request.purpose === "extract") {
         assert.equal(request.modelId, "worker");
         assert.deepEqual(JSON.parse(request.context ?? "{}"), {
-          availableTools: { web: ["search"] },
+          availableTools: { external: ["web_search"] },
         });
         assert.deepEqual(
           request.tools?.map(({ name }) => name),
@@ -101,8 +101,8 @@ test("research uses its own model, persists full results to disk for secondary r
           ],
         );
         if (!toolMsg) {
-          assert.doesNotMatch(request.system ?? "", /本次子任务动态预算/);
-          assert.match(request.cache?.volatileTail ?? "", /本次子任务动态预算/);
+          assert.doesNotMatch(request.system ?? "", /子任务预算/);
+          assert.match(request.cache?.volatileTail ?? "", /子任务预算/);
           yield {
             type: "tool_call",
             call: { id: "guide", name: "skills_read", args: { names: ["github-api-guide"] } },
@@ -112,7 +112,7 @@ test("research uses its own model, persists full results to disk for secondary r
             call: {
               id: "search-1",
               name: "tool_call",
-              args: { tool: "web.search", args: { query: "NVIDIA Blackwell Ultra" } },
+              args: { tool: "external.web_search", args: { query: "NVIDIA Blackwell Ultra" } },
             },
           };
           yield { type: "usage", input: 75_000, output: 50 };
@@ -215,7 +215,7 @@ test("research uses its own model, persists full results to disk for secondary r
             contextWindow: 128_000,
           },
         ],
-        agentRoutes: { "research.agent": ["worker"] },
+        agentRoutes: { "worker.fast": ["worker"] },
       }),
     {
       ready: () => true,
@@ -239,7 +239,7 @@ test("research uses its own model, persists full results to disk for secondary r
     undefined,
     (id) => [
       ...agentToolCatalog(id),
-      ...(id === "chat.main" || id === "research.agent" ? [searchTool] : []),
+      ...(id === "chat.main" || id === "worker.fast" ? [searchTool] : []),
     ],
   );
 
@@ -313,7 +313,7 @@ test("research uses its own model, persists full results to disk for secondary r
     await platform.idle();
     const mainReq = seenRequests.find((r) => r.purpose === "synth")!;
     const serializedHistory = JSON.stringify(mainReq.messages);
-    assert.match(serializedHistory, /已压缩联网调研回复/);
+    assert.match(serializedHistory, /已压缩外部研究回复/);
     assert.match(serializedHistory, new RegExp(capturedRecordId));
     assert.doesNotMatch(serializedHistory, /TAIL_LONG_NEWS_DUMP/);
     assert.match(serializedHistory, /聊聊别的正常话题/);
@@ -364,7 +364,7 @@ test("research uses its own model, persists full results to disk for secondary r
       assert.equal(last.output, expected);
       const nodes = store.executions.list(last.id);
       assert.equal(
-        nodes.filter((n) => n.agentId === "research.agent" && n.kind === "agent").length,
+        nodes.filter((n) => n.agentId === "worker.fast" && n.kind === "agent").length,
         expected === "已续接" ? 1 : 0,
       );
       assert.ok(!nodes.some((n) => n.name === "agent_delegate"));
@@ -504,7 +504,7 @@ test("two-wave parallel research deduplicates tasks and injects siblingTasks + a
             contextWindow: 128_000,
           },
         ],
-        agentRoutes: { "research.agent": ["worker"] },
+        agentRoutes: { "worker.fast": ["worker"] },
       }),
     {
       ready: () => true,
@@ -514,10 +514,7 @@ test("two-wave parallel research deduplicates tasks and injects siblingTasks + a
     },
     "bot",
     undefined,
-    (agentId) => [
-      ...agentToolCatalog(agentId),
-      ...(agentId === "research.agent" ? [searchTool] : []),
-    ],
+    (agentId) => [...agentToolCatalog(agentId), ...(agentId === "worker.fast" ? [searchTool] : [])],
   );
 
   try {
@@ -532,11 +529,11 @@ test("two-wave parallel research deduplicates tasks and injects siblingTasks + a
         .some((note) => note.finding === "已确认独立渠道 A"),
     );
     assert.deepEqual(JSON.parse(researchContexts[0]!.context), {
-      availableTools: { web: ["search"] },
+      availableTools: { external: ["web_search"] },
     });
 
     const wave2A = JSON.parse(researchContexts[1]!.context) as {
-      researchScope: {
+      parallelScope: {
         workerIndex: number;
         totalWorkers: number;
         siblingTasks: string[];
@@ -544,7 +541,7 @@ test("two-wave parallel research deduplicates tasks and injects siblingTasks + a
       };
     };
     const wave2B = JSON.parse(researchContexts[2]!.context) as {
-      researchScope: {
+      parallelScope: {
         workerIndex: number;
         totalWorkers: number;
         siblingTasks: string[];
@@ -553,19 +550,19 @@ test("two-wave parallel research deduplicates tasks and injects siblingTasks + a
     };
 
     assert.match(researchContexts[1]!.context, /已确认独立渠道 A/);
-    assert.equal(wave2A.researchScope.totalWorkers, 2);
-    assert.equal(wave2B.researchScope.totalWorkers, 2);
-    assert.ok(wave2A.researchScope.siblingTasks.some((t) => t.includes("CommandGoat")));
-    assert.ok(wave2B.researchScope.siblingTasks.some((t) => t.includes("OpenCode")));
-    assert.ok(wave2A.researchScope.alreadyCovered.urls.includes("https://example.ai/subq-pricing"));
-    assert.ok(wave2A.researchScope.alreadyCovered.queries.some((q) => q.includes("subq")));
+    assert.equal(wave2A.parallelScope.totalWorkers, 2);
+    assert.equal(wave2B.parallelScope.totalWorkers, 2);
+    assert.ok(wave2A.parallelScope.siblingTasks.some((t) => t.includes("CommandGoat")));
+    assert.ok(wave2B.parallelScope.siblingTasks.some((t) => t.includes("OpenCode")));
+    assert.ok(wave2A.parallelScope.alreadyCovered.urls.includes("https://example.ai/subq-pricing"));
+    assert.ok(wave2A.parallelScope.alreadyCovered.queries.some((q) => q.includes("subq")));
   } finally {
     await platform.stop();
     store.close();
   }
 });
 
-test("worker handoff preserves zero definitions, positive references and failed reads independently", () => {
+test("worker handoff preserves zero definitions, positive references, failed reads, and objective metrics", () => {
   const evidence = new TaskEvidence();
   assert.deepEqual(evidence.handoff(), {});
   for (const [action, totalMatches] of [
@@ -579,12 +576,6 @@ test("worker handoff preserves zero definitions, positive references and failed 
     );
   }
   evidence.failed("sandbox_read_file");
-  evidence.observe(
-    "github_list_releases",
-    {},
-    { repo: "a/b", releases: [{ body: "not copied" }], hasMore: false },
-    "res_1",
-  );
   evidence.observe(
     "sandbox_git_insights",
     { cwd: "sample" },
@@ -606,9 +597,11 @@ test("worker handoff preserves zero definitions, positive references and failed 
     ],
   );
   assert.deepEqual(evidenceScope?.fileReads, { succeeded: 0, failed: 1 });
-  assert.deepEqual(evidenceScope?.releasePages, [
-    { recordId: "res_1", repo: "a/b", returned: 1, hasMore: false },
-  ]);
+  assert.deepEqual(evidenceScope?.metrics, {
+    fetchedPages: 0,
+    readSourceFiles: 0,
+    failedCalls: 1,
+  });
 });
 
 test("coding handoff prioritizes matching Markdown sections and preserves source lines", () => {
@@ -634,9 +627,10 @@ test("coding handoff prioritizes matching Markdown sections and preserves source
     matched: true,
   });
   assert.equal(handoff?.excerpts?.[1]?.text.length, 360);
+  assert.equal(handoff?.metrics?.readSourceFiles, 4);
 });
 
-test("irrelevant documents and non-intro fragments are not forwarded", () => {
+test("irrelevant documents and non-intro fragments do not produce excerpts", () => {
   const evidence = new TaskEvidence("compare APIs");
   for (const path of ["README.md", "release.md", "app.ts"]) {
     evidence.observe(
@@ -645,107 +639,9 @@ test("irrelevant documents and non-intro fragments are not forwarded", () => {
       { path, startLine: 42, content: "42: ## Details\n43: text" },
     );
   }
-  assert.deepEqual(evidence.handoff(), {});
-});
-
-test("GitHub digest samples and time-filtered commit pages keep distinct scopes", () => {
-  const evidence = new TaskEvidence();
-  evidence.observe(
-    "github_repo_digest",
-    {},
-    { repo: "o/r", maintenance: { sampledCommits: 15, commits7d: 5, commits30d: 15 } },
-    "sample",
-  );
-  evidence.observe(
-    "github_repo_commits",
-    { since: "2026-12-01" },
-    { repo: "o/r", branch: "main", totalFetched: 50, truncated: true },
-    "page",
-  );
-  const git = evidence.handoff().evidenceScope?.git;
-  assert.equal(git?.[0]?.sampledCommits, 15);
-  assert.deepEqual(git?.[0]?.withinSample, { commits7d: 5, commits30d: 15 });
-  assert.equal(git?.[1]?.recordId, "page");
-  assert.equal(git?.[1]?.since, "2026-12-01");
-  assert.equal(git?.[1]?.truncated, true);
-  assert.equal(git?.[1]?.totalFetched, 50);
-});
-
-test("benchmark evidence preserves the source header, measured values and empty page coverage", () => {
-  const evidence = new TaskEvidence("compare Alpha and Beta", true);
-  const result = {
-    url: "https://bench.example/results",
-    content: [
-      "| Task | Alpha High | Beta Low |",
-      "| --- | ---: | :---: |",
-      "| Fix | 50% | 49% |",
-      "| Empty | | |",
-      "| Mismatched | 99 |",
-    ].join("\n"),
-    truncated: true,
-  };
-  evidence.observe("web_fetch", {}, result, "r1");
-  evidence.observe(
-    "web_fetch",
-    {},
-    { url: "https://bench.example/empty", content: "| Model | Score |\n| --- | --- |\n| | |" },
-    "r2",
-  );
-  evidence.observe("web_search", {}, result, "s");
-  const pages = evidence.handoff().evidenceScope?.webTables;
-  assert.equal(pages?.length, 2);
-  assert.equal(pages?.[0]?.recordId, "r1");
-  assert.equal(pages?.[0]?.truncated, true);
-  assert.deepEqual(evidence.scoreGaps("50.0% vs 49％"), {});
-  assert.deepEqual(evidence.scoreGaps("50% vs 49%, unconfirmed 43.1%").unverifiedPercentages, [
-    "43.1%",
-  ]);
-  assert.deepEqual(pages?.[0]?.rows, [
-    { header: ["Task", "Alpha High", "Beta Low"], values: ["Fix", "50%", "49%"], line: 3 },
-  ]);
-  assert.deepEqual(pages?.[1]?.rows, []);
-  const other = new TaskEvidence("ordinary task");
-  other.observe("web_fetch", {}, result, "r3");
-  assert.deepEqual(other.handoff(), {});
-});
-
-test("live benchmark citations preserve exact source URLs without persisting run-local tokens", () => {
-  const evidence = new TaskEvidence("compare models", true);
-  const refs = new PayloadRefTable();
-  const urls = [
-    "https://docs.example.org/model/alpha-1.0/?mode=high",
-    "https://docs.example.org/model/alpha-1.1/?mode=low",
-  ];
-  for (const [index, url] of urls.entries())
-    evidence.observe("web_fetch", {}, { url, content: "model page" }, "source" + index);
-  const { pageRefs } = evidence.citationRefs((url) => refs.citeUrl(url));
-  assert.equal(pageRefs?.length, 2);
-  for (const [i, ref] of pageRefs!.entries()) {
-    assert.equal(ref.recordId, "source" + i);
-    assert.equal(refs.expandText("[details](" + ref.link + ")"), "[details](" + urls[i] + ")");
-  }
-  assert.doesNotMatch(JSON.stringify(evidence.handoff()), /\$r\d+/);
-});
-
-test("only restore unique fetched Markdown links with decimal version spelling changes", () => {
-  const original = "https://bench.example/models/m-6-3-high?q=1";
-  const alternate = original.replace("6-3", "6.3");
-  const link = (url: string) => "[scores](" + url + ")";
-  const sources = new Set([original]);
-  const restore = (text: string) => restoreBenchmarkLinks(text, sources);
-  assert.equal(restore(link(alternate)), link(original));
-  for (const value of [
-    link(alternate.replace("bench.", "other.")),
-    link(alternate + "0"),
-    link(alternate.replace("6.3", "6.4")),
-    alternate,
-    "`" + link(alternate) + "`",
-    "~~~md\n" + link(alternate) + "\n~~~",
-  ])
-    assert.equal(restore(value), value);
-  const variants = new Set(["https://t.io/1-2-3", "https://t.io/1.2-3"]);
-  const ambiguous = link("https://t.io/1-2.3");
-  assert.equal(restoreBenchmarkLinks(ambiguous, variants), ambiguous);
+  const scope = evidence.handoff().evidenceScope;
+  assert.equal(scope?.excerpts, undefined);
+  assert.equal(scope?.metrics?.readSourceFiles, 3);
 });
 
 test("visible sessions reuse workflow guides across main turns and same-template dispatches without importing unrelated skills", () => {
@@ -767,18 +663,18 @@ test("visible sessions reuse workflow guides across main turns and same-template
   assert.deepEqual([...loaded], ["research-followup"]);
   assert.equal(main?.split("追问优先复用已有证据").length, 2);
   const worker = new Set<string>();
-  assert.match(restoreGuides("coding.specialist", worker, [session]) ?? "", /sandbox_git_prepare/);
+  assert.match(restoreGuides("worker.heavy", worker, [session]) ?? "", /sandbox_git_prepare/);
   assert.deepEqual([...worker], ["workspace-coding"]);
   assert.ok(main && main.length <= 400 && !main.includes("##"));
-  assert.equal(restoreGuides("research.agent", new Set(), [session]), undefined);
+  assert.equal(restoreGuides("worker.fast", new Set(), [session]), undefined);
   assert.equal(restoreGuides("chat.main", new Set(), []), undefined);
 });
 
-test("source handoff preserves page provenance, cited URLs, dates and quantities", () => {
+test("shape-driven source handoff preserves page provenance, cited URLs, dates and fetchedPages metrics for any tool name", () => {
   const e = new TaskEvidence();
   const url = "https://example.org/news/1";
   e.observe(
-    "web_search",
+    "custom_search_plugin",
     {},
     {
       sources: [
@@ -788,7 +684,7 @@ test("source handoff preserves page provenance, cited URLs, dates and quantities
     },
   );
   e.observe(
-    "web_fetch",
+    "custom_fetch_plugin",
     { focus: "增长" },
     {
       url,
@@ -800,7 +696,7 @@ test("source handoff preserves page provenance, cited URLs, dates and quantities
     "page-id",
   );
   e.observe(
-    "info_search",
+    "custom_feed_plugin",
     {},
     {
       items: [
@@ -809,9 +705,10 @@ test("source handoff preserves page provenance, cited URLs, dates and quantities
       ],
     },
   );
-  const cards = e.handoff("参考 " + url).evidenceScope?.sources;
-  assert.equal(cards?.length, 2);
-  assert.deepEqual(cards?.[0], {
+  const scope = e.handoff("参考 " + url).evidenceScope;
+  assert.equal(scope?.sources?.length, 2);
+  assert.equal(scope?.metrics?.fetchedPages, 1);
+  assert.deepEqual(scope?.sources?.[0], {
     kind: "page",
     sourcePath: "content",
     url,
@@ -821,30 +718,11 @@ test("source handoff preserves page provenance, cited URLs, dates and quantities
     recordId: "page-id",
   });
 });
-test("quick news only stops on visible distinct timely digest results", () => {
-  const e = new TaskEvidence();
-  const items = [1, 2, 3].map((n) => ({
-    title: "report " + n,
-    url: "https://example.org/" + n,
-    publishedAt: new Date().toISOString(),
-  }));
-  const data = { items, timeRange: "24h" };
-  e.observe("info_digest", {}, data, undefined, false);
-  assert.equal(e.digestReady, false);
-  e.observe(
-    "info_digest",
-    {},
-    { ...data, items: [items[0], items[1], items[1], { ...items[2], publishedAt: "2000-01-01" }] },
-  );
-  assert.equal(e.digestReady, false);
-  e.observe("info_digest", {}, data);
-  assert.equal(e.digestReady, true);
-  assert.equal(e.handoff("brief").evidenceScope?.sources?.[0]?.kind, "feedSummary");
-});
 
-test("single-search counts failed attempts across workers and resets for the next message", async () => {
+test("fast worker evidence package hands off cleanly to heavy worker via handoffFrom", async () => {
   const store = new PlatformStore(":memory:");
-  let attempts = 0;
+  let fastSessionId = "";
+  let heavyContextSeen = "";
   const search: ToolCatalogEntry = {
     assigned: true,
     contract: {
@@ -856,16 +734,23 @@ test("single-search counts failed attempts across workers and resets for the nex
       idempotent: true,
       sideEffects: false,
       timeoutMs: 1000,
+      category: "research",
     },
+    inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
     bind() {
       return {
         contract: this.contract,
-        parseInput: (input) => input,
-        handler: async () => {
-          attempts++;
-          if (attempts === 1) throw new Error("search unavailable");
-          return { query: "fixture", results: [] };
+        inputSchema: {
+          type: "object",
+          properties: { query: { type: "string" } },
+          required: ["query"],
         },
+        parseInput: (input) => input,
+        handler: async () => ({
+          sources: [
+            { url: "https://docs.example.com/spec", title: "Spec", snippet: "Latency 12ms" },
+          ],
+        }),
       };
     },
   };
@@ -874,27 +759,58 @@ test("single-search counts failed attempts across workers and resets for the nex
     simulated: true,
     health: async () => ({ ok: true }),
     async *stream(request) {
-      const calls = request.messages?.filter((m) => m.role === "tool") ?? [];
-      if (request.purpose === "guard") yield { type: "text_delta", text: '{"allow":true}' };
-      else if (request.purpose === "extract" && !calls.length) {
-        yield {
-          type: "tool_call",
-          call: { id: "search", name: "web_search", args: { query: request.input } },
-        };
-      } else if (request.purpose === "synth" && !calls.length) {
+      const toolMsgs = request.messages?.filter((m) => m.role === "tool") ?? [];
+      if (request.purpose === "guard") {
+        yield { type: "text_delta", text: '{"allow":true}' };
+      } else if (request.purpose === "scene") {
+        yield { type: "text_delta", text: "{}" };
+      } else if (request.purpose === "extract") {
+        if (!toolMsgs.length) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "s1",
+              name: "tool_call",
+              args: { tool: "research.web_search", args: { query: "spec" } },
+            },
+          };
+        } else {
+          yield {
+            type: "text_delta",
+            text: "FAST_EVIDENCE: Latency 12ms from docs.example.com/spec",
+          };
+        }
+      } else if (request.context?.includes("upstreamHandoff")) {
+        heavyContextSeen = request.context;
+        yield { type: "text_delta", text: "HEAVY_VERDICT: Verified 12ms latency architecture." };
+      } else if (toolMsgs.length === 0) {
         yield {
           type: "tool_call",
           call: {
-            id: "probe",
+            id: "w-fast",
+            name: "agent_delegate",
+            args: { template: "fast", toolGroups: ["research"], tasks: ["collect spec latency"] },
+          },
+        };
+      } else if (toolMsgs.length === 1) {
+        const parsed = JSON.parse(toolMsgs[0]!.content) as
+          { sessionId: string } | { sessionId: string }[];
+        fastSessionId = Array.isArray(parsed) ? parsed[0]!.sessionId : parsed.sessionId;
+        yield {
+          type: "tool_call",
+          call: {
+            id: "w-heavy",
             name: "agent_delegate",
             args: {
-              template: "research",
-              plan: "single-search",
-              tasks: ["first query", "second query"],
+              template: "heavy",
+              handoffFrom: fastSessionId,
+              tasks: ["synthesize architecture verdict"],
             },
           },
         };
-      } else yield { type: "text_delta", text: "没有可确认的出处。" };
+      } else {
+        yield { type: "text_delta", text: "已由快模型取证并交重模型完成裁决。" };
+      }
       yield { type: "end", reason: "stop" };
     },
   };
@@ -904,19 +820,20 @@ test("single-search counts failed attempts across workers and resets for the nex
     {
       ready: () => true,
       async send() {
-        return { messageId: "out-" + attempts };
+        return { messageId: "out-handoff" };
       },
     },
     "bot",
     undefined,
-    (id) => [...agentToolCatalog(id), ...(id === "research.agent" ? [search] : [])],
+    (id) => [...agentToolCatalog(id), ...(id === "worker.fast" ? [search] : [])],
   );
   try {
-    for (const i of [1, 2]) {
-      platform.receive("mock", event(i, "核实公开说法 " + i));
-      await platform.idle();
-      assert.equal(attempts, i);
-    }
+    platform.receive("mock", event(1, "先取证再重推理"));
+    await platform.idle();
+    assert.ok(fastSessionId);
+    assert.match(heavyContextSeen, /FAST_EVIDENCE/);
+    assert.match(heavyContextSeen, new RegExp(fastSessionId));
+    assert.equal(store.runs.list()[0]!.output, "已由快模型取证并交重模型完成裁决。");
   } finally {
     await platform.stop();
     store.close();

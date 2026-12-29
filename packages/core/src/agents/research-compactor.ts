@@ -46,7 +46,7 @@ export async function compactTaintedResearchTurns(
       : "";
     const answerText = (run?.output ?? "").replace(/\s+/g, " ").trim();
     const fallbackSummary =
-      `${questionText ? `问「${questionText.slice(0, 60)}」：` : ""}${answerText.slice(0, 160) || "已完成联网调研并落盘"}`.slice(
+      `${questionText ? `问「${questionText.slice(0, 60)}」：` : ""}${answerText.slice(0, 160) || "已完成外部研究并落盘"}`.slice(
         0,
         240,
       );
@@ -58,7 +58,7 @@ export async function compactTaintedResearchTurns(
             ...agent,
             allowedTools: [],
             instruction:
-              "你是联网调研上下文压缩员。将一轮外部联网问答浓缩为不超过 120 字的单行纯文本核心结论（保留关键实体、版本与结论，不写客套话或格式标记；原始详情已落盘到本地研究库）。",
+              "你是外部研究上下文压缩员。将一轮外部工具问答浓缩为不超过 120 字的单行纯文本核心结论（保留关键实体、版本与结论，不写客套话或格式标记；原始详情已落盘到本地研究库）。",
           },
           {
             input: JSON.stringify({
@@ -86,7 +86,7 @@ export async function compactTaintedResearchTurns(
     if (store.research.compactTaintedTurn(turn.runId, summary)) {
       compactedTurns++;
       summaries.push({
-        slot: `联网调研:${turn.recordIds[0] ?? turn.runId.slice(0, 8)}`,
+        slot: `外部研究:${turn.recordIds[0] ?? turn.runId.slice(0, 8)}`,
         content: summary,
       });
     }

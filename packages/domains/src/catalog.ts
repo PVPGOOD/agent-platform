@@ -2,23 +2,41 @@ import { chatAgent } from "./chat/agent.js";
 import type { AgentDefinition } from "./contracts.js";
 import { memoryAgent } from "./memory/index.js";
 import { loadSystemSkillContent } from "./skills.js";
-import { codingAgent, researchAgent } from "./specialists.js";
+import { fastWorkerAgent, heavyWorkerAgent } from "./workers.js";
 
 export interface SubagentPolicy {
-  readonly allowWriteTools?: readonly string[];
+  readonly allowWriteCategories?: readonly ("sandbox" | "external")[];
   readonly allowedToolCategories?: readonly ("research" | "sandbox" | "external")[];
-  readonly defaultToolCategories?: readonly ("research" | "sandbox")[];
+  readonly defaultToolCategories?: readonly ("research" | "sandbox" | "external")[];
   readonly requiredToolCategory?: "research" | "sandbox";
   readonly requiresAssignedMcp?: boolean;
   readonly unavailableGap?: string;
   readonly archiveAssignedResults?: boolean;
 }
 
+export const LEGACY_AGENT_ID_ALIASES: Readonly<Record<string, string>> = {
+  "research.agent": "worker.fast",
+  "coding.specialist": "worker.heavy",
+};
+
+export const LEGACY_TEMPLATE_ALIASES: Readonly<Record<string, string>> = {
+  research: "fast",
+  coding: "heavy",
+};
+
+export function resolveAgentIdAlias(id: string): string {
+  return LEGACY_AGENT_ID_ALIASES[id] ?? id;
+}
+
+export function resolveTemplateAlias(template: string): string {
+  return LEGACY_TEMPLATE_ALIASES[template] ?? template;
+}
+
 export const chatAgentRegistration = {
   agent: chatAgent,
   configuration: {
     name: "对话主 Agent",
-    description: "维护 256k 连续语境、记忆与人设表达；按需派发深度调研或沙箱编程。",
+    description: "维护连续语境、记忆与人设表达；按任务轻重调度快工具层或重推理层执行器。",
   },
 };
 
@@ -48,44 +66,37 @@ export const agentCatalog = [
   { kind: "main", ...chatAgentRegistration },
   {
     kind: "subagent",
-    agent: researchAgent,
-    template: "research",
+    agent: fastWorkerAgent,
+    template: "fast",
     callers: [chatAgent.id],
     policy: {
       allowedToolCategories: ["research", "sandbox", "external"],
-      defaultToolCategories: ["research"],
-      requiresAssignedMcp: true,
+      defaultToolCategories: ["research", "sandbox", "external"],
       archiveAssignedResults: true,
-      unavailableGap:
-        "深度调研子 Agent（research.agent）尚未启用或分配联网搜索 / 网页抓取 / 资讯 / GitHub MCP 工具",
+      unavailableGap: "快工具执行器（worker.fast）当前无可用的外部或工作区只读工具",
     } as SubagentPolicy,
     configuration: {
-      name: "深度调研（Research）",
+      name: "快工具层（worker.fast）",
       description:
-        "承接全部联网搜索、网页抓取、社区思路检索、资讯与 GitHub 只读调研，支持多路并发并将结果全量落盘到本地研究库供二次检索。",
+        "绑定轻量高速模型：适合并发只读工具调用、单步外调、信息采集与结果提纯；由调用方通过 toolGroups 按需裁剪最小工具面。",
     },
   },
   {
     kind: "subagent",
-    agent: codingAgent,
-    template: "coding",
+    agent: heavyWorkerAgent,
+    template: "heavy",
     callers: [chatAgent.id],
     policy: {
-      allowWriteTools: [
-        "sandbox_extract_archive",
-        "sandbox_git_pr",
-        "sandbox_exec",
-        "sandbox_host_exec",
-      ],
-      allowedToolCategories: ["sandbox"],
-      defaultToolCategories: ["sandbox"],
-      requiredToolCategory: "sandbox",
-      unavailableGap: "工作区编程子 Agent（coding.specialist）尚未启用工作区/沙箱 MCP 工具",
+      allowWriteCategories: ["sandbox"],
+      allowedToolCategories: ["research", "sandbox", "external"],
+      defaultToolCategories: ["research", "sandbox"],
+      archiveAssignedResults: true,
+      unavailableGap: "重推理执行器（worker.heavy）当前无可用的工作区或调研工具",
     } as SubagentPolicy,
     configuration: {
-      name: "工作区与沙箱编程（Coding）",
+      name: "重推理层（worker.heavy）",
       description:
-        "在宿主机受控工作目录（免 Docker）或隔离 Alpine 容器中拉取/同步 GitHub 仓库、分析拓扑/AST/近期 diff 与提交时间、修改代码、跑测试（宿主 exec 与容器 exec 均仅 owner）并创建 GitHub PR。",
+        "绑定强推理/工程模型：适合承接上游结构化证据包做深度分析、复杂综合与受控变更验证。",
     },
   },
   {
@@ -121,6 +132,9 @@ export function delegationTemplates(callerId: string) {
 }
 
 export function subagentPolicy(agentId: string): SubagentPolicy | undefined {
-  const entry = agentCatalog.find((item) => item.kind === "subagent" && item.agent.id === agentId);
+  const canonical = resolveAgentIdAlias(agentId);
+  const entry = agentCatalog.find(
+    (item) => item.kind === "subagent" && item.agent.id === canonical,
+  );
   return entry && "policy" in entry ? entry.policy : undefined;
 }

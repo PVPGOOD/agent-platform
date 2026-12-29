@@ -13,14 +13,10 @@ import {
   Wrench,
 } from "lucide-react";
 import {
-  maxSearchKeys,
-  searchProviders,
   type ApiClient,
   type BuiltinMcpIcon,
   type BuiltinMcpView,
   type McpCatalog,
-  type SearchMcpView,
-  type SearchMcpCheck,
 } from "@agent-platform/api-contracts";
 import { ActionFeedback, PageHeader, Section } from "../components/Layout.js";
 import { ExtensionUpdateBar } from "../components/ExtensionUpdateBar.js";
@@ -41,11 +37,6 @@ const statusText = {
   unavailable: "不可用",
 } as const;
 
-const searchProviderNames = { exa: "Exa", tavily: "Tavily" } as const;
-
-type SearchProvider = (typeof searchProviders)[number];
-type KeyDraft = { rowId: string; id?: string; key: string };
-
 const builtinIcons: Record<BuiltinMcpIcon, typeof Wrench> = {
   "git-branch": GitBranch,
   terminal: Terminal,
@@ -57,13 +48,12 @@ const builtinIcons: Record<BuiltinMcpIcon, typeof Wrench> = {
 export function Tools({ api, section }: { api: ApiClient; section: string }) {
   const resource = useResource(
     useCallback(async () => {
-      const [search, builtins, catalog, tools] = await Promise.all([
-        api.searchMcp(),
+      const [builtins, catalog, tools] = await Promise.all([
         api.builtinMcps(),
         api.mcpCatalog(),
         api.tools(),
       ]);
-      return { search, builtins, catalog, tools };
+      return { builtins, catalog, tools };
     }, [api]),
   );
   const [resetOpen, setResetOpen] = useState(false);
@@ -76,7 +66,6 @@ export function Tools({ api, section }: { api: ApiClient; section: string }) {
     icon: typeof Wrench;
     enabled?: boolean | undefined;
   }> = [
-    { id: "search", label: "联网搜索", icon: Search, enabled: data?.search.enabled },
     ...builtins.map((item) => ({
       id: item.id,
       label: item.navLabel,
@@ -165,14 +154,6 @@ export function Tools({ api, section }: { api: ApiClient; section: string }) {
           )}
           {data && (
             <>
-              <div hidden={active !== "search"}>
-                <SearchSettings
-                  key={data.search.revision}
-                  view={data.search}
-                  api={api}
-                  refresh={resource.refresh}
-                />
-              </div>
               {builtins.map((builtin) => (
                 <div key={builtin.id} hidden={active !== builtin.id}>
                   <BuiltinMcpPanel
@@ -264,220 +245,6 @@ export function Tools({ api, section }: { api: ApiClient; section: string }) {
         </div>
       </Dialog>
     </>
-  );
-}
-
-function SearchSettings({
-  view,
-  api,
-  refresh,
-}: {
-  view: SearchMcpView;
-  api: ApiClient;
-  refresh(): void;
-}) {
-  const [enabled, setEnabled] = useState(view.enabled);
-  const [draft, setDraft] = useState<Record<SearchProvider, KeyDraft[]>>(() => {
-    const rows = (provider: SearchProvider) =>
-      view.providers[provider].credentials.map(({ id }) => ({
-        rowId: id,
-        id,
-        key: "",
-      }));
-    return { exa: rows("exa"), tavily: rows("tavily") };
-  });
-  const [healthSummary, setHealthSummary] = useState<string | null>(null);
-  const action = useAction();
-  const changed = (provider: SearchProvider) =>
-    draft[provider].length !== view.providers[provider].credentials.length ||
-    draft[provider].some(
-      (row, index) =>
-        row.id !== view.providers[provider].credentials[index]?.id || Boolean(row.key.trim()),
-    );
-  const dirty = enabled !== view.enabled || searchProviders.some(changed);
-  const incomplete = searchProviders.some((provider) =>
-    draft[provider].some((row) => !row.id && !row.key.trim()),
-  );
-  async function check(input: SearchMcpCheck) {
-    setHealthSummary(null);
-    const result = await action.execute(() => api.checkSearchMcp(input), "");
-    if (!result.ok) return;
-    const statuses = searchProviders
-      .filter((provider) => !input.provider || input.provider === provider)
-      .flatMap((provider) =>
-        result.value.providers[provider].credentials.flatMap((entry, index) =>
-          !input.credentialId || entry.id === input.credentialId
-            ? [
-                `${searchProviderNames[provider]} ${index + 1}：${entry.status === "ok" ? "正常" : statusText[entry.status]}`,
-              ]
-            : [],
-        ),
-      );
-    setHealthSummary(
-      statuses.length ? `健康检查结果：${statuses.join("；")}` : "没有已保存的密钥可检查。",
-    );
-    refresh();
-  }
-  return (
-    <Section
-      title="混合联网搜索"
-      description="Exa 与 Tavily 并行检索；密钥仅加密保存于服务端。"
-      action={
-        <Badge tone={view.enabled ? "success" : "neutral"}>
-          {view.enabled ? "已启用" : "已关闭"}
-        </Badge>
-      }
-    >
-      <form
-        className="surface-body compact-stack"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          setHealthSummary(null);
-          const result = await action.execute(
-            () =>
-              api.saveSearchMcp({
-                revision: view.revision,
-                enabled,
-                credentials: Object.fromEntries(
-                  searchProviders.filter(changed).map((provider) => [
-                    provider,
-                    draft[provider].map((row) => ({
-                      ...(row.id ? { id: row.id } : {}),
-                      ...(row.key.trim() ? { key: row.key.trim() } : {}),
-                    })),
-                  ]),
-                ),
-              }),
-            "搜索配置已保存",
-          );
-          if (result.ok) refresh();
-        }}
-      >
-        <fieldset disabled={action.pending} className="compact-stack">
-          <div className="mcp-status-bar">
-            <Checkbox
-              label="启用 web_search"
-              checked={enabled}
-              onChange={(event) => setEnabled(event.target.checked)}
-            />
-            <div className="row wrap">
-              <Button
-                variant="ghost"
-                disabled={!searchProviders.some((id) => view.providers[id].credentials.length)}
-                onClick={() => check({})}
-              >
-                检查全部密钥
-              </Button>
-              <Button type="submit" variant="primary" disabled={!dirty || incomplete}>
-                保存配置
-              </Button>
-            </div>
-          </div>
-          <div className="search-provider-grid">
-            {searchProviders.map((id) => {
-              const label = searchProviderNames[id];
-              const saved = view.providers[id].credentials;
-              const update = (rows: KeyDraft[]) =>
-                setDraft((current) => ({ ...current, [id]: rows }));
-              return (
-                <section className="search-provider compact-stack" key={id} aria-label={label}>
-                  <div className="row wrap spread">
-                    <h3>{label}</h3>
-                    <div className="row">
-                      <Badge>{saved.length ? `${saved.length} 条` : "未配置"}</Badge>
-                      <Button
-                        variant="ghost"
-                        disabled={draft[id].length >= maxSearchKeys}
-                        onClick={() =>
-                          update([...draft[id], { rowId: crypto.randomUUID(), key: "" }])
-                        }
-                      >
-                        添加密钥
-                      </Button>
-                    </div>
-                  </div>
-                  {!draft[id].length && (
-                    <p className="caption">暂无密钥（最多 {maxSearchKeys} 条）。</p>
-                  )}
-                  {draft[id].map((row, index) => {
-                    const credential = saved.find((entry) => entry.id === row.id);
-                    const name = `${label} API Key ${index + 1}`;
-                    return (
-                      <div className="search-key compact-stack" key={row.rowId}>
-                        <PasswordField
-                          label={name}
-                          autoComplete="off"
-                          maxLength={512}
-                          placeholder={credential ? "已保存（留空保持不变）" : "输入密钥"}
-                          value={row.key}
-                          onChange={(event) =>
-                            update(
-                              draft[id].map((entry) =>
-                                entry.rowId === row.rowId
-                                  ? { ...entry, key: event.target.value }
-                                  : entry,
-                              ),
-                            )
-                          }
-                        />
-                        {credential && (
-                          <RevealSecretControl
-                            load={() => api.revealSearchKey(id, credential.id)}
-                          />
-                        )}
-                        <div className="row wrap spread">
-                          {credential ? (
-                            <Badge
-                              tone={
-                                credential.status === "ok"
-                                  ? "success"
-                                  : credential.status === "unchecked"
-                                    ? "neutral"
-                                    : "warning"
-                              }
-                            >
-                              {statusText[credential.status]}
-                            </Badge>
-                          ) : (
-                            <span className="caption">未保存</span>
-                          )}
-                          <div className="row">
-                            {credential && (
-                              <Button
-                                variant="ghost"
-                                aria-label={`检查 ${name}`}
-                                onClick={() => check({ provider: id, credentialId: credential.id })}
-                              >
-                                检查
-                              </Button>
-                            )}
-                            <Button
-                              variant="ghost"
-                              aria-label={`移除 ${name}`}
-                              onClick={() =>
-                                update(draft[id].filter((entry) => entry.rowId !== row.rowId))
-                              }
-                            >
-                              移除
-                            </Button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </section>
-              );
-            })}
-          </div>
-        </fieldset>
-        <ActionFeedback error={action.error} success={action.success} />
-        {healthSummary && (
-          <p className="caption" role="status">
-            {healthSummary}
-          </p>
-        )}
-      </form>
-    </Section>
   );
 }
 

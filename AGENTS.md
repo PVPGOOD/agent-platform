@@ -6,16 +6,16 @@
 
 按顺序读，不必一次读完，但涉及对应模块时必须读过：
 
-| 顺序 | 文档 | 什么时候必读 |
-|---|---|---|
-| 1 | [`docs/00-总览.md`](docs/00-总览.md) | 任何任务开始前 |
-| 2 | [`docs/01-Agent与Subagent联动.md`](docs/01-Agent与Subagent联动.md) | 动主/子 Agent 派发、唤醒、`ToolHub`、沙箱或扩展 |
-| 3 | [`docs/02-上下文与记忆.md`](docs/02-上下文与记忆.md) | 动 KV Cache、上下文压缩、记忆、人设或 Skills |
-| 4 | [`docs/03-连接器与多用户.md`](docs/03-连接器与多用户.md) | 动连接器协议、身份权限、焦点防串台或并发 |
-| 5 | [`docs/04-安全与部署.md`](docs/04-安全与部署.md) | 动鉴权、守卫、审计、不可信内容或更新部署 |
-| 6 | [`docs/05-项目结构与技术栈.md`](docs/05-项目结构与技术栈.md) | 新增包、改目录、换依赖 |
-| 7 | [`docs/06-测试与回归.md`](docs/06-测试与回归.md) | 跑离线测试、真实模型回归或新增回归场景 |
-| 8 | [`docs/roadmap/TODO.md`](docs/roadmap/TODO.md) | 查看未实现规划 |
+| 顺序 | 文档                                                               | 什么时候必读                                    |
+| ---- | ------------------------------------------------------------------ | ----------------------------------------------- |
+| 1    | [`docs/00-总览.md`](docs/00-总览.md)                               | 任何任务开始前                                  |
+| 2    | [`docs/01-Agent与Subagent联动.md`](docs/01-Agent与Subagent联动.md) | 动主/子 Agent 派发、唤醒、`ToolHub`、沙箱或扩展 |
+| 3    | [`docs/02-上下文与记忆.md`](docs/02-上下文与记忆.md)               | 动 KV Cache、上下文压缩、记忆、人设或 Skills    |
+| 4    | [`docs/03-连接器与多用户.md`](docs/03-连接器与多用户.md)           | 动连接器协议、身份权限、焦点防串台或并发        |
+| 5    | [`docs/04-安全与部署.md`](docs/04-安全与部署.md)                   | 动鉴权、守卫、审计、不可信内容或更新部署        |
+| 6    | [`docs/05-项目结构与技术栈.md`](docs/05-项目结构与技术栈.md)       | 新增包、改目录、换依赖                          |
+| 7    | [`docs/06-测试与回归.md`](docs/06-测试与回归.md)                   | 跑离线测试、真实模型回归或新增回归场景          |
+| 8    | [`docs/roadmap/TODO.md`](docs/roadmap/TODO.md)                     | 查看未实现规划                                  |
 
 视觉规则的唯一来源是 `frontends/console/src/styles/tokens.css`、各领域样式表（`global.css` / `shell.css` / `login.css` / `providers.css` / `settings.css` / `runs.css` / `usage.css` / `memory.css` / `tools.css` / `identities.css` / `workbench.css` 及 `workbench/*.css`）与现有组件；新增颜色、字号或间距前先复用已有 token。
 
@@ -38,7 +38,7 @@ packages/
   core/                AgentRunner（单阶段流式正文/thinking_delta/长度重试放大 maxOutputTokens/最终轮收束）、群聊焦点防串台、Token 预算驱动压缩、MemoryService/JSONL 整理/预清洗/Playbook 经验归纳、SteeringChannel 中断唤醒总线、turn-intent 意图路由、投递编排
   domains/             Agent 目录（chat.main；research.agent；coding.specialist；system.guard；system.router；system.memory）、记忆物理契约（memory/contract.ts）与 Skills 加载校验
   models/              统一流式模型事件、路由与回退、Mock 与 OpenAI/Anthropic/Google/OpenRouter/DeepSeek 适配器（含跨协议 prompt cache 统计、reasoningEffort 与可选 /embeddings 客户端）
-  tools/               ToolRegistry 与守卫门禁、ToolHub 懒加载与 tool_exec、ToolArtifactStore、本地研究库二次检索（research_search/research_read）、通用宿主能力（@agent-platform/tools/host）与内置沙箱/搜索/工具原语；按需 Skills 与 GitHub/web_fetch/info-feeds/moshiro 等扩展插件已迁至独立仓库 agent-platform-extensions
+  tools/               ToolRegistry 与守卫门禁、ToolHub 懒加载与 tool_exec、ToolArtifactStore、本地研究库二次检索（research_search/research_read）、通用宿主能力（@agent-platform/tools/host）与内置沙箱/工具原语；按需 Skills 与 search/web_fetch/GitHub/info-feeds/moshiro 等外部扩展插件已统一迁至独立仓库 agent-platform-extensions
   store/               node:sqlite WAL 持久化（退出自动 checkpoint）、SchemaMigrator、memory_fts/sqlite-vec/graphology 混合检索索引、冷盘无损归档（.jsonl.br）、7 大逻辑域 DataLifecycleRepository
 docs/                  架构文档与待办规划
 tests/                 跨包单元/集成测试与真实模型回归套件（tests/regression/）
@@ -125,13 +125,13 @@ corepack pnpm dev
 
 自动化测试自行启动所需的临时服务。以下命令都不依赖本机的 `dev` 进程；离线测试也不需要真实模型或 MCP 凭据。
 
-| 什么时候用 | 命令 |
-|---|---|
+| 什么时候用                                     | 命令                             |
+| ---------------------------------------------- | -------------------------------- |
 | 调整连接器、群聊上下文或投递，先跑链路集成测试 | `corepack pnpm test:integration` |
-| 调整模型适配器，先跑 HTTP/SSE 夹具 | `corepack pnpm test:providers` |
-| 跑全部离线单元和集成测试 | `corepack pnpm test` |
-| CI 或提交前验证工作区构建、测试类型与离线测试 | `corepack pnpm check` |
-| 提交前检查格式 | `corepack pnpm format:check` |
+| 调整模型适配器，先跑 HTTP/SSE 夹具             | `corepack pnpm test:providers`   |
+| 跑全部离线单元和集成测试                       | `corepack pnpm test`             |
+| CI 或提交前验证工作区构建、测试类型与离线测试  | `corepack pnpm check`            |
+| 提交前检查格式                                 | `corepack pnpm format:check`     |
 
 外部供应商协议改动必须在 `tests/providers.test.ts` 补本地 HTTP/SSE 夹具，覆盖受影响的真实解析路径（如工具参数增量与续接、response ID / thought signature、用量或结束原因）。供应商在线可用性由真实回归验证。
 
