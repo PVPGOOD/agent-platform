@@ -13,7 +13,7 @@ const relativeCwd = z
       !value.startsWith("/") &&
       !value.includes("\\") &&
       !value.split("/").some((segment) => segment === ".."),
-    "cwd 必须是 /workspace 下的相对路径且不能包含 ..",
+    "必须是工作区（/workspace）下的相对路径且不能包含 ..",
   );
 
 export const sandboxExecInput = z.strictObject({
@@ -130,28 +130,50 @@ export const sandboxRenderDiagramInput = z.strictObject({
     .describe("相对工作区的输出路径（建议 outputs/*.png），如 'outputs/myparser-providers.png'"),
   title: z.string().trim().min(1).max(120).describe("图表主标题"),
   subtitle: z.string().trim().max(200).optional().describe("可选副标题或数据口径说明"),
-  direction: z.enum(["LR", "TB"]).default("LR").describe("布局方向：LR（从左到右，默认）或 TB（从上到下）"),
-  theme: z.enum(["dark", "light"]).default("light").describe("主题：light（亮色，默认，对齐 tokens.css paper 表面）或 dark（深灰）"),
+  direction: z
+    .enum(["LR", "TB"])
+    .default("LR")
+    .describe("布局方向：LR（从左到右，默认）或 TB（从上到下）"),
+  theme: z
+    .enum(["dark", "light"])
+    .default("light")
+    .describe("主题：light（亮色，默认，对齐 tokens.css paper 表面）或 dark（深灰）"),
   layout: z
     .enum(["auto", "tree", "architecture"])
     .default("auto")
-    .describe("布局模式：auto（有 groups 时走分层子系统架构，否则走左树+右调用链+源码）、tree（强制左目录树+右调用链+源码）、architecture（强制分层子系统架构图）"),
+    .describe(
+      "布局模式：auto（有 groups 时走分层子系统架构，否则走左树+右调用链+源码）、tree（强制左目录树+右调用链+源码）、architecture（强制分层子系统架构图）",
+    ),
   groups: z
     .array(
       z.strictObject({
         id: z.string().trim().min(1).max(80),
-        label: z.string().trim().min(1).max(80).describe("子系统名称，如 FRONTEND / CONSOLE、AGENT RUNTIME"),
-        sublabel: z.string().trim().max(120).optional().describe("可选目录范围，如 frontends/console/"),
+        label: z
+          .string()
+          .trim()
+          .min(1)
+          .max(80)
+          .describe("子系统名称，如 FRONTEND / CONSOLE、AGENT RUNTIME"),
+        sublabel: z
+          .string()
+          .trim()
+          .max(120)
+          .optional()
+          .describe("可选目录范围，如 frontends/console/"),
         direction: z
           .enum(["LR", "TB"])
           .optional()
-          .describe("可选：组内布局方向。TB 表示递进调用（默认跟随全局），LR 表示平行/横向展开（如多个平级 Provider 或工具）"),
+          .describe(
+            "可选：组内布局方向。TB 表示递进调用（默认跟随全局），LR 表示平行/横向展开（如多个平级 Provider 或工具）",
+          ),
         nodeIds: z.array(z.string().trim().min(1).max(80)).min(1).max(16),
       }),
     )
     .max(8)
     .optional()
-    .describe("可选：传入后切换为子系统分组全景架构视图（前后端、运行时、模型工具、持久化分区展示）"),
+    .describe(
+      "可选：传入后切换为子系统分组全景架构视图（前后端、运行时、模型工具、持久化分区展示）",
+    ),
   nodes: z
     .array(
       z.strictObject({
@@ -160,21 +182,35 @@ export const sandboxRenderDiagramInput = z.strictObject({
         kind: z
           .enum(["fn", "class", "method", "interface", "type", "const", "module", "file"])
           .optional()
-          .describe("可选（推荐填写）：符号/节点类型，如 fn、class、method、interface、type、const、module、file"),
+          .describe(
+            "可选（推荐填写）：符号/节点类型，如 fn、class、method、interface、type、const、module、file",
+          ),
         signature: z
           .string()
           .trim()
           .max(160)
           .optional()
-          .describe("可选（推荐填写）：跨语言参数与返回类型签名，如 TS '(req: ModelRequest) => CompiledFrame'、C# 'Task<Result> ParseAsync(string url)'、Python '(x: str) -> None'"),
+          .describe(
+            "可选（推荐填写）：跨语言参数与返回类型签名，如 TS '(req: ModelRequest) => CompiledFrame'、C# 'Task<Result> ParseAsync(string url)'、Python '(x: str) -> None'",
+          ),
         sublabel: z
           .string()
           .trim()
           .max(240)
           .optional()
           .describe("可选：节点职责说明/摘要短句（不要传 summary 字段，请用 sublabel）"),
-        location: z.string().trim().max(120).optional().describe("可选：源码位置，如 packages/models/src/cache.ts:38"),
-        code: z.string().trim().max(600).optional().describe("可选：1–5 行关键代码片段（等宽代码块展示）"),
+        location: z
+          .string()
+          .trim()
+          .max(120)
+          .optional()
+          .describe("可选：源码位置，如 packages/models/src/cache.ts:38"),
+        code: z
+          .string()
+          .trim()
+          .max(600)
+          .optional()
+          .describe("可选：1–5 行关键代码片段（等宽代码块展示）"),
         tag: z.string().trim().max(32).optional(),
         role: z.enum(["entry", "hub", "module", "shared", "default"]).optional(),
       }),

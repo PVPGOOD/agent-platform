@@ -239,7 +239,8 @@ export class LazyToolRuntime {
       Math.min(90_000, input.timeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS),
     );
     const deadline = AbortSignal.timeout(timeoutMs);
-    const scriptSignal = AbortSignal.any([parentSignal, deadline]);
+    const scriptController = new AbortController();
+    const scriptSignal = AbortSignal.any([parentSignal, deadline, scriptController.signal]);
 
     const logs: string[] = [];
     let logChars = 0;
@@ -327,6 +328,10 @@ export class LazyToolRuntime {
           } else {
             const b = ns[s.namespace] || (ns[s.namespace] = Object.create(null));
             b[s.method] = fn;
+            if (s.group && s.group !== s.namespace && /^[A-Za-z_][A-Za-z0-9_]*$/.test(s.group)) {
+              const gb = ns[s.group] || (ns[s.group] = Object.create(null));
+              if (!gb[s.method]) gb[s.method] = fn;
+            }
           }
         }
         for (const k of Object.keys(ns)) globalThis[k] = Object.freeze(ns[k]);
@@ -343,7 +348,13 @@ export class LazyToolRuntime {
       context,
     ) as (
       bridge: typeof hostBridge,
-      specs: { canonical: string; namespace: string; method: string; isMcp: boolean }[],
+      specs: {
+        canonical: string;
+        namespace: string;
+        group: string;
+        method: string;
+        isMcp: boolean;
+      }[],
     ) => void;
 
     setupMembrane(
@@ -352,10 +363,17 @@ export class LazyToolRuntime {
         visible.map(({ annotation }) => ({
           canonical: annotation.name,
           namespace: annotation.namespace,
+          group: annotation.group,
           method: annotation.method,
           isMcp: annotation.group.startsWith("mcp."),
         })),
-      ) as { canonical: string; namespace: string; method: string; isMcp: boolean }[],
+      ) as {
+        canonical: string;
+        namespace: string;
+        group: string;
+        method: string;
+        isMcp: boolean;
+      }[],
     );
 
     const wrappedSource = `(async () => {\n${input.code}\n})()`;
@@ -386,9 +404,15 @@ export class LazyToolRuntime {
       });
     } catch (error) {
       if (error instanceof ToolPolicyError) throw error;
-      if (scriptSignal.aborted) throw new Error("脚本执行超时或已取消");
+      if (parentSignal.aborted || deadline.aborted) throw new Error("脚本执行超时或已取消");
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`脚本执行失败：${message}`);
+    } finally {
+      // Abort any sibling in-flight tool calls (e.g. from Promise.all fail-fast) so they do not
+      // continue running in the background or burn tool budgets after the script has settled.
+      if (!scriptController.signal.aborted) {
+        scriptController.abort(new Error("script_settled"));
+      }
     }
 
     const serializableResult =

@@ -1,6 +1,8 @@
 import { subagentPolicy } from "@agent-platform/domains";
 import type { PlatformStore } from "@agent-platform/store";
 import {
+  ExtensionToolExecutionError,
+  ExtensionToolValidationError,
   isLazyToolEntry,
   MCP_ALWAYS_OFFLOAD_MIN_CHARS,
   MCP_OFFLOAD_THRESHOLD_CHARS,
@@ -71,6 +73,15 @@ const SKIP_REF_COMPACT_TOOLS = new Set([
   "math_calculate",
 ]);
 
+function redactErrorText(raw: string, maxChars = 180): string {
+  return raw
+    .replace(/(?:Bearer|token|key|secret|password)\s*[:=]?\s*\S+/gi, "[REDACTED]")
+    .replace(/https?:\/\/[^/\s]+@[^\s]+/gi, "[REDACTED_URL]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxChars);
+}
+
 export function sanitizeToolError(error: unknown): string {
   if (error instanceof ToolPolicyError || error instanceof ExecutionBudgetError) {
     return error.message;
@@ -91,6 +102,31 @@ export function sanitizeToolError(error: unknown): string {
     const suffix = sigMatch ? sigMatch[0] : "";
     return `工具参数校验失败：${summary}${suffix}`.slice(0, 260);
   }
+  const extValidationError =
+    error instanceof ExtensionToolValidationError
+      ? error
+      : error instanceof Error && error.cause instanceof ExtensionToolValidationError
+        ? error.cause
+        : null;
+  if (extValidationError) {
+    const sigMatch =
+      error instanceof Error ? /（期望参数：[^）]+）/.exec(error.message ?? "") : null;
+    const suffix = sigMatch ? sigMatch[0] : "";
+    return `工具参数校验失败：${redactErrorText(extValidationError.message, 160)}${suffix}`.slice(
+      0,
+      260,
+    );
+  }
+  if (error instanceof ExtensionToolExecutionError) {
+    const raw = error.message ?? "";
+    if (/timed?\s*out|ETIMEDOUT|AbortError|timeout/i.test(raw)) {
+      return "工具请求超时，请更换来源、缩小范围或如实记录缺口";
+    }
+    if (/\bfetch failed\b|ECONNREFUSED|ENOTFOUND|ECONNRESET/i.test(raw)) {
+      return "远端服务连接失败，请稍后重试或改用其他来源";
+    }
+    return redactErrorText(raw, 220) || "工具执行返回错误";
+  }
   if (error instanceof Error) {
     const raw = error.message ?? "";
     const code = (error as { code?: unknown }).code;
@@ -103,6 +139,15 @@ export function sanitizeToolError(error: unknown): string {
     if (/timed?\s*out|ETIMEDOUT|AbortError|timeout/i.test(raw)) {
       return "工具请求超时，请更换来源、缩小范围或如实记录缺口";
     }
+    if (/Host fetch response exceeds limit/i.test(raw)) {
+      return "目标响应超过大小上限（可能为大型文件/PDF），请勿重复抓取该直链，改用网页版或摘要来源";
+    }
+    if (/未检测到本机.*无头浏览器/i.test(raw)) {
+      return "当前运行环境未安装无头浏览器，不支持 mode=browser，请改用 HTTP 静态抓取或其他来源";
+    }
+    if (/\bfetch failed\b|ECONNREFUSED|ENOTFOUND|ECONNRESET/i.test(raw)) {
+      return "远端网络连接失败，请稍后重试或改用其他来源";
+    }
     const httpMatch = /\b(?:HTTP|status(?:\s+code)?)\s*[:=]?\s*(4\d\d|5\d\d)\b/i.exec(raw);
     if (httpMatch) {
       return `远端接口返回 HTTP ${httpMatch[1]}，请改用其他来源或跳过该目标`;
@@ -112,12 +157,7 @@ export function sanitizeToolError(error: unknown): string {
         raw,
       )
     ) {
-      return raw
-        .replace(/(?:Bearer|token|key|secret|password)\s*[:=]?\s*\S+/gi, "[REDACTED]")
-        .replace(/https?:\/\/[^/\s]+@[^\s]+/gi, "[REDACTED_URL]")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 180);
+      return redactErrorText(raw, 180);
     }
   }
   return "工具参数不合法或执行失败";

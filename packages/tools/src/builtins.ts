@@ -78,7 +78,7 @@ const workPlan = z
   ])
   .optional()
   .describe(
-    "coding 选 archive 解压读包、inventory 纯目录清单、assessment 仓库评价、repair 修复。research 选 single-search 本轮只搜一次（查梗等）、direct 指定网页、news 资讯、official 官方、papers 论文、community 社区。其他省略",
+    "可选任务模式（切勿填入 depth 的值如 standard/quick/deep；常规调研请省略）：coding 选 archive 解压读包、inventory 纯目录清单、assessment 仓库评价、repair 修复；research 选 single-search 单次检索、direct 指定网页、news 资讯、official 官方、papers 论文、community 社区",
   );
 export interface DelegateBudget {
   plan?: z.infer<typeof workPlan>;

@@ -2,6 +2,8 @@ export {
   assertValidPluginManifest,
   createMemoryStorageBacking,
   createScopedHostStorage,
+  ExtensionToolExecutionError,
+  ExtensionToolValidationError,
   loadExtensionPlugin,
   validateToolArgs,
   type LoadedExtensionPlugin,

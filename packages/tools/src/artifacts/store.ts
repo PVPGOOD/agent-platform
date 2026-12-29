@@ -674,9 +674,35 @@ export class ToolArtifactStore {
     content: string;
   } {
     const { meta, data } = this.load(input.artifactId);
-    const target = input.jsonPath ? resolveJsonPath(data, input.jsonPath) : data;
+    let resolvedPath = input.jsonPath;
+    let target = resolvedPath ? resolveJsonPath(data, resolvedPath) : data;
+    if (
+      target === undefined &&
+      resolvedPath &&
+      data &&
+      typeof data === "object" &&
+      !Array.isArray(data) &&
+      !Object.hasOwn(data as Record<string, unknown>, "result")
+    ) {
+      const stripped = resolvedPath
+        .trim()
+        .replace(/^\$\.?/, "")
+        .replace(/^result(?:\.|$)/, "");
+      if (stripped !== resolvedPath.trim().replace(/^\$\.?/, "")) {
+        const fallback = stripped ? resolveJsonPath(data, stripped) : data;
+        if (fallback !== undefined) {
+          target = fallback;
+          resolvedPath = stripped || undefined;
+        }
+      }
+    }
     if (target === undefined) {
-      throw new Error(`在 ${input.artifactId} 中未找到路径 "${input.jsonPath}"`);
+      const available =
+        data && typeof data === "object" && !Array.isArray(data)
+          ? Object.keys(data as Record<string, unknown>).slice(0, 12)
+          : [];
+      const hint = available.length ? `（可用顶层路径：${available.join(", ")}）` : "";
+      throw new Error(`在 ${input.artifactId} 中未找到路径 "${input.jsonPath}"${hint}`);
     }
     const allLines =
       typeof target === "string" ? target.split(/\r?\n/) : formatValueAsJsonlLines(target);
@@ -702,7 +728,7 @@ export class ToolArtifactStore {
     return {
       artifactId: meta.artifactId,
       tool: meta.tool,
-      ...(input.jsonPath ? { jsonPath: input.jsonPath } : {}),
+      ...(resolvedPath ? { jsonPath: resolvedPath } : {}),
       totalLines,
       startLine,
       endLine,

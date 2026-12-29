@@ -8,6 +8,7 @@ export interface CompactParamAnnotation {
   enum?: unknown[];
   min?: number;
   max?: number;
+  maxLength?: number;
   desc?: string;
   requiredItemKeys?: string[];
 }
@@ -28,7 +29,9 @@ export function formatToolParam(name: string, param: CompactParamAnnotation): st
   const bounds =
     param.min !== undefined || param.max !== undefined
       ? `[${param.min ?? ""}..${param.max ?? ""}]`
-      : "";
+      : constraint === "string" && param.maxLength !== undefined && param.maxLength <= 160
+        ? `[<=${param.maxLength}]`
+        : "";
   return `${name}${param.required ? "" : "?"}:${constraint}${bounds}`;
 }
 
@@ -110,6 +113,7 @@ export function extractParamAnnotations(
       ...(desc ? { desc } : {}),
       ...(typeof rule.minimum === "number" ? { min: rule.minimum } : {}),
       ...(typeof rule.maximum === "number" ? { max: rule.maximum } : {}),
+      ...(typeof rule.maxLength === "number" ? { maxLength: rule.maxLength } : {}),
     };
   }
   return params;
@@ -167,6 +171,7 @@ export function annotateToolEntry(entry: ToolCatalogEntry): ToolAnnotation {
     aliases = [name, scriptCall, `platform.${name}`];
   } else if (
     name.startsWith("info_feeds_") ||
+    name.startsWith("info_") ||
     name.startsWith("feeds_") ||
     name.startsWith("wiki_") ||
     name.startsWith("rss_")
@@ -175,13 +180,13 @@ export function annotateToolEntry(entry: ToolCatalogEntry): ToolAnnotation {
     namespace = "feeds";
     method = sanitizeIdent(name.replace(/^(?:info_feeds_|feeds_)/, ""));
     scriptCall = `feeds.${method}`;
-    aliases = [name, scriptCall];
+    aliases = [...new Set([name, scriptCall, `${category}.${method}`, `tools.${method}`])];
   } else {
     group = category;
     namespace = category === "builtin" ? "builtin" : "tools";
     method = sanitizeIdent(name);
     scriptCall = `${namespace}.${method}`;
-    aliases = [name, scriptCall];
+    aliases = [...new Set([name, scriptCall, `${group}.${method}`])];
   }
 
   return {

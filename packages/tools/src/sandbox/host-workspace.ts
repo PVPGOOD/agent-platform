@@ -370,7 +370,12 @@ async function availableCommands(
 export async function statusInHostWorkspace(options: HostWorkspaceOptions, signal?: AbortSignal) {
   const health = await checkHostWorkspaceHealth(options, signal);
   if (!health.ready || !health.workspaceDir) {
-    return { ...health, cachedRepos: [], workspaceEntries: [] as string[] };
+    return {
+      ...health,
+      workspaceDir: "/workspace",
+      cachedRepos: [],
+      workspaceEntries: [] as string[],
+    };
   }
   const root = health.workspaceDir;
   const env = buildHostEnv(options.proxyUrl);
@@ -427,6 +432,9 @@ export async function statusInHostWorkspace(options: HostWorkspaceOptions, signa
   }
   return {
     ...health,
+    // Expose only the virtual workspace root to models so they never copy host absolute paths into cwd/path.
+    workspaceDir: "/workspace",
+    summary: `宿主机工作区就绪（${health.gitVersion} · 虚拟根 /workspace；工具 cwd/path 请使用相对目录名）`,
     cachedRepos,
     commands: await availableCommands(root, options, signal),
     workspaceEntries,
