@@ -1023,3 +1023,101 @@ test("sanitizeToolError preserves actionable extension validation, execution, an
   );
   assert.match(sanitizeToolError(new TypeError("fetch failed")), /远端网络连接失败/);
 });
+
+test("tool_exec attaches VM-realm .text alias on content documents without JSON duplication and allows read-only eager tools", async () => {
+  const makeEntry = (
+    name: string,
+    category: "research" | "builtin",
+    risk: "read" | "write" = "read",
+  ): ToolCatalogEntry => ({
+    contract: {
+      name,
+      description: name,
+      requiredRole: "member",
+      risk,
+      sideEffects: risk !== "read",
+      idempotent: risk === "read",
+      scope: "conversation",
+      timeoutMs: 10_000,
+      category,
+    },
+    inputSchema: { type: "object", properties: { id: { type: "string" } } },
+    bind: () => ({
+      contract: {
+        name,
+        description: name,
+        requiredRole: "member",
+        risk,
+        sideEffects: risk !== "read",
+        idempotent: risk === "read",
+        scope: "conversation",
+        timeoutMs: 10_000,
+        category,
+      },
+      parseInput: (input) => input,
+      handler: async (input) => input,
+    }),
+  });
+
+  const runtime = new LazyToolRuntime(
+    new ToolHub([
+      makeEntry("github_get_file_contents", "research", "read"),
+      makeEntry("research_read", "builtin", "read"),
+      makeEntry("memory_save", "builtin", "write"),
+      makeEntry("tool_exec", "builtin", "read"),
+    ]),
+  );
+  const allowed = ["github_get_file_contents", "research_read", "memory_save", "tool_exec"];
+
+  const out = await runtime.execScript(
+    {
+      code: `
+        const doc = await call("github_get_file_contents", { id: "doc1" });
+        const rec = await call("research_read", { id: "rec1" });
+        return {
+          textLen: (doc.text || "").length,
+          sameAsContent: doc.text === doc.content,
+          rawDoc: doc,
+          recText: rec.text,
+        };
+      `,
+    },
+    "member",
+    allowed,
+    new AbortController().signal,
+    async (toolName) => {
+      if (toolName === "github_get_file_contents") {
+        return { rawCleanResult: { path: "docs/00.md", content: "# Title\nLine 2" } };
+      }
+      if (toolName === "research_read") {
+        return { rawCleanResult: { recordId: "rec1", content: "record body" } };
+      }
+      throw new Error(`unexpected tool: ${toolName}`);
+    },
+  );
+
+  const res = out.result as {
+    textLen: number;
+    sameAsContent: boolean;
+    rawDoc: Record<string, unknown>;
+    recText: string;
+  };
+  assert.equal(res.textLen, "# Title\nLine 2".length);
+  assert.equal(res.sameAsContent, true);
+  assert.equal("text" in res.rawDoc, false);
+  assert.equal(res.recText, "record body");
+
+  // Side-effecting and meta/orchestration eager tools stay blocked in tool_exec.
+  for (const blocked of ["memory_save", "tool_exec"]) {
+    await assert.rejects(
+      runtime.execScript(
+        { code: `return await call(${JSON.stringify(blocked)}, {});` },
+        "member",
+        allowed,
+        new AbortController().signal,
+        async () => ({ rawCleanResult: {} }),
+      ),
+      /不存在或未对当前角色授权/,
+    );
+  }
+});

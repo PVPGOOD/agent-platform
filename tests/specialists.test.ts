@@ -102,7 +102,7 @@ test("research uses its own model, persists full results to disk for secondary r
         );
         if (!toolMsg) {
           assert.doesNotMatch(request.system ?? "", /子任务预算/);
-          assert.match(request.cache?.volatileTail ?? "", /子任务预算/);
+          assert.match(request.cache?.volatileTail ?? "", /独立只读查询可同轮并发；证据足够即收尾/);
           yield {
             type: "tool_call",
             call: { id: "guide", name: "skills_read", args: { names: ["github-api-guide"] } },

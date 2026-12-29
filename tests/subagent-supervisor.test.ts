@@ -75,9 +75,9 @@ test("async subagent_spawn releases main turn immediately, injects volatileTail 
       } else if (req.purpose === "scene") {
         yield { type: "text_delta", text: "{}" };
       } else if (req.purpose === "extract") {
-        // Check if mid-run user steer arrived.
+        // Check if mid-run user steer arrived (delivered with system role).
         const steerMsg = req.messages?.find(
-          (m) => m.role === "user" && m.content.includes("原提问人补充"),
+          (m) => m.role === "system" && m.content.includes("原提问人补充"),
         );
         if (steerMsg) steeredContent = steerMsg.content;
         if (toolMsgs.length === 0) {
@@ -95,7 +95,7 @@ test("async subagent_spawn releases main turn immediately, injects volatileTail 
             text: steeredContent ? "ASYNC_DONE_WITH_STEER: pivoted cleanly" : "ASYNC_DONE_NO_STEER",
           };
         }
-      } else if (req.input.includes("后台子任务已完成")) {
+      } else if (req.input.startsWith("[subagent_event:complete]")) {
         yield { type: "text_delta", text: "最终汇报：已完成并采纳你的纠偏方向。" };
       } else if (req.input.includes("后台帮我查一下")) {
         if (toolMsgs.length === 0) {
@@ -534,7 +534,7 @@ test("verify_silent stays silent on NO_REPLY, sends concise correction on materi
         } else {
           yield { type: "text_delta", text: "核验发现偏差：该规则已更新为 7 天无理由。" };
         }
-      } else if (req.input.includes("后台静默校对已完成")) {
+      } else if (req.input.startsWith("[subagent_event:verify_silent]")) {
         if (req.input.includes("核验一致")) {
           yield { type: "text_delta", text: "NO_REPLY" };
         } else {
@@ -929,4 +929,274 @@ test("SystemBroadcastService delivers global and conversation context_notice to 
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("SupervisorDeliveryBridge lets chat.main inspect progress snapshots (NO_REPLY silent vs natural summary, zero hardcoded prefix)", async () => {
+  const store = new PlatformStore(":memory:");
+  const gate = makeDeferred();
+  const delivered: string[] = [];
+  const progressPrompts: string[] = [];
+  let workerTurn = 0;
+  let progressChecks = 0;
+
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true }),
+    async *stream(req) {
+      if (req.purpose === "guard") {
+        yield { type: "text_delta", text: '{"allow":true}' };
+        yield { type: "end", reason: "stop" };
+        return;
+      }
+      if (req.input.startsWith("[subagent_event:progress]")) {
+        progressPrompts.push(req.input);
+        progressChecks += 1;
+        yield {
+          type: "text_delta",
+          text:
+            progressChecks === 1
+              ? "NO_REPLY"
+              : "仓库已经拉到本地看完拓扑啦，正在核对主循环和工具管线源码，马上整理评价给你～",
+        };
+        yield { type: "end", reason: "stop" };
+        return;
+      }
+      if (req.input.startsWith("[subagent_event:complete]")) {
+        yield { type: "text_delta", text: "最终评估报告已经整理好啦！" };
+        yield { type: "end", reason: "stop" };
+        return;
+      }
+      if (req.purpose === "extract") {
+        workerTurn += 1;
+        yield {
+          type: "tool_call",
+          call: {
+            id: `cp-${workerTurn}`,
+            name: "research_checkpoint",
+            args: {
+              finding:
+                workerTurn === 1
+                  ? "初步准备中，暂无新发现"
+                  : "已定位主循环 runner.ts 与工具管线 tool-pipeline.ts",
+              handoff: true,
+            },
+          },
+        };
+        yield { type: "end", reason: "stop" };
+        return;
+      }
+      yield { type: "text_delta", text: "ok" };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    {
+      ready: () => true,
+      async send(_connectorId, action) {
+        if (action.payload.type === "message.send") {
+          const text = action.payload.segments
+            .filter((s) => s.type === "text")
+            .map((s) => s.text)
+            .join("");
+          delivered.push(text);
+        }
+        return { messageId: `m-${delivered.length}` };
+      },
+    },
+    "bot",
+    undefined,
+    (id) => agentToolCatalog(id),
+  );
+
+  try {
+    const msg = store.archive.ingest("mock", event(1, "帮我深度分析下这个仓库", true))!;
+    const run = store.runs.create(msg);
+    const parentAgent = (await import("@agent-platform/domains")).chatAgent;
+    const spawnCtx = {
+      archived: msg,
+      actorId: "alice",
+      role: "owner" as const,
+      parentAgent,
+      runId: run.id,
+      toolContext: {
+        actorId: "alice",
+        role: "owner" as const,
+        conversationId: msg.conversationKey,
+        runId: run.id,
+        signal: new AbortController().signal,
+        allowedTools: [],
+      },
+    };
+    // Worker 1 checkpoint -> chat.main replies NO_REPLY (silent);
+    const s1 = platform.supervisor.spawnAsync(
+      { tier: "fast", mode: "async", tasks: ["评估仓库阶段一"] },
+      spawnCtx,
+    );
+    assert.equal(s1.status, "accepted");
+    await waitFor(() => progressChecks >= 1, 5_000);
+    await platform.supervisor.whenIdle();
+    assert.ok(!delivered.some((t) => t.includes("初步准备中")));
+
+    // Worker 2 checkpoint -> chat.main synthesizes natural stage summary without hardcoded bracket prefix.
+    const s2 = platform.supervisor.spawnAsync(
+      { tier: "fast", mode: "async", tasks: ["评估仓库阶段二"] },
+      spawnCtx,
+    );
+    assert.equal(s2.status, "accepted");
+    await waitFor(() => progressChecks >= 2 && delivered.some((t) => t.includes("拓扑啦")), 5_000);
+    await platform.supervisor.whenIdle();
+    assert.ok(delivered.some((t) => /仓库已经拉到本地看完拓扑啦/.test(t)));
+    assert.ok(delivered.every((t) => !/\[后台进展|后台任务需要关注/.test(t)));
+    assert.equal(progressPrompts.length, 2);
+    assert.match(progressPrompts[1]!, /runner\.ts/);
+  } finally {
+    gate.resolve();
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("concurrency primitives enforce semaphore cap, writer-exclusive KeyedRwLock, and Singleflight dedup", async () => {
+  const { AsyncSemaphore, KeyedRwLock, SingleflightMap } = await import("@agent-platform/tools");
+
+  // 1) AsyncSemaphore bounds peak concurrency to maxConcurrent.
+  const sem = new AsyncSemaphore(2);
+  let active = 0;
+  let peak = 0;
+  await Promise.all(
+    Array.from({ length: 6 }, () =>
+      sem.run(async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((r) => setTimeout(r, 10));
+        active -= 1;
+      }),
+    ),
+  );
+  assert.equal(peak, 2);
+
+  // 2) KeyedRwLock allows concurrent readers and serializes writers exclusively.
+  const rw = new KeyedRwLock();
+  const order: string[] = [];
+  let concurrentReaders = 0;
+  let maxReaders = 0;
+  const r1 = rw.withReadLock("C:\\repo\\Demo\\", async () => {
+    concurrentReaders += 1;
+    maxReaders = Math.max(maxReaders, concurrentReaders);
+    order.push("r1-start");
+    await new Promise((r) => setTimeout(r, 25));
+    order.push("r1-end");
+    concurrentReaders -= 1;
+  });
+  const r2 = rw.withReadLock("c:/repo/demo", async () => {
+    concurrentReaders += 1;
+    maxReaders = Math.max(maxReaders, concurrentReaders);
+    order.push("r2-start");
+    await new Promise((r) => setTimeout(r, 25));
+    order.push("r2-end");
+    concurrentReaders -= 1;
+  });
+  const w1 = rw.withWriteLock("c:/repo/demo", async () => {
+    assert.equal(concurrentReaders, 0);
+    order.push("w1-start");
+    await new Promise((r) => setTimeout(r, 15));
+    order.push("w1-end");
+  });
+  await Promise.all([r1, r2, w1]);
+  assert.equal(maxReaders, 2);
+  assert.ok(order.indexOf("w1-start") > order.indexOf("r1-end"));
+  assert.ok(order.indexOf("w1-start") > order.indexOf("r2-end"));
+
+  // 3) SingleflightMap deduplicates identical concurrent work.
+  const sf = new SingleflightMap();
+  let executions = 0;
+  const [a, b, c] = await Promise.all([
+    sf.run("url:1", async () => {
+      executions += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return "ok";
+    }),
+    sf.run("url:1", async () => {
+      executions += 1;
+      return "dup";
+    }),
+    sf.run("url:1", async () => {
+      executions += 1;
+      return "dup2";
+    }),
+  ]);
+  assert.equal(executions, 1);
+  assert.deepEqual([a, b, c], ["ok", "ok", "ok"]);
+});
+
+test("ProgressDecisionStateMachine enforces transitions, long_wait backoff, major_progress wakeup, interrupt bypass, and binary decision parsing", async () => {
+  const { ProgressDecisionStateMachine, parseProgressDecision } =
+    await import("@agent-platform/core");
+
+  // 1) Binary decision parser: structured JSON, sentinel tokens, plain text.
+  assert.deepEqual(parseProgressDecision(""), { decision: "silent" });
+  assert.deepEqual(parseProgressDecision("NO_REPLY"), { decision: "silent" });
+  assert.deepEqual(parseProgressDecision("[SILENT]"), { decision: "silent" });
+  assert.deepEqual(parseProgressDecision('{"decision":"silent"}'), { decision: "silent" });
+  assert.deepEqual(parseProgressDecision('```json\n{"action":"silent"}\n```'), {
+    decision: "silent",
+  });
+  assert.deepEqual(parseProgressDecision('{"decision":"reply","message":"已定位关键模块"}'), {
+    decision: "reply",
+    text: "已定位关键模块",
+  });
+  assert.deepEqual(parseProgressDecision("还在深挖核心调度逻辑呢"), {
+    decision: "reply",
+    text: "还在深挖核心调度逻辑呢",
+  });
+
+  // 2) State machine lifecycle.
+  const sm = new ProgressDecisionStateMachine({
+    initialWaitMs: 25_000,
+    replyCooldownMs: 30_000,
+    progressCooldownMs: 15_000,
+    silentBackoffMs: [45_000, 75_000],
+    maxChecks: 4,
+  });
+  const t0 = 1_000_000;
+  assert.equal(sm.state, "observing");
+
+  // Too early for long_wait.
+  assert.equal(sm.beginCheck("long_wait", t0 + 10_000, t0), false);
+  // At 25s long_wait fires -> check_pending.
+  assert.equal(sm.beginCheck("long_wait", t0 + 25_000, t0), true);
+  assert.equal(sm.state, "check_pending");
+  // Overlapping check rejected even for interrupt while pending.
+  assert.equal(sm.beginCheck("blocker_interrupt", t0 + 26_000, t0), false);
+  // Abort restores observing cleanly.
+  sm.abortCheck();
+  assert.equal(sm.state, "observing");
+
+  // Re-enter check_pending -> model decides silent -> suppressed with backoff.
+  assert.equal(sm.beginCheck("long_wait", t0 + 41_000, t0), true);
+  sm.commitDecision({ decision: "silent" }, t0 + 42_000);
+  assert.equal(sm.state, "suppressed");
+  assert.equal(sm.consecutiveSilences, 1);
+  // Another long_wait before 45s backoff is blocked.
+  assert.equal(sm.beginCheck("long_wait", t0 + 60_000, t0), false);
+  // major_progress wakes immediately past long_wait backoff (after 15s progressCooldownMs).
+  assert.equal(sm.beginCheck("major_progress", t0 + 57_000, t0), true);
+  sm.commitDecision({ decision: "reply", text: "已读完 3 个核心源码文件" }, t0 + 58_000);
+  assert.equal(sm.state, "notified");
+  assert.equal(sm.replyCount, 1);
+  assert.equal(sm.consecutiveSilences, 0);
+
+  // Cooldown blocks normal checks right after reply, but blocker_interrupt bypasses it.
+  assert.equal(sm.beginCheck("major_progress", t0 + 70_000, t0), false);
+  assert.equal(sm.beginCheck("blocker_interrupt", t0 + 70_000, t0), true);
+  sm.commitDecision({ decision: "reply", text: "遇到权限阻塞需要你确认" }, t0 + 71_000);
+
+  // Terminal state blocks all future checks.
+  sm.complete();
+  assert.equal(sm.state, "completed");
+  assert.equal(sm.beginCheck("blocker_interrupt", t0 + 200_000, t0), false);
 });

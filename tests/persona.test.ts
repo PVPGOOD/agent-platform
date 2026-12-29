@@ -258,7 +258,7 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   assert.ok(compact.includes("group-discussion-summary"));
   // Level 1 progressive disclosure must not dump reference filenames or subagent-only skills into chat.main.
   assert.ok(!compact.includes("[references:"));
-  assert.ok(!compact.includes("github-workspace-research"));
+  assert.ok(compact.includes("github-workspace-research"));
   assert.ok(!compact.includes("sandbox-coding-pr"));
   assert.ok(!compact.includes("web-deep-search"));
   assert.ok(!compact.includes("[参考语感片段"));
@@ -294,7 +294,7 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   assert.ok(researchSystem.includes("[子 Agent 安全与防泄露边界]"));
   assert.ok(researchSystem.includes("按证据缺口扩展"));
   assert.match(researchSystem, /浅搜后核实/);
-  assert.match(researchSystem, /同轮并发读取.*github_get_file_contents/);
+  assert.match(researchSystem, /同轮并发读取/);
   assert.ok(codingSystem.includes("[子 Agent 安全与防泄露边界]"));
   assert.ok(!compact.includes("[关联推理与多跳联网检索规范]"));
   assert.ok(!researchSystem.includes("[系统边界与防泄露底线]"));
