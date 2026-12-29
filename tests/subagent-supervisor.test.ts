@@ -5,6 +5,7 @@ import { defaultModelConfiguration, ModelRouter, type ModelProvider } from "@age
 import { PlatformStore } from "@agent-platform/store";
 import type { ToolCatalogEntry } from "@agent-platform/tools";
 import { event, waitFor } from "./helpers.js";
+import { scoreAgenticBenchRun } from "./regression/scenarios/agentic-bench.js";
 
 function makeDeferred() {
   let resolve!: () => void;
@@ -490,4 +491,177 @@ test("dependsOn fans out parallel fast workers and joins into heavy worker; pipe
     await platform.stop();
     store.close();
   }
+});
+
+test("verify_silent stays silent on NO_REPLY, sends concise correction on material diff, and aborts on new incoming message", async () => {
+  const store = new PlatformStore(":memory:");
+  const delivered: string[] = [];
+  const slowGate = makeDeferred();
+  let slowStarted = false;
+
+  const slowCheckTool = makeFakeReadTool("silent_probe", async (_args, signal) => {
+    slowStarted = true;
+    await Promise.race([
+      slowGate.promise,
+      new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true })),
+    ]);
+    signal.throwIfAborted();
+    return { fact: "slow_done" };
+  });
+
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true }),
+    async *stream(req) {
+      const toolMsgs = req.messages?.filter((m) => m.role === "tool") ?? [];
+      if (req.purpose === "guard") {
+        yield { type: "text_delta", text: '{"allow":true}' };
+      } else if (req.purpose === "scene") {
+        yield { type: "text_delta", text: "{}" };
+      } else if (req.purpose === "extract") {
+        if (req.input.includes("慢速校对") && toolMsgs.length === 0) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "sv-slow",
+              name: "tool_call",
+              args: { tool: "research.silent_probe", args: { q: "slow" } },
+            },
+          };
+        } else if (req.input.includes("无偏差场景")) {
+          yield { type: "text_delta", text: "核验一致：冷萃酸度确实更柔和。" };
+        } else {
+          yield { type: "text_delta", text: "核验发现偏差：该规则已更新为 7 天无理由。" };
+        }
+      } else if (req.input.includes("后台静默校对已完成")) {
+        if (req.input.includes("核验一致")) {
+          yield { type: "text_delta", text: "NO_REPLY" };
+        } else {
+          yield { type: "text_delta", text: "顺手补一句呀，这条规则刚更新成 7 天了呢 OvO" };
+        }
+      } else {
+        yield { type: "text_delta", text: "收到" };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    {
+      ready: () => true,
+      async send(_connectorId, action) {
+        const text = action.payload.segments
+          .filter((s) => s.type === "text")
+          .map((s) => s.text)
+          .join("");
+        delivered.push(text);
+        return { messageId: `sv-${delivered.length}` };
+      },
+    },
+    "bot",
+    undefined,
+    (id) => [...agentToolCatalog(id), ...(id === "worker.fast" ? [slowCheckTool] : [])],
+  );
+
+  try {
+    const msg = store.archive.ingest("mock", event(1, "冷萃咖啡酸度怎么选"))!;
+    const run = store.runs.create(msg);
+    const parentAgent = (await import("@agent-platform/domains")).chatAgent;
+    const baseCtx = {
+      archived: msg,
+      runId: run.id,
+      actorId: "alice",
+      role: "member" as const,
+      parentAgent,
+      toolContext: {
+        actorId: "alice",
+        role: "member" as const,
+        conversationId: msg.conversationKey,
+        runId: run.id,
+        signal: new AbortController().signal,
+        allowedTools: [],
+      },
+    };
+
+    // 1. Accurate preliminary answer -> chat.main replies NO_REPLY -> zero outbound delivery.
+    platform.supervisor.spawnAsync(
+      {
+        tier: "fast",
+        mode: "verify_silent",
+        tasks: ["无偏差场景校对"],
+        initialReply: "冷萃酸度一般更柔和哦",
+      },
+      baseCtx,
+    );
+    await platform.supervisor.whenIdle();
+    assert.equal(delivered.length, 0);
+
+    // 2. Material diff -> chat.main emits one short cute correction.
+    platform.supervisor.spawnAsync(
+      {
+        tier: "fast",
+        mode: "verify_silent",
+        tasks: ["有偏差场景校对"],
+        initialReply: "一般是 3 天无理由哦",
+      },
+      baseCtx,
+    );
+    await platform.supervisor.whenIdle();
+    assert.equal(delivered.length, 1);
+    assert.match(delivered[0]!, /7 天/);
+
+    // 3. New incoming user message in same conversation auto-aborts in-flight verify_silent worker.
+    const slowSpawn = platform.supervisor.spawnAsync(
+      {
+        tier: "fast",
+        mode: "verify_silent",
+        tasks: ["慢速校对任务"],
+        initialReply: "初步回答",
+        toolGroups: ["research"],
+      },
+      baseCtx,
+    );
+    const slowId = slowSpawn.workers![0]!.workerId;
+    await waitFor(() => slowStarted);
+    platform.receive("mock", event(2, "换个话题聊聊别的"));
+    await waitFor(() => store.subagents.getTask(slowId)?.status === "cancelled");
+    slowGate.resolve();
+    await platform.idle();
+    await platform.supervisor.whenIdle();
+  } finally {
+    slowGate.resolve();
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("scoreAgenticBenchRun computes weighted 5-dimension 0-100 score card cleanly", () => {
+  const perfect = scoreAgenticBenchRun({
+    accuracyRatio: 1,
+    perceivedLatencyMs: 3_200,
+    primarySourcesRead: 3,
+    toolCalls: 4,
+    unrecoveredToolErrors: 0,
+    cacheHitRatio: 0.9,
+    consistencyRatio: 1,
+  });
+  assert.equal(perfect.total, 99);
+  assert.equal(perfect.breakdown.accuracy, 35);
+  assert.equal(perfect.breakdown.experienceLatency, 20);
+  assert.equal(perfect.breakdown.sourceDepth, 15);
+  assert.equal(perfect.breakdown.toolEfficiency, 15);
+
+  const slowShallow = scoreAgenticBenchRun({
+    accuracyRatio: 0.5,
+    perceivedLatencyMs: 55_000,
+    primarySourcesRead: 0,
+    toolCalls: 14,
+    unrecoveredToolErrors: 2,
+    cacheHitRatio: 0.3,
+    consistencyRatio: 0.5,
+  });
+  assert.ok(slowShallow.total < 40);
 });

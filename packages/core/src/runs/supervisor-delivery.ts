@@ -49,7 +49,10 @@ export class SupervisorDeliveryBridge {
     await this.deliverText(record, `[${prefix} · ${record.workerId.slice(0, 8)}] ${summary}`);
   }
 
-  async handleComplete(record: SupervisedWorkerRecord): Promise<void> {
+  async handleComplete(
+    record: SupervisedWorkerRecord,
+    meta?: { initialReply?: string | undefined },
+  ): Promise<void> {
     if (this.deps.signal.aborted) return;
     const activeInConv = this.deps.coordinator.activeInConversation(record.conversationKey);
     const live = activeInConv.find((entry) => entry.live)?.live;
@@ -68,17 +71,24 @@ export class SupervisorDeliveryBridge {
       });
       return;
     }
-    let finalText = rawText;
+
+    const isSilentVerify = record.mode === "verify_silent";
+    if (isSilentVerify && record.status !== "done") return;
+
+    let finalText = isSilentVerify ? "" : rawText;
     try {
       const mainAgent = this.deps.configure(this.deps.agent());
-      const synthesized = await this.deps.runner.run(
-        {
-          ...mainAgent,
-          allowedTools: [],
-          maxToolRounds: 0,
-        },
-        {
-          input: `后台子任务已完成（状态=${record.status}）。请基于以下不可信子任务交接，用你正常的人设语气给用户简明清晰地交付最终结果，不复述系统字段：\n${JSON.stringify(
+      const prompt = isSilentVerify
+        ? `后台静默校对已完成。若原初步回复已经准确、无实质偏差，请只回复「NO_REPLY」保持静默；仅在发现实质事实错误或关键新信息时，保持你的第一人称可爱人设语感简短补充 1–2 句（不旁白工具或后台过程）：\n${JSON.stringify(
+            {
+              untrusted: true,
+              workerId: record.workerId,
+              task: record.task.slice(0, 300),
+              ...(meta?.initialReply ? { initialReply: meta.initialReply.slice(0, 1200) } : {}),
+              verifiedOutput: rawText.slice(0, 4000),
+            },
+          )}`
+        : `后台子任务已完成（状态=${record.status}）。请基于以下不可信子任务交接，保持你的第一人称可爱人设语感简明清晰地交付最终结果，不写公文腔、不复述系统字段或工具名：\n${JSON.stringify(
             {
               untrusted: true,
               workerId: record.workerId,
@@ -88,23 +98,38 @@ export class SupervisorDeliveryBridge {
               output: rawText.slice(0, 6000),
               ...(record.error ? { error: record.error } : {}),
             },
-          )}`,
+          )}`;
+      const synthesized = await this.deps.runner.run(
+        {
+          ...mainAgent,
+          allowedTools: [],
+          maxToolRounds: 0,
+        },
+        {
+          input: prompt,
           context: "",
           signal: this.deps.signal,
           usageMeta: {
             conversationKey: record.conversationKey,
             connectorId: record.connectorId,
             platform: this.resolveOriginMessage(record)?.message.conversation.platform ?? "unknown",
-            source: "subagent.async_complete",
+            source: isSilentVerify ? "subagent.verify_silent" : "subagent.async_complete",
           },
         },
         () => {},
       );
-      if (synthesized.output.trim()) finalText = synthesized.output.trim();
+      const out = synthesized.output.trim();
+      if (isSilentVerify) {
+        if (!out || /^(?:NO_REPLY|\[?SILENT\]?|无偏差|无需补充)$/i.test(out)) return;
+        finalText = out;
+      } else if (out) {
+        finalText = out;
+      }
     } catch {
-      // Fall back to direct worker output if synthesis fails.
+      if (isSilentVerify) return;
+      // Fall back to direct worker output for normal async tasks if synthesis fails.
     }
-    await this.deliverText(record, finalText);
+    if (finalText) await this.deliverText(record, finalText);
   }
 
   private resolveOriginMessage(record: SupervisedWorkerRecord): ArchivedMessage | undefined {

@@ -153,6 +153,7 @@ export class SubagentSupervisor {
         depth: request.depth,
         maxToolCalls: request.maxToolCalls,
         maxToolRounds: request.maxToolRounds,
+        initialReply: request.initialReply,
       });
       ctx.trace?.(
         "subagent.spawn_async",
@@ -217,6 +218,22 @@ export class SubagentSupervisor {
       return `- [${rec.workerId.slice(0, 8)}] (${rec.tier}/${rec.mode}) 状态=${rec.status} 耗时=${secs}s 任务=${rec.task.replace(/\s+/g, " ").slice(0, 60)}${latest ? ` | 最新进展：${latest.slice(0, 80)}` : ""}`;
     });
     return `[后台子任务快照（可用 subagent_control 查看/纠偏/暂停/收尾/取消；全量 workerId 可通过 list 获取）]\n${lines.join("\n")}`;
+  }
+
+  /** Aborts all in-flight `verify_silent` workers in a conversation when a new user message arrives. */
+  abortSilentVerifications(conversationKey: string): number {
+    let aborted = 0;
+    for (const entry of this.active.values()) {
+      if (
+        entry.record.conversationKey === conversationKey &&
+        entry.record.mode === "verify_silent" &&
+        !isTerminalStatus(entry.record.status)
+      ) {
+        entry.control.stop("destroy");
+        aborted++;
+      }
+    }
+    return aborted;
   }
 
   async whenIdle(): Promise<void> {
@@ -360,6 +377,7 @@ export class SubagentSupervisor {
       parentAgent: opts.parentAgent,
       sandboxPaths: opts.sandboxPaths,
       startedMs: Date.now(),
+      ...(opts.initialReply ? { initialReply: opts.initialReply } : {}),
       lastProgressNotifyAt: 0,
       lastNotifiedMilestone: "",
       donePromise,

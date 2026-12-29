@@ -804,8 +804,8 @@ test("Skills support Markdown variants and conversation files stay out of model 
     "workspace-verification",
     "repository-assessment",
   ];
-  assert.deepEqual(readSkills(guides, { agentId: "research.agent" }).missing, guides);
-  assert.deepEqual(readSkills(guides, { agentId: "coding.specialist" }).missing, []);
+  assert.deepEqual(readSkills(guides, { agentId: "worker.fast" }).missing, guides);
+  assert.deepEqual(readSkills(guides, { agentId: "worker.heavy" }).missing, []);
   assert.equal(readSkills(guides, { agentId: "chat.main" }).skills.length, 0);
   // 1. readSkills handles <skill>/SKILL.md, <skill>.md, and backslash reference paths
   const skillRes = readSkills(

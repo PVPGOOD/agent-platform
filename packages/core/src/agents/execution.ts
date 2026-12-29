@@ -302,7 +302,10 @@ export function createExecution(
       if (!tasks.length) return { status: "invalid", gap: "必须提供 task 或 tasks" };
       const mode = input.mode ?? "sync";
       const useSupervisor =
-        mode === "async" || Boolean(input.dependsOn?.length) || Boolean(input.pipeline);
+        mode === "async" ||
+        mode === "verify_silent" ||
+        Boolean(input.dependsOn?.length) ||
+        Boolean(input.pipeline);
       if (useSupervisor) {
         if (!options.supervisor) {
           return { status: "unavailable", gap: "当前运行未启用会话级 SubagentSupervisor" };

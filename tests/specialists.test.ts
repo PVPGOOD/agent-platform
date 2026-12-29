@@ -663,10 +663,10 @@ test("visible sessions reuse workflow guides across main turns and same-template
   assert.deepEqual([...loaded], ["research-followup"]);
   assert.equal(main?.split("追问优先复用已有证据").length, 2);
   const worker = new Set<string>();
-  assert.match(restoreGuides("coding.specialist", worker, [session]) ?? "", /sandbox_git_prepare/);
+  assert.match(restoreGuides("worker.heavy", worker, [session]) ?? "", /sandbox_git_prepare/);
   assert.deepEqual([...worker], ["workspace-coding"]);
   assert.ok(main && main.length <= 400 && !main.includes("##"));
-  assert.equal(restoreGuides("research.agent", new Set(), [session]), undefined);
+  assert.equal(restoreGuides("worker.fast", new Set(), [session]), undefined);
   assert.equal(restoreGuides("chat.main", new Set(), []), undefined);
 });
 

@@ -636,6 +636,7 @@ export class AgentRunner {
             (!call.args ||
               typeof call.args !== "object" ||
               ((call.args as Record<string, unknown>).mode !== "async" &&
+                (call.args as Record<string, unknown>).mode !== "verify_silent" &&
                 !(call.args as Record<string, unknown>).dependsOn &&
                 !(call.args as Record<string, unknown>).pipeline));
           if (

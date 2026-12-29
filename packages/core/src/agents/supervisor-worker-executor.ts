@@ -320,8 +320,11 @@ export async function executeSupervisedWorker(
       return;
     }
 
-    if (record.mode === "async" && host.deps.onComplete) {
-      await host.deps.onComplete({ ...record });
+    if ((record.mode === "async" || record.mode === "verify_silent") && host.deps.onComplete) {
+      await host.deps.onComplete(
+        { ...record },
+        entry.initialReply ? { initialReply: entry.initialReply } : undefined,
+      );
     }
   } catch (error) {
     const ts = now();
@@ -373,8 +376,11 @@ export async function executeSupervisedWorker(
     record.updatedAt = ts;
     record.endedAt = ts;
     host.deps.store.subagents.upsertTask(record);
-    if (record.mode === "async" && host.deps.onComplete) {
-      await host.deps.onComplete({ ...record });
+    if ((record.mode === "async" || record.mode === "verify_silent") && host.deps.onComplete) {
+      await host.deps.onComplete(
+        { ...record },
+        entry.initialReply ? { initialReply: entry.initialReply } : undefined,
+      );
     }
   }
 }

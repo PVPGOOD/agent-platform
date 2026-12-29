@@ -141,7 +141,7 @@ export class AgentPlatform {
       subagentToolCatalog,
       onProgress: (record, summary, urgency) =>
         supervisorDelivery.handleProgress(record, summary, urgency),
-      onComplete: (record) => supervisorDelivery.handleComplete(record),
+      onComplete: (record, meta) => supervisorDelivery.handleComplete(record, meta),
     });
   }
   receive(connectorId: string, event: MessageEvent, replay = false): number {
@@ -155,6 +155,7 @@ export class AgentPlatform {
         });
         return this.store.archive.ack(connectorId);
       }
+      this.supervisor.abortSilentVerifications(message.conversationKey);
       this.coordinator.recordHumanMessage(message.conversationKey, message.id);
       if (this.coordinator.consumeSelection(message)) return this.store.archive.ack(connectorId);
       const activeInConv = this.coordinator.activeInConversation(message.conversationKey);

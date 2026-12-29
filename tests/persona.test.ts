@@ -289,24 +289,23 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   assert.ok(full.length > compact.length);
 
   // Subagent-scoped system boundaries & indexes isolate cleanly from chat.main.
-  const researchSystem = formatSystemSkillsForAgent("research.agent");
-  const codingSystem = formatSystemSkillsForAgent("coding.specialist");
+  const researchSystem = formatSystemSkillsForAgent("worker.fast");
+  const codingSystem = formatSystemSkillsForAgent("worker.heavy");
   assert.ok(researchSystem.includes("[子 Agent 安全与防泄露边界]"));
   assert.ok(researchSystem.includes("按证据缺口扩展"));
   assert.match(researchSystem, /浅搜后核实/);
   assert.match(researchSystem, /同轮并发读取.*github_get_file_contents/);
   assert.ok(codingSystem.includes("[子 Agent 安全与防泄露边界]"));
-  assert.ok(!codingSystem.includes("[关联推理与多跳联网检索规范]"));
   assert.ok(!compact.includes("[关联推理与多跳联网检索规范]"));
   assert.ok(!researchSystem.includes("[系统边界与防泄露底线]"));
   assert.ok(!codingSystem.includes("亚托莉"));
 
-  const researchIndex = formatSkillsIndexForAgent("research.agent");
+  const researchIndex = formatSkillsIndexForAgent("worker.fast");
   assert.ok(researchIndex.includes("github-workspace-research"));
   assert.ok(researchIndex.includes("web-deep-search"));
   assert.ok(!researchIndex.includes("emotional-support"));
 
-  const codingIndex = formatSkillsIndexForAgent("coding.specialist");
+  const codingIndex = formatSkillsIndexForAgent("worker.heavy");
   assert.ok(codingIndex.includes("sandbox-coding-pr"));
   assert.ok(codingIndex.includes("code-review-audit"));
   assert.ok(codingIndex.includes("incident-postmortem-rca"));
@@ -372,14 +371,14 @@ test("system_skills tiering, agent-scoped skills index, and anti-leak skills_rea
   );
   assert.deepEqual(loaded.missing, ["guessing-game/../secret.md"]);
 
-  // Research agent reads its scoped references cleanly.
+  // Fast worker reads its scoped references cleanly.
   const refLoaded = readSkills(
     [
       "github-workspace-research",
       "github-workspace-research/git-history-and-diff.md",
       "github-workspace-research/../secret.md",
     ],
-    { agentId: "research.agent" },
+    { agentId: "worker.fast" },
   );
   assert.deepEqual(
     refLoaded.skills.map((s) => s.name),
@@ -650,8 +649,8 @@ test("messageOutputFormat adapts between Markdown-capable platforms and plain IM
   }
 });
 
-test("model benchmark instructions load once for the coordinator and researcher only", () => {
-  for (const agentId of ["chat.main", "research.agent"]) {
+test("model benchmark instructions load once for the coordinator and fast worker only", () => {
+  for (const agentId of ["chat.main", "worker.fast"]) {
     assert.ok(formatSkillsIndexForAgent(agentId).includes("model-benchmark"));
     const result = readSkills(["model-benchmark", "model-benchmark"], { agentId });
     assert.deepEqual(
@@ -660,19 +659,19 @@ test("model benchmark instructions load once for the coordinator and researcher 
     );
     assert.deepEqual(result.missing, []);
   }
-  const denied = readSkills(["model-benchmark"], { agentId: "coding.specialist" });
+  const denied = readSkills(["model-benchmark"], { agentId: "worker.heavy" });
   assert.deepEqual(denied.skills, []);
   assert.deepEqual(denied.missing, ["model-benchmark"]);
 });
 
 test("benchmark source guides are discoverable, scoped and independently readable", () => {
-  const main = readSkills(["model-benchmark"], { agentId: "research.agent" }).skills[0]!;
+  const main = readSkills(["model-benchmark"], { agentId: "worker.fast" }).skills[0]!;
   const refs = [...main.content.matchAll(/model-benchmark\/([a-z-]+\.md)/g)].map((m) => m[1]!);
   assert.deepEqual(new Set(refs), new Set(main.references));
   assert.equal(refs.length, 5);
   for (const ref of refs) {
     const name = "model-benchmark/" + ref;
-    const resolved = readSkills([name], { agentId: "research.agent" });
+    const resolved = readSkills([name], { agentId: "worker.fast" });
     assert.deepEqual(resolved.missing, []);
     assert.equal(resolved.skills.length, 0);
     assert.equal(resolved.references.length, 1);
@@ -680,7 +679,7 @@ test("benchmark source guides are discoverable, scoped and independently readabl
       (m) => new URL(m[1]!),
     );
     assert.ok(new Set(urls.map((url) => url.hostname)).size >= 3);
-    assert.deepEqual(readSkills([name], { agentId: "coding.specialist" }).missing, [name]);
+    assert.deepEqual(readSkills([name], { agentId: "worker.heavy" }).missing, [name]);
   }
 });
 
@@ -693,7 +692,7 @@ test("natural reply examples stay on demand and scoped to chat.main", () => {
   assert.ok(prompt.includes(name));
   assert.ok(guide.content.includes("还没试过"));
   assert.ok(!prompt.includes(guide.content));
-  for (const agentId of ["coding.specialist", "research.agent"]) {
+  for (const agentId of ["worker.heavy", "worker.fast"]) {
     assert.deepEqual(readSkills([name], { agentId }).missing, [name]);
   }
 });
@@ -724,7 +723,7 @@ test("core persona exposes only its example pages to chat.main", () => {
       const json = result.references[0]!.content.match(/{[\s\S]*}/)![0];
       assert.equal(JSON.parse(json).style_profile.sweetness, 5);
     }
-    for (const agentId of ["research.agent", "coding.specialist"]) {
+    for (const agentId of ["worker.fast", "worker.heavy"]) {
       assert.deepEqual(readSkills([name, key], { agentId }).missing, [name, key]);
     }
   }

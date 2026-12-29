@@ -70,7 +70,10 @@ export interface SubagentSupervisorDeps {
     summary: string,
     urgency: SteeringUrgency,
   ) => Promise<void>;
-  onComplete?: (record: SupervisedWorkerRecord) => Promise<void>;
+  onComplete?: (
+    record: SupervisedWorkerRecord,
+    meta?: { initialReply?: string | undefined },
+  ) => Promise<void>;
   maxActiveAsyncPerConversation?: number | undefined;
   progressThrottleMs?: number | undefined;
   shortTaskQuietMs?: number | undefined;
@@ -84,6 +87,7 @@ export interface LaunchWorkerOptions {
   depth?: "quick" | "standard" | "deep" | undefined;
   maxToolCalls?: number | undefined;
   maxToolRounds?: number | undefined;
+  initialReply?: string | undefined;
   priorState?: {
     previousOutput?: string | undefined;
     previousMilestones?: SupervisedWorkerMilestone[] | undefined;
@@ -100,6 +104,7 @@ export interface ActiveWorkerEntry {
   parentAgent: AgentDefinition;
   sandboxPaths?: readonly string[] | undefined;
   startedMs: number;
+  initialReply?: string | undefined;
   lastProgressNotifyAt: number;
   lastNotifiedMilestone: string;
   donePromise: Promise<SupervisedWorkerRecord>;

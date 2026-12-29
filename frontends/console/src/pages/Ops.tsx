@@ -46,6 +46,7 @@ const CLEARABLE_TABLES = new Set<string>([
   "research_records",
   "research_tainted_turns",
   "subagent_sessions",
+  "subagent_tasks",
   "deliveries",
   "memory_evidence",
 ]);

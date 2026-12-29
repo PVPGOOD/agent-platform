@@ -318,9 +318,11 @@ export function buildRunHierarchy(nodes: ExecutionNodeView[]): RunHierarchy {
           if (recSet) collectRecordIds(node.output, recSet);
         }
       } else {
-        // Hide wrapper `agent_delegate` tool when we already have dispatch/subagent cards representing it
+        // Hide wrapper delegate/spawn tools when we already have dispatch/subagent cards representing them
         if (
-          (node.name === "agent_delegate" || node.name === "agent_resume") &&
+          (node.name === "agent_delegate" ||
+            node.name === "agent_resume" ||
+            node.name === "subagent_spawn") &&
           subagentAnchors.length > 0
         ) {
           continue;
