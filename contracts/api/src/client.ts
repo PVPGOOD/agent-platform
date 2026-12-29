@@ -33,7 +33,6 @@ import {
 import {
   builtinSecretRevealSchema,
   revealedSecretSchema,
-  searchKeyRevealSchema,
   workspaceResponseSchema,
   type WorkspaceRequest,
 } from "./mcp.js";
@@ -128,12 +127,9 @@ import {
   agentMcpViewSchema,
   builtinMcpViewSchema,
   mcpCatalogSchema,
-  searchMcpSchema,
   type AgentMcpSelection,
   type BuiltinMcpPatch,
   type McpReview,
-  type SearchMcpPatch,
-  type SearchMcpCheck,
 } from "./mcp.js";
 import { mcpUiRequestSchema, mcpUiResponseSchema, type McpUiRequest } from "./mcp-ui.js";
 import {
@@ -657,15 +653,6 @@ export class ApiClient {
   saveAgentMcp(id: string, input: AgentMcpSelection) {
     return this.request(`/agents/${encodeURIComponent(id)}/mcp`, agentMcpViewSchema, "PUT", input);
   }
-  searchMcp() {
-    return this.request("/mcp/web-search", searchMcpSchema);
-  }
-  saveSearchMcp(input: SearchMcpPatch) {
-    return this.request("/mcp/web-search", searchMcpSchema, "PATCH", input);
-  }
-  checkSearchMcp(input: SearchMcpCheck = {}) {
-    return this.request("/mcp/web-search/check", searchMcpSchema, "POST", input);
-  }
   workspace(input: WorkspaceRequest) {
     return this.request("/mcp/sandbox/workspace", workspaceResponseSchema, "POST", input);
   }
@@ -1054,14 +1041,6 @@ export class ApiClient {
       revealedSecretSchema,
       "POST",
       {},
-    );
-  }
-  revealSearchKey(provider: "exa" | "tavily", credentialId: string) {
-    return this.request(
-      "/mcp/web-search/reveal-key",
-      revealedSecretSchema,
-      "POST",
-      searchKeyRevealSchema.parse({ provider, credentialId }),
     );
   }
   revealBuiltinSecret(mcpId: string, key: string) {

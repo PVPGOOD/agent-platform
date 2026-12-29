@@ -70,23 +70,6 @@
   color: var(--foreground);
   text-decoration: underline;
 }
-.search-provider-grid {
-  display: grid;
-  gap: var(--space-3);
-  align-items: start;
-}
-@container (min-width: 44rem) {
-  .search-provider-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-.search-provider {
-  background: var(--surface-muted);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-panel);
-  padding: var(--space-4);
-}
-.search-key,
 .tools-list > li + li {
   border-top: 1px solid var(--border-subtle);
   padding-top: var(--space-3);

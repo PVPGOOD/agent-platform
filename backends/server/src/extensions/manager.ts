@@ -234,7 +234,61 @@ export class ExtensionManager {
     return [];
   }
 
+  /**
+   * One-time idempotent migration from legacy `builtin-search:configuration`
+   * into the unified extension plugin config (`mcp-plugin:search:config`) so
+   * existing encrypted Exa/Tavily keys and enabled flag are preserved seamlessly.
+   */
+  private migrateLegacySearchConfig(): void {
+    const vault = this.options.vault;
+    if (!vault) return;
+    const targetKey = "mcp-plugin:search:config";
+    if (this.store.settings.get(targetKey)) return;
+    const legacy = this.store.settings.get<{
+      enabled?: boolean;
+      credentials?: {
+        exa?: { encrypted?: string }[];
+        tavily?: { encrypted?: string }[];
+      };
+    }>("builtin-search:configuration");
+    if (!legacy) return;
+    const encryptedSecrets: Record<string, string> = {};
+    for (const [provider, slot] of [
+      ["exa", "search.exa"],
+      ["tavily", "search.tavily"],
+    ] as const) {
+      const entries = legacy.credentials?.[provider] ?? [];
+      const plainKeys = entries.flatMap((item) => {
+        if (!item?.encrypted) return [];
+        try {
+          const plain = vault.decrypt(item.encrypted).trim();
+          return plain ? [plain] : [];
+        } catch {
+          return [];
+        }
+      });
+      if (plainKeys.length) {
+        encryptedSecrets[slot] = vault.encrypt(plainKeys.join(","));
+      }
+    }
+    this.store.settings.set(targetKey, {
+      revision: 1,
+      enabled: legacy.enabled ?? true,
+      toolsets: [],
+      values: {},
+      encryptedSecrets,
+      status: "unchecked",
+      statusSummary: null,
+      checkedAt: null,
+    });
+    this.store.settings.audit("mcp.search.migrated", {
+      enabled: legacy.enabled ?? true,
+      migratedSlots: Object.keys(encryptedSecrets),
+    });
+  }
+
   async reloadMcpPlugins(resolveSecret?: (slot: string) => string | null): Promise<number> {
+    this.migrateLegacySearchConfig();
     const candidateDirs = [
       join(this.packDir("mcp", "current"), "mcp"),
       this.options.localMcpCatalog?.trim() ? dirname(this.options.localMcpCatalog.trim()) : null,

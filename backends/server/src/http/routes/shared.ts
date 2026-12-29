@@ -8,7 +8,6 @@ import type { ConfigurationService } from "../../configuration.js";
 import type { ConnectorManager } from "../../connectors/manager.js";
 import { HttpError } from "../../errors.js";
 import type { McpExtensions } from "../../mcp.js";
-import type { SearchMcpConfiguration } from "../../search-mcp.js";
 import type { BuiltinMcpRegistry } from "../../builtin-mcp.js";
 import type { AgentMcp } from "../../agent-mcp.js";
 import type { UpdateControl } from "../../updates.js";
@@ -30,7 +29,6 @@ export interface RouteDependencies {
   connector: ConnectorManager;
   tools: typeof agentToolCatalog;
   mcp: McpExtensions;
-  searchMcp: SearchMcpConfiguration;
   sandbox: import("../../sandbox-mcp.js").SandboxMcpConfiguration;
   apiAuthenticated: boolean;
   builtinMcps: BuiltinMcpRegistry;

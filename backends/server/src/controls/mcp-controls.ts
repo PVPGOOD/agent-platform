@@ -9,21 +9,6 @@ import type {
 
 export function mcpStatus(rt: ControlRuntime) {
   const servers: Record<string, unknown>[] = [];
-  if (rt.services?.searchMcp) {
-    const view = rt.services.searchMcp.view();
-    servers.push({
-      id: "web-search",
-      kind: "search",
-      name: "Exa + Tavily 联网搜索",
-      enabled: view.enabled,
-      revision: view.revision,
-      configuredProviders: Object.entries(view.providers).map(([provider, info]) => ({
-        provider,
-        keyCount: info.credentials.length,
-      })),
-      toolCount: 1,
-    });
-  }
   if (rt.services?.builtinMcps) {
     for (const view of rt.services.builtinMcps.list()) {
       servers.push({
@@ -55,42 +40,14 @@ export function mcpStatus(rt: ControlRuntime) {
 }
 
 export async function runMcpCheck(rt: ControlRuntime, serverId: string, actorId?: string) {
-  const id = serverId.trim();
+  const rawId = serverId.trim();
+  const id = rawId === "web-search" ? "search" : rawId;
   const steps: {
     stage: string;
     status: "running" | "done" | "failed" | "skipped";
     detail: string;
   }[] = [{ stage: "start_check", status: "done", detail: `开始检查/刷新 MCP 服务「${id}」` }];
   try {
-    if ((id === "web-search" || id === "search") && rt.services?.searchMcp) {
-      const view = await rt.services.searchMcp.check({});
-      const providers = Object.entries(view.providers).map(([provider, info]) => ({
-        provider,
-        keys: info.credentials.map(({ id: keyId, status, checkedAt }) => ({
-          id: keyId,
-          status,
-          checkedAt,
-        })),
-      }));
-      steps.push({
-        stage: "check_providers",
-        status: "done",
-        detail: "已完成 Exa / Tavily 连通性检查",
-      });
-      const result = { serverId: "web-search", kind: "search", enabled: view.enabled, providers };
-      rt.services.broadcasts?.recordOperationResult({
-        kind: "mcp.changed",
-        title: "MCP 连通性检查完成（web-search）",
-        summary: `已完成联网搜索（web-search）连通性自检，当前状态：${view.enabled ? "已开启" : "未开启"}。`,
-        target: { scope: "all_groups" },
-        outcome: "ok",
-        steps,
-        result,
-        actorId,
-      });
-      return { ok: true, steps, result };
-    }
-
     const builtin = rt.services?.builtinMcps?.list().find((entry) => entry.id === id);
     if (builtin && rt.services?.builtinMcps) {
       const view = await rt.services.builtinMcps.check(id);
@@ -180,79 +137,9 @@ export function mcpSwitch(
   input: z.infer<typeof mcpSwitchInput>,
   ctx: ToolContext,
 ) {
-  const serverId = input.serverId.trim();
+  const rawServerId = input.serverId.trim();
+  const serverId = rawServerId === "web-search" ? "search" : rawServerId;
   const actionLabel = input.enabled ? "开启" : "关闭";
-
-  if ((serverId === "web-search" || serverId === "search") && rt.services?.searchMcp) {
-    const searchMcp = rt.services.searchMcp;
-    const current = searchMcp.view();
-    if (current.enabled === input.enabled) {
-      return {
-        changed: false,
-        serverId: "web-search",
-        reason: `联网搜索已经是${actionLabel}状态`,
-      };
-    }
-    if (
-      input.enabled &&
-      !Object.values(current.providers).some((provider) => provider.credentials.length > 0)
-    ) {
-      return {
-        changed: false,
-        serverId: "web-search",
-        reason: "启用联网搜索前需要先在控制台配置至少一个 Exa 或 Tavily API Key",
-      };
-    }
-    const revision = current.revision;
-    return rt.propose(
-      ctx,
-      `要${actionLabel} MCP 服务「Exa + Tavily 联网搜索（web-search）」吗？所有会话都会生效哦。`,
-      () => {
-        const updated = searchMcp.patch({ revision, enabled: input.enabled });
-        const activeToolCount = updated.enabled ? 1 : 0;
-        const steps = [
-          {
-            stage: "validate_revision",
-            status: "done" as const,
-            detail: `校验配置版本 v${revision}`,
-          },
-          {
-            stage: "apply_switch",
-            status: "done" as const,
-            detail: `状态 ${current.enabled ? "开启" : "关闭"} → ${updated.enabled ? "开启" : "关闭"}（新版本 v${updated.revision}）`,
-          },
-          {
-            stage: "effective_tools",
-            status: "done" as const,
-            detail: `当前可用搜索工具数：${activeToolCount}`,
-          },
-        ];
-        rt.services?.broadcasts?.recordOperationResult({
-          kind: "mcp.changed",
-          title: `MCP 服务已${actionLabel}（web-search）`,
-          summary: `联网搜索（web-search）已${actionLabel}，生效工具数 ${activeToolCount}。`,
-          target: { scope: "all_groups" },
-          outcome: "ok",
-          steps,
-          result: {
-            serverId: "web-search",
-            kind: "search",
-            before: { enabled: current.enabled, revision },
-            after: { enabled: updated.enabled, revision: updated.revision },
-            activeToolCount,
-          },
-          actorId: ctx.actorId,
-        });
-        if (input.enabled && input.verify) {
-          void runMcpCheck(rt, "web-search", ctx.actorId).catch(() => {});
-        }
-        return [
-          `已${actionLabel} MCP 服务「Exa + Tavily 联网搜索（web-search）」，立即生效～`,
-          `进度与结果：v${revision} → v${updated.revision}｜当前可用工具数 ${activeToolCount}${input.enabled && input.verify ? "｜已触发后台连通性校验" : ""}`,
-        ].join("\n");
-      },
-    );
-  }
 
   const builtin = rt.services?.builtinMcps?.list().find((entry) => entry.id === serverId);
   if (builtin && rt.services?.builtinMcps) {

@@ -14,7 +14,6 @@ import type { AgentMcp } from "../agent-mcp.js";
 import type { BuiltinMcpRegistry } from "../builtin-mcp.js";
 import type { ConfigurationService } from "../configuration.js";
 import type { McpExtensions } from "../mcp.js";
-import type { SearchMcpConfiguration } from "../search-mcp.js";
 import type { SystemBroadcastService } from "../system-broadcast.js";
 import type { ModelPricingCatalog } from "../pricing-catalog.js";
 import type { UpdateControl } from "../updates.js";
@@ -145,7 +144,6 @@ export interface ContextControl {
 
 export interface PlatformControlServices {
   mcp?: McpExtensions | undefined;
-  searchMcp?: SearchMcpConfiguration | undefined;
   builtinMcps?: BuiltinMcpRegistry | undefined;
   agentMcp?: AgentMcp | undefined;
   broadcasts?: SystemBroadcastService | undefined;

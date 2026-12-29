@@ -76,7 +76,7 @@
 
 ```text
 进程内工具 ────────────┐
-内置 MCP (search/sandbox)─┼─▶ ToolRegistry (Schema / 角色 / Scope / 守卫 / 审计)
+内置 MCP (sandbox) ──────┼─▶ ToolRegistry (Schema / 角色 / Scope / 守卫 / 审计)
 扩展与外部已审核 MCP ──┘           │
                                    ▼
                         ToolHub 懒加载元工具

@@ -20,7 +20,6 @@ import { AuthService, isPublicApiRoute, resolveClientIp } from "./auth.js";
 import { SecurityWebhookService } from "./webhooks.js";
 import { HttpError } from "./errors.js";
 import { McpExtensions } from "./mcp.js";
-import { SearchMcpConfiguration } from "./search-mcp.js";
 import { SandboxMcpConfiguration } from "./sandbox-mcp.js";
 import { BuiltinMcpRegistry } from "./builtin-mcp.js";
 import { AgentMcp } from "./agent-mcp.js";
@@ -91,7 +90,6 @@ export async function createApplication(
   const auth = new AuthService(store, config, webhooks);
   const vault = new CredentialVault(config.keyPath);
   const configuration = new ConfigurationService(store, vault);
-  const searchMcp = new SearchMcpConfiguration(store, vault);
   let extensionsRef: ExtensionManager | undefined;
   const knowledgeRefresh = options?.refreshKnowledge
     ? new KnowledgeRefresh(store, () => extensionsRef?.knowledgeSources() ?? [])
@@ -249,7 +247,7 @@ export async function createApplication(
   extensionsRef = extensions;
   extensions.loadInstalledOverlays();
   await extensions.reloadMcpPlugins();
-  const agentMcp = new AgentMcp(store, mcp, searchMcp, builtinMcps);
+  const agentMcp = new AgentMcp(store, mcp, builtinMcps);
   store.groups.seedUpdateNoticeDefaults(config.updateNoticeGroups ?? []);
   const regressionDir =
     config.databasePath && config.databasePath !== ":memory:"
@@ -276,7 +274,6 @@ export async function createApplication(
     },
     {
       mcp,
-      searchMcp,
       builtinMcps,
       agentMcp,
       broadcasts,
@@ -452,7 +449,6 @@ export async function createApplication(
     connector,
     tools,
     mcp,
-    searchMcp,
     sandbox,
     apiAuthenticated: true,
     builtinMcps,

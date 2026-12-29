@@ -204,6 +204,66 @@ test("loads zero-dep web-fetch, search, github, and moshiro plugins through Host
         { status: 200, headers: { "content-type": "text/html" } },
       );
     }
+    if (href.startsWith("https://example.org/report.pdf")) {
+      return new Response("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n", {
+        status: 200,
+        headers: { "content-type": "application/pdf" },
+      });
+    }
+    if (href.startsWith("https://moshiro.example.test/api/v1/mcp")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        method?: string;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
+      if (body.method === "tools/call") {
+        const { name, arguments: toolArgs = {} } = body.params ?? {};
+        if (name === "agents_list") {
+          return new Response(
+            JSON.stringify({
+              result: {
+                content: [{ type: "text", text: JSON.stringify([{ id: 2, name: "cn2" }]) }],
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (name === "agents_ping") {
+          if (toolArgs.agent_id === 2) {
+            return new Response(
+              JSON.stringify({
+                result: { content: [{ type: "text", text: '{"ok":true,"agent_id":2}' }] },
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              result: { isError: true, content: [{ type: "text", text: "agent not found" }] },
+            }),
+            { status: 200 },
+          );
+        }
+        if (name === "agents_process_snapshot") {
+          if (toolArgs.node_id === 2) {
+            return new Response(
+              JSON.stringify({
+                result: { content: [{ type: "text", text: '{"ok":true,"node_id":2}' }] },
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              result: {
+                isError: true,
+                content: [{ type: "text", text: "node_id or name is required" }],
+              },
+            }),
+            { status: 200 },
+          );
+        }
+      }
+    }
     if (href.startsWith("https://api.exa.ai/search")) {
       return new Response("rate limited", { status: 429 });
     }
@@ -214,6 +274,9 @@ test("loads zero-dep web-fetch, search, github, and moshiro plugins through Host
         }),
         { status: 200 },
       );
+    }
+    if (href.includes("/search/code")) {
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
     }
     if (href.includes("/search/repositories")) {
       return new Response(
@@ -285,6 +348,18 @@ test("loads zero-dep web-fetch, search, github, and moshiro plugins through Host
   assert.ok(wfRes.text?.includes("Demo Page"));
   assert.ok(wfRes.text?.includes("Hello") && wfRes.text?.includes("World"));
   assert.ok(!wfRes.text?.includes("<b>"));
+  await assert.rejects(
+    () => webFetch.invoke("web_fetch", { url: "https://example.org/report.pdf" }),
+    /不支持直接解析二进制文件/,
+  );
+  await assert.rejects(
+    () =>
+      webFetch.invoke("web_fetch", {
+        url: "https://example.org/article",
+        focus: "a".repeat(81),
+      }),
+    (err: unknown) => err instanceof Error && err.name === "ExtensionToolValidationError",
+  );
 
   const search = await loadExtensionPlugin(resolve(pluginsRoot, "search/index.mjs"), {
     httpOptions,
@@ -321,11 +396,54 @@ test("loads zero-dep web-fetch, search, github, and moshiro plugins through Host
   const issues = await github.invoke("github_list_issues", { owner: "org", repo: "repo" });
   assert.ok(issues.text !== undefined);
 
+  const codeSearchZero = await github.invoke("github_search_code", {
+    query: "allow_shell_exec repo:org/repo",
+  });
+  assert.match(codeSearchZero.text ?? "", /未命中|未建索引/);
+
   const moshiro = await loadExtensionPlugin(resolve(pluginsRoot, "moshiro/index.mjs"), {
     httpOptions,
+    resolveSecret: (slot) => (slot === "moshiro.apiKey" ? "mosh-secret" : null),
+    resolveConfigField: (field) =>
+      field === "endpoint" ? "https://moshiro.example.test/api/v1/mcp" : undefined,
   });
   const mh = await moshiro.invoke("moshiro_health", {});
   assert.ok(mh.text?.includes("Moshiro"));
+  moshiro.setDynamicTools([
+    {
+      name: "moshiro_agents_ping",
+      description: "ping",
+      requiredRole: "admin",
+      risk: "read",
+      inputSchema: { type: "object", properties: {} },
+    },
+    {
+      name: "moshiro_agents_process_snapshot",
+      description: "proc",
+      requiredRole: "admin",
+      risk: "read",
+      inputSchema: { type: "object", properties: {} },
+    },
+  ]);
+  const moshiroCtx = { config: { endpoint: "https://moshiro.example.test/api/v1/mcp" } };
+  const pingByNodeId = await moshiro.invoke(
+    "moshiro_agents_ping",
+    { node_id: 2, target: "1.1.1.1" },
+    moshiroCtx,
+  );
+  assert.match(pingByNodeId.text ?? "", /"agent_id":2/);
+  const pingByName = await moshiro.invoke(
+    "moshiro_agents_ping",
+    { name: "cn2", target: "1.1.1.1" },
+    moshiroCtx,
+  );
+  assert.match(pingByName.text ?? "", /"agent_id":2/);
+  const procByAgentId = await moshiro.invoke(
+    "moshiro_agents_process_snapshot",
+    { agent_id: 2 },
+    moshiroCtx,
+  );
+  assert.match(procByAgentId.text ?? "", /"node_id":2/);
 });
 
 test("createScopedHostStorage isolates namespaces, validates keys, and enforces byte limits", () => {

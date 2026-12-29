@@ -3,8 +3,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { mcpOffloadOptions } from "../packages/core/src/agents/tool-pipeline.js";
+import { mcpOffloadOptions, sanitizeToolError } from "../packages/core/src/agents/tool-pipeline.js";
 import {
+  ExtensionToolExecutionError,
+  ExtensionToolValidationError,
   formatToolMessageContent,
   formatValueAsJsonlLines,
   LazyToolRuntime,
@@ -12,16 +14,13 @@ import {
   parseJsonlValue,
   PayloadRefTable,
   resolveJsonPath,
-  searchInput,
-  searchInputSchema,
   serializeValueToJsonl,
   summarizeJsonSchema,
   ToolArtifactStore,
   ToolHub,
   ToolRegistry,
+  validateToolArgs,
   webEvidence,
-  webFetchInput,
-  webFetchSchema,
   type ToolCatalogEntry,
 } from "@agent-platform/tools";
 
@@ -569,10 +568,51 @@ test("web tool signatures expose the real types and errors keep strict validatio
     scope: "conversation",
     timeoutMs: 1_000,
   } as const;
+  const webFetchSchema = {
+    type: "object" as const,
+    required: ["url"],
+    additionalProperties: false,
+    properties: {
+      url: { type: "string" as const, minLength: 8, maxLength: 2048 },
+      mode: { type: "string" as const, enum: ["auto", "http", "browser"] as const },
+      maxChars: { type: "integer" as const, minimum: 500, maximum: 30_000 },
+      includeLinks: { type: "boolean" as const },
+      docsQuery: { type: "string" as const, minLength: 1, maxLength: 80 },
+      focus: { type: "string" as const, minLength: 1, maxLength: 80 },
+    },
+  };
+  const searchInputSchema = {
+    type: "object" as const,
+    required: ["query"],
+    additionalProperties: false,
+    properties: {
+      query: { type: "string" as const, minLength: 2, maxLength: 400 },
+      limit: { type: "integer" as const, minimum: 1, maximum: 12 },
+      scope: {
+        type: "string" as const,
+        enum: ["concept", "docs", "news", "publication", "finance", "general"] as const,
+      },
+      timeRange: {
+        type: "string" as const,
+        enum: ["24h", "7d", "14d", "30d", "90d", "1y", "2y", "custom"] as const,
+      },
+      topic: {
+        type: "string" as const,
+        enum: ["general", "news", "finance", "publication"] as const,
+      },
+      startDate: { type: "string" as const },
+      endDate: { type: "string" as const },
+      domains: { type: "array" as const, maxItems: 10, items: { type: "string" as const } },
+      depth: {
+        type: "string" as const,
+        enum: ["quick", "standard", "deep", "basic", "advanced"] as const,
+      },
+    },
+  };
   const entries = [
-    { name: "web_fetch", schema: webFetchInput, inputSchema: webFetchSchema },
-    { name: "web_search", schema: searchInput, inputSchema: searchInputSchema },
-  ].map(({ name, schema, inputSchema }): ToolCatalogEntry => {
+    { name: "web_fetch", inputSchema: webFetchSchema },
+    { name: "web_search", inputSchema: searchInputSchema },
+  ].map(({ name, inputSchema }): ToolCatalogEntry => {
     const contract = { ...base, name };
     return {
       contract,
@@ -580,7 +620,7 @@ test("web tool signatures expose the real types and errors keep strict validatio
       bind: () => ({
         contract,
         inputSchema,
-        parseInput: (input) => schema.parse(input),
+        parseInput: (input) => validateToolArgs(inputSchema, input),
         handler: async (input) => input,
       }),
     };
@@ -589,7 +629,7 @@ test("web tool signatures expose the real types and errors keep strict validatio
   const runtime = new LazyToolRuntime(entries);
   const summary = runtime.summarizeVisibleGroups("member", allowedTools).web ?? [];
   assert.deepEqual(summary, [
-    "fetch(url:string,mode?:auto|http|browser,maxChars?:integer[500..30000],includeLinks?:boolean,docsQuery?:string,focus?:string)",
+    "fetch(url:string,mode?:auto|http|browser,maxChars?:integer[500..30000],includeLinks?:boolean,docsQuery?:string[<=80],focus?:string[<=80])",
     "search(query:string,limit?:integer[1..12],scope?:concept|docs|news|publication|finance|general,timeRange?:24h|7d|14d|30d|90d|1y|2y|custom,topic?:general|news|finance|publication,startDate?:string,endDate?:string,domains?:string[],depth?:quick|standard|deep|basic|advanced)",
   ]);
 
@@ -618,7 +658,7 @@ test("web tool signatures expose the real types and errors keep strict validatio
   assert.deepEqual(await registry.call("web_search", searchArgs, context), searchArgs);
   await assert.rejects(
     registry.call("web_search", { ...searchArgs, topK: 3 }, context),
-    /"unrecognized_keys"[\s\S]*"topK"/,
+    /Unexpected tool argument: topK/,
   );
 });
 
@@ -716,4 +756,191 @@ test("GitHub field handles read the structured result even when raw responses ex
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }
+});
+
+test("tool_exec aborts sibling in-flight calls when Promise.all fails fast", async () => {
+  const makeEntry = (name: string): ToolCatalogEntry => ({
+    contract: {
+      name,
+      description: name,
+      requiredRole: "member",
+      risk: "read",
+      sideEffects: false,
+      idempotent: true,
+      scope: "conversation",
+      timeoutMs: 10_000,
+      category: "research",
+    },
+    inputSchema: { type: "object", properties: { q: { type: "string" } } },
+    bind: () => ({
+      contract: {
+        name,
+        description: name,
+        requiredRole: "member",
+        risk: "read",
+        sideEffects: false,
+        idempotent: true,
+        scope: "conversation",
+        timeoutMs: 10_000,
+        category: "research",
+      },
+      parseInput: (input) => input,
+      handler: async (input) => input,
+    }),
+  });
+  const runtime = new LazyToolRuntime(new ToolHub([makeEntry("web_search")]));
+  let observedSignal: AbortSignal | undefined;
+  let completedSlow = false;
+
+  await assert.rejects(
+    runtime.execScript(
+      {
+        code: `
+          return await Promise.all([
+            call("nonexistent.tool", {}),
+            call("web.search", { q: "slow" }),
+          ]);
+        `,
+      },
+      "member",
+      ["web_search"],
+      new AbortController().signal,
+      async (_toolName, _args, signal) => {
+        observedSignal = signal;
+        await new Promise<void>((resolve, reject) => {
+          if (signal.aborted) {
+            reject(signal.reason);
+            return;
+          }
+          const timer = setTimeout(() => {
+            completedSlow = true;
+            resolve();
+          }, 5_000);
+          signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject(signal.reason);
+            },
+            { once: true },
+          );
+        });
+        return { rawCleanResult: { ok: true } };
+      },
+    ),
+    /nonexistent\.tool/,
+  );
+
+  assert.equal(observedSignal?.aborted, true);
+  assert.equal(completedSlow, false);
+});
+
+test("ToolHub resolves every group.method entry shown in visible summaries including info_search", () => {
+  const makeEntry = (name: string, category: "research" | "external"): ToolCatalogEntry => ({
+    contract: {
+      name,
+      description: name,
+      requiredRole: "member",
+      risk: "read",
+      sideEffects: false,
+      idempotent: true,
+      scope: "conversation",
+      timeoutMs: 10_000,
+      category,
+    },
+    inputSchema: { type: "object", properties: { query: { type: "string", maxLength: 80 } } },
+    bind: () => ({
+      contract: {
+        name,
+        description: name,
+        requiredRole: "member",
+        risk: "read",
+        sideEffects: false,
+        idempotent: true,
+        scope: "conversation",
+        timeoutMs: 10_000,
+        category,
+      },
+      parseInput: (input) => input,
+      handler: async (input) => input,
+    }),
+  });
+  const allowed = ["info_search", "info_digest", "web_image_inspect", "custom_probe"];
+  const hub = new ToolHub([
+    makeEntry("info_search", "research"),
+    makeEntry("info_digest", "research"),
+    makeEntry("web_image_inspect", "research"),
+    makeEntry("custom_probe", "external"),
+  ]);
+  const runtime = new LazyToolRuntime(hub);
+  const groups = runtime.summarizeVisibleGroups("member", allowed);
+
+  for (const [group, sigs] of Object.entries(groups)) {
+    for (const sig of sigs) {
+      const method = sig.split("(")[0]!;
+      assert.ok(
+        runtime.resolveName(`${group}.${method}`, "member", allowed),
+        `expected ${group}.${method} to resolve`,
+      );
+    }
+  }
+  assert.equal(runtime.resolveName("feeds.info_search", "member", allowed), "info_search");
+  assert.equal(runtime.resolveName("research.info_search", "member", allowed), "info_search");
+  assert.equal(runtime.resolveName("tools.info_search", "member", allowed), "info_search");
+  assert.equal(
+    runtime.resolveName("research.web_image_inspect", "member", allowed),
+    "web_image_inspect",
+  );
+});
+
+test("artifact_read strips redundant result. prefix and lists top-level keys on miss", () => {
+  const baseDir = mkdtempSync(join(tmpdir(), "agent-platform-artifact-test-"));
+  try {
+    const store = new ToolArtifactStore("result-prefix", baseDir, 240);
+    const offloaded = store.maybeOffload("web_search", {
+      source: "hybrid-web-search",
+      sources: [{ url: "https://example.com", title: "Demo", snippet: "x".repeat(400) }],
+    })!;
+    const ok = store.read({ artifactId: offloaded.artifactId, jsonPath: "result.sources" });
+    assert.equal(ok.jsonPath, "sources");
+    assert.match(ok.content, /https:\/\/example\.com/);
+
+    assert.throws(
+      () => store.read({ artifactId: offloaded.artifactId, jsonPath: "missing.field" }),
+      /可用顶层路径：.*sources/,
+    );
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test("sanitizeToolError preserves actionable extension validation, execution, and host errors", () => {
+  const valErr = new ExtensionToolValidationError('Argument "focus" length must be <= 80');
+  const wrappedVal = new Error(
+    `${valErr.message}（期望参数：web_fetch(url:string, focus?:string[<=80])）`,
+    { cause: valErr },
+  );
+  assert.match(
+    sanitizeToolError(wrappedVal),
+    /工具参数校验失败：Argument "focus" length must be <= 80/,
+  );
+  assert.match(sanitizeToolError(wrappedVal), /focus\?:string\[<=80\]/);
+
+  assert.equal(
+    sanitizeToolError(new ExtensionToolExecutionError("agent not found")),
+    "agent not found",
+  );
+  assert.match(
+    sanitizeToolError(new ExtensionToolExecutionError("Bearer secret-token-123 rejected")),
+    /\[REDACTED\]/,
+  );
+  assert.match(
+    sanitizeToolError(new Error("Host fetch response exceeds limit (2097152 bytes)")),
+    /超过大小上限/,
+  );
+  assert.match(
+    sanitizeToolError(new Error("未检测到本机 CloakBrowser / Chrome / Edge 无头浏览器")),
+    /未安装无头浏览器/,
+  );
+  assert.match(sanitizeToolError(new TypeError("fetch failed")), /远端网络连接失败/);
 });
