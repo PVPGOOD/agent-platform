@@ -12,6 +12,16 @@ export function seedFixtures(
 ) {
   const convKey = conversationKey(connectorId, conversation);
   const conversationId = conversation.conversationId;
+  if (scenario.seedRoles?.length) {
+    for (const entry of scenario.seedRoles) {
+      store.users.setAccountRole(
+        conversation.platform,
+        entry.userId,
+        entry.role,
+        entry.nickname ?? entry.userId,
+      );
+    }
+  }
   if (scenario.seedHistory?.length) {
     const seedDb = new DatabaseSync(databasePath);
     try {

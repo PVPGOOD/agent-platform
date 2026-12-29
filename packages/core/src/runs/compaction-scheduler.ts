@@ -104,12 +104,13 @@ export class CompactionScheduler {
       .then(async () => {
         if (signal.aborted) return;
         const agent = hasMemoryModel ? this.deps.configure(memoryAgent) : null;
+        const taintSignal = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
         const tainted = await compactTaintedResearchTurns(
           this.deps.store,
           this.deps.runner,
           agent,
           archived,
-          signal,
+          taintSignal,
           false,
         );
         if (tainted.compactedTurns > 0) {
@@ -300,92 +301,138 @@ export class CompactionScheduler {
       };
     }
     const configuredMemory = this.deps.configure(memoryAgent);
+    const mainFallbackAgent: AgentDefinition | null = hasMainModel
+      ? { ...configuredMemory, id: chatAgent.id, purpose: "synth" }
+      : null;
     const compactAgent: AgentDefinition | null =
-      options?.useMainModel && hasMainModel
-        ? { ...configuredMemory, id: chatAgent.id, purpose: "synth" }
+      options?.useMainModel && mainFallbackAgent
+        ? mainFallbackAgent
         : hasMemoryModel
           ? configuredMemory
-          : hasMainModel
-            ? { ...configuredMemory, id: chatAgent.id, purpose: "synth" }
-            : null;
+          : mainFallbackAgent;
     const previousJob = this.compactJobs.get(conversationKey) ?? Promise.resolve();
     let result!: ManualCompactResult;
     const combinedSignal = AbortSignal.any([this.deps.signal, signal]);
-    const runJob = previousJob
-      .catch(() => {})
-      .then(async () => {
-        combinedSignal.throwIfAborted();
-        const tainted = await compactTaintedResearchTurns(
+    const waitPreviousWithCap = Promise.race([
+      previousJob.catch(() => {}),
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 10_000);
+        timer.unref?.();
+      }),
+    ]);
+    const runJob = waitPreviousWithCap.then(async () => {
+      combinedSignal.throwIfAborted();
+      let tainted: { compactedTurns: number; summaries: { slot: string; content: string }[] } = {
+        compactedTurns: 0,
+        summaries: [],
+      };
+      try {
+        const taintSignal = AbortSignal.any([combinedSignal, AbortSignal.timeout(20_000)]);
+        tainted = await compactTaintedResearchTurns(
           this.deps.store,
           runner,
           compactAgent,
           archived,
-          combinedSignal,
+          taintSignal,
           true,
         );
-        if (tainted.compactedTurns > 0) {
-          this.deps.store.settings.audit("memory.research_turn_compacted", {
-            messageId: archived.id,
-            manual: true,
-            compactedTurns: tainted.compactedTurns,
-          });
-        }
-        if (mode === "research_only") {
-          const compactedId = this.deps.store.memory.compactedThrough(conversationKey);
-          const compactedMsg = compactedId
-            ? this.deps.store.archive.messageById(conversationKey, compactedId)
-            : undefined;
-          const stats = this.deps.store.archive.uncompactedStats(
-            conversationKey,
-            compactedId,
-            archived.id,
+      } catch {
+        // Never let a slow/failed research-turn pre-compaction block explicit full-history compaction.
+        if (mode === "research_only" && mainFallbackAgent && compactAgent !== mainFallbackAgent) {
+          tainted = await compactTaintedResearchTurns(
+            this.deps.store,
+            runner,
+            mainFallbackAgent,
+            archived,
+            combinedSignal,
+            true,
           );
-          result = {
-            compacted: tainted.compactedTurns > 0,
-            ...(tainted.compactedTurns === 0
-              ? { reason: "当前活跃窗口内没有待压缩的外部研究污染回合" }
-              : {}),
-            compactedMessages: 0,
-            compactedResearchTurns: tainted.compactedTurns,
-            remainingMessages: stats.count,
-            compactedThroughAt: compactedMsg ? formatLocalTime(compactedMsg.message.sentAt) : null,
-            summaries: tainted.summaries,
-          };
-          return;
         }
-        await this.deps.memoryScheduler.flushPending(conversationKey);
-        const historyResult = await compactConversationNow(
+      }
+      if (tainted.compactedTurns > 0) {
+        this.deps.store.settings.audit("memory.research_turn_compacted", {
+          messageId: archived.id,
+          manual: true,
+          compactedTurns: tainted.compactedTurns,
+        });
+      }
+      if (mode === "research_only") {
+        const compactedId = this.deps.store.memory.compactedThrough(conversationKey);
+        const compactedMsg = compactedId
+          ? this.deps.store.archive.messageById(conversationKey, compactedId)
+          : undefined;
+        const stats = this.deps.store.archive.uncompactedStats(
+          conversationKey,
+          compactedId,
+          archived.id,
+        );
+        result = {
+          compacted: tainted.compactedTurns > 0,
+          ...(tainted.compactedTurns === 0
+            ? { reason: "当前活跃窗口内没有待压缩的外部研究污染回合" }
+            : {}),
+          compactedMessages: 0,
+          compactedResearchTurns: tainted.compactedTurns,
+          remainingMessages: stats.count,
+          compactedThroughAt: compactedMsg ? formatLocalTime(compactedMsg.message.sentAt) : null,
+          summaries: tainted.summaries,
+        };
+        return;
+      }
+      await this.deps.memoryScheduler.flushPending(conversationKey);
+      let historyResult: ManualCompactResult;
+      const canFailoverToMain = Boolean(mainFallbackAgent && compactAgent !== mainFallbackAgent);
+      try {
+        const primarySignal = canFailoverToMain
+          ? AbortSignal.any([combinedSignal, AbortSignal.timeout(25_000)])
+          : combinedSignal;
+        historyResult = await compactConversationNow(
           this.deps.store,
           runner,
           compactAgent!,
           archived,
+          primarySignal,
+          options,
+        );
+      } catch (err) {
+        if (!canFailoverToMain || combinedSignal.aborted) throw err;
+        this.deps.store.settings.audit("memory.compact_fallback_main", {
+          messageId: archived.id,
+          reason: err instanceof Error ? err.message.slice(0, 160) : String(err).slice(0, 160),
+        });
+        historyResult = await compactConversationNow(
+          this.deps.store,
+          runner,
+          mainFallbackAgent!,
+          archived,
           combinedSignal,
           options,
         );
-        const { reason, ...restHistory } = historyResult;
-        const compactedAny = historyResult.compacted || tainted.compactedTurns > 0;
-        result = {
-          ...restHistory,
-          compacted: compactedAny,
-          compactedResearchTurns: tainted.compactedTurns,
-          summaries: [...tainted.summaries, ...historyResult.summaries],
-          ...(!compactedAny && reason ? { reason } : {}),
-        };
-        if (historyResult.compacted) {
-          this.deps.store.settings.audit("memory.compacted", {
-            messageId: archived.id,
-            manual: true,
-            compactedMessages: historyResult.compactedMessages,
-            summaries: historyResult.summaries.length,
-          });
-          this.deps.onCompacted?.({
-            conversationKey,
-            manual: true,
-            compactedMessages: historyResult.compactedMessages,
-            summaries: historyResult.summaries.length,
-          });
-        }
-      });
+      }
+      const { reason, ...restHistory } = historyResult;
+      const compactedAny = historyResult.compacted || tainted.compactedTurns > 0;
+      result = {
+        ...restHistory,
+        compacted: compactedAny,
+        compactedResearchTurns: tainted.compactedTurns,
+        summaries: [...tainted.summaries, ...historyResult.summaries],
+        ...(!compactedAny && reason ? { reason } : {}),
+      };
+      if (historyResult.compacted) {
+        this.deps.store.settings.audit("memory.compacted", {
+          messageId: archived.id,
+          manual: true,
+          compactedMessages: historyResult.compactedMessages,
+          summaries: historyResult.summaries.length,
+        });
+        this.deps.onCompacted?.({
+          conversationKey,
+          manual: true,
+          compactedMessages: historyResult.compactedMessages,
+          summaries: historyResult.summaries.length,
+        });
+      }
+    });
     const tracked = runJob.finally(() => {
       if (this.compactJobs.get(conversationKey) === tracked)
         this.compactJobs.delete(conversationKey);

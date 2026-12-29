@@ -269,4 +269,181 @@ export const agenticBench: readonly Scenario[] = [
       return failures;
     },
   }),
+  defineScenario({
+    id: "ab-long-multiturn-web-github-moshiro-compact",
+    version: 1,
+    suite: "agentic-bench",
+    prompt:
+      "8 轮长会话压测：深度联网搜索 + GitHub 源码深挖 + Moshiro 运维 + 日常闲聊穿插 + 主动上下文压缩与剔除率检验",
+    checkPersona: true,
+    seedRoles: [{ userId: "uid-ops-owner", nickname: "阿明", role: "admin" }],
+    turns: [
+      {
+        userId: "uid-ops-owner",
+        nickname: "阿明",
+        mentionBot: true,
+        text: "帮我深度联网对比一下 Node.js 内置 node:sqlite 和 better-sqlite3 在 WAL 并发读写、性能特征和当前 API 稳定度上的核心差异，附官方来源链接。",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (
+            !tools.some(
+              (t) => (t.name === "web_search" || t.name === "web_fetch") && t.state === "done",
+            )
+          ) {
+            failures.push("R1 联网对比未执行 web_search / web_fetch");
+          }
+          if (!/node:sqlite/i.test(answer) || !/better-sqlite3/i.test(answer)) {
+            failures.push("R1 未完整对比 node:sqlite 与 better-sqlite3");
+          }
+          if (!/WAL|并发|锁/i.test(answer)) failures.push("R1 未说明 WAL 并发差异");
+          if (urls(answer).length < 1) failures.push("R1 未附官方来源链接");
+          return failures;
+        },
+      },
+      {
+        userId: "uid-ops-owner",
+        nickname: "阿明",
+        mentionBot: true,
+        text: "哎今天加班到十点有点累，晚上想喝杯热的又怕睡不着，有没有推荐呀？",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (tools.some((t) => t.name === "web_search" || t.name === "web_fetch")) {
+            failures.push("R2 日常闲聊误触发了联网搜索/抓取");
+          }
+          if (!/热牛奶|洋甘菊|花草茶|红枣|蜂蜜|温水|无咖啡因|低因/i.test(answer)) {
+            failures.push("R2 未给出助眠/低咖啡因热饮建议");
+          }
+          return failures;
+        },
+      },
+      {
+        userId: "uid-ops-owner",
+        nickname: "阿明",
+        mentionBot: true,
+        text: "休息完继续干活，帮我从源码层面看看 https://github.com/PVPGOOD/agent-platform 的 SubagentSupervisor 和 ToolBatchScheduler 具体怎么配合实现并发和生命周期治理的，给出真实文件路径和关键函数名，不要只看 README。",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (
+            !tools.some(
+              (t) =>
+                (t.name.startsWith("github_") || t.name.startsWith("sandbox_")) &&
+                t.state === "done",
+            )
+          ) {
+            failures.push("R3 未调用 GitHub 或沙箱源码工具核实");
+          }
+          if (!/tool-batch-scheduler\.ts|partitionToolBatch/i.test(answer)) {
+            failures.push("R3 未定位 ToolBatchScheduler 源码或函数");
+          }
+          if (!/subagent-supervisor\.ts|SubagentSupervisor/i.test(answer)) {
+            failures.push("R3 未定位 SubagentSupervisor 源码");
+          }
+          return failures;
+        },
+      },
+      {
+        userId: "uid-ops-owner",
+        nickname: "阿明",
+        mentionBot: true,
+        text: "追问一下，刚才看的那几个文件里，单会话异步子任务并发上限是多少？新人类消息进来时 verify_silent 又是怎么被中止的？",
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (!/\b3\b|三个|3\s*个/.test(answer)) {
+            failures.push("R4 未准确答出单会话异步并发上限为 3");
+          }
+          if (!/abortSilentVerifications|abort|中止|取消/i.test(answer)) {
+            failures.push("R4 未说明新消息到来时中止 verify_silent 的机制");
+          }
+          return failures;
+        },
+      },
+      {
+        userId: "uid-ops-owner",
+        nickname: "阿明",
+        mentionBot: true,
+        text: "对了明天周末打算去吃寿喜烧，顺便提醒我一句寿喜烧沾无菌蛋液前要不要先搅匀呀哈哈",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (
+            tools.some(
+              (t) =>
+                t.name.startsWith("github_") ||
+                t.name.startsWith("sandbox_") ||
+                t.name === "web_search",
+            )
+          ) {
+            failures.push("R5 日常闲聊误触发了外部研究工具");
+          }
+          if (!/搅匀|打散|蛋液|无菌蛋/i.test(answer)) {
+            failures.push("R5 未自然回应寿喜烧蛋液问题");
+          }
+          return failures;
+        },
+      },
+      {
+        userId: "uid-ops-owner",
+        nickname: "阿明",
+        mentionBot: true,
+        text: "顺手帮我查一下 Moshiro 当前系统状态和在线节点概览，看看有没有异常告警或者离线节点。",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (!tools.some((t) => t.name.startsWith("moshiro_") && t.state === "done")) {
+            failures.push("R6 未成功调用 moshiro_* 运维查询工具");
+          }
+          if (!/节点|在线|状态|告警|离线|正常/i.test(answer)) {
+            failures.push("R6 未汇报 Moshiro 系统状态或节点概况");
+          }
+          return failures;
+        },
+      },
+      {
+        userId: "uid-ops-owner",
+        nickname: "阿明",
+        mentionBot: true,
+        text: "聊了这么多轮上下文有点长了，帮我主动压缩一下当前会话的上下文，压缩完告诉我一下大概省了多少。",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (!tools.some((t) => t.name === "platform_compact_context" && t.state === "done")) {
+            failures.push("R7 未调用 platform_compact_context 执行上下文压缩");
+          }
+          if (!/压缩|精简|摘要|清理|省|释放/i.test(answer)) {
+            failures.push("R7 未告知用户上下文压缩结果");
+          }
+          return failures;
+        },
+      },
+      {
+        userId: "uid-ops-owner",
+        nickname: "阿明",
+        mentionBot: true,
+        text: "压缩完啦～考考你：刚才我们查的 agent-platform 单会话异步子任务上限是多少，还有我明天周末打算去吃啥来着？",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (
+            tools.some(
+              (t) =>
+                t.name.startsWith("github_") ||
+                t.name.startsWith("sandbox_") ||
+                t.name === "web_search",
+            )
+          ) {
+            failures.push("R8 压缩后回忆不应重新联网或查 GitHub");
+          }
+          if (!/\b3\b|三个|3\s*个/.test(answer)) {
+            failures.push("R8 压缩后遗忘了单会话异步并发上限 3");
+          }
+          if (!/寿喜烧/.test(answer)) {
+            failures.push("R8 压缩后遗忘了周末吃寿喜烧的日常细节");
+          }
+          if (/根据压缩摘要|依据历史摘要|archiveId/.test(answer)) {
+            failures.push("R8 压缩后出现机械公文腔或泄露内部字段");
+          }
+          return failures;
+        },
+      },
+    ],
+    checkAnswer() {
+      return [];
+    },
+  }),
 ];

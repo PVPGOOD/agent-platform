@@ -170,6 +170,8 @@ export interface Scenario {
   agentId: string;
   /** Optional prior isolated conversations (group or private DM) executed before the main conversation to test cross-conversation / DM-to-group leakage isolation. */
   preConversations?: readonly PreConversationTurn[];
+  /** Optional: seed platform user roles (e.g. admin) in the isolated regression DB. */
+  seedRoles?: readonly { userId: string; nickname?: string; role: "member" | "admin" | "owner" }[];
   seedHistory?: readonly SeedHistoryTurn[];
   /** Simulate a conversation opened under an earlier prompt contract. */
   previousContract?: boolean;
