@@ -17,6 +17,7 @@ import type { CredentialVault } from "../../credentials.js";
 import type { AuthService } from "../../auth.js";
 import type { SecurityWebhookService } from "../../webhooks.js";
 import type { ExtensionManager } from "../../extensions/index.js";
+import type { HostProxyService } from "../../host-proxy.js";
 
 export interface RouteDependencies {
   auth: AuthService;
@@ -36,6 +37,7 @@ export interface RouteDependencies {
   extensions: ExtensionManager;
   updates: UpdateControl | undefined;
   broadcasts: SystemBroadcastService;
+  hostProxy?: HostProxyService | undefined;
   pricing?: ModelPricingCatalog | undefined;
   regressionDir?: string | undefined;
   vault?: CredentialVault | undefined;

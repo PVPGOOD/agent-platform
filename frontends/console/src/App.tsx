@@ -50,6 +50,7 @@ import { useAppearance } from "./hooks/useAppearance.js";
 import { Identities } from "./pages/Identities.js";
 import { PlatformUpdates } from "./pages/settings/PlatformUpdates.js";
 import { DataManagement } from "./pages/settings/DataManagement.js";
+import { NetworkProxySettings } from "./pages/settings/NetworkProxySettings.js";
 import { WebhooksSettings } from "./pages/settings/Webhooks.js";
 
 const pages = [
@@ -521,6 +522,7 @@ function AuthenticatedConsole({
 const settingsSections = [
   { id: "appearance", label: "外观" },
   { id: "authentication", label: "登录认证" },
+  { id: "network", label: "网络代理" },
   { id: "webhooks", label: "Webhook 通知" },
   { id: "data", label: "数据与备份" },
   { id: "updates", label: "平台更新" },
@@ -623,6 +625,7 @@ function ConsoleSettings({
             <PublicOriginsSettings api={api} />
           </div>
         )}
+        {active.id === "network" && <NetworkProxySettings api={api} />}
         {active.id === "webhooks" && <WebhooksSettings api={api} />}
         {active.id === "data" && <DataManagement api={api} />}
         {active.id === "updates" && <PlatformUpdates api={api} serverBuild={serverBuild} />}

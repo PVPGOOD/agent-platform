@@ -48,8 +48,8 @@ test("composeChatInstruction keeps hard constraints first and appends persona + 
   assert.ok(enabled.includes("允许并要求你主动打破"));
   assert.ok(enabled.includes("[人称、动作描写、克制 @ 与互动基线规范]"));
   assert.ok(enabled.includes("[结论先行、简洁回答与按端排版]"));
-  assert.ok(enabled.includes("一句话说清核心"));
-  assert.ok(enabled.includes("步骤用有序列表"));
+  assert.ok(enabled.includes("直接说重点，去 AI 味、去防御性"));
+  assert.ok(enabled.includes("优先用紧凑表格与分层结构拉高信息密度"));
   assert.ok(enabled.includes("[默认角色契约"));
   assert.ok(enabled.includes("ATRI"));
   assert.equal(DEFAULT_CHAT_PERSONA.pronoun, "我 / ATRI");
@@ -57,7 +57,7 @@ test("composeChatInstruction keeps hard constraints first and appends persona + 
   assert.ok(enabled.includes("妈妈系 · 受邀时的温柔"));
   assert.ok(enabled.includes("统一用第一人称「我」"));
   assert.ok(enabled.includes("严禁连续括号叠罗汉"));
-  assert.ok(enabled.includes("不用 Markdown 标题、表格、引用块或链接语法"));
+  assert.ok(enabled.includes("不使用 Markdown 标题、引用块或链接语法"));
   assert.ok(enabled.includes("适当 `@`，不要每条消息都 `@`"));
   assert.ok(!enabled.includes("拖着下巴"));
   assert.ok(enabled.includes("[参考语感片段"));
@@ -626,7 +626,8 @@ test("messageOutputFormat adapts between Markdown-capable platforms and plain IM
   assert.equal(messageOutputFormat(makeMsg("mock", "mock-builtin")), "markdown");
   assert.equal(messageOutputFormat(makeMsg("discord", "discord-1")), "markdown");
   assert.equal(messageOutputFormat(makeMsg("feishu", "feishu-1")), "markdown");
-  assert.equal(messageOutputFormat(makeMsg("qq-official", "qq-1")), "plain_im");
+  assert.equal(messageOutputFormat(makeMsg("qq-official", "qq-1")), "markdown");
+  assert.equal(messageOutputFormat(makeMsg("qq", "qq-1")), "markdown");
   assert.equal(messageOutputFormat(makeMsg("onebot", "onebot-1")), "plain_im");
 
   const mdContext = JSON.parse(
@@ -637,7 +638,11 @@ test("messageOutputFormat adapts between Markdown-capable platforms and plain IM
   const qqContext = JSON.parse(
     assembleContext(makeMsg("qq-official", "qq-1"), [], "member", [], []),
   ) as { outputFormat?: string };
-  assert.equal(qqContext.outputFormat, "plain_im");
+  assert.equal(qqContext.outputFormat, "markdown");
+  const plainContext = JSON.parse(
+    assembleContext(makeMsg("onebot", "onebot-1"), [], "member", [], []),
+  ) as { outputFormat?: string };
+  assert.equal(plainContext.outputFormat, "plain_im");
   for (const [platform, supportsMarkdown] of [
     ["qq", true],
     ["mock", false],

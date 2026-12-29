@@ -368,6 +368,8 @@ const MARKDOWN_PLATFORMS = new Set([
   "mock",
   "web",
   "console",
+  "qq",
+  "qq-official",
   "discord",
   "feishu",
   "lark",

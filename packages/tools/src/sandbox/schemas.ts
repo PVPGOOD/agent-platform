@@ -531,12 +531,73 @@ const { $schema: _archiveSchema, ...sandboxExtractArchiveSchema } = z.toJSONSche
   { io: "input" },
 );
 
+export const sandboxGrepName = "sandbox_grep";
+export const sandboxGrepDescription =
+  "在本地工作区目录（或单个文件）中高速全文/正则检索代码与文本（git 仓库优先走 git grep，自动遵守 .gitignore，毫秒级返回可直接传给 sandbox_read_file / sandbox_read_files 的工作区相对路径 file:line 命中）。查常量、函数、权限校验、报错处理等分散在全仓的位置时，先用它一次定位，再批量精读，勿盲翻单文件。";
+export const sandboxGrepInput = z.strictObject({
+  cwd: relativeCwd.describe("必填：工作区下的相对目录或单个文件路径，例如 'my-project'"),
+  pattern: z.string().trim().min(1).max(400).describe("要检索的关键词或正则表达式"),
+  regex: z.boolean().default(false).describe("是否按正则表达式匹配，默认 false（字面量）"),
+  ignoreCase: z.boolean().default(true).describe("是否忽略大小写，默认 true"),
+  glob: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .optional()
+    .describe("可选：限定文件通配符，如 '*.ts'、'*.cs' 或 'packages/**'"),
+  contextLines: z
+    .number()
+    .int()
+    .min(0)
+    .max(3)
+    .default(0)
+    .describe("每条命中前后附带上下文行数（0–3），默认 0"),
+  maxMatches: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .default(30)
+    .describe("最多返回命中条数（1–100），默认 30"),
+});
+export const sandboxGrepSchema = (() => {
+  const { $schema: _, ...rest } = z.toJSONSchema(sandboxGrepInput, { io: "input" });
+  return rest;
+})();
+
+export const sandboxReadFilesName = "sandbox_read_files";
+export const sandboxReadFilesDescription =
+  "单次批量读取本地工作区 1–10 个文件的指定行段（带行号），适合在 sandbox_grep / sandbox_repo_topology 定位后一次拉齐多个核心源码片段，大幅减少工具往返轮次；单个文件缺失不会中断整批读取。";
+export const sandboxReadFilesInput = z.strictObject({
+  cwd: relativeCwd
+    .optional()
+    .describe("可选：公共相对项目目录前缀，如 'my-project'；未传时 files[].path 需相对工作区根"),
+  files: z
+    .array(
+      z.strictObject({
+        path: relativeCwd.min(1).describe("文件路径（相对 cwd 或工作区根）"),
+        startLine: z.number().int().min(1).optional().describe("起始行号（1 起），默认 1"),
+        endLine: z.number().int().min(1).optional().describe("结束行号（含），建议单段 ≤200 行"),
+      }),
+    )
+    .min(1)
+    .max(10)
+    .describe("要批量读取的 1–10 个文件切片"),
+});
+export const sandboxReadFilesSchema = (() => {
+  const { $schema: _, ...rest } = z.toJSONSchema(sandboxReadFilesInput, { io: "input" });
+  return rest;
+})();
+
 export const sandboxToolNames = [
   sandboxExtractArchiveName,
   sandboxExecName,
   sandboxHostExecName,
   sandboxStatusName,
+  sandboxGrepName,
   sandboxReadFileName,
+  sandboxReadFilesName,
   sandboxWriteFileName,
   sandboxPatchFileName,
   sandboxImportFileName,
@@ -564,14 +625,68 @@ function workspaceArgs(input: unknown, readFile = false): unknown {
   if (!input || typeof input !== "object" || Array.isArray(input)) return input;
   const args = input as Record<string, unknown>;
   if (args.branch !== undefined) return input;
-  const { cwd, ...rest } = args;
+  const { cwd, maxLines, maxChars, ...rest } = args;
   const directory = typeof cwd === "string" ? cwd.replace(/^\/workspace\/(?=.)/, "") : cwd;
-  if (!readFile) return cwd === undefined ? input : { ...rest, cwd: directory };
+  if (!readFile) {
+    const normalized: Record<string, unknown> =
+      cwd === undefined ? { ...args } : { ...rest, cwd: directory };
+    if (typeof normalized.maxMatches === "number" && Number.isFinite(normalized.maxMatches)) {
+      normalized.maxMatches = Math.min(100, Math.max(1, Math.round(normalized.maxMatches)));
+    }
+    if (typeof normalized.contextLines === "number" && Number.isFinite(normalized.contextLines)) {
+      normalized.contextLines = Math.min(3, Math.max(0, Math.round(normalized.contextLines)));
+    }
+    if (Array.isArray(normalized.files)) {
+      normalized.files = normalized.files.map((item) => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+        const entry = item as Record<string, unknown>;
+        const { maxLines: itemMaxLines, maxChars: itemMaxChars, ...entryRest } = entry;
+        const cleanPath =
+          typeof entry.path === "string" ? entry.path.replace(/^\/workspace\//, "") : entry.path;
+        const out: Record<string, unknown> = { ...entryRest, path: cleanPath };
+        const effectiveMaxLines =
+          typeof itemMaxLines === "number" && Number.isFinite(itemMaxLines) && itemMaxLines >= 1
+            ? Math.floor(itemMaxLines)
+            : typeof itemMaxChars === "number" && Number.isFinite(itemMaxChars) && itemMaxChars >= 1
+              ? Math.max(20, Math.ceil(itemMaxChars / 80))
+              : undefined;
+        if (out.endLine === undefined && effectiveMaxLines !== undefined) {
+          const start =
+            typeof out.startLine === "number" &&
+            Number.isFinite(out.startLine) &&
+            out.startLine >= 1
+              ? Math.floor(out.startLine)
+              : 1;
+          out.endLine = start + effectiveMaxLines - 1;
+        }
+        return out;
+      });
+    }
+    return normalized;
+  }
   if (typeof args.path !== "string") return input;
-  if (cwd === undefined) return { ...rest, path: args.path.replace(/^\/workspace\//, "") };
+  const normalizedRead: Record<string, unknown> = { ...rest };
+  const effectiveReadMaxLines =
+    typeof maxLines === "number" && Number.isFinite(maxLines) && maxLines >= 1
+      ? Math.floor(maxLines)
+      : typeof maxChars === "number" && Number.isFinite(maxChars) && maxChars >= 1
+        ? Math.max(20, Math.ceil(maxChars / 80))
+        : undefined;
+  if (normalizedRead.endLine === undefined && effectiveReadMaxLines !== undefined) {
+    const start =
+      typeof normalizedRead.startLine === "number" &&
+      Number.isFinite(normalizedRead.startLine) &&
+      normalizedRead.startLine >= 1
+        ? Math.floor(normalizedRead.startLine)
+        : 1;
+    normalizedRead.endLine = start + effectiveReadMaxLines - 1;
+  }
+  if (cwd === undefined) {
+    return { ...normalizedRead, path: args.path.replace(/^\/workspace\//, "") };
+  }
   const base = relativeCwd.min(1).parse(directory);
   const file = relativeCwd.min(1).parse(args.path);
-  return { ...rest, path: base + "/" + file };
+  return { ...normalizedRead, path: base + "/" + file };
 }
 
 export const sandboxToolSpecs: readonly SandboxToolSpec[] = [
@@ -600,10 +715,22 @@ export const sandboxToolSpecs: readonly SandboxToolSpec[] = [
     parse: (input) => sandboxStatusInput.parse(input),
   },
   {
+    name: sandboxGrepName,
+    description: sandboxGrepDescription,
+    schema: sandboxGrepSchema,
+    parse: (input) => sandboxGrepInput.parse(workspaceArgs(input)),
+  },
+  {
     name: sandboxReadFileName,
     description: sandboxReadFileDescription,
     schema: sandboxReadFileSchema,
     parse: (input) => sandboxReadFileInput.parse(workspaceArgs(input, true)),
+  },
+  {
+    name: sandboxReadFilesName,
+    description: sandboxReadFilesDescription,
+    schema: sandboxReadFilesSchema,
+    parse: (input) => sandboxReadFilesInput.parse(workspaceArgs(input)),
   },
   {
     name: sandboxWriteFileName,

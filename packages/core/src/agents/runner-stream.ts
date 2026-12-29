@@ -24,15 +24,36 @@ export function providerFailure(error: unknown): string {
       return "Provider completion was interrupted";
     if (error.message.includes("Incomplete tool call"))
       return "Provider emitted an incomplete tool call";
+    if (error.message.includes("Model did not produce a complete answer"))
+      return "Model did not produce a complete answer";
   }
   for (let depth = 0; depth < 4 && typeof error === "object" && error !== null; depth++) {
-    const cause = error as { code?: string; status?: number; cause?: unknown };
+    const cause = error as { code?: string; status?: number; message?: string; cause?: unknown };
     switch (cause.code) {
       case "SELF_SIGNED_CERT_IN_CHAIN":
       case "DEPTH_ZERO_SELF_SIGNED_CERT":
       case "UNABLE_TO_VERIFY_LEAF_SIGNATURE":
       case "UNABLE_TO_GET_ISSUER_CERT_LOCALLY":
         return "TLS certificate verification failed; check the system certificate store";
+      case "ECONNRESET":
+      case "ETIMEDOUT":
+      case "EPIPE":
+      case "ENOTFOUND":
+      case "EAI_AGAIN":
+      case "UND_ERR_SOCKET":
+      case "UND_ERR_BODY_TIMEOUT":
+      case "UND_ERR_HEADERS_TIMEOUT":
+      case "UND_ERR_CONNECT_TIMEOUT":
+        return `Provider stream failed (${cause.code})`;
+    }
+    if (
+      typeof cause.message === "string" &&
+      /premature close|socket hang up|other side closed|terminated/i.test(cause.message)
+    ) {
+      const tag = /premature close|socket hang up|other side closed|terminated/i.exec(
+        cause.message,
+      )![0];
+      return `Provider stream failed (${tag.toLowerCase()})`;
     }
     switch (cause.status) {
       case 400:
@@ -57,7 +78,7 @@ export function providerFailure(error: unknown): string {
 }
 
 const TRANSIENT_MODEL_ERROR_RE =
-  /temporarily unavailable|rate limit|\b(?:429|500|502|503|504|529)\b|overloaded|Provider stream failed|fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|UND_ERR_|socket hang up|premature close|other side closed|terminated|timed?\s*out/i;
+  /temporarily unavailable|rate limit|\b(?:429|500|502|503|504|529)\b|overloaded|Provider stream failed|Provider completion was interrupted|Provider emitted an incomplete tool call|Model did not produce a complete answer|fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|UND_ERR_|socket hang up|premature close|other side closed|terminated|timed?\s*out/i;
 const PERMANENT_MODEL_ERROR_RE =
   /TLS certificate|SELF_SIGNED|CERT_|invalid api key|unauthorized|forbidden|\b(?:400|401|403|404)\b/i;
 
@@ -214,9 +235,12 @@ export async function streamModelGeneration(params: {
       );
       const maxOutputChars = resolveMaxOutputCharacters(agent.budget);
       const maxOutputTokens = agent.budget.maxOutputTokens;
+      // Note: providers often include hidden reasoning/thinking tokens inside `usage.output`
+      // even when visible text obeys `maxOutputTokens`. Only abort as a runaway anomaly if
+      // reported output tokens exceed 2.5x the requested cap (normal truncation comes via reason="length").
       if (
         text.length + callChars > maxOutputChars ||
-        (maxOutputTokens !== undefined && outputTokens > maxOutputTokens) ||
+        (maxOutputTokens !== undefined && outputTokens > Math.ceil(maxOutputTokens * 2.5)) ||
         calls.length > EXECUTION_GUARDRAILS.maxToolCallsPerStream
       )
         throw new ExecutionBudgetError("Agent output budget exceeded");
@@ -248,7 +272,10 @@ export async function streamModelGeneration(params: {
         : providerFailure(error);
     node.output = snapshot();
     if (error instanceof ExecutionBudgetError) throw error;
-    if (text || calls.length) throw new OutputStartedError();
+    // Only block automatic retry/fallback once at least one segment has actually been
+    // delivered to the user; non-streaming workers, tool-call turns, and pre-segment chat
+    // turns have zero external side effects and are 100% safe to retry on mid-stream drops.
+    if (deliveredSegments > 0) throw new OutputStartedError();
     throw error;
   } finally {
     node.endedAt = now();

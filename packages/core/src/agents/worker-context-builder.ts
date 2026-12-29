@@ -1,4 +1,4 @@
-import { hasRole } from "@agent-platform/protocol";
+import { hasRole, messageText } from "@agent-platform/protocol";
 import { LazyToolRuntime, type ToolCatalogEntry, type ToolContext } from "@agent-platform/tools";
 import {
   formatSkillsIndexForAgent,
@@ -51,7 +51,14 @@ export function filterCatalogByToolGroups(
 
 export function loadRequestedSkills(skillNames: readonly string[] | undefined, agentId: string) {
   if (!skillNames?.length) return [];
-  return readSkills([...skillNames], { agentId }).skills;
+  const loaded = readSkills([...skillNames], { agentId });
+  return [
+    ...loaded.skills.map((skill) => ({ name: skill.name, content: skill.content })),
+    ...loaded.references.map((ref) => ({
+      name: `${ref.skill}/${ref.reference}`,
+      content: ref.content,
+    })),
+  ];
 }
 
 export function buildPriorResearchSnapshot(
@@ -129,6 +136,8 @@ export function createWorkerContextBuilder(params: {
     ({ contract }) => contract.category === "sandbox",
   );
 
+  const originUserText = messageText(params.archived.message).trim().slice(0, 600);
+
   return (taskIndex: number) => {
     // Freeze initial checkpoints once per worker run so mid-loop `research_checkpoint` calls
     // (which are already present in tool messages) never mutate `messages[0]` and bust KV cache.
@@ -140,6 +149,7 @@ export function createWorkerContextBuilder(params: {
         params.childAllowedTools,
       );
       const base: Record<string, unknown> = {
+        ...(originUserText ? { originUserMessage: { untrusted: true, text: originUserText } } : {}),
         ...(Object.keys(availableTools).length ? { availableTools } : {}),
         ...(params.subagentMemoryCard ? { userMemory: params.subagentMemoryCard } : {}),
         ...(params.resumed ? { resumedTask: params.resumed } : {}),

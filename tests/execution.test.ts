@@ -132,7 +132,11 @@ test("subagents execute independent requests under a persisted dispatch node", a
       const parsedContext = request.context
         ? (JSON.parse(request.context) as Record<string, unknown>)
         : {};
-      assert.deepEqual(Object.keys(parsedContext).sort(), ["availableTools", "parallelScope"]);
+      assert.deepEqual(Object.keys(parsedContext).sort(), [
+        "availableTools",
+        "originUserMessage",
+        "parallelScope",
+      ]);
       assert.equal(request.messages?.length, 1);
     }
   } finally {

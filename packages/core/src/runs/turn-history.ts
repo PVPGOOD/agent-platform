@@ -28,7 +28,7 @@ export function foldOldBotReply(
   // Use a calendar-day boundary so the folded prefix stays stable for KV prompt caching all day.
   if (itemLocalTime.slice(0, 10) >= currentLocalDate) return rawText;
   const preview = rawText.replace(/\s+/g, " ").trim().slice(0, OLD_BOT_REPLY_PREVIEW_CHARS);
-  return `[${itemLocalTime} 较早长回复已折叠，原长 ${rawText.length} 字] ${preview}…（原文保留在归档，如需核实请先检索记忆/归档，切勿声称「没聊过」）`;
+  return `${preview}…（${itemLocalTime} 较早长回复已折叠，原长 ${rawText.length} 字；原文保留在归档，如需核实请先检索记忆/归档，切勿声称「没聊过」）`;
 }
 
 export interface HistoryMessage {

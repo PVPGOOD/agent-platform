@@ -31,6 +31,7 @@ import { ModelPricingCatalog } from "./pricing-catalog.js";
 import { KnowledgeRefresh } from "./knowledge-refresh.js";
 import { officialMcpServers } from "./official-mcp.js";
 import { ExtensionManager } from "./extensions/index.js";
+import { HostProxyService } from "./host-proxy.js";
 
 export async function createApplication(
   config: ServerConfig,
@@ -84,6 +85,8 @@ export async function createApplication(
     return payload.pipe(gunzip).pipe(limiter);
   });
   const store = new PlatformStore(config.databasePath);
+  const hostProxy = new HostProxyService(store);
+  hostProxy.apply();
   const webhooks = new SecurityWebhookService(store, {
     ...(options?.webhookFetch ? { fetchImpl: options.webhookFetch } : {}),
   });
@@ -201,6 +204,7 @@ export async function createApplication(
       ? resolve(dirname(config.databasePath), "workspace")
       : resolve(projectRoot, ".data", "workspace"),
     config.sandboxDockerNamespace,
+    () => hostProxy.effectiveProxyUrl(),
   );
   const inboundMedia = new InboundMedia(
     resolve(
@@ -464,6 +468,7 @@ export async function createApplication(
     extensions,
     updates: deployment?.updates,
     broadcasts,
+    hostProxy,
     pricing,
     regressionDir,
     vault,
@@ -517,6 +522,7 @@ export async function createApplication(
     await broadcasts.stop();
     await webhooks.flush();
     await platform.stop();
+    await hostProxy.close();
     store.close();
   });
   return {

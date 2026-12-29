@@ -31,7 +31,6 @@ import { LiveRun } from "../agents/live-run.js";
 import { DeliveryQueue, type Transport } from "../delivery/queue.js";
 import { MemoryBatchScheduler } from "./memory-scheduler.js";
 import { RunCoordinator, type ActiveRunState } from "./run-coordinator.js";
-import { formatTurnIntentGuidance } from "./turn-intent.js";
 
 export class AgentPlatform {
   private readonly active = new Set<Promise<void>>();
@@ -130,6 +129,7 @@ export class AgentPlatform {
       configure,
       mainTools: (definition, role) =>
         eagerModelTools(this.tools(definition.id), definition.allowedTools, role),
+      controlWorker: (request, ctx) => this.supervisor.control(request, ctx),
       signal: this.abort.signal,
     });
     this.supervisor = new SubagentSupervisor({
@@ -462,7 +462,6 @@ export class AgentPlatform {
       ({ knownParticipants, switchedSpeaker } = history);
       if (media.summary) this.trace(run, "media.loaded", media.summary);
       const {
-        turnIntent: initialIntent,
         mainGuides,
         visibleResearchThreads,
         subagents,
@@ -470,25 +469,17 @@ export class AgentPlatform {
         sessions,
         session,
         selected,
-      } = await prepareTurnEvidence({
+      } = prepareTurnEvidence({
         archived,
         quoted,
-        partitioned,
         botUserId: this.botUserId,
-        fullContext,
         store: this.store,
         run,
         execOptions,
         agent,
         recoveryReply,
-        contextualInput,
-        hasMedia: !!media.summary,
         role,
-        router: this.router(),
-        signal: this.abort.signal,
-        trace: (stage, detail) => this.trace(run, stage, detail),
       });
-      let turnIntent = initialIntent;
       const mainLazyRuntime = new LazyToolRuntime(mainCatalog);
       if (session) this.trace(run, "research.context", session.id);
       const currentContext = () => {
@@ -506,7 +497,6 @@ export class AgentPlatform {
         const hasRestrictedTools = Object.keys(restrictedTools).length > 0;
         if (
           currentRole === role &&
-          !turnIntent &&
           !shallow?.length &&
           !hasAvailableTools &&
           !hasRestrictedTools &&
@@ -519,7 +509,6 @@ export class AgentPlatform {
           ...JSON.parse(fullContext),
           ...(hasAvailableTools ? { availableTools } : {}),
           ...(hasRestrictedTools ? { restrictedTools } : {}),
-          ...(turnIntent ? { turnIntent } : {}),
           ...(currentRole === role && shallow?.length
             ? { shallowKnowledge: { untrusted: true, items: shallow } }
             : {}),
@@ -551,7 +540,6 @@ export class AgentPlatform {
       const speakerGuidance = isGroup
         ? `专注回应「${currentName}」本条消息，不复述无关群友的插话，也不解释你排除了哪些干扰${activeThreadHint}${followUpDirective}${personaAnchor ? `，${personaAnchor}` : ""}`
         : [personaAnchor, execOptions?.followUpHint].filter(Boolean).join("；");
-      const intentGuidance = turnIntent ? formatTurnIntentGuidance(turnIntent) : "";
       const supervisorSnapshot = this.supervisor.formatVolatileSnapshot(
         archived.conversationKey,
         run.actorId,
@@ -562,7 +550,6 @@ export class AgentPlatform {
         media.sandboxPaths.length
           ? "若问题指向附件，以本轮沙箱原件为准，将附件路径交给子执行器检查原件。压缩包先检查目录和路径安全，按权限解压到独立目录再读取；无实际失败证据不得声称无法解压。"
           : "",
-        intentGuidance,
         supervisorSnapshot,
         quoted.length
           ? "若引用里有多个可选对象，用户只用单数指代且未明确选哪一个，只用一句简短问句列出候选名称让用户选择，等确认后再执行。"
@@ -626,11 +613,7 @@ export class AgentPlatform {
           ...(hasPendingMidRunUpdates ? { hasPendingMidRunUpdates } : {}),
           ...(midRunHooks
             ? {
-                async drainMidRunUpdates() {
-                  const update = await midRunHooks.drainMidRunUpdates();
-                  if (update) turnIntent = undefined;
-                  return update;
-                },
+                drainMidRunUpdates: () => midRunHooks.drainMidRunUpdates(),
               }
             : {}),
           messages: historyMessages,
@@ -690,11 +673,17 @@ export class AgentPlatform {
         const remaining = finalized.slice(deliveredInFinalTurn);
         for (const segment of remaining) {
           if (isSilentOutput(segment)) continue;
-          remainingDeliveries.push(makeDelivery(segment, totalDelivered));
-          totalDelivered++;
+          for (const chunk of this.delivery.splitText(archived.connectorId, segment)) {
+            remainingDeliveries.push(makeDelivery(chunk, totalDelivered));
+            totalDelivered++;
+          }
         }
       } else {
-        remainingDeliveries.push(makeDelivery(cleanOutput, 0));
+        for (const [idx, chunk] of this.delivery
+          .splitText(archived.connectorId, cleanOutput)
+          .entries()) {
+          remainingDeliveries.push(makeDelivery(chunk, idx));
+        }
       }
       if (remainingDeliveries.length === 0) {
         const failed = this.store.deliveries

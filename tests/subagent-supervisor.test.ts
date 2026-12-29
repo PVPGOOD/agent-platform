@@ -1200,3 +1200,612 @@ test("ProgressDecisionStateMachine enforces transitions, long_wait backoff, majo
   assert.equal(sm.state, "completed");
   assert.equal(sm.beginCheck("blocker_interrupt", t0 + 200_000, t0), false);
 });
+
+test("multi-task async fan-out aggregates into one complete delivery without injecting fake safety-limit prompt on maxToolRounds=0", async () => {
+  const store = new PlatformStore(":memory:");
+  const delivered: string[] = [];
+  const completePayloads: string[] = [];
+  let sawFakeLimitInjection = false;
+  const gateB = makeDeferred();
+
+  const slowTool = makeFakeReadTool("batch_probe", async (args, signal) => {
+    if (String(args.q) === "B") {
+      await Promise.race([
+        gateB.promise,
+        new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true })),
+      ]);
+      signal.throwIfAborted();
+    }
+    return { fact: `verified:${String(args.q)}` };
+  });
+
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true }),
+    async *stream(req) {
+      if (
+        (req.input.startsWith("[subagent_event:complete]") ||
+          req.input.startsWith("[subagent_event:progress]")) &&
+        (req.messages ?? []).some((m) => m.content.includes("已到执行安全上限"))
+      ) {
+        sawFakeLimitInjection = true;
+      }
+      const toolMsgs = req.messages?.filter((m) => m.role === "tool") ?? [];
+      if (req.purpose === "guard") {
+        yield { type: "text_delta", text: '{"allow":true}' };
+      } else if (req.purpose === "scene") {
+        yield { type: "text_delta", text: "{}" };
+      } else if (req.purpose === "extract") {
+        if (toolMsgs.length === 0) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: `tc-${req.input.includes("任务B") ? "b" : "a"}`,
+              name: "tool_call",
+              args: {
+                tool: "research.batch_probe",
+                args: { q: req.input.includes("任务B") ? "B" : "A" },
+              },
+            },
+          };
+        } else {
+          yield {
+            type: "text_delta",
+            text: req.input.includes("任务B") ? "RESULT_B_OK" : "RESULT_A_OK",
+          };
+        }
+      } else if (req.input.startsWith("[subagent_event:complete]")) {
+        completePayloads.push(req.input);
+        yield { type: "text_delta", text: "聚合汇总完成：A 与 B 都齐了" };
+      } else {
+        yield { type: "text_delta", text: "已收到" };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    {
+      ready: () => true,
+      async send(_connectorId, action) {
+        const text = action.payload.segments
+          .filter((s) => s.type === "text")
+          .map((s) => s.text)
+          .join("");
+        delivered.push(text);
+        return { messageId: `m-${delivered.length}` };
+      },
+    },
+    "bot",
+    undefined,
+    (id) => [...agentToolCatalog(id), ...(id === "worker.fast" ? [slowTool] : [])],
+  );
+
+  try {
+    const msg = store.archive.ingest("mock", event(1, "帮我同时对比 A 和 B"))!;
+    const run = store.runs.create(msg);
+    const parentAgent = (await import("@agent-platform/domains")).chatAgent;
+    const spawned = platform.supervisor.spawnAsync(
+      {
+        tier: "fast",
+        mode: "async",
+        tasks: ["采集任务A", "采集任务B"],
+        toolGroups: ["research"],
+      },
+      {
+        archived: msg,
+        runId: run.id,
+        actorId: "alice",
+        role: "member",
+        parentAgent,
+        toolContext: {
+          actorId: "alice",
+          role: "member",
+          conversationId: msg.conversationKey,
+          runId: run.id,
+          signal: new AbortController().signal,
+          allowedTools: [],
+        },
+      },
+    );
+    assert.equal(spawned.status, "accepted");
+    const [wA] = spawned.workers!.map((w) => w.workerId);
+    // Wait until worker A finishes while worker B is still gated -> MUST NOT deliver early!
+    await waitFor(() => store.subagents.getTask(wA!)?.status === "done");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(completePayloads.length, 0);
+    assert.equal(delivered.length, 0);
+
+    // Release worker B -> both aggregate into ONE complete event containing A + B.
+    gateB.resolve();
+    await platform.supervisor.whenIdle();
+    assert.equal(completePayloads.length, 1);
+    assert.match(completePayloads[0]!, /"batchCount":2/);
+    assert.match(completePayloads[0]!, /RESULT_A_OK/);
+    assert.match(completePayloads[0]!, /RESULT_B_OK/);
+    assert.match(completePayloads[0]!, /帮我同时对比 A 和 B/);
+    assert.equal(delivered.length, 1);
+    assert.equal(sawFakeLimitInjection, false);
+  } finally {
+    gateB.resolve();
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("multi-task async fan-out ignores per-branch pipeline escalation and restores run methodology guides on complete", async () => {
+  const { readSkills, formatGuideKey, chatAgent } = await import("@agent-platform/domains");
+  const { loadRequestedSkills } =
+    await import("../packages/core/src/agents/worker-context-builder.js");
+  // Verify bare `references/<file.md>` resolves uniquely for authorized agent and loadRequestedSkills keeps references.
+  const bareRef = readSkills(["references/scoring-rubric.md"], { agentId: "worker.fast" });
+  assert.equal(bareRef.missing.length, 0);
+  assert.equal(bareRef.references.length, 1);
+  assert.equal(bareRef.references[0]!.skill, "repository-assessment");
+  const preloaded = loadRequestedSkills(
+    ["github-workspace-research", "github-workspace-research/code-verification.md"],
+    "worker.fast",
+  );
+  assert.ok(preloaded.some((g) => g.name === "github-workspace-research"));
+  assert.ok(preloaded.some((g) => g.name === "github-workspace-research/code-verification.md"));
+
+  const store = new PlatformStore(":memory:");
+  let heavyCalled = 0;
+  const completeTails: string[] = [];
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true }),
+    async *stream(req) {
+      if (req.system.includes("worker.heavy")) {
+        heavyCalled += 1;
+        yield { type: "text_delta", text: "UNEXPECTED_HEAVY" };
+        yield { type: "end", reason: "stop" };
+        return;
+      }
+      if (req.input.startsWith("[subagent_event:complete]")) {
+        completeTails.push(
+          [
+            req.input,
+            req.cache?.volatileTail ?? "",
+            ...(req.messages ?? []).map((m) => m.content),
+          ].join("\n"),
+        );
+        yield { type: "text_delta", text: "FINAL_GLOBAL_EVALUATION" };
+        yield { type: "end", reason: "stop" };
+        return;
+      }
+      yield { type: "text_delta", text: "FACT_PACKET_OK" };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    {
+      ready: () => true,
+      async send() {
+        return { messageId: "sent-guide-1" };
+      },
+    },
+  );
+  try {
+    const msg = store.archive.ingest("mock", event(1, "帮我从架构角度对比评分两个项目"))!;
+    const run = store.runs.create(msg);
+    const guideKey = formatGuideKey("critical-evaluation", chatAgent.id);
+    store.runs.save({
+      ...run,
+      guideReads: { role: "member", names: [guideKey] },
+    });
+
+    const spawned = platform.supervisor.spawnAsync(
+      {
+        tier: "fast",
+        mode: "async",
+        tasks: ["采集对象A客观事实", "采集对象B客观事实"],
+        pipeline: { escalateTo: "heavy", reason: "多目标不应原地二刷" },
+      },
+      {
+        archived: msg,
+        runId: run.id,
+        actorId: "alice",
+        role: "member",
+        parentAgent: chatAgent,
+        toolContext: {
+          actorId: "alice",
+          role: "member",
+          conversationId: msg.conversationKey,
+          runId: run.id,
+          signal: new AbortController().signal,
+          allowedTools: [],
+        },
+      },
+    );
+    assert.equal(spawned.status, "accepted");
+    await platform.supervisor.whenIdle();
+    assert.equal(heavyCalled, 0);
+    assert.equal(completeTails.length, 1);
+    assert.match(completeTails[0]!, /\[本轮已读指南: critical-evaluation\]/);
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("handleComplete preserves persona scene reference and lets chat.main resume transient worker failures up to 3 attempts", async () => {
+  const { formatGuideKey, chatAgent } = await import("@agent-platform/domains");
+  const store = new PlatformStore(":memory:");
+  let workerAttempts = 0;
+  let resumeCalls = 0;
+  let failUntilResumed = true;
+  const delivered: string[] = [];
+  const completeTails: string[] = [];
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true }),
+    async *stream(req) {
+      if (req.purpose === "extract") {
+        workerAttempts += 1;
+        if (failUntilResumed) {
+          throw new Error(
+            "All configured model candidates failed: Provider balance or quota is insufficient (HTTP 402)",
+          );
+        }
+        yield { type: "text_delta", text: "RESUMED_FACT_PACKET_OK" };
+        yield { type: "end", reason: "stop" };
+        return;
+      }
+      if (req.input.startsWith("[subagent_event:complete]")) {
+        const joined = [req.input, req.cache?.volatileTail ?? ""].join("\n");
+        completeTails.push(joined);
+        const hasToolResult = (req.messages ?? []).some((m) => m.role === "tool");
+        if (req.input.includes("HTTP 402") && !hasToolResult) {
+          resumeCalls += 1;
+          failUntilResumed = false;
+          yield {
+            type: "tool_call",
+            call: {
+              id: "tc-resume-1",
+              name: "subagent_control",
+              args: { action: "resume", budget: { maxOutputTokens: 4096 } },
+            },
+          };
+          yield { type: "end", reason: "tool_use" };
+          return;
+        }
+        if (hasToolResult) {
+          yield { type: "text_delta", text: "NO_REPLY" };
+          yield { type: "end", reason: "stop" };
+          return;
+        }
+        yield { type: "text_delta", text: "最终答复：续跑成功拿到全部源码啦 OvO" };
+        yield { type: "end", reason: "stop" };
+        return;
+      }
+      yield { type: "text_delta", text: "OK" };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    {
+      ready: () => true,
+      async send(_connectorId, action) {
+        const text = action.payload.segments
+          .filter((s) => s.type === "text")
+          .map((s) => s.text)
+          .join("");
+        delivered.push(text);
+        return { messageId: `m-resume-${delivered.length}` };
+      },
+    },
+  );
+  try {
+    const msg = store.archive.ingest("mock", event(1, "帮我看看这两个仓库"))!;
+    const run = store.runs.create(msg);
+    const personaRef = formatGuideKey("system_persona_core/tech-and-coding.md", chatAgent.id);
+    store.runs.save({
+      ...run,
+      guideReads: { role: "member", names: [personaRef] },
+    });
+
+    const spawned = platform.supervisor.spawnAsync(
+      { tier: "fast", mode: "async", tasks: ["拉取并核对核心实现"] },
+      {
+        archived: msg,
+        runId: run.id,
+        actorId: "alice",
+        role: "member",
+        parentAgent: chatAgent,
+        toolContext: {
+          actorId: "alice",
+          role: "member",
+          conversationId: msg.conversationKey,
+          runId: run.id,
+          signal: new AbortController().signal,
+          allowedTools: [],
+        },
+      },
+    );
+    assert.equal(spawned.status, "accepted");
+    await platform.supervisor.whenIdle();
+    assert.ok(workerAttempts >= 3);
+    assert.equal(resumeCalls, 1);
+    assert.equal(delivered.length, 1);
+    assert.match(delivered[0]!, /续跑成功/);
+    assert.ok(
+      completeTails.some((t) =>
+        t.includes("[本轮语感参考: system_persona_core/tech-and-coding.md]"),
+      ),
+    );
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("sandbox_grep, sandbox_read_files, tool_call alias normalization, warm resume KV prefix, mid-stream retry, and cacheAlerts NaN guard", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const {
+    grepInHostWorkspace,
+    readFilesInHostWorkspace,
+    builtinToolCatalog,
+    sandboxToolSpecs,
+    ToolHub,
+    LazyToolRuntime,
+  } = await import("@agent-platform/tools");
+  const { evaluateCacheAlerts } = await import("@agent-platform/models");
+  const { chatAgent } = await import("@agent-platform/domains");
+
+  // 1. sandbox_grep & sandbox_read_files in temp workspace
+  const ws = mkdtempSync(join(tmpdir(), "ap-grep-readfiles-"));
+  try {
+    mkdirSync(join(ws, "repo", "src"), { recursive: true });
+    writeFileSync(
+      join(ws, "repo", "src", "a.ts"),
+      "export const maxParallelCalls = 4;\nexport const maxRounds = 30;\n",
+      "utf8",
+    );
+    writeFileSync(
+      join(ws, "repo", "src", "b.ts"),
+      "export function helper() { return 42; }\n",
+      "utf8",
+    );
+    const grepRes = await grepInHostWorkspace(
+      { cwd: "repo", pattern: "maxParallelCalls" },
+      { workspaceDir: ws, timeoutSeconds: 15 },
+    );
+    assert.equal(grepRes.totalMatches, 1);
+    assert.equal(grepRes.matches[0]!.file, "repo/src/a.ts");
+    assert.equal(grepRes.matches[0]!.line, 1);
+
+    // Single-file cwd in sandbox_grep works directly
+    const singleFileGrep = await grepInHostWorkspace(
+      { cwd: "repo/src/b.ts", pattern: "helper" },
+      { workspaceDir: ws, timeoutSeconds: 15 },
+    );
+    assert.equal(singleFileGrep.totalMatches, 1);
+    assert.equal(singleFileGrep.matches[0]!.file, "repo/src/b.ts");
+
+    // Passing workspace-prefixed grep output directly to sandbox_read_files works without double-prefixing
+    const batchRes = readFilesInHostWorkspace(
+      {
+        cwd: "repo",
+        files: [
+          { path: grepRes.matches[0]!.file, startLine: 1, endLine: 2 },
+          { path: "src/missing.ts" },
+          { path: "src/b.ts" },
+        ],
+      },
+      { workspaceDir: ws, timeoutSeconds: 15 },
+    );
+    assert.equal(batchRes.count, 3);
+    assert.match(String(batchRes.files[0]!.content), /maxParallelCalls/);
+    assert.match(String(batchRes.files[1]!.error), /未找到文件/);
+    assert.match(String(batchRes.files[2]!.content), /return 42/);
+
+    // sandbox_read_file accepts maxChars alias and converts to endLine
+    const readFileSpec = sandboxToolSpecs.find((s) => s.name === "sandbox_read_file")!;
+    const parsedRead = readFileSpec.parse({ path: "repo/src/a.ts", maxChars: 2400 }) as {
+      path: string;
+      endLine?: number;
+    };
+    assert.equal(parsedRead.path, "repo/src/a.ts");
+    assert.equal(parsedRead.endLine, 30);
+
+    // tool_exec unawaited in-flight tool call + script throw must NOT emit unhandledRejection ("script_settled")
+    const slowHandler = async (_args: unknown, ctx: { signal: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        ctx.signal.addEventListener("abort", () => reject(ctx.signal.reason), { once: true });
+      });
+    const slowContract = {
+      name: "sandbox_slow_probe",
+      description: "slow probe",
+      risk: "read" as const,
+      requiredRole: "member" as const,
+      sideEffects: false,
+      idempotent: true,
+      scope: "conversation" as const,
+      timeoutMs: 5_000,
+    };
+    const hub = new ToolHub();
+    hub.register({
+      contract: slowContract,
+      bind: () => ({
+        contract: slowContract,
+        parseInput: (x) => x,
+        handler: slowHandler,
+      }),
+    });
+    const lazyRuntime = new LazyToolRuntime(hub);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      await assert.rejects(
+        () =>
+          lazyRuntime.execScript(
+            { code: `const p = sandbox_slow_probe({}); return missing_symbol_crash;` },
+            "member",
+            ["sandbox_slow_probe"],
+            new AbortController().signal,
+            async (_name, args, sig) => {
+              const rawCleanResult = await slowHandler(args, { signal: sig });
+              return { rawCleanResult };
+            },
+          ),
+        /missing_symbol_crash/,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+
+  // 2. tool_call drifted alias normalization (tool_problem / tool_args)
+  const toolCallEntry = builtinToolCatalog(["fast"]).find((e) => e.contract.name === "tool_call")!;
+  const bound = toolCallEntry.bind({
+    read: async () => [],
+    callLazyTool: async (input) => input,
+  });
+  const parsed = bound.parseInput({
+    tool_problem: "sandbox_grep",
+    tool_args: { cwd: "repo", pattern: "foo" },
+  });
+  assert.deepEqual(parsed, { tool: "sandbox_grep", args: { cwd: "repo", pattern: "foo" } });
+
+  // 3. evaluateCacheAlerts never emits NaN on missing/undefined token fields
+  const alerts = evaluateCacheAlerts([
+    {
+      agentId: "system.router",
+      providerId: "p1",
+      remoteModelId: "m1",
+      simulated: false,
+      input: undefined as unknown as null,
+      output: undefined as unknown as null,
+      cachedInput: undefined as unknown as null,
+      agentExecutionId: "e1",
+    },
+  ]);
+  assert.equal(alerts.length, 0);
+
+  // 4. Mid-stream drop before deliveredSegments > 0 retries transparently + warm resume preserves prior messages
+  const store = new PlatformStore(":memory:");
+  let extractCalls = 0;
+  const resumedPromptSnapshots: number[] = [];
+  const workerContexts: string[] = [];
+  const completeInputs: string[] = [];
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    health: async () => ({ ok: true }),
+    async *stream(req) {
+      if (req.purpose === "extract") {
+        extractCalls += 1;
+        resumedPromptSnapshots.push((req.messages ?? []).length);
+        workerContexts.push(req.context ?? "");
+        if (extractCalls === 1) {
+          // Emit partial text BEFORE dropping stream -> deliveredSegments is 0 so MUST retry!
+          yield { type: "text_delta", text: "partial text before drop" };
+          throw new Error("socket hang up");
+        }
+        yield {
+          type: "text_delta",
+          text: `WARM_RESULT_${extractCalls}\n${"A".repeat(12_500)}\nTAIL_SOURCE: https://example.org/tail-citation`,
+        };
+        yield { type: "end", reason: "stop" };
+        return;
+      }
+      if (req.input.startsWith("[subagent_event:complete]")) {
+        completeInputs.push(req.input);
+      }
+      yield { type: "text_delta", text: "DONE" };
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    {
+      ready: () => true,
+      async send() {
+        return { messageId: "m-warm-1" };
+      },
+    },
+  );
+  try {
+    const msg = store.archive.ingest("mock", event(1, "先看一眼架构"))!;
+    const run = store.runs.create(msg);
+    const spawned = platform.supervisor.spawnAsync(
+      { tier: "fast", mode: "async", tasks: ["采集架构事实"] },
+      {
+        archived: msg,
+        runId: run.id,
+        actorId: "alice",
+        role: "member",
+        parentAgent: chatAgent,
+        toolContext: {
+          actorId: "alice",
+          role: "member",
+          conversationId: msg.conversationKey,
+          runId: run.id,
+          signal: new AbortController().signal,
+          allowedTools: [],
+        },
+      },
+    );
+    assert.equal(spawned.status, "accepted");
+    const workerId = spawned.workers![0]!.workerId;
+    await platform.supervisor.whenIdle();
+    // Call 1 dropped mid-stream with partial text, call 2 transparently retried & succeeded!
+    assert.equal(extractCalls, 2);
+    assert.equal(store.subagents.getTask(workerId)?.status, "done");
+    // Downstream fidelity: worker receives raw originUserMessage alongside task brief
+    assert.match(workerContexts[0] ?? "", /originUserMessage.*先看一眼架构/);
+    // Upstream fidelity: handleComplete preserves tail citations (no silent tail-slice) and workerId
+    assert.ok(completeInputs.length >= 1);
+    assert.match(completeInputs[0]!, new RegExp(workerId));
+    assert.match(completeInputs[0]!, /https:\/\/example\.org\/tail-citation/);
+
+    // Warm resume on a NEW runId rebinds runId, aggregates concurrent resumes into ONE batch,
+    // and keeps wire messages[0] byte-identical so KV cache stays warm instead of busting!
+    const msg2 = store.archive.ingest("mock", event(2, "继续查安全边界"))!;
+    const run2 = store.runs.create(msg2);
+    const completeCountBefore = completeInputs.length;
+    const resumed = platform.supervisor.control(
+      { action: "resume", workerId, message: "继续查安全边界" },
+      {
+        archived: msg2,
+        actorId: "alice",
+        role: "member",
+        parentAgent: chatAgent,
+        runId: run2.id,
+      },
+    );
+    assert.equal(resumed.status, "resumed");
+    await platform.supervisor.whenIdle();
+    assert.equal(extractCalls, 3);
+    assert.equal(store.subagents.getTask(workerId)?.runId, run2.id);
+    assert.equal(store.subagents.getTask(workerId)?.task, "继续查安全边界");
+    assert.ok(completeInputs.length > completeCountBefore);
+    assert.match(completeInputs.at(-1)!, /继续查安全边界/);
+    assert.ok(
+      resumedPromptSnapshots[2]! > resumedPromptSnapshots[1]!,
+      `expected warm resumed messages (${resumedPromptSnapshots[2]}) > initial (${resumedPromptSnapshots[1]})`,
+    );
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});

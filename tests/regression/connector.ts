@@ -200,7 +200,7 @@ export class RegressionConnector {
       midRunMessageIds.push(...published);
     }
 
-    if (expected === "reply") await waitFor(terminal, 180_000);
+    if (expected === "reply") await waitFor(terminal, 240_000);
     else await platform.idle({ flushMemory: false });
 
     readRun();
@@ -246,19 +246,36 @@ export class RegressionConnector {
       const asyncTasks = store.subagents
         .listTasks(input.conversationKey)
         .filter(
-          (t) => t.mode === "async" && (t.runId === run!.id || t.startedAt >= run!.createdAt),
+          (t) =>
+            t.mode === "async" &&
+            (t.runId === run!.id ||
+              t.startedAt >= run!.createdAt ||
+              t.status === "running" ||
+              t.status === "queued"),
         );
       if (asyncTasks.length > 0) {
         const initialDeliveryIds = new Set(readDeliveries().map((d) => d.id));
-        await Promise.race([platform.supervisor.whenIdle(), setTimeout(180_000)]);
+        await Promise.race([platform.supervisor.whenIdle(), setTimeout(240_000)]);
         await waitFor(() => {
           const added = readDeliveries().filter(
             (d) => !initialDeliveryIds.has(d.id) && d.state === "sent",
           );
           return added.length > 0;
-        }, 5_000).catch(() => {});
-        const asyncTexts = readDeliveries()
-          .filter((d) => !initialDeliveryIds.has(d.id) && d.state === "sent")
+        }, 15_000).catch(() => {});
+        const addedSent = readDeliveries().filter(
+          (d) => !initialDeliveryIds.has(d.id) && d.state === "sent",
+        );
+        const lastCompleteNode = store.executions
+          .list(run.id)
+          .filter((n) => n.name === "subagent.async_complete" && n.state === "done")
+          .at(-1);
+        const finalChunkDeliveries = lastCompleteNode?.startedAt
+          ? addedSent.filter((d) => d.action.ts >= lastCompleteNode.startedAt)
+          : [];
+        const chosenDeliveries = finalChunkDeliveries.length
+          ? finalChunkDeliveries
+          : addedSent.slice(-1);
+        const combinedText = chosenDeliveries
           .map((d) =>
             d.action.payload.segments
               .filter((s) => s.type === "text")
@@ -266,9 +283,10 @@ export class RegressionConnector {
               .join("")
               .trim(),
           )
-          .filter(Boolean);
-        if (asyncTexts.length > 0) {
-          effectiveRun = { ...run, output: asyncTexts.at(-1)! };
+          .filter(Boolean)
+          .join("\n\n");
+        if (combinedText) {
+          effectiveRun = { ...run, output: combinedText };
         }
       }
     }

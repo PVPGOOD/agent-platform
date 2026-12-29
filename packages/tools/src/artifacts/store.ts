@@ -418,11 +418,22 @@ export class ToolArtifactStore {
       }
     }
     if (target === undefined) {
+      const hints: string[] = [];
+      const trimmedPath = input.jsonPath?.trim() ?? "";
+      const parentPath = trimmedPath.replace(/\.[^.[\]]+$/, "");
+      if (parentPath && parentPath !== trimmedPath) {
+        const parentVal = resolveJsonPath(data, parentPath);
+        if (parentVal && typeof parentVal === "object" && !Array.isArray(parentVal)) {
+          const parentKeys = Object.keys(parentVal as Record<string, unknown>).slice(0, 12);
+          if (parentKeys.length) hints.push(`"${parentPath}" 可用字段：${parentKeys.join(", ")}`);
+        }
+      }
       const available =
         data && typeof data === "object" && !Array.isArray(data)
           ? Object.keys(data as Record<string, unknown>).slice(0, 12)
           : [];
-      const hint = available.length ? `（可用顶层路径：${available.join(", ")}）` : "";
+      if (available.length) hints.push(`可用顶层路径：${available.join(", ")}`);
+      const hint = hints.length ? `（${hints.join("；")}）` : "";
       throw new Error(`在 ${input.artifactId} 中未找到路径 "${input.jsonPath}"${hint}`);
     }
     const allLines =

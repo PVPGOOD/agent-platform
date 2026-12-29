@@ -14,10 +14,15 @@ import {
   type ToolCatalogEntry,
 } from "@agent-platform/tools";
 import { z } from "zod";
+import { EXECUTION_GUARDRAILS } from "./execution-guardrails.js";
 import { ExecutionBudgetError, type TraceSink } from "./runner.js";
 
 const MAX_SUBAGENT_RETURN_CHARS = 12_000;
-const WORKER_INLINE_THRESHOLD_CHARS = 12_000;
+// Derive worker inline cap from the unified runtime tool-result guardrail (50% = 32KB)
+// instead of a tight hardcoded 12KB cutoff that forces redundant artifact_read/grep round-trips.
+const WORKER_INLINE_THRESHOLD_CHARS = Math.floor(
+  EXECUTION_GUARDRAILS.maxToolResultCharacters * 0.5,
+);
 
 export function isMcpOffloadTool(toolName: string, entry?: ToolCatalogEntry): boolean {
   if (toolName === "tool_exec") return true;
@@ -31,8 +36,9 @@ export function mcpOffloadOptions(
   args?: unknown,
 ): MaybeOffloadOptions | undefined {
   const category = entry?.contract.category;
-  // Keep compact structured results (search lists, focused source slices, ops JSON, script outputs)
-  // inline up to 12KB to eliminate mandatory artifact_read round-trips. Only offload genuinely large payloads.
+  // Keep structured results (search lists, focused source slices, ops JSON, script outputs)
+  // inline up to WORKER_INLINE_THRESHOLD_CHARS (derived from maxToolResultCharacters) to avoid
+  // redundant artifact_read/grep round-trips; only offload genuinely oversized payloads.
   const focus =
     args && typeof args === "object" && "focus" in args && typeof args.focus === "string"
       ? args.focus
@@ -138,12 +144,21 @@ export function sanitizeToolError(error: unknown): string {
     if (/\bfetch failed\b|ECONNREFUSED|ENOTFOUND|ECONNRESET/i.test(raw)) {
       return "远端网络连接失败，请稍后重试或改用其他来源";
     }
+    if (code === "ENOENT" || /\bENOENT\b|no such file or directory/i.test(raw)) {
+      return "目标文件或目录不存在，请先用 sandbox_grep 或 sandbox_repo_topology 核实路径";
+    }
+    if (code === "EISDIR" || /\bEISDIR\b|illegal operation on a directory/i.test(raw)) {
+      return "目标是目录而非文件，请改用 sandbox_repo_topology 或指定具体文件路径";
+    }
+    if (code === "EACCES" || code === "EPERM") {
+      return "目标路径无访问权限，请检查工作区路径边界";
+    }
     const httpMatch = /\b(?:HTTP|status(?:\s+code)?)\s*[:=]?\s*(4\d\d|5\d\d)\b/i.exec(raw);
     if (httpMatch) {
       return `远端接口返回 HTTP ${httpMatch[1]}，请改用其他来源或跳过该目标`;
     }
     if (
-      /^解压失败|代码符号分析失败|生成项目拓扑失败|生成调用链失败|工作目录|未找到|找不到|不存在|无效的|沙箱|路径|分支|不能包含|不支持|上限|截断|脚本|jsonPath|artifactId|recordId|Division by zero|Non-finite/i.test(
+      /^解压失败|代码符号分析失败|生成项目拓扑失败|生成调用链失败|工作目录|工作区|未找到|找不到|不存在|无效的|沙箱|路径|分支|不能包含|不支持|上限|截断|脚本|jsonPath|artifactId|recordId|Division by zero|Non-finite/i.test(
         raw,
       )
     ) {

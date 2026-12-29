@@ -31,6 +31,9 @@ import {
   sandboxGitPrepareDescription,
   sandboxGitPrepareInput,
   sandboxGitPrepareName,
+  sandboxGrepDescription,
+  sandboxGrepInput,
+  sandboxGrepName,
   sandboxHostExecDescription,
   sandboxHostExecInput,
   sandboxHostExecName,
@@ -43,6 +46,9 @@ import {
   sandboxReadFileDescription,
   sandboxReadFileInput,
   sandboxReadFileName,
+  sandboxReadFilesDescription,
+  sandboxReadFilesInput,
+  sandboxReadFilesName,
   sandboxRepoTopologyDescription,
   sandboxRepoTopologyInput,
   sandboxRepoTopologyName,
@@ -97,11 +103,27 @@ export async function callSandboxMcp(
     }),
   );
   server.registerTool(
+    sandboxGrepName,
+    { description: sandboxGrepDescription, inputSchema: sandboxGrepInput },
+    async (args) => ({
+      content: [{ type: "text", text: JSON.stringify(await client.grep(args, options, signal)) }],
+    }),
+  );
+  server.registerTool(
     sandboxReadFileName,
     { description: sandboxReadFileDescription, inputSchema: sandboxReadFileInput },
     async (args) => ({
       content: [
         { type: "text", text: JSON.stringify(await client.readFile(args, options, signal)) },
+      ],
+    }),
+  );
+  server.registerTool(
+    sandboxReadFilesName,
+    { description: sandboxReadFilesDescription, inputSchema: sandboxReadFilesInput },
+    async (args) => ({
+      content: [
+        { type: "text", text: JSON.stringify(await client.readFiles(args, options, signal)) },
       ],
     }),
   );

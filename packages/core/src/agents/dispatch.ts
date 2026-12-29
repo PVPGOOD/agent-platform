@@ -154,7 +154,7 @@ export function createDispatcher({
       );
       return {
         sessionId,
-        workerSkills: new Set<string>(),
+        workerSkills: new Set<string>(guides.map((guide) => guide.name)),
         resumeSkills: previous?.skillKeys ?? [],
         checkpoints,
         control,
@@ -271,7 +271,12 @@ export function createDispatcher({
         return await attempt(child);
       } catch (firstError) {
         control.signal.throwIfAborted();
-        if (firstError instanceof ToolPolicyError || options.live?.question) throw firstError;
+        if (
+          firstError instanceof ToolPolicyError ||
+          firstError instanceof ExecutionBudgetError ||
+          options.live?.question
+        )
+          throw firstError;
         const remainingLedgerModels = Math.max(0, ledger.maxModelCalls - ledger.modelCalls);
         if (remainingLedgerModels < 2) throw firstError;
         const reason = firstError instanceof Error ? firstError.message : "unknown error";

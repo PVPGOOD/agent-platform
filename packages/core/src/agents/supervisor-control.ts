@@ -1,5 +1,6 @@
 import { now, type Role } from "@agent-platform/protocol";
 import type { AgentDefinition } from "@agent-platform/domains";
+import type { ModelMessage } from "@agent-platform/models";
 import type { ArchivedMessage, PlatformStore, SupervisedWorkerRecord } from "@agent-platform/store";
 import type { SteeringUrgency } from "../runs/steering.js";
 import {
@@ -29,6 +30,8 @@ export interface SupervisorControlHost {
     notifyUser: boolean,
   ): void;
   launchWorker(record: SupervisedWorkerRecord, opts: LaunchWorkerOptions): ActiveWorkerEntry;
+  getWarmTranscript?(workerId: string): ModelMessage[] | undefined;
+  registerResumeBatch?(runId: string, workerId: string): string;
 }
 
 function resolveTargetWorker(
@@ -204,29 +207,45 @@ export function executeSupervisorControl(
       };
     }
     const ts = now();
-    const resumedTask = request.message?.trim()
-      ? `${record.task}\n\n[续接补充] ${request.message.trim()}`
+    const isNewTurn = Boolean(ctx.runId && ctx.runId !== record.runId);
+    const trimmedMessage = request.message?.trim();
+    const resumedTask = trimmedMessage
+      ? isNewTurn
+        ? trimmedMessage
+        : `${record.task}\n\n[续接补充] ${trimmedMessage}`
       : record.task;
+    const targetRunId = ctx.runId || record.runId;
     // Preserve original actorId & role — resuming NEVER escalates privileges.
+    // Rebind runId + startedAt to the current turn so progress checks, execution nodes,
+    // originQuestion, and final deliveries attach cleanly to the follow-up turn.
     const resumedRecord: SupervisedWorkerRecord = {
       ...record,
+      runId: targetRunId,
       status: "running",
       task: resumedTask,
       dependsOn: [],
+      startedAt: ts,
       updatedAt: ts,
       endedAt: undefined,
       error: undefined,
     };
     host.store.subagents.upsertTask(resumedRecord);
+    const warmMessages = host.getWarmTranscript?.(record.workerId);
+    const resumeBatchId = targetRunId
+      ? host.registerResumeBatch?.(targetRunId, record.workerId)
+      : undefined;
     const entry = host.launchWorker(resumedRecord, {
       archived: ctx.archived,
       parentAgent: ctx.parentAgent,
       sandboxPaths: ctx.sandboxPaths,
+      ...(resumeBatchId ? { batchId: resumeBatchId } : {}),
       budget: request.budget,
       priorState: {
         previousOutput: record.output,
         previousMilestones: record.milestones,
         previousEvidenceJson: record.evidenceJson,
+        ...(warmMessages?.length ? { previousMessages: warmMessages } : {}),
+        ...(request.message?.trim() ? { resumeMessage: request.message.trim() } : {}),
       },
     });
     return {
