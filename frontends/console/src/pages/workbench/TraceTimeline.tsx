@@ -16,6 +16,7 @@ import {
   UsagePair,
   cacheRate,
   extractModelDecision,
+  formatBudgetCompact,
   kinds,
   recordedThinking,
   thinkingWasTruncated,
@@ -36,17 +37,37 @@ function CliToolRow({
   childCount?: number;
 }) {
   const isSkill = node.name === "skills_read";
+  const isSpawn = node.name === "subagent_spawn" || node.kind === "dispatch";
+  const isControl = node.name === "subagent_control";
   const skillNames = isSkill ? extractSkillNamesFromRequest(node.request) : [];
-  const label = isSkill ? "Read skills" : node.name;
-  const dispatchArgs =
-    node.kind === "dispatch" && node.request && typeof node.request === "object"
+  const label = isSkill
+    ? "Read skills"
+    : isSpawn
+      ? "Spawn subagent"
+      : isControl
+        ? "Control subagent"
+        : node.name;
+  const rawArgs =
+    node.request && typeof node.request === "object"
       ? (extractToolArgs(node.request) as Record<string, unknown>)
       : null;
-  const dispatchSummary = dispatchArgs
-    ? [dispatchArgs.template, dispatchArgs.plan, dispatchArgs.depth]
-        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-        .join(" · ")
-    : "";
+  const dispatchSummary =
+    isSpawn && rawArgs
+      ? [
+          typeof rawArgs.tier === "string" ? rawArgs.tier : "",
+          typeof rawArgs.mode === "string" ? rawArgs.mode : "",
+          rawArgs.budget && typeof rawArgs.budget === "object"
+            ? formatBudgetCompact(rawArgs.budget as Record<string, unknown>)
+            : "",
+          typeof rawArgs.task === "string" ? rawArgs.task.slice(0, 64) : "",
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : isControl && rawArgs
+        ? [rawArgs.action, rawArgs.workerId]
+            .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+            .join(" · ")
+        : "";
   const argPreview = isSkill
     ? skillNames.join(", ")
     : dispatchSummary
@@ -90,11 +111,17 @@ function ModelRound({ node, selection }: { node: ExecutionNodeView; selection: C
   const decisionHeader = (
     <span className="cli-decision-head">
       <Badge tone={decision.tone}>{decision.label}</Badge>
-      {decision.toolNames.length > 0 && (
-        <span className="cli-tool-arg" title={decision.toolNames.join(", ")}>
-          {decision.toolNames.slice(0, 3).join(", ")}
-          {decision.toolNames.length > 3 ? ` +${decision.toolNames.length - 3}` : ""}
+      {decision.detail ? (
+        <span className="cli-tool-arg" title={decision.detail}>
+          {decision.detail}
         </span>
+      ) : (
+        decision.toolNames.length > 0 && (
+          <span className="cli-tool-arg" title={decision.toolNames.join(", ")}>
+            {decision.toolNames.slice(0, 3).join(", ")}
+            {decision.toolNames.length > 3 ? ` +${decision.toolNames.length - 3}` : ""}
+          </span>
+        )
       )}
       {status && (
         <span className={node.state === "failed" ? "cli-err-tag" : undefined}>{status}</span>
@@ -174,6 +201,8 @@ export function SubagentSection({
   const chain = useMemo(() => groupToolChain(sub.steps), [sub.steps]);
   const mark = sub.usageEstimated ? "≈" : "";
 
+  const budgetText = formatBudgetCompact(sub.budget);
+
   return (
     <details open className="cli-subagent" aria-label={`子 Agent · ${sub.label}`}>
       <summary title={sub.task || undefined}>
@@ -182,6 +211,8 @@ export function SubagentSection({
           <span className="cli-tool-call">
             <span className="cli-subagent-label">Subagent</span>
             <strong className="cli-tool-name">{sub.label}</strong>
+            {sub.mode && <span className="chain-mini-tag">{sub.mode}</span>}
+            {budgetText && <span className="chain-mini-tag numeric">{budgetText}</span>}
             <span className={sub.state === "failed" ? "cli-err-tag" : "caption"}>{status}</span>
           </span>
           {sub.task && <span className="cli-tool-arg">{sub.task}</span>}

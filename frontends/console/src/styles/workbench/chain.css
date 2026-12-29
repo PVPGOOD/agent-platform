@@ -302,21 +302,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.cli-mode-badge {
-  font-size: 10px;
-  line-height: 1.4;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--surface-muted);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-.cli-mode-badge--offloaded {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
-  background: var(--accent-subtle);
-}
 .tok-pill {
   font-size: 10.5px;
   line-height: 1.4;
@@ -328,18 +313,6 @@
 .tok-pill--low {
   background: color-mix(in srgb, #16a34a 11%, transparent);
   color: #15803d;
-}
-.tok-pill--mid {
-  background: color-mix(in srgb, #d97706 13%, transparent);
-  color: #b45309;
-}
-.tok-pill--high {
-  background: color-mix(in srgb, var(--danger) 14%, transparent);
-  color: var(--danger);
-}
-.tok-pill--out {
-  background: var(--accent-subtle);
-  color: var(--accent);
 }
 .cli-dur {
   font-size: var(--text-xs);
@@ -374,6 +347,90 @@
   gap: var(--space-2);
   padding-bottom: var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
+}
+.chain-overview-strip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.chain-overview-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+.chain-overview-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 82px;
+  padding-top: 2px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.chain-overview-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.chain-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface-muted);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.chain-pill:hover,
+.chain-pill.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+.chain-pill--skill {
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.chain-pill--danger {
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+.chain-pill-sub,
+.chain-pill-count {
+  color: var(--text-secondary);
+  font-size: 10.5px;
+}
+.chain-pill--danger .chain-pill-count {
+  color: var(--danger);
+}
+.chain-mini-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.chain-mini-tag--skill {
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--accent);
+}
+.subagent-journey-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 .subagent-journey-head {
   display: flex;

@@ -14,6 +14,7 @@ import {
 import {
   type ApiClient,
   type ExecutionNodeView,
+  type ExecutionView,
   type RunView,
 } from "@agent-platform/api-contracts";
 import { Button } from "../../components/ui/Button.js";
@@ -495,6 +496,8 @@ export function ExecutionInspector({
   autoFollowing = false,
   wide = false,
   onToggleWide,
+  loadRun,
+  cacheKey,
 }: {
   api: ApiClient;
   runId: string;
@@ -503,6 +506,8 @@ export function ExecutionInspector({
   autoFollowing?: boolean;
   wide?: boolean;
   onToggleWide?(): void;
+  loadRun?: (runId: string) => Promise<{ execution: ExecutionView; run: RunView }>;
+  cacheKey?: string;
 }) {
   const [view, setView] = useState<"chain" | "raw">("chain");
   const [selectedId, setSelectedId] = useState("");
@@ -557,11 +562,12 @@ export function ExecutionInspector({
   const pollInterval = settledRunId === runId ? undefined : 750;
   const resource = useResource(
     useCallback(async () => {
+      if (loadRun) return loadRun(runId);
       const [execution, run] = await Promise.all([api.execution(runId), api.run(runId)]);
       return { execution, run };
-    }, [api, runId]),
+    }, [api, runId, loadRun]),
     pollInterval,
-    { scope: api, key: `inspector:${runId}` },
+    { scope: api, key: cacheKey ? `${cacheKey}:${runId}` : `inspector:${runId}` },
   );
 
   const run = resource.data?.run;
@@ -829,9 +835,13 @@ export function ExecutionInspector({
             {view === "chain" && hierarchy ? (
               <div className="inspector-chain">
                 <section className="inspector-section inspector-main-chain" aria-label="主 Agent">
-                  {hierarchy.subagents.length > 0 && (
+                  {(hierarchy.subagents.length > 0 ||
+                    hierarchy.skillsRead.length > 0 ||
+                    hierarchy.toolSummary.length > 0) && (
                     <SubagentJourneyStrip
                       subagents={hierarchy.subagents}
+                      skillsRead={hierarchy.skillsRead}
+                      toolSummary={hierarchy.toolSummary}
                       selectedId={selectedNode?.id ?? ""}
                       activeLane={
                         focusedSubagent

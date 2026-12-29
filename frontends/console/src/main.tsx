@@ -13,6 +13,7 @@ import "./styles/identities.css";
 import "./styles/tools.css";
 import "./styles/runs.css";
 import "./styles/usage.css";
+import "./styles/regression.css";
 import "./styles/workbench.css";
 import "./styles/login.css";
 
