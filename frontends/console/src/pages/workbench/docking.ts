@@ -5,7 +5,7 @@ export type Dock = Panel | Branch;
 export type Box = { x: number; y: number; w: number; h: number };
 export const defaultDock: Dock = {
   axis: "x",
-  ratio: 42,
+  ratio: 48,
   first: "chat",
   second: { axis: "y", ratio: 33, first: "trace", second: "sandbox" },
 };
@@ -66,8 +66,8 @@ export function hitZone(box: Box, x: number, y: number): Zone {
 type Divider = { box: Box; branch: Branch; size: number; value: number; min: number; max: number };
 type Dimensions = { w: number; h: number };
 const limits: Record<Panel, Dimensions> = {
-  chat: { w: 345, h: 415 },
-  trace: { w: 290, h: 150 },
+  chat: { w: 360, h: 415 },
+  trace: { w: 300, h: 150 },
   sandbox: { w: 390, h: 375 },
 };
 // Omit hidden leaves only while measuring. Each separator keeps its original branch identity.

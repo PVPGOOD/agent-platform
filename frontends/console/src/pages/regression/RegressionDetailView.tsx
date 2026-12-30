@@ -207,7 +207,15 @@ export function RegressionDetailView({
           <span>
             缓存 {detail.avgCacheHitRate != null ? formatPercent(detail.avgCacheHitRate) : "—"}
           </span>
-          <span>平均耗时 {formatDuration(detail.avgDeliveryMs ?? undefined)}</span>
+          <span>
+            用户等待{" "}
+            {detail.avgFinalAnswerWaitMs != null
+              ? `首响 ${formatDuration(detail.avgFirstVisibleWaitMs ?? undefined)} / 终答 ${formatDuration(detail.avgFinalAnswerWaitMs)}`
+              : formatDuration(detail.avgDeliveryMs ?? undefined)}
+          </span>
+          {detail.maxFinalAnswerWaitMs != null && (
+            <span>峰值 {formatDuration(detail.maxFinalAnswerWaitMs)}</span>
+          )}
           {detail.cacheAlertCount > 0 && <span>⚠ {detail.cacheAlertCount} 预警</span>}
           {isRunning && <span>已运行 {fmtElapsed(detail.createdAt, nowMs)}</span>}
         </div>
@@ -314,7 +322,9 @@ export function RegressionDetailView({
                             {formatTokens(entry.result.metrics.outputTokens)}
                           </span>
                           <span>
-                            {formatDuration(entry.result.metrics.deliveryMs ?? undefined)}
+                            {entry.result.metrics.userWait?.avgFinalAnswerWaitMs != null
+                              ? `等 ${formatDuration(entry.result.metrics.userWait.avgFirstVisibleWaitMs ?? undefined)}/${formatDuration(entry.result.metrics.userWait.avgFinalAnswerWaitMs)}`
+                              : formatDuration(entry.result.metrics.deliveryMs ?? undefined)}
                           </span>
                           {entry.result.cacheAlerts.length > 0 && (
                             <span>⚠ {entry.result.cacheAlerts.length}</span>
@@ -413,6 +423,55 @@ export function RegressionDetailView({
                         {a.suggestion ? `（建议：${a.suggestion}）` : ""}
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {activeEntry.result && activeEntry.result.metrics.userWait && (
+                  <div className="regression-budget-strip caption numeric">
+                    <span className="regression-budget-pill">
+                      <code>外部用户等待</code>
+                      <span>{activeEntry.result.metrics.userWait.turnCount} 轮</span>
+                      <span>
+                        均首响{" "}
+                        {formatDuration(
+                          activeEntry.result.metrics.userWait.avgFirstVisibleWaitMs ?? undefined,
+                        )}
+                      </span>
+                      <span>
+                        均终答{" "}
+                        {formatDuration(
+                          activeEntry.result.metrics.userWait.avgFinalAnswerWaitMs ?? undefined,
+                        )}
+                      </span>
+                      <span>
+                        峰值终答{" "}
+                        {formatDuration(
+                          activeEntry.result.metrics.userWait.maxFinalAnswerWaitMs ?? undefined,
+                        )}
+                      </span>
+                      <span>
+                        最大静默{" "}
+                        {formatDuration(
+                          activeEntry.result.metrics.userWait.maxSilenceGapMs ?? undefined,
+                        )}
+                      </span>
+                    </span>
+                    {activeEntry.result.turns
+                      .filter((t) => t.expected === "reply")
+                      .map((t, idx) => (
+                        <span key={t.runId ?? idx} className="regression-budget-pill">
+                          <code>R{idx + 1}</code>
+                          <span>
+                            首响 {formatDuration(t.firstVisibleWaitMs ?? t.deliveryMs ?? undefined)}
+                          </span>
+                          <span>
+                            终答 {formatDuration(t.finalAnswerWaitMs ?? t.deliveryMs ?? undefined)}
+                          </span>
+                          {t.visibleReplyCount != null && t.visibleReplyCount > 1 && (
+                            <span>{t.visibleReplyCount} 条</span>
+                          )}
+                        </span>
+                      ))}
                   </div>
                 )}
 

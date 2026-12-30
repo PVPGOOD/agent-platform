@@ -279,7 +279,15 @@ export function RegressionListView({
                             ? formatPercent(report.avgCacheHitRate)
                             : "—"}
                         </span>
-                        <span>平均耗时 {formatDuration(report.avgDeliveryMs ?? undefined)}</span>
+                        <span>
+                          用户等待{" "}
+                          {report.avgFinalAnswerWaitMs != null
+                            ? `首响 ${formatDuration(report.avgFirstVisibleWaitMs ?? undefined)} / 终答 ${formatDuration(report.avgFinalAnswerWaitMs)}`
+                            : formatDuration(report.avgDeliveryMs ?? undefined)}
+                        </span>
+                        {report.maxFinalAnswerWaitMs != null && (
+                          <span>峰值 {formatDuration(report.maxFinalAnswerWaitMs)}</span>
+                        )}
                         {report.cacheAlertCount > 0 && <span>⚠ {report.cacheAlertCount} 预警</span>}
                         {isRunning && <span>已运行 {fmtElapsed(report.createdAt, nowMs)}</span>}
                       </div>

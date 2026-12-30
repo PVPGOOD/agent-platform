@@ -16,6 +16,7 @@ import {
 import { z } from "zod";
 import { EXECUTION_GUARDRAILS } from "./execution-guardrails.js";
 import { ExecutionBudgetError, type TraceSink } from "./runner.js";
+export { ConversationReadCachePool, TtlReadCache } from "./read-cache.js";
 
 const MAX_SUBAGENT_RETURN_CHARS = 12_000;
 // Derive worker inline cap from the unified runtime tool-result guardrail (50% = 32KB)

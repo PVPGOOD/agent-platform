@@ -74,9 +74,24 @@ export const regressionTurnSummarySchema = z.object({
   answer: z.string().nullable(),
   scene: z.string().nullable(),
   deliveryMs: z.number().nullable(),
+  firstVisibleWaitMs: z.number().nullable().optional(),
+  finalAnswerWaitMs: z.number().nullable().optional(),
+  maxSilenceGapMs: z.number().nullable().optional(),
+  visibleReplyCount: z.number().optional(),
   deliveryStates: z.array(z.string()),
   toolCount: z.number(),
   modelCallCount: z.number(),
+});
+
+export const regressionUserWaitSummarySchema = z.object({
+  turnCount: z.number(),
+  avgFirstVisibleWaitMs: z.number().nullable(),
+  maxFirstVisibleWaitMs: z.number().nullable(),
+  avgFinalAnswerWaitMs: z.number().nullable(),
+  p95FinalAnswerWaitMs: z.number().nullable(),
+  maxFinalAnswerWaitMs: z.number().nullable(),
+  maxSilenceGapMs: z.number().nullable(),
+  totalFinalAnswerWaitMs: z.number(),
 });
 
 export const regressionScenarioResultSchema = z.object({
@@ -103,6 +118,7 @@ export const regressionScenarioResultSchema = z.object({
     outputTokensPerSec: z.number().nullable(),
     cachedInputTokens: z.number().nullable(),
     cacheHitRate: z.number().nullable(),
+    userWait: regressionUserWaitSummarySchema.optional(),
   }),
   cacheAlerts: z.array(regressionCacheAlertSchema),
   failedSteps: z.array(
@@ -156,6 +172,9 @@ export const regressionReportSummarySchema = z.object({
   totalOutputTokens: z.number(),
   avgCacheHitRate: z.number().nullable(),
   avgDeliveryMs: z.number().nullable(),
+  avgFirstVisibleWaitMs: z.number().nullable().optional(),
+  avgFinalAnswerWaitMs: z.number().nullable().optional(),
+  maxFinalAnswerWaitMs: z.number().nullable().optional(),
   cacheAlertCount: z.number(),
 });
 

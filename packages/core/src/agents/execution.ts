@@ -2,6 +2,7 @@ import { hasRole, type Role } from "@agent-platform/protocol";
 import type { ModelTool } from "@agent-platform/models";
 import { restoreGuides } from "./skill-reuse.js";
 import type { LiveRun, WorkerControl } from "./live-run.js";
+import { SubagentControlAction, SubagentResultStatus, WorkerMode } from "./supervisor-enums.js";
 import type { SubagentSupervisor } from "./subagent-supervisor.js";
 import { createDispatcher } from "./dispatch.js";
 import {
@@ -88,6 +89,7 @@ export interface ExecutionOptions {
 
   toolUseLimits?: ReadonlyMap<string, number> | undefined;
   sessions?: Map<string, SubagentSession>;
+  readCache?: Map<string, Promise<unknown>> | undefined;
   mainGuides?: { keys: Set<string>; tail: string | undefined };
   workerSkills?: Set<string>;
   onGuideRead?: (names: string[]) => void;
@@ -142,7 +144,7 @@ export function createExecution(
   },
 ): ExecutionEnvironment {
   const artifacts = parent?.artifacts ?? new ToolArtifactStore(runId);
-  const readCache = parent?.readCache ?? new Map<string, Promise<unknown>>();
+  const readCache = parent?.readCache ?? options.readCache ?? new Map<string, Promise<unknown>>();
   const refTable = parent?.refTable ?? new PayloadRefTable();
   const lazyRuntime = new LazyToolRuntime(catalog);
   const lazyToolNames = new Set(
@@ -310,21 +312,25 @@ export function createExecution(
       ),
     subagentSpawn: async (input, toolContext) => {
       const tasks = input.tasks?.length ? input.tasks : input.task ? [input.task] : [];
-      if (!tasks.length) return { status: "invalid", gap: "必须提供 task 或 tasks" };
-      const mode = input.mode ?? "sync";
+      if (!tasks.length)
+        return { status: SubagentResultStatus.Invalid, gap: "必须提供 task 或 tasks" };
+      const mode = input.mode ?? WorkerMode.Sync;
       const useSupervisor =
-        mode === "async" ||
-        mode === "verify_silent" ||
+        mode === WorkerMode.Async ||
+        mode === WorkerMode.VerifySilent ||
         Boolean(input.dependsOn?.length) ||
         Boolean(input.pipeline);
       if (useSupervisor) {
         if (!options.supervisor) {
-          return { status: "unavailable", gap: "当前运行未启用会话级 SubagentSupervisor" };
+          return {
+            status: SubagentResultStatus.Unavailable,
+            gap: "当前运行未启用会话级 SubagentSupervisor",
+          };
         }
         return options.supervisor.spawnAsync(
           {
             tier: input.tier,
-            mode: mode === "sync" ? "async" : mode,
+            mode: mode === WorkerMode.Sync ? WorkerMode.Async : mode,
             tasks,
             toolGroups: input.toolGroups,
             skills: input.skills,
@@ -367,28 +373,41 @@ export function createExecution(
           sandboxPaths: options.sandboxPaths,
         });
         const notFound =
-          res && typeof res === "object" && "status" in res && res.status === "not_found";
+          res &&
+          typeof res === "object" &&
+          "status" in res &&
+          res.status === SubagentResultStatus.NotFound;
         if (!notFound) return res;
       }
-      if (input.action === "list") return { status: "ok", workers: live?.preview ?? [] };
+      if (input.action === SubagentControlAction.List)
+        return { status: SubagentResultStatus.Ok, workers: live?.preview ?? [] };
       const worker = input.workerId ? live?.worker(input.workerId) : undefined;
       if (worker) {
-        if (input.action === "inspect") return { status: "ok", worker: worker.preview() };
-        if (input.action === "steer") {
-          if (!input.message?.trim()) return { status: "invalid", gap: "steer 必须提供 message" };
+        if (input.action === SubagentControlAction.Inspect)
+          return { status: SubagentResultStatus.Ok, worker: worker.preview() };
+        if (input.action === SubagentControlAction.Steer) {
+          if (!input.message?.trim())
+            return { status: SubagentResultStatus.Invalid, gap: "steer 必须提供 message" };
           worker.append(input.message.trim(), "interrupt");
-          return { status: "steered", workerId: worker.id };
+          return { status: SubagentResultStatus.Steered, workerId: worker.id };
         }
-        if (input.action === "pause" || input.action === "finalize") {
+        if (
+          input.action === SubagentControlAction.Pause ||
+          input.action === SubagentControlAction.Finalize
+        ) {
           return worker.stop(input.action);
         }
-        if (input.action === "cancel") return worker.stop("destroy");
+        if (input.action === SubagentControlAction.Cancel) return worker.stop("destroy");
       }
       if (input.workerId && sessions.has(input.workerId)) {
         const sessionId = input.workerId;
-        if (input.action === "resume") {
+        if (input.action === SubagentControlAction.Resume) {
           const task = input.message?.trim();
-          if (!task) return { status: "invalid", gap: "resume 必须提供 message 说明续接目标" };
+          if (!task)
+            return {
+              status: SubagentResultStatus.Invalid,
+              gap: "resume 必须提供 message 说明续接目标",
+            };
           return withSession(sessionId, async (session) =>
             dispatch(
               session.template,
@@ -399,17 +418,17 @@ export function createExecution(
             ),
           );
         }
-        if (input.action === "cancel") {
+        if (input.action === SubagentControlAction.Cancel) {
           return withSession(sessionId, async () => {
             if (!store.subagents.close(sessionId, archived.conversationKey, actorId))
-              return { status: "unavailable" };
+              return { status: SubagentResultStatus.Unavailable };
             sessions.delete(sessionId);
             trace("subagent.destroy", sessionId);
-            return { status: "cancelled", sessionId };
+            return { status: SubagentResultStatus.Cancelled, sessionId };
           });
         }
       }
-      return { status: "not_found", gap: "当前无匹配的运行中或可续接子任务" };
+      return { status: SubagentResultStatus.NotFound, gap: "当前无匹配的运行中或可续接子任务" };
     },
     send: async (text, choices) =>
       live && (!choices || context.allowedTools.includes("subagent_spawn"))

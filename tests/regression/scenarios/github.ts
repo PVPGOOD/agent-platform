@@ -340,4 +340,255 @@ export const github: readonly Scenario[] = [
     })),
     checkAnswer: () => [],
   }),
+  defineScenario({
+    id: "gh-multiturn-8-github-models-news",
+    suite: "github",
+    prompt:
+      "8 轮连续对话（GitHub 仓查证 → 源码/提交追问 → 切题 AI 模型/新闻 → 连续追问 → 闲聊不误派 → 跨轮复盘）：重点观测外部用户每轮等待时间与主/子交接开销",
+    checkPersona: true,
+    turns: [
+      {
+        userId: "uid-gh-8t",
+        nickname: "小川",
+        mentionBot: true,
+        text: "帮我看看 https://github.com/honojs/hono 这个仓库最近在维护什么，核心定位和近期发版节奏怎么样？",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (
+            !tools.some(
+              (t) =>
+                (t.name.startsWith("github_") ||
+                  t.name.startsWith("sandbox_") ||
+                  t.name === "subagent_spawn" ||
+                  t.name === "web_fetch") &&
+                t.state === "done",
+            )
+          )
+            failures.push("R1 未核实 honojs/hono 仓库动态");
+          if (!/Hono/i.test(answer)) failures.push("R1 未涵盖 Hono");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-gh-8t",
+        nickname: "小川",
+        mentionBot: true,
+        text: "追问下，它路由默认用的哪个实现（RegExpRouter 还是 SmartRouter），和普通 Trie 路由比优势在哪？",
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (!/SmartRouter|RegExpRouter|LinearRouter|TrieRouter/i.test(answer))
+            failures.push("R2 未说明 Hono 路由实现机制");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-gh-8t",
+        nickname: "小川",
+        mentionBot: true,
+        text: "再顺手帮我瞄一眼 https://github.com/fastify/fastify 最近一个月的维护节奏，跟 Hono 的运行时定位差在哪？",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (
+            !tools.some(
+              (t) =>
+                (t.name.startsWith("github_") ||
+                  t.name.startsWith("sandbox_") ||
+                  t.name === "subagent_spawn" ||
+                  t.name === "web_fetch") &&
+                t.state === "done",
+            )
+          )
+            failures.push("R3 未核实 fastify 近期动态");
+          if (!/Fastify/i.test(answer) || !/Node|Edge|Cloudflare|Web\s*Standard/i.test(answer))
+            failures.push("R3 未对比 Fastify 与 Hono 的运行时定位差异");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-gh-8t",
+        nickname: "小川",
+        mentionBot: true,
+        text: "切个话题，帮我查下最近一周 AI 模型圈或者开源大模型有什么值得看的新动态，给两三条带出处链接就行",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (
+            !tools.some(
+              (t) =>
+                (t.name === "web_search" ||
+                  t.name === "web_fetch" ||
+                  t.name === "info_digest" ||
+                  t.name === "subagent_spawn") &&
+                t.state === "done",
+            )
+          )
+            failures.push("R4 未检索近期 AI 模型动态");
+          if (urls(answer).length < 1) failures.push("R4 缺少来源链接");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-gh-8t",
+        nickname: "小川",
+        mentionBot: true,
+        text: "挑你刚才说的第一条再展开两句，对普通开发者日常写代码或调 API 有啥直接影响？",
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (answer.length < 40) failures.push("R5 追问展开过短");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-gh-8t",
+        nickname: "小川",
+        mentionBot: true,
+        text: "对了，单纯从工程经验聊一句：如果我在 Node 24 里写个内网 API 服务，Hono 和 Fastify 二选一你更推荐哪个？不用查网，直接说想法",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (tools.some((t) => t.name === "web_search" || t.name === "web_fetch"))
+            failures.push("R6 明确要求不用查网却误触发联网工具");
+          if (!/Fastify|Hono/i.test(answer)) failures.push("R6 未给出选型建议");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-gh-8t",
+        nickname: "小川",
+        mentionBot: true,
+        text: "行，帮我把 Fastify 和 Hono 在 Node 24 下的核心取舍压成一个 3 行以内的极简对比表",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (tools.some((t) => t.name === "web_search" || t.name === "web_fetch"))
+            failures.push("R7 整理已有结论不应重新联网");
+          if (!/\|/.test(answer)) failures.push("R7 未按要求输出 Markdown 对比表");
+          return failures;
+        },
+      },
+      {
+        userId: "uid-gh-8t",
+        nickname: "小川",
+        mentionBot: true,
+        text: "最后帮我用两句话总结一下今天聊过的两个仓库和那条 AI 动态的共同趋势，收个尾～",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (tools.some((t) => t.name === "web_search" || t.name === "web_fetch"))
+            failures.push("R8 复盘总结不应重新联网");
+          if (!/Hono/i.test(answer) || !/Fastify/i.test(answer))
+            failures.push("R8 复盘遗漏了前文聊过的 Hono / Fastify");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+    ],
+    checkAnswer: () => [],
+  }),
+  defineScenario({
+    id: "human-natural-dev-chat-multiturn",
+    suite: "github",
+    prompt:
+      "自然人类多轮技术闲聊（零提示词/零工具暗示）：多生态版本核对（Spring Boot / Node / NuGet）+ Drizzle vs Prisma + 自然追问迁移 + 直接决策 + 收尾",
+    checkPersona: true,
+    turns: [
+      {
+        userId: "uid-nat-dev",
+        nickname: "老周",
+        mentionBot: true,
+        text: "最近项目准备升下依赖，Spring Boot 和 Node 现在最新的稳定版大概到多少了？另外 C# 那边 NuGet 上的 Newtonsoft.Json 还有在更吗，现在最新版是啥",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (
+            !tools.some(
+              (t) =>
+                (t.name === "runtime_release_info" ||
+                  t.name === "pkg_registry_lookup" ||
+                  t.name === "web_fetch" ||
+                  t.name === "web_fetch_batch" ||
+                  t.name === "web_search" ||
+                  t.name === "subagent_spawn") &&
+                t.state === "done",
+            )
+          )
+            failures.push("R1 未核实官方版本数据");
+          if (!/Spring\s*Boot/i.test(answer) || !/\b[34]\.\d+\.\d+/.test(answer))
+            failures.push("R1 未给出核实后的 Spring Boot 稳定版本号");
+          if (!/Node/i.test(answer) || !/v?2[0-9]\.\d+/i.test(answer))
+            failures.push("R1 未给出核实后的 Node.js 稳定/LTS 版本号");
+          if (!/Newtonsoft\.Json/i.test(answer) || !/1[3-9]\.\d+\.\d+/.test(answer))
+            failures.push("R1 未给出核实后的 Newtonsoft.Json 版本号");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-nat-dev",
+        nickname: "老周",
+        mentionBot: true,
+        text: "顺便问下，我们有个新写的 TypeScript 小后台，我看最近好多人都在推 Drizzle ORM，这东西跟 Prisma 比到底轻在哪啊",
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (!/Drizzle/i.test(answer) || !/Prisma/i.test(answer))
+            failures.push("R2 未对比 Drizzle 与 Prisma");
+          if (!/SQL|二进制|引擎|Rust|体积|冷启动|TypeScript|schema|轻量/i.test(answer))
+            failures.push("R2 未说清 Drizzle 相比 Prisma 的核心轻量差异");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-nat-dev",
+        nickname: "老周",
+        mentionBot: true,
+        text: "那它平时改表结构和跑数据库迁移顺手吗，线上用会不会容易踩坑",
+        checkTurn(answer) {
+          const failures: string[] = [];
+          if (!/drizzle-kit|push|generate|migrate|迁移|SQL/i.test(answer))
+            failures.push(
+              "R3 未结合 Drizzle 迁移机制（drizzle-kit / push / generate / migrate）作答",
+            );
+          if (answer.length < 60) failures.push("R3 回答过短，未给出实质体验与注意项");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-nat-dev",
+        nickname: "老周",
+        mentionBot: true,
+        text: "懂了，我这个内网管理后台也就十几张表，团队才三个人，感觉直接 Drizzle 配 SQLite 应该挺顺手的？",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (tools.some((t) => t.name === "subagent_spawn" || t.name === "web_search"))
+            failures.push("R4 已有足够上下文与工程常识，不应重派子代理或重新搜网");
+          if (!/SQLite|Drizzle|WAL|备份|并发|足够|顺手|稳/i.test(answer))
+            failures.push("R4 未针对 Drizzle + SQLite 场景给出直接建议");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+      {
+        userId: "uid-nat-dev",
+        nickname: "老周",
+        mentionBot: true,
+        text: "行，心里有底了，那我先照这个思路搭个架子，回头真遇到坑再来找你",
+        checkTurn(answer, tools) {
+          const failures: string[] = [];
+          if (
+            tools.some(
+              (t) =>
+                t.name === "subagent_spawn" || t.name === "web_search" || t.name === "web_fetch",
+            )
+          )
+            failures.push("R5 简短收尾闲聊不应触发任何联网或子代理工具");
+          failures.push(...checkPersonaVoice(answer));
+          return failures;
+        },
+      },
+    ],
+    checkAnswer: () => [],
+  }),
 ];

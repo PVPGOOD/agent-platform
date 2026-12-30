@@ -16,6 +16,13 @@ import { createExecutionLedger } from "./execution-guardrails.js";
 import type { MemoryService } from "./memory-service.js";
 import { ExecutionBudgetError } from "./runner.js";
 import {
+  ProgressTriggerReasonEnum,
+  SUPERVISOR_LIMITS,
+  WorkerMode,
+  WorkerStatus,
+  WorkerTier,
+} from "./supervisor-enums.js";
+import {
   buildWorkerHandoffPayload,
   safeParseJson,
   type ActiveWorkerEntry,
@@ -205,7 +212,8 @@ export async function executeSupervisedWorker(
 
     const ledger = createExecutionLedger();
     const artifacts = new ToolArtifactStore(`${record.runId}-${record.workerId.slice(0, 8)}`);
-    const readCache = new Map<string, Promise<unknown>>();
+    const readCache =
+      host.deps.readCacheFor?.(record.conversationKey, role) ?? new Map<string, Promise<unknown>>();
     const refTable = new PayloadRefTable();
 
     let lastCheckedCheckpoints = 0;
@@ -260,21 +268,27 @@ export async function executeSupervisedWorker(
     };
 
     // Lightweight adaptive long-wait watchdog for stateless IM connectors (e.g. QQ).
-    // Fires every 10s; the per-worker ProgressDecisionStateMachine gates first wake at ~15s
-    // and adapts subsequent wakes to the model's own `nextCheckSeconds` cadence.
+    // Starts for both `async` and `sync` (which may auto-promote to `async` mid-flight);
+    // gates dynamically on `record.mode === "async"` inside the tick.
     const waitTimer =
-      record.mode === "async"
+      record.mode === WorkerMode.Async || record.mode === WorkerMode.Sync
         ? setInterval(() => {
-            if (control.signal.aborted || host.rootSignal.aborted) return;
+            if (
+              record.mode !== WorkerMode.Async ||
+              control.signal.aborted ||
+              host.rootSignal.aborted
+            ) {
+              return;
+            }
             syncLiveEvidence();
             host.appendMilestone(
               entry,
               `stage_check: reason=long_wait; checkpoints=${checkpoints.length}`,
               "info",
               true,
-              "long_wait",
+              ProgressTriggerReasonEnum.LongWait,
             );
-          }, 10_000)
+          }, SUPERVISOR_LIMITS.workerWatchdogTickMs)
         : null;
     waitTimer?.unref?.();
 
@@ -339,14 +353,14 @@ export async function executeSupervisedWorker(
       checkpoints: checkpoints.slice(-4),
       ...scope,
     });
-    record.status = "done";
+    record.status = WorkerStatus.Done;
     record.updatedAt = now();
     record.endedAt = record.updatedAt;
     host.deps.store.subagents.upsertTask(record);
 
     if (
-      record.tier === "fast" &&
-      record.pipeline?.escalateTo === "heavy" &&
+      record.tier === WorkerTier.Fast &&
+      record.pipeline?.escalateTo === WorkerTier.Heavy &&
       !host.rootSignal.aborted
     ) {
       const escalationPrompt = record.pipeline.reason
@@ -361,9 +375,9 @@ export async function executeSupervisedWorker(
         actorId: record.actorId,
         role: record.role,
         runId: record.runId,
-        tier: "heavy",
+        tier: WorkerTier.Heavy,
         mode: record.mode,
-        status: "running",
+        status: WorkerStatus.Running,
         task: escalationPrompt,
         toolGroups: record.toolGroups,
         skills: record.skills,
@@ -387,9 +401,12 @@ export async function executeSupervisedWorker(
 
     // Intermediate fan-in workers feed their downstream `dependsOn` join worker instead of
     // firing premature `[subagent_event:complete]` final replies to the user.
-    const fedDownstream = record.status === "done" && host.hasDownstreamDependent(record.workerId);
+    const fedDownstream =
+      record.status === WorkerStatus.Done && host.hasDownstreamDependent(record.workerId);
     const deliverable =
-      !fedDownstream && (record.mode === "async" || record.mode === "verify_silent");
+      !fedDownstream &&
+      !entry.inlineConsumed &&
+      (record.mode === WorkerMode.Async || record.mode === WorkerMode.VerifySilent);
     await host.notifyWorkerComplete(entry, { ...record }, deliverable);
   } catch (error) {
     const ts = now();
@@ -418,7 +435,11 @@ export async function executeSupervisedWorker(
       record.updatedAt = ts;
       record.endedAt = ts;
       host.deps.store.subagents.upsertTask(record);
-      await host.notifyWorkerComplete(entry, { ...record }, record.mode === "async");
+      await host.notifyWorkerComplete(
+        entry,
+        { ...record },
+        !entry.inlineConsumed && record.mode === "async",
+      );
       return;
     }
 
@@ -444,7 +465,7 @@ export async function executeSupervisedWorker(
     await host.notifyWorkerComplete(
       entry,
       { ...record },
-      record.mode === "async" || record.mode === "verify_silent",
+      !entry.inlineConsumed && (record.mode === "async" || record.mode === "verify_silent"),
     );
   }
 }

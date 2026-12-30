@@ -508,6 +508,9 @@ export async function createApplication(
     platform.recover();
     pricing.ensureFreshInBackground();
     if (serving) {
+      if (options?.autoUpdateExtensions) {
+        await extensions.bootstrapInitialPacks();
+      }
       knowledgeRefresh?.start();
       if (options?.autoUpdateExtensions) extensions.startAutoUpdate();
       platform.resumePendingMemory();

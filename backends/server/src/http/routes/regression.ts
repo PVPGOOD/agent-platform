@@ -1,5 +1,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  unlinkSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -289,6 +297,20 @@ function normalizeScenarioResult(raw: unknown) {
       outputTokensPerSec: asNum(metrics.outputTokensPerSec),
       cachedInputTokens: asNum(metrics.cachedInputTokens),
       cacheHitRate: asNum(metrics.cacheHitRate),
+      ...(metrics.userWait && typeof metrics.userWait === "object"
+        ? {
+            userWait: {
+              turnCount: asNum(asRecord(metrics.userWait).turnCount) ?? 0,
+              avgFirstVisibleWaitMs: asNum(asRecord(metrics.userWait).avgFirstVisibleWaitMs),
+              maxFirstVisibleWaitMs: asNum(asRecord(metrics.userWait).maxFirstVisibleWaitMs),
+              avgFinalAnswerWaitMs: asNum(asRecord(metrics.userWait).avgFinalAnswerWaitMs),
+              p95FinalAnswerWaitMs: asNum(asRecord(metrics.userWait).p95FinalAnswerWaitMs),
+              maxFinalAnswerWaitMs: asNum(asRecord(metrics.userWait).maxFinalAnswerWaitMs),
+              maxSilenceGapMs: asNum(asRecord(metrics.userWait).maxSilenceGapMs),
+              totalFinalAnswerWaitMs: asNum(asRecord(metrics.userWait).totalFinalAnswerWaitMs) ?? 0,
+            },
+          }
+        : {}),
     },
     cacheAlerts: asArray(r.cacheAlerts).map((entry) => {
       const a = asRecord(entry);
@@ -320,12 +342,20 @@ function normalizeScenarioResult(raw: unknown) {
     }),
     turns: asArray(r.turns).map((entry) => {
       const t = asRecord(entry);
+      const firstVisibleWaitMs = asNum(t.firstVisibleWaitMs);
+      const finalAnswerWaitMs = asNum(t.finalAnswerWaitMs);
+      const maxSilenceGapMs = asNum(t.maxSilenceGapMs);
+      const visibleReplyCount = asNum(t.visibleReplyCount);
       return {
         runId: asStr(t.runId),
         expected: asStr(t.expected) ?? "reply",
         answer: asStr(t.answer),
         scene: asStr(t.scene),
         deliveryMs: asNum(t.deliveryMs),
+        ...(firstVisibleWaitMs !== null ? { firstVisibleWaitMs } : {}),
+        ...(finalAnswerWaitMs !== null ? { finalAnswerWaitMs } : {}),
+        ...(maxSilenceGapMs !== null ? { maxSilenceGapMs } : {}),
+        ...(visibleReplyCount !== null ? { visibleReplyCount } : {}),
         deliveryStates: asArray(t.deliveryStates).filter((v): v is string => typeof v === "string"),
         toolCount: asArray(t.tools).length,
         modelCallCount: asArray(t.modelCalls).length,
@@ -391,12 +421,19 @@ function summarizeReport(
   let totalOutputTokens = 0;
   const cacheRates: number[] = [];
   const deliveryTimes: number[] = [];
+  const firstVisibleWaits: number[] = [];
+  const finalAnswerWaits: number[] = [];
+  const maxFinalWaits: number[] = [];
   let cacheAlertCount = 0;
   for (const r of results) {
     totalInputTokens += r.metrics.inputTokens;
     totalOutputTokens += r.metrics.outputTokens;
     if (r.metrics.cacheHitRate !== null) cacheRates.push(r.metrics.cacheHitRate);
     if (r.metrics.deliveryMs !== null) deliveryTimes.push(r.metrics.deliveryMs);
+    const uw = r.metrics.userWait;
+    if (uw?.avgFirstVisibleWaitMs != null) firstVisibleWaits.push(uw.avgFirstVisibleWaitMs);
+    if (uw?.avgFinalAnswerWaitMs != null) finalAnswerWaits.push(uw.avgFinalAnswerWaitMs);
+    if (uw?.maxFinalAnswerWaitMs != null) maxFinalWaits.push(uw.maxFinalAnswerWaitMs);
     cacheAlertCount += r.cacheAlerts.length;
   }
   const topAlerts = asArray(raw.cacheAlerts).length;
@@ -425,6 +462,13 @@ function summarizeReport(
     avgDeliveryMs: deliveryTimes.length
       ? Math.round(deliveryTimes.reduce((a, b) => a + b, 0) / deliveryTimes.length)
       : null,
+    avgFirstVisibleWaitMs: firstVisibleWaits.length
+      ? Math.round(firstVisibleWaits.reduce((a, b) => a + b, 0) / firstVisibleWaits.length)
+      : null,
+    avgFinalAnswerWaitMs: finalAnswerWaits.length
+      ? Math.round(finalAnswerWaits.reduce((a, b) => a + b, 0) / finalAnswerWaits.length)
+      : null,
+    maxFinalAnswerWaitMs: maxFinalWaits.length ? Math.max(...maxFinalWaits) : null,
     cacheAlertCount: Math.max(cacheAlertCount, topAlerts),
   };
 }
@@ -508,6 +552,8 @@ export function registerRegressionRoutes({
   const available = existsSync(runnerScript);
 
   let activeChild: ChildProcess | null = null;
+  let activeLogPath: string | null = null;
+  let activePid: number | null = null;
   const runState: Omit<RegressionRunStatus, "available"> = {
     running: false,
     startedAt: null,
@@ -518,30 +564,85 @@ export function registerRegressionRoutes({
     logs: [],
   };
 
-  const pushLog = (chunk: string) => {
-    for (const line of chunk.split(/\r?\n/)) {
-      const trimmed = line.trimEnd();
-      if (!trimmed) continue;
-      runState.logs.push(trimmed);
-      if (runState.logs.length > MAX_LOG_LINES) runState.logs.shift();
-      const match = /^Report:\s+(.+\.json)\s*$/.exec(trimmed);
-      if (match?.[1]) {
-        const file = basename(match[1]);
-        if (SAFE_REPORT_ID.test(file)) runState.lastReportId = file;
-      }
+  const readLogTail = (logPath: string | null): string[] => {
+    if (!logPath || !existsSync(logPath)) return [];
+    try {
+      return readFileSync(logPath, "utf8")
+        .split(/\r?\n/)
+        .map((line) => line.trimEnd())
+        .filter(Boolean)
+        .slice(-MAX_LOG_LINES);
+    } catch {
+      return [];
     }
   };
 
-  const statusSnapshot = (): RegressionRunStatus => ({
-    available,
-    running: runState.running,
-    startedAt: runState.startedAt,
-    endedAt: runState.endedAt,
-    targetSummary: runState.targetSummary,
-    lastExitCode: runState.lastExitCode,
-    lastReportId: runState.lastReportId,
-    logs: [...runState.logs],
-  });
+  const findLiveRunningReport = (): {
+    fileId: string;
+    pid: number | null;
+    createdAt: string | null;
+    logPath: string;
+  } | null => {
+    if (!regressionDir || !existsSync(regressionDir)) return null;
+    const candidates: {
+      fileId: string;
+      pid: number | null;
+      createdAt: string | null;
+      logPath: string;
+    }[] = [];
+    for (const fileName of readdirSync(regressionDir)) {
+      if (!SAFE_REPORT_ID.test(fileName)) continue;
+      const parsed = readJsonFile(join(regressionDir, fileName));
+      if (!parsed) continue;
+      const pid = asNum(parsed.pid);
+      const status = resolveReportStatus(parsed, pid, asStr(parsed.updatedAt));
+      if (status !== "running") continue;
+      candidates.push({
+        fileId: fileName,
+        pid,
+        createdAt: asStr(parsed.createdAt),
+        logPath: join(regressionDir, `${fileName.slice(0, -5)}.log`),
+      });
+    }
+    candidates.sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+    return candidates[0] ?? null;
+  };
+
+  const statusSnapshot = (): RegressionRunStatus => {
+    const fileLogs = readLogTail(activeLogPath);
+    if (runState.running && activePid !== null && !isProcessAlive(activePid)) {
+      runState.running = false;
+      runState.endedAt ??= new Date().toISOString();
+      activePid = null;
+      activeChild = null;
+    }
+    if (!runState.running) {
+      const live = findLiveRunningReport();
+      if (live) {
+        const recoveredLogs = readLogTail(live.logPath);
+        return {
+          available,
+          running: true,
+          startedAt: live.createdAt,
+          endedAt: null,
+          targetSummary: runState.targetSummary ?? `后台运行中 (${live.fileId})`,
+          lastExitCode: null,
+          lastReportId: live.fileId,
+          logs: recoveredLogs.length ? recoveredLogs : [...runState.logs],
+        };
+      }
+    }
+    return {
+      available,
+      running: runState.running,
+      startedAt: runState.startedAt,
+      endedAt: runState.endedAt,
+      targetSummary: runState.targetSummary,
+      lastExitCode: runState.lastExitCode,
+      lastReportId: runState.lastReportId,
+      logs: fileLogs.length ? fileLogs : [...runState.logs],
+    };
+  };
 
   route("GET", "/regression/reports", z.array(regressionReportSummarySchema), () => {
     if (!regressionDir || !existsSync(regressionDir)) return [];
@@ -641,7 +742,7 @@ export function registerRegressionRoutes({
       }
       unlinkSync(fullPath);
       const stem = fullPath.slice(0, -5);
-      for (const suffix of [".sqlite", ".sqlite-wal", ".sqlite-shm"]) {
+      for (const suffix of [".sqlite", ".sqlite-wal", ".sqlite-shm", ".log"]) {
         if (existsSync(`${stem}${suffix}`)) {
           try {
             unlinkSync(`${stem}${suffix}`);
@@ -699,10 +800,18 @@ export function registerRegressionRoutes({
       if (!available) {
         throw new HttpError(400, "REGRESSION_UNAVAILABLE", "当前部署环境未包含回归测试脚本");
       }
-      if (runState.running) {
+      const currentStatus = statusSnapshot();
+      if (currentStatus.running) {
         throw new HttpError(409, "REGRESSION_RUNNING", "已有回归任务正在运行，请等待完成或先停止");
       }
       const input = regressionRunRequestSchema.parse(request.body ?? {});
+      const startedIso = new Date().toISOString();
+      const reportFileName = `${startedIso.replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 8)}.json`;
+      const targetDir = regressionDir ?? join(projectRoot, ".data/regression");
+      mkdirSync(targetDir, { recursive: true });
+      const reportOutputPath = join(targetDir, reportFileName);
+      const logOutputPath = join(targetDir, `${reportFileName.slice(0, -5)}.log`);
+
       const args = [
         "--use-system-ca",
         "--conditions=development",
@@ -713,6 +822,8 @@ export function registerRegressionRoutes({
         input.transport,
         "--concurrency",
         String(input.concurrency),
+        "--output",
+        reportOutputPath,
       ];
       const summaryParts: string[] = [];
       for (const suite of input.suites ?? []) {
@@ -726,35 +837,53 @@ export function registerRegressionRoutes({
       if (!summaryParts.length) summaryParts.push("suite:basic");
 
       runState.running = true;
-      runState.startedAt = new Date().toISOString();
+      runState.startedAt = startedIso;
       runState.endedAt = null;
       runState.targetSummary = `${summaryParts.join(", ")} (${input.transport}, c=${input.concurrency})`;
       runState.lastExitCode = null;
-      runState.lastReportId = null;
+      runState.lastReportId = reportFileName;
       runState.logs = [`启动回归：${runState.targetSummary}`];
+      activeLogPath = logOutputPath;
 
-      const child = spawn(process.execPath, args, {
-        cwd: projectRoot,
-        env: process.env,
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-      });
+      const logFd = openSync(logOutputPath, "a");
+      let child: ChildProcess;
+      try {
+        // Spawn detached so server hot-reloads (dev-watch) never terminate or orphan an active regression.
+        child = spawn(process.execPath, args, {
+          cwd: projectRoot,
+          env: process.env,
+          detached: true,
+          stdio: ["ignore", logFd, logFd],
+          windowsHide: true,
+        });
+      } finally {
+        closeSync(logFd);
+      }
+      child.unref();
       activeChild = child;
-      child.stdout?.on("data", (buf: Buffer) => pushLog(buf.toString("utf8")));
-      child.stderr?.on("data", (buf: Buffer) => pushLog(buf.toString("utf8")));
+      activePid = child.pid ?? null;
       child.on("close", (code) => {
-        if (activeChild === child) activeChild = null;
+        if (activeChild === child) {
+          activeChild = null;
+          activePid = null;
+        }
         runState.running = false;
         runState.endedAt = new Date().toISOString();
         runState.lastExitCode = code ?? 1;
-        pushLog(`回归进程结束（退出码 ${runState.lastExitCode}）`);
+        runState.logs = [
+          ...readLogTail(logOutputPath),
+          `回归进程结束（退出码 ${runState.lastExitCode}）`,
+        ].slice(-MAX_LOG_LINES);
       });
       child.on("error", (err) => {
-        if (activeChild === child) activeChild = null;
+        if (activeChild === child) {
+          activeChild = null;
+          activePid = null;
+        }
         runState.running = false;
         runState.endedAt = new Date().toISOString();
         runState.lastExitCode = 1;
-        pushLog(`启动失败：${err.message}`);
+        runState.logs = [...runState.logs, `启动失败：${err.message}`].slice(-MAX_LOG_LINES);
       });
 
       return statusSnapshot();
@@ -763,10 +892,18 @@ export function registerRegressionRoutes({
   );
 
   route("POST", "/regression/stop", regressionRunStatusSchema, () => {
+    const live = findLiveRunningReport();
+    const targetPid = activePid ?? activeChild?.pid ?? live?.pid ?? null;
     if (activeChild) {
       activeChild.kill();
-      pushLog("已发送停止信号");
+    } else if (targetPid !== null && isProcessAlive(targetPid)) {
+      try {
+        process.kill(targetPid);
+      } catch {
+        // Ignore if already exited.
+      }
     }
+    runState.logs = [...runState.logs, "已发送停止信号"].slice(-MAX_LOG_LINES);
     return statusSnapshot();
   });
 }
