@@ -23,11 +23,19 @@
 2. **Agentic 与沙箱回归持续优化**
    - 持续提升工作区任务的主动委派率、首次补丁成功率与工具复用率（减少重复调用）。
    - 将沙箱探测用例（列工作区、修复单测、本地 HTTP 下载、缓存仓复用）固化进 `tests/regression/` 并对齐内部工具名保密断言。
-2. **记忆与检索引擎可选增强**
+3. **泛化领域知识库（独立 `knowledge` 域 · 跨群公开共享 · 扩展仓蒸馏契约）**
+   - **与记忆物理分离**：保持 `memory_items` 仅承载人/群偏好、关系与操作经验（受 `canReadMemory()` 隐私防火墙保护）；通用公开技术/项目/概念沉淀独立落在 `knowledge` 逻辑域（`knowledge_cards` 表，接入 `DataLifecycleRepository` 导出/导入/清理）。
+   - **零行业硬编码 + 易过期拦截 + 新鲜度衰减**：
+     - 自由主题/实体名（`topic`、`aliases`、`tags`）与精炼摘要，不预定义行业枚举；
+     - 引入 `KnowledgeVolatility` 枚举：`Stable`（原理/架构机制，半衰期 180 天）、`Evolving`（版本特性/维护主线，半衰期 30 天）；`Ephemeral`（即时新闻、股价、短期热搜、实时状态）物理层直接拒收不入库；
+     - **物理隐私底线**：不落盘 `conversation_key` / `actor_id`，严格跳过 `private` 私聊与含凭据特征内容，强制要求附带公开 `https://` 一手出处与 `verified_at`。
+   - **检索复用与零膨胀集成**：并入现有 `store.knowledge.search()`（`kind: "card"`），直接复用 `chat.main` 已有 `knowledge_search`（0 新增工具、不动 KV Cache 前缀）；返回显式 `freshness` 与 `stale` 标记，低新鲜度条目提示先复核再当最新结论。
+   - **后台静默蒸馏与扩展仓收束**：借鉴 `playbook-distiller` 在公开会话产出带一手研究证据的回答后后台非阻塞增量蒸馏（单行 JSONL `upsert` / `retire`）；蒸馏判据、易过期剔除规则与主代理优先复用策略统一收束在 `agent-platform-extensions` 系统技能中（宿主零硬编码、缺失时 fail-open 跳过）。
+4. **记忆与检索引擎可选增强**
    - 在控制台/配置中开放 Embedding 模型绑定入口，将 `createOpenAiEmbeddingClient` 自动注入 `MemoryService`。
    - 视真实对话体感按需灰度 `verify_async`（仅易变事实、单轮最多一次、用户进入下轮即取消）。
    - 未来大版本可选将 `memory_items` 主键归一化为 `(owner_kind, owner_id)`，消除用户合并时的槽位后缀兼容。
-3. **多平台信息源适配器**
+5. **多平台信息源适配器**
    - 在现有扩展插件机制上按需接入非 RSS 平台适配器（如 Bilibili 动态等）。
 
 ## 远期方向

@@ -66,6 +66,20 @@ test("Group regression exercises silent, mentioned and quoted turns through WebS
     assert.deepEqual(silent!.deliveryStates, []);
     assert.equal(mentioned!.echoIds.length, 1);
     assert.equal(quoted!.echoIds.length, 1);
+    assert.equal(silent!.visibleReplyCount, 0);
+    assert.equal(mentioned!.visibleReplyCount, 1);
+    assert.ok(
+      typeof mentioned!.firstVisibleWaitMs === "number" && mentioned!.firstVisibleWaitMs >= 0,
+    );
+    assert.ok(
+      typeof mentioned!.finalAnswerWaitMs === "number" &&
+        mentioned!.finalAnswerWaitMs >= mentioned!.firstVisibleWaitMs,
+    );
+    assert.ok(typeof mentioned!.maxSilenceGapMs === "number" && mentioned!.maxSilenceGapMs >= 0);
+    assert.equal(result.metrics.userWait.turnCount, 2);
+    assert.ok(typeof result.metrics.userWait.avgFirstVisibleWaitMs === "number");
+    assert.ok(typeof result.metrics.userWait.avgFinalAnswerWaitMs === "number");
+    assert.ok(typeof result.metrics.userWait.maxFinalAnswerWaitMs === "number");
     const inputs = active.store.archive.messages().filter(({ self }) => !self);
     assert.deepEqual(
       inputs.map(({ message }) => message.sender.userId),

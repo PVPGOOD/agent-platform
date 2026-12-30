@@ -533,11 +533,16 @@ export class ConfigurationService {
         ? undefined
         : (binding.reasoningEffort ?? definition.reasoningEffort);
     const { reasoningEffort: _defaultReasoning, ...baseDefinition } = definition;
+    // Guard against double-composing `chat.main` when an already-configured definition is passed in.
+    const baseMainInstruction =
+      isMain && definition.configRevision !== undefined
+        ? chatAgentRegistration.agent.instruction
+        : definition.instruction;
     return {
       ...baseDefinition,
       ...(isMain
         ? {
-            instruction: composeChatInstruction(definition.instruction, persona, responseSegment, {
+            instruction: composeChatInstruction(baseMainInstruction, persona, responseSegment, {
               personaTier,
               includeSkillsIndex: true,
             }),

@@ -142,3 +142,12 @@ export {
 export { AgentPlatform } from "./runs/platform.js";
 export type { Transport } from "./delivery/queue.js";
 export { TransportError } from "./delivery/queue.js";
+export {
+  BUBBLE_CADENCE_DEFAULTS,
+  SegmentDeliveryDispatcher,
+  coalesceSegments,
+  computeBubbleCadenceDelayMs,
+  isSilentReplyText,
+  type BubbleCadenceOptions,
+  type SegmentDispatcherDeps,
+} from "./delivery/segment-dispatcher.js";

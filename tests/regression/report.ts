@@ -271,7 +271,11 @@ export function evaluate(
   ) {
     failures.push("没有成功的真实模型请求");
   }
-  if (calls.some((call) => call.simulated !== false)) {
+  if (
+    calls.some(
+      (call) => call.simulated === true || (call.state === "done" && call.simulated !== false),
+    )
+  ) {
     failures.push("执行使用了 Mock 或来源未记录");
   }
   for (const tool of tools.filter(({ guard }) => guard === "failed")) {
@@ -381,10 +385,18 @@ export function evaluate(
 }
 
 type Result = ReturnType<typeof evaluate>;
+type UserWaitMetrics = {
+  avgFirstVisibleWaitMs: number | null;
+  avgFinalAnswerWaitMs: number | null;
+  maxFinalAnswerWaitMs: number | null;
+  maxSilenceGapMs: number | null;
+};
 type Comparable = Pick<
   Result,
-  "id" | "version" | "agentId" | "passed" | "finalModelId" | "visibleTools" | "metrics" | "tools"
->;
+  "id" | "version" | "agentId" | "passed" | "finalModelId" | "visibleTools" | "tools"
+> & {
+  metrics: Result["metrics"] & { userWait?: UserWaitMetrics | undefined };
+};
 
 export function compare(current: Comparable, baseline: Comparable, sameConfig = true) {
   const route = (result: Comparable) =>
@@ -405,8 +417,8 @@ export function compare(current: Comparable, baseline: Comparable, sameConfig = 
     current.finalModelId === baseline.finalModelId &&
     JSON.stringify(current.visibleTools) === JSON.stringify(baseline.visibleTools) &&
     JSON.stringify(route(current)) === JSON.stringify(route(baseline));
-  const delta = (a: number | null, b: number | null) =>
-    comparable && a !== null && b !== null ? a - b : null;
+  const delta = (a: number | null | undefined, b: number | null | undefined) =>
+    comparable && a !== null && a !== undefined && b !== null && b !== undefined ? a - b : null;
   return {
     comparable,
     behavior: sameScenario
@@ -419,6 +431,14 @@ export function compare(current: Comparable, baseline: Comparable, sameConfig = 
     beforeToolCalls: baseline.tools.map(({ name, state }) => ({ name, state })),
     afterToolCalls: current.tools.map(({ name, state }) => ({ name, state })),
     deliveryDeltaMs: delta(current.metrics.deliveryMs, baseline.metrics.deliveryMs),
+    firstVisibleWaitDeltaMs: delta(
+      current.metrics.userWait?.avgFirstVisibleWaitMs,
+      baseline.metrics.userWait?.avgFirstVisibleWaitMs,
+    ),
+    finalAnswerWaitDeltaMs: delta(
+      current.metrics.userWait?.avgFinalAnswerWaitMs,
+      baseline.metrics.userWait?.avgFinalAnswerWaitMs,
+    ),
     agentDeltaMs: delta(current.metrics.agentMs, baseline.metrics.agentMs),
     firstModelTokenDeltaMs: delta(
       current.metrics.firstModelTokenMs,

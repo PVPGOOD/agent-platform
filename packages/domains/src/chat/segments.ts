@@ -6,10 +6,10 @@ export interface ResponseSegmentConfig {
 }
 
 export const DEFAULT_RESPONSE_SEGMENT: ResponseSegmentConfig = {
-  enabled: false,
+  enabled: true,
   startDelimiter: "<msg>",
   endDelimiter: "</msg>",
-  splitDeliveries: false,
+  splitDeliveries: true,
 };
 
 export interface StreamingSegmentParseResult {

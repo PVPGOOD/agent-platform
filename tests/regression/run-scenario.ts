@@ -60,6 +60,10 @@ export async function runScenario(
     timeline: { stage: string; elapsedMs: number }[];
     deliveryStates: string[];
     deliveryMs: number | null;
+    firstVisibleWaitMs: number | null;
+    finalAnswerWaitMs: number | null;
+    maxSilenceGapMs: number | null;
+    visibleReplyCount: number;
     deliveries: { id: string; state: string; messageId: string | null; echoAt: string | null }[];
     echoIds: string[];
     midRunMessages: {
@@ -90,7 +94,18 @@ export async function runScenario(
       requiredOrganizerIds.push(outcome.input.id);
     }
 
-    const { run: effectiveRun, expected, deliveries, deliveryRows, deliveryMs, echoIds } = outcome;
+    const {
+      run: effectiveRun,
+      expected,
+      deliveries,
+      deliveryRows,
+      deliveryMs,
+      firstVisibleWaitMs,
+      finalAnswerWaitMs,
+      maxSilenceGapMs,
+      visibleReplyCount,
+      echoIds,
+    } = outcome;
     const nodes = effectiveRun ? store.executions.list(effectiveRun.id) : [];
     const observed =
       effectiveRun &&
@@ -139,6 +154,10 @@ export async function runScenario(
         })) ?? [],
       deliveryStates: deliveries.map(({ state }) => state),
       deliveryMs,
+      firstVisibleWaitMs,
+      finalAnswerWaitMs,
+      maxSilenceGapMs,
+      visibleReplyCount,
       deliveries: deliveryRows,
       echoIds,
       midRunMessages: outcome.midRunMessageIds.map((id) => {
@@ -277,6 +296,34 @@ export async function runScenario(
       guardEnabled,
       final.outputFormat,
     );
+    const replyTurns = evidence.filter((t) => t.expected === "reply");
+    const firstWaits = replyTurns
+      .map((t) => t.firstVisibleWaitMs ?? t.deliveryMs)
+      .filter((v): v is number => v !== null);
+    const finalWaits = replyTurns
+      .map((t) => t.finalAnswerWaitMs ?? t.deliveryMs)
+      .filter((v): v is number => v !== null);
+    const silenceGaps = replyTurns
+      .map((t) => t.maxSilenceGapMs)
+      .filter((v): v is number => v !== null);
+    const sortedFinalWaits = [...finalWaits].sort((a, b) => a - b);
+    const p95Index = sortedFinalWaits.length
+      ? Math.min(sortedFinalWaits.length - 1, Math.ceil(sortedFinalWaits.length * 0.95) - 1)
+      : -1;
+    const userWait = {
+      turnCount: replyTurns.length,
+      avgFirstVisibleWaitMs: firstWaits.length
+        ? Math.round(firstWaits.reduce((a, b) => a + b, 0) / firstWaits.length)
+        : null,
+      maxFirstVisibleWaitMs: firstWaits.length ? Math.max(...firstWaits) : null,
+      avgFinalAnswerWaitMs: finalWaits.length
+        ? Math.round(finalWaits.reduce((a, b) => a + b, 0) / finalWaits.length)
+        : null,
+      p95FinalAnswerWaitMs: p95Index >= 0 ? sortedFinalWaits[p95Index]! : null,
+      maxFinalAnswerWaitMs: finalWaits.length ? Math.max(...finalWaits) : null,
+      maxSilenceGapMs: silenceGaps.length ? Math.max(...silenceGaps) : null,
+      totalFinalAnswerWaitMs: finalWaits.reduce((a, b) => a + b, 0),
+    };
 
     let memory;
     if (needsMemory) {
@@ -345,6 +392,10 @@ export async function runScenario(
 
     return {
       ...evaluation,
+      metrics: {
+        ...evaluation.metrics,
+        userWait,
+      },
       outboundModelCalls,
       cacheAlerts,
       ...(memory ? { memories: memory.memories, memoryStats: memory.memoryStats } : {}),

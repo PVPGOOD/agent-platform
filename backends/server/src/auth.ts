@@ -74,10 +74,7 @@ function mapUser(raw: {
   };
 }
 
-export function resolveClientIp(
-  request: FastifyRequest,
-  trustProxyHeaders: boolean,
-): string {
+export function resolveClientIp(request: FastifyRequest, trustProxyHeaders: boolean): string {
   if (trustProxyHeaders) {
     const cf = request.headers["cf-connecting-ip"];
     if (typeof cf === "string" && cf.trim()) return cf.trim().slice(0, 128);
@@ -136,9 +133,17 @@ export class AuthService {
   }
 
   private storedPublicOrigins(): string[] {
-    const saved = this.store.settings.get<unknown>("auth.public_origins");
+    let saved: unknown;
+    try {
+      saved = this.store.settings.get<unknown>("auth.public_origins");
+    } catch {
+      // Better Auth's async init may invoke trustedOrigins during rapid test/server teardown.
+      return [];
+    }
     if (!Array.isArray(saved)) return [];
-    return saved.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+    return saved.filter(
+      (item): item is string => typeof item === "string" && item.trim().length > 0,
+    );
   }
 
   allPublicOrigins(): string[] {

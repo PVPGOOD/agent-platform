@@ -847,6 +847,50 @@ export class ExtensionManager {
     );
   }
 
+  private hasInstalledPack(pack: ExtensionPack): boolean {
+    return this.hasLocalOverride(pack) || this.readPackState(pack).currentVersion !== null;
+  }
+
+  /**
+   * Best-effort first-boot bootstrap: fetch and apply any uninstalled packs before
+   * serving traffic so MCP plugins and Skills are ready immediately on initial startup.
+   * Always fails open within a bounded timeout so offline or slow networks never block boot.
+   */
+  async bootstrapInitialPacks(timeoutMs = 15_000): Promise<void> {
+    if (this.autoRunning || this.autoStopped) return;
+    const settings = this.readSettings();
+    if (!settings.autoCheck || !settings.repository) return;
+    const missing = (["skills", "mcp"] as const).filter((pack) => !this.hasInstalledPack(pack));
+    if (!missing.length) return;
+
+    this.autoRunning = true;
+    const work = Promise.allSettled(
+      missing.map(async (pack) => {
+        try {
+          await this.autoUpdatePack(pack);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          console.warn(`[extensions] Initial bootstrap skipped for ${pack}: ${message}`);
+        }
+      }),
+    ).finally(() => {
+      this.autoRunning = false;
+    });
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), timeoutMs);
+      timer.unref?.();
+    });
+    const outcome = await Promise.race([work.then(() => "done" as const), timeout]);
+    if (timer) clearTimeout(timer);
+    if (outcome === "timeout") {
+      console.warn(
+        `[extensions] Initial bootstrap timed out after ${timeoutMs}ms; continuing in background.`,
+      );
+    }
+  }
+
   /**
    * Silently check, download, verify, apply when idle, health-check, and auto-rollback on failure.
    */
@@ -963,8 +1007,10 @@ export class ExtensionManager {
     };
   }
 
-  async runAutoUpdateCycle(): Promise<{ waitingForIdle: boolean }> {
-    if (this.autoRunning || this.autoStopped) return { waitingForIdle: false };
+  async runAutoUpdateCycle(): Promise<{ waitingForIdle: boolean; hasUninstalled: boolean }> {
+    if (this.autoRunning || this.autoStopped) {
+      return { waitingForIdle: false, hasUninstalled: false };
+    }
     this.autoRunning = true;
     let waitingForIdle = false;
     try {
@@ -981,7 +1027,11 @@ export class ExtensionManager {
     } finally {
       this.autoRunning = false;
     }
-    return { waitingForIdle };
+    const settings = this.readSettings();
+    const hasUninstalled =
+      Boolean(settings.autoCheck && settings.repository) &&
+      (["skills", "mcp"] as const).some((pack) => !this.hasInstalledPack(pack));
+    return { waitingForIdle, hasUninstalled };
   }
 
   startAutoUpdate(options?: {
@@ -992,9 +1042,7 @@ export class ExtensionManager {
     if (this.autoTimer || this.autoStopped) return;
     const intervalMs = options?.intervalMs ?? 6 * 60 * 60_000;
     const idleRetryMs = options?.idleRetryMs ?? 60_000;
-    const hasInstalled =
-      this.readPackState("skills").currentVersion !== null &&
-      this.readPackState("mcp").currentVersion !== null;
+    const hasInstalled = this.hasInstalledPack("skills") && this.hasInstalledPack("mcp");
     const initialDelayMs = options?.initialDelayMs ?? (hasInstalled ? 60_000 : 5_000);
 
     const schedule = (delayMs: number) => {
@@ -1002,7 +1050,7 @@ export class ExtensionManager {
       this.autoTimer = setTimeout(() => {
         this.autoTimer = undefined;
         void this.runAutoUpdateCycle().then((result) => {
-          schedule(result.waitingForIdle ? idleRetryMs : intervalMs);
+          schedule(result.waitingForIdle || result.hasUninstalled ? idleRetryMs : intervalMs);
         });
       }, delayMs);
       this.autoTimer.unref?.();

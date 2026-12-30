@@ -17,10 +17,20 @@ import { WorkerControl } from "./live-run.js";
 import { MemoryService } from "./memory-service.js";
 import { executeSupervisorControl } from "./supervisor-control.js";
 import {
+  SUPERVISOR_LIMITS,
+  SubagentResultStatus,
+  WorkerMode,
+  WorkerStatus,
+  WorkerTier,
+  ProgressTriggerReasonEnum,
+} from "./supervisor-enums.js";
+import { executeSoftSyncSpawn } from "./supervisor-soft-sync.js";
+import {
   canManageRecord,
   DEFAULT_MAX_ACTIVE_ASYNC_PER_CONVERSATION,
   DEFAULT_PROGRESS_THROTTLE_MS,
   DEFAULT_SHORT_TASK_QUIET_MS,
+  DEFAULT_SOFT_SYNC_GRACE_MS,
   isTerminalStatus,
   summarizeRecord,
   VOLATILE_RECENT_WINDOW_MS,
@@ -38,6 +48,7 @@ export {
   DEFAULT_MAX_ACTIVE_ASYNC_PER_CONVERSATION,
   DEFAULT_PROGRESS_THROTTLE_MS,
   DEFAULT_SHORT_TASK_QUIET_MS,
+  DEFAULT_SOFT_SYNC_GRACE_MS,
   type SpawnExecutionContext,
   type SubagentControlRequest,
   type SubagentSpawnRequest,
@@ -55,9 +66,6 @@ interface AsyncBatchState {
  * Coordinates async worker lifecycles, SQLite persistence, throttled progress,
  * declarative `dependsOn` fan-out -> join, `fast -> heavy` relays, and NL control.
  */
-const WARM_TRANSCRIPT_TTL_MS = 10 * 60 * 1000;
-const WARM_TRANSCRIPT_MAX_ENTRIES = 16;
-
 export class SubagentSupervisor {
   private readonly active = new Map<string, ActiveWorkerEntry>();
   private readonly batches = new Map<string, AsyncBatchState>();
@@ -71,6 +79,7 @@ export class SubagentSupervisor {
   private readonly maxActiveAsync: number;
   private readonly progressThrottleMs: number;
   private readonly shortTaskQuietMs: number;
+  private readonly softSyncGraceMs: number;
 
   constructor(private readonly deps: SubagentSupervisorDeps) {
     this.rootSignal = AbortSignal.any([deps.signal, this.supervisorAbort.signal]);
@@ -79,6 +88,7 @@ export class SubagentSupervisor {
       deps.maxActiveAsyncPerConversation ?? DEFAULT_MAX_ACTIVE_ASYNC_PER_CONVERSATION;
     this.progressThrottleMs = deps.progressThrottleMs ?? DEFAULT_PROGRESS_THROTTLE_MS;
     this.shortTaskQuietMs = deps.shortTaskQuietMs ?? DEFAULT_SHORT_TASK_QUIET_MS;
+    this.softSyncGraceMs = deps.softSyncGraceMs ?? DEFAULT_SOFT_SYNC_GRACE_MS;
     deps.store.subagents.markOrphanedInterrupted(now());
   }
 
@@ -87,7 +97,7 @@ export class SubagentSupervisor {
     for (const entry of this.active.values()) {
       if (
         entry.record.conversationKey === conversationKey &&
-        entry.record.mode === "async" &&
+        entry.record.mode === WorkerMode.Async &&
         !isTerminalStatus(entry.record.status)
       ) {
         count++;
@@ -97,7 +107,8 @@ export class SubagentSupervisor {
   }
 
   spawnAsync(request: SubagentSpawnRequest, ctx: SpawnExecutionContext) {
-    const canonicalTier = resolveTemplateAlias(request.tier) === "heavy" ? "heavy" : "fast";
+    const canonicalTier =
+      resolveTemplateAlias(request.tier) === WorkerTier.Heavy ? WorkerTier.Heavy : WorkerTier.Fast;
     const template = delegationTemplates(ctx.parentAgent.id).find(
       (entry) => entry.template === canonicalTier,
     );
@@ -107,7 +118,7 @@ export class SubagentSupervisor {
     const activeCount = this.activeAsyncCount(ctx.archived.conversationKey);
     if (activeCount + tasks.length > this.maxActiveAsync) {
       return {
-        status: "limit_reached",
+        status: SubagentResultStatus.LimitReached,
         activeCount,
         maxActive: this.maxActiveAsync,
         gap: `当前会话活跃异步子任务已达上限（${activeCount}/${this.maxActiveAsync}），请等待完成或先通过 subagent_control 取消/收尾旧任务。`,
@@ -118,7 +129,10 @@ export class SubagentSupervisor {
     for (const depId of dependsOn) {
       const dep = this.lookupRecord(depId);
       if (!dep || !canManageRecord(dep, ctx.archived.conversationKey, ctx.actorId, ctx.role)) {
-        return { status: "unavailable", gap: `上游依赖任务 ${depId} 不存在或无权引用` };
+        return {
+          status: SubagentResultStatus.Unavailable,
+          gap: `上游依赖任务 ${depId} 不存在或无权引用`,
+        };
       }
     }
     if (request.handoffFrom) {
@@ -129,30 +143,25 @@ export class SubagentSupervisor {
       const authorizedSession = fromSession && fromSession.role === ctx.role;
       if (!authorizedTask && !authorizedSession) {
         return {
-          status: "unavailable",
+          status: SubagentResultStatus.Unavailable,
           gap: `前序交接任务 ${request.handoffFrom} 不存在或无权引用`,
         };
       }
     }
 
-    const batchId = request.mode === "async" && tasks.length > 1 ? crypto.randomUUID() : undefined;
+    const batchId =
+      request.mode === WorkerMode.Async && tasks.length > 1 ? crypto.randomUUID() : undefined;
     // Multi-target parallel fan-out gathers objective facts per target and delivers them together
     // to the global main agent; never multiply N targets into 2N per-branch fast->heavy relays.
     const effectivePipeline = tasks.length > 1 ? undefined : request.pipeline;
-    if (batchId) {
-      this.batches.set(batchId, {
-        workerIds: [],
-        outcomes: new Map(),
-        delivered: false,
-      });
-    }
+    if (batchId) this.createBatch(batchId);
 
     const spawned: ReturnType<typeof summarizeRecord>[] = [];
     for (const task of tasks) {
       const workerId = crypto.randomUUID();
-      if (batchId) this.batches.get(batchId)?.workerIds.push(workerId);
+      if (batchId) this.addBatchMember(batchId, workerId);
       const timestamp = now();
-      const initialStatus = dependsOn.length > 0 ? "queued" : "running";
+      const initialStatus = dependsOn.length > 0 ? WorkerStatus.Queued : WorkerStatus.Running;
       const record: SupervisedWorkerRecord = {
         workerId,
         conversationKey: ctx.archived.conversationKey,
@@ -198,7 +207,45 @@ export class SubagentSupervisor {
       spawned.push(summarizeRecord(record, entry));
     }
 
-    return { status: "accepted", mode: request.mode, workers: spawned };
+    return { status: SubagentResultStatus.Accepted, mode: request.mode, workers: spawned };
+  }
+
+  async spawnSoftSync(
+    request: SubagentSpawnRequest,
+    ctx: SpawnExecutionContext,
+    graceMs = this.softSyncGraceMs,
+  ) {
+    return executeSoftSyncSpawn(
+      {
+        deps: this.deps,
+        deduplicateTasks: (tasks) => this.deduplicateTasks(tasks),
+        lookupRecord: (id) => this.lookupRecord(id),
+        createBatch: (batchId) => this.createBatch(batchId),
+        addBatchMember: (batchId, workerId) => this.addBatchMember(batchId, workerId),
+        recordBatchOutcome: (batchId, workerId, record, deliverable) => {
+          this.batches.get(batchId)?.outcomes.set(workerId, { record, deliverable });
+        },
+        deleteBatch: (batchId) => {
+          this.batches.delete(batchId);
+        },
+        launchWorker: (record, opts) => this.launchWorker(record, opts),
+      },
+      request,
+      ctx,
+      graceMs,
+    );
+  }
+
+  private createBatch(batchId: string): void {
+    this.batches.set(batchId, {
+      workerIds: [],
+      outcomes: new Map(),
+      delivered: false,
+    });
+  }
+
+  private addBatchMember(batchId: string, workerId: string): void {
+    this.batches.get(batchId)?.workerIds.push(workerId);
   }
 
   control(
@@ -253,13 +300,13 @@ export class SubagentSupervisor {
     if (!messages?.length) return;
     // Cap stored history size so memory stays bounded while keeping multi-turn KV prefix warm.
     const serializedLen = messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
-    if (serializedLen > 240_000) return;
+    if (serializedLen > SUPERVISOR_LIMITS.warmTranscriptMaxChars) return;
     this.warmTranscripts.delete(workerId);
     this.warmTranscripts.set(workerId, {
       messages: structuredClone([...messages]),
       updatedAt: Date.now(),
     });
-    while (this.warmTranscripts.size > WARM_TRANSCRIPT_MAX_ENTRIES) {
+    while (this.warmTranscripts.size > SUPERVISOR_LIMITS.warmTranscriptMaxEntries) {
       const oldest = this.warmTranscripts.keys().next().value;
       if (!oldest) break;
       this.warmTranscripts.delete(oldest);
@@ -269,7 +316,7 @@ export class SubagentSupervisor {
   private getWarmTranscript(workerId: string): ModelMessage[] | undefined {
     const cached = this.warmTranscripts.get(workerId);
     if (!cached) return undefined;
-    if (Date.now() - cached.updatedAt > WARM_TRANSCRIPT_TTL_MS) {
+    if (Date.now() - cached.updatedAt > SUPERVISOR_LIMITS.warmTranscriptTtlMs) {
       this.warmTranscripts.delete(workerId);
       return undefined;
     }
@@ -336,7 +383,7 @@ export class SubagentSupervisor {
     for (const entry of this.active.values()) {
       if (
         entry.record.conversationKey === conversationKey &&
-        entry.record.mode === "verify_silent" &&
+        entry.record.mode === WorkerMode.VerifySilent &&
         !isTerminalStatus(entry.record.status)
       ) {
         entry.control.stop("destroy");
@@ -346,9 +393,13 @@ export class SubagentSupervisor {
     return aborted;
   }
 
-  async whenIdle(): Promise<void> {
-    while (this.active.size > 0) {
-      await Promise.allSettled([...this.active.values()].map((entry) => entry.promise));
+  async whenIdle(conversationKey?: string): Promise<void> {
+    while (true) {
+      const pending = [...this.active.values()].filter(
+        (entry) => !conversationKey || entry.record.conversationKey === conversationKey,
+      );
+      if (pending.length === 0) break;
+      await Promise.allSettled(pending.map((entry) => entry.promise));
     }
   }
 
@@ -425,12 +476,15 @@ export class SubagentSupervisor {
       this.deps.store.subagents.upsertTask(entry.record);
     }
 
-    if (!notifyUser || entry.record.mode !== "async" || !this.deps.onProgress) return;
+    if (!notifyUser || entry.record.mode !== WorkerMode.Async || !this.deps.onProgress) return;
     const resolvedReason: ProgressTriggerReason =
-      triggerReason ?? (urgency === "interrupt" ? "blocker_interrupt" : "pipeline_transition");
+      triggerReason ??
+      (urgency === "interrupt"
+        ? ProgressTriggerReasonEnum.BlockerInterrupt
+        : ProgressTriggerReasonEnum.PipelineTransition);
     const nowMs = Date.now();
     const elapsedMs = nowMs - entry.startedMs;
-    if (resolvedReason === "blocker_interrupt") {
+    if (resolvedReason === ProgressTriggerReasonEnum.BlockerInterrupt) {
       entry.lastProgressNotifyAt = nowMs;
       entry.lastNotifiedMilestone = clean;
       void this.deps
@@ -438,7 +492,10 @@ export class SubagentSupervisor {
         .catch(() => undefined);
       return;
     }
-    if (resolvedReason === "long_wait" || resolvedReason === "major_progress") {
+    if (
+      resolvedReason === ProgressTriggerReasonEnum.LongWait ||
+      resolvedReason === ProgressTriggerReasonEnum.MajorProgress
+    ) {
       entry.lastProgressNotifyAt = nowMs;
       entry.lastNotifiedMilestone = clean;
       void this.deps
@@ -500,7 +557,7 @@ export class SubagentSupervisor {
     record: SupervisedWorkerRecord,
     deliverable: boolean,
   ): Promise<void> {
-    if (!this.deps.onComplete) return;
+    if (entry.inlineConsumed || !this.deps.onComplete) return;
     const batchId = entry.batchId;
     if (!batchId) {
       if (!deliverable) return;

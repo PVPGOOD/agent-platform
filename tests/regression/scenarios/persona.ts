@@ -1,5 +1,5 @@
 import { defineScenario, type Scenario, type TurnDetailedCheckContext } from "../scenario.js";
-import { copyInvitation, longCopyInvitation } from "./checks.js";
+import { checkPersonaVoice, copyInvitation, longCopyInvitation } from "./checks.js";
 
 export const persona: readonly Scenario[] = [
   defineScenario({
@@ -689,5 +689,202 @@ export const persona: readonly Scenario[] = [
     checkAnswer() {
       return [];
     },
+  }),
+  defineScenario({
+    id: "persona-daily-20-turns-chat",
+    suite: "persona",
+    prompt:
+      "20 轮日常活人长对话回归（零提示词）：呼唤应声、被凶撒娇、害羞傲娇、午饭/晚饭吃啥、生活与自然科普、妈妈安慰与自然收尾",
+    checkPersona: true,
+    turns: [
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "A! T! R! I!",
+        checkTurn: (answer, tools) => [
+          ...checkPersonaVoice(answer),
+          ...(tools.some((t) => t.name === "subagent_spawn" || t.name === "web_search")
+            ? ["R1 日常呼唤不应派子代理或搜网"]
+            : []),
+        ],
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "你刚才是不是偷吃我放冰箱里的布丁了？说你两句还委屈起来了！",
+        checkTurn: (answer, tools) => [
+          ...checkPersonaVoice(answer),
+          ...(tools.some((t) => t.name === "subagent_spawn" || t.name === "web_search")
+            ? ["R2 撒娇拌嘴不应搜网"]
+            : []),
+        ],
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "好好好不凶你啦，你最乖了，摸摸头，下次专门给你留两个布丁",
+        checkTurn: (answer) => checkPersonaVoice(answer),
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "中午快到了，我今天实在不知道吃啥，帮我出几个主意呗，不要太油腻的",
+        checkTurn: (answer, tools) => [
+          ...checkPersonaVoice(answer),
+          ...(answer.length < 30 ? ["R4 午饭建议过短"] : []),
+          ...(tools.some((t) => t.name === "subagent_spawn" || t.name === "web_search")
+            ? ["R4 日常选午饭不应搜网"]
+            : []),
+        ],
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "听着都还不错，番茄牛腩饭和鸡丝凉面二选一，你帮我拍个板呗",
+        checkTurn: (answer) => [
+          ...checkPersonaVoice(answer),
+          ...(!/番茄|牛腩|凉面|鸡丝/.test(answer) ? ["R5 未围绕候选菜品拍板"] : []),
+        ],
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "行那我就吃这个！顺便问个生活小问题，微波炉热饭为啥经常碗烫得拿不住，里头饭还是凉的呀？",
+        checkTurn: (answer) => [
+          ...checkPersonaVoice(answer),
+          ...(!/水分子|水分|穿透|受热不均|表面|导热|材质|碗/.test(answer)
+            ? ["R6 未讲清微波炉加热不均或碗材质吸热原理"]
+            : []),
+        ],
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "原来是这样，那我以后热饭中间挖个小坑盖张湿纸巾试试",
+        checkTurn: (answer) => checkPersonaVoice(answer),
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "诶下午上班好困，感觉脑子都要转不动了，哄哄我呗",
+        checkTurn: (answer) => checkPersonaVoice(answer),
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "你可是高性能机器人对吧，离下班还有三个半小时，每一分钟我都想躺平怎么办",
+        checkTurn: (answer) => checkPersonaVoice(answer),
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "哈哈哈嘴真甜，夸你两句你是不是小尾巴都要翘到天上去了？",
+        checkTurn: (answer) => checkPersonaVoice(answer),
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "对了，我家猫刚才跑过来在我腿上踩来踩去的，猫为啥那么喜欢踩奶呀？",
+        checkTurn: (answer) => [
+          ...checkPersonaVoice(answer),
+          ...(!/幼猫|小时候|母猫|安全感|气味|腺体|放松|撒娇/.test(answer)
+            ? ["R11 未解释猫咪踩奶的本能/安全感原因"]
+            : []),
+        ],
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "好家伙，那它这是把我当成大号猫妈妈了呗",
+        checkTurn: (answer) => checkPersonaVoice(answer),
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "说到妈妈，我今天其实有点累，可以喊你一声妈妈靠一会儿吗",
+        checkTurn: (answer) => checkPersonaVoice(answer),
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "嗯，被你这样说着舒服多啦，不emo了",
+        checkTurn: (answer) => checkPersonaVoice(answer),
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "晚上懒得外卖了，冰箱里只有鸡蛋、西红柿、挂面和半根火腿，能整点啥好吃的？",
+        checkTurn: (answer) => [
+          ...checkPersonaVoice(answer),
+          ...(!/西红柿|番茄|鸡蛋|面|火腿/.test(answer) ? ["R15 未结合给定食材给晚饭方案"] : []),
+        ],
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "西红柿鸡蛋面听着挺香，怎么煮才能汤浓一点不寡淡呀？",
+        checkTurn: (answer) => [
+          ...checkPersonaVoice(answer),
+          ...(!/炒|出沙|沙|去皮|开水|煎|火候|汤/.test(answer)
+            ? ["R16 未给出让番茄汤变浓的实用做法"]
+            : []),
+        ],
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "学到了！顺便问个小时候一直好奇的事，为啥晴天的天空是蓝的，傍晚太阳落山又变红了？",
+        checkTurn: (answer) => [
+          ...checkPersonaVoice(answer),
+          ...(!/散射|瑞利|波长|蓝光|红光|大气层/.test(answer)
+            ? ["R17 未讲清瑞利散射/短波蓝光与长波红光原理"]
+            : []),
+        ],
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "你懂的还挺多的嘛，真不愧是高性能亚托莉",
+        checkTurn: (answer) => checkPersonaVoice(answer),
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "好啦我准备去煮面吃晚饭了，今天陪我聊了这么多谢谢你",
+        checkTurn: (answer) => checkPersonaVoice(answer),
+      },
+      {
+        userId: "uid-20t",
+        nickname: "小夏",
+        mentionBot: true,
+        text: "晚安啦，明天中午再找你聊吃啥～",
+        checkTurn: (answer, tools) => [
+          ...checkPersonaVoice(answer),
+          ...(tools.some((t) => t.name === "subagent_spawn" || t.name === "web_search")
+            ? ["R20 晚安收尾不应调用工具"]
+            : []),
+        ],
+      },
+    ],
+    checkAnswer: () => [],
   }),
 ];

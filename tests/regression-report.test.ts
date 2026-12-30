@@ -367,7 +367,7 @@ test("persona scenarios catch dry FAQ bypass with tacked-on suffix", () => {
     "原因很直接：热空气往上跑，暖风全堆在上铺，下铺自然就凉。把导风板打到最朝下，下面放循环扇朝上吹，再垫层厚床垫或电热毯捏~";
   assert.equal(evaluate(life, { ...run, output: dryWithSuffix }, [root, model], 100).passed, false);
   const inCharacter =
-    "热空气天生爱往天花板钻嘛，暖风全堆上铺去了 (つд⊂) 把导风板压到最朝下、下铺放个循环扇朝上吹把热风搅下来，再垫层厚床垫或备个电热毯就舒服多啦~";
+    "热空气天生爱往天花板钻嘛，暖风全堆上铺去了 (⁄ ⁄>⁄ ▽ ⁄<⁄ ⁄) 把导风板压到最朝下、下铺放个循环扇朝上吹把热风搅下来，再垫层厚床垫或备个电热毯就舒服多啦~";
   assert.equal(evaluate(life, { ...run, output: inCharacter }, [root, model], 100).passed, true);
 });
 

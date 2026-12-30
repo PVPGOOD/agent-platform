@@ -3,6 +3,7 @@ import type { AgentDefinition } from "@agent-platform/domains";
 import type { ModelMessage } from "@agent-platform/models";
 import type { ArchivedMessage, PlatformStore, SupervisedWorkerRecord } from "@agent-platform/store";
 import type { SteeringUrgency } from "../runs/steering.js";
+import { SubagentControlAction, SubagentResultStatus, WorkerStatus } from "./supervisor-enums.js";
 import {
   isTerminalStatus,
   safeParseJson,
@@ -52,31 +53,34 @@ function resolveTargetWorker(
     if (!exact) {
       return {
         error: true,
-        status: "not_found",
+        status: SubagentResultStatus.NotFound,
         gap: `未找到可操作的子任务 ${workerId}`,
       };
     }
     return { record: exact };
   }
   const candidates =
-    action === "resume"
+    action === SubagentControlAction.Resume
       ? visible.filter(
-          (r) => r.status === "paused" || r.status === "interrupted" || r.status === "done",
+          (r) =>
+            r.status === WorkerStatus.Paused ||
+            r.status === WorkerStatus.Interrupted ||
+            r.status === WorkerStatus.Done,
         )
-      : action === "inspect"
+      : action === SubagentControlAction.Inspect
         ? visible
         : visible.filter((r) => !isTerminalStatus(r.status));
   if (candidates.length === 1) return { record: candidates[0]! };
   if (candidates.length === 0) {
     return {
       error: true,
-      status: "not_found",
+      status: SubagentResultStatus.NotFound,
       gap: "当前会话没有符合条件的后台子任务。",
     };
   }
   return {
     error: true,
-    status: "ambiguous",
+    status: SubagentResultStatus.Ambiguous,
     gap: `当前有 ${candidates.length} 个候选子任务，请指定 workerId。`,
     candidates: candidates.map((r) => summarizeRecord(r, active.get(r.workerId))),
   };
@@ -101,9 +105,9 @@ export function executeSupervisorControl(
   const convKey = ctx.archived.conversationKey;
   const visible = host.visibleRecords(convKey, ctx.actorId, ctx.role, 20);
 
-  if (request.action === "list") {
+  if (request.action === SubagentControlAction.List) {
     return {
-      status: "ok",
+      status: SubagentResultStatus.Ok,
       workers: visible.map((rec) => summarizeRecord(rec, host.active.get(rec.workerId))),
     };
   }
@@ -113,10 +117,10 @@ export function executeSupervisorControl(
   const record = resolved.record;
   const active = host.active.get(record.workerId);
 
-  if (request.action === "inspect") {
+  if (request.action === SubagentControlAction.Inspect) {
     const evidence = record.evidenceJson ? safeParseJson(record.evidenceJson) : undefined;
     return {
-      status: "ok",
+      status: SubagentResultStatus.Ok,
       worker: {
         ...summarizeRecord(record, active),
         milestones: record.milestones,
@@ -126,12 +130,19 @@ export function executeSupervisorControl(
     };
   }
 
-  if (request.action === "steer") {
+  if (request.action === SubagentControlAction.Steer) {
     const text = request.message?.trim();
-    if (!text) return { status: "invalid", gap: "steer 操作必须提供补充或纠偏指令 message" };
-    if (!active || (record.status !== "running" && record.status !== "queued")) {
+    if (!text)
       return {
-        status: "unavailable",
+        status: SubagentResultStatus.Invalid,
+        gap: "steer 操作必须提供补充或纠偏指令 message",
+      };
+    if (
+      !active ||
+      (record.status !== WorkerStatus.Running && record.status !== WorkerStatus.Queued)
+    ) {
+      return {
+        status: SubagentResultStatus.Unavailable,
         workerId: record.workerId,
         currentStatus: record.status,
         gap: "该子任务当前未在运行中，如需基于已有结果继续请使用 resume。",
@@ -140,59 +151,65 @@ export function executeSupervisorControl(
     // Steering NEVER elevates the worker's pinned actor role.
     active.control.append(text, "interrupt");
     host.appendMilestone(active, `收到纠偏指令：${text.slice(0, 120)}`, "info", false);
-    return { status: "steered", workerId: record.workerId };
+    return { status: SubagentResultStatus.Steered, workerId: record.workerId };
   }
 
-  if (request.action === "pause") {
-    if (!active || (record.status !== "running" && record.status !== "queued")) {
+  if (request.action === SubagentControlAction.Pause) {
+    if (
+      !active ||
+      (record.status !== WorkerStatus.Running && record.status !== WorkerStatus.Queued)
+    ) {
       return {
-        status: "unavailable",
+        status: SubagentResultStatus.Unavailable,
         workerId: record.workerId,
         currentStatus: record.status,
         gap: "该子任务当前未处于运行或排队状态，无法暂停。",
       };
     }
     active.control.stop("pause");
-    return { status: "pausing", workerId: record.workerId };
+    return { status: SubagentResultStatus.Pausing, workerId: record.workerId };
   }
 
-  if (request.action === "finalize") {
-    if (!active || record.status !== "running") {
+  if (request.action === SubagentControlAction.Finalize) {
+    if (!active || record.status !== WorkerStatus.Running) {
       return {
-        status: "unavailable",
+        status: SubagentResultStatus.Unavailable,
         workerId: record.workerId,
         currentStatus: record.status,
         gap: "该子任务当前未在运行中，无法提前收尾。",
       };
     }
     active.control.stop("finalize");
-    return { status: "finalizing", workerId: record.workerId };
+    return { status: SubagentResultStatus.Finalizing, workerId: record.workerId };
   }
 
-  if (request.action === "cancel") {
+  if (request.action === SubagentControlAction.Cancel) {
     if (active) {
       active.control.stop("destroy");
-      return { status: "cancelling", workerId: record.workerId };
+      return { status: SubagentResultStatus.Cancelling, workerId: record.workerId };
     }
     if (!isTerminalStatus(record.status)) {
       const ts = now();
-      record.status = "cancelled";
+      record.status = WorkerStatus.Cancelled;
       record.updatedAt = ts;
       record.endedAt = ts;
       host.store.subagents.upsertTask(record);
-      return { status: "cancelled", workerId: record.workerId };
+      return { status: SubagentResultStatus.Cancelled, workerId: record.workerId };
     }
     return {
-      status: "already_finished",
+      status: SubagentResultStatus.AlreadyFinished,
       workerId: record.workerId,
       currentStatus: record.status,
     };
   }
 
-  if (request.action === "resume") {
-    if (active && (record.status === "running" || record.status === "queued")) {
+  if (request.action === SubagentControlAction.Resume) {
+    if (
+      active &&
+      (record.status === WorkerStatus.Running || record.status === WorkerStatus.Queued)
+    ) {
       return {
-        status: "already_running",
+        status: SubagentResultStatus.AlreadyRunning,
         workerId: record.workerId,
         gap: "该子任务已在运行中，如需中途调整方向请使用 steer。",
       };
@@ -200,7 +217,7 @@ export function executeSupervisorControl(
     const activeCount = host.activeAsyncCount(convKey);
     if (activeCount >= host.maxActiveAsync) {
       return {
-        status: "limit_reached",
+        status: SubagentResultStatus.LimitReached,
         activeCount,
         maxActive: host.maxActiveAsync,
         gap: `当前会话活跃异步子任务已达上限（${activeCount}/${host.maxActiveAsync}）。`,
@@ -221,7 +238,7 @@ export function executeSupervisorControl(
     const resumedRecord: SupervisedWorkerRecord = {
       ...record,
       runId: targetRunId,
-      status: "running",
+      status: WorkerStatus.Running,
       task: resumedTask,
       dependsOn: [],
       startedAt: ts,
@@ -249,10 +266,10 @@ export function executeSupervisorControl(
       },
     });
     return {
-      status: "resumed",
+      status: SubagentResultStatus.Resumed,
       worker: summarizeRecord(resumedRecord, entry),
     };
   }
 
-  return { status: "invalid", gap: "未知控制指令" };
+  return { status: SubagentResultStatus.Invalid, gap: "未知控制指令" };
 }

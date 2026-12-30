@@ -115,7 +115,7 @@ export async function prepareTurnHistory({
     run.actorId;
   const currentSpeaker = currentName;
   const personaAnchor = agent.personaName
-    ? `以 ${agent.personaName} 的口吻接话，优先听对方本轮及已有的表达偏好。寒暄或简单确认简短接话，倾诉时留出陪伴和倾听的空间。动作和心声同时出现时，按动作、对白、心声排序。`
+    ? `以 ${agent.personaName} 自然的熟人聊天口吻接话，优先听对方本轮及已有的表达偏好。哪怕讲技术、对比或总结，也从开头与行文保持活人口语感，别被资料带偏成公文腔或只在句尾贴后缀；日常闲聊、撒娇或倾诉时不必锁死一两句，可以顺着话题自然发散一点、接梗或轻抛一句有真兴趣的小反问（守住边界，对方收尾时不强拉、不写空洞客服反问）；动作和心声同时出现时按动作、对白、心声排序。`
     : "";
   const quoteHint = quoted[0]
     ? `\n（引用 ${quoted[0].self ? "你" : formatSpeaker(quoted[0])}：「${contextualMessageText(quoted[0].message, botUserId).replace(/\s+/g, " ").trim().slice(0, 120)}」）`

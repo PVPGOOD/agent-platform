@@ -23,6 +23,10 @@ export interface PlayedTurnOutcome {
   deliveries: DeliveryRecord[];
   deliveryRows: DeliveryObservation[];
   deliveryMs: number | null;
+  firstVisibleWaitMs: number | null;
+  finalAnswerWaitMs: number | null;
+  maxSilenceGapMs: number | null;
+  visibleReplyCount: number;
   echoIds: string[];
   midRunMessageIds: string[];
   outputFormat: ReturnType<typeof messageOutputFormat>;
@@ -152,6 +156,7 @@ export class RegressionConnector {
     };
 
     if (turn.pauseBeforeMs) await setTimeout(turn.pauseBeforeMs);
+    const startedWallMs = Date.now();
     const started = performance.now();
     const sentAt =
       turn.sentAtOffsetMs === undefined
@@ -242,6 +247,7 @@ export class RegressionConnector {
     // Wait for detached async SubagentSupervisor workers spawned by this turn and capture their
     // final delivered message so assertions evaluate what a real production user receives.
     let effectiveRun = run;
+    let finalAnswerWaitMs: number | null = deliveryMs;
     if (run && expected === "reply") {
       const asyncTasks = store.subagents
         .listTasks(input.conversationKey)
@@ -255,16 +261,24 @@ export class RegressionConnector {
         );
       if (asyncTasks.length > 0) {
         const initialDeliveryIds = new Set(readDeliveries().map((d) => d.id));
-        await Promise.race([platform.supervisor.whenIdle(), setTimeout(240_000)]);
+        await Promise.race([
+          platform.supervisor.whenIdle(input.conversationKey),
+          setTimeout(240_000),
+        ]);
         await waitFor(() => {
           const added = readDeliveries().filter(
             (d) => !initialDeliveryIds.has(d.id) && d.state === "sent",
           );
-          return added.length > 0;
+          if (!added.length) return false;
+          const rows = observeDeliveries(added);
+          return rows.every(({ echoAt }) => Boolean(echoAt));
         }, 15_000).catch(() => {});
         const addedSent = readDeliveries().filter(
           (d) => !initialDeliveryIds.has(d.id) && d.state === "sent",
         );
+        if (addedSent.length > 0) {
+          finalAnswerWaitMs = Math.round(performance.now() - started);
+        }
         const lastCompleteNode = store.executions
           .list(run.id)
           .filter((n) => n.name === "subagent.async_complete" && n.state === "done")
@@ -296,6 +310,38 @@ export class RegressionConnector {
     const echoIds = deliveryRows.flatMap(({ state, messageId: outId, echoAt }) =>
       state === "sent" && outId && echoAt ? [outId] : [],
     );
+    const visibleOffsets = deliveryRows
+      .filter(({ state, echoAt }) => state === "sent" && Boolean(echoAt))
+      .map(({ echoAt }) => {
+        const ts = Date.parse(echoAt!);
+        return Number.isFinite(ts) ? Math.max(0, Math.round(ts - startedWallMs)) : null;
+      })
+      .filter((v): v is number => v !== null)
+      .sort((a, b) => a - b);
+    const visibleReplyCount = visibleOffsets.length;
+    const firstVisibleWaitMs =
+      visibleOffsets.length > 0
+        ? deliveryMs !== null
+          ? Math.min(visibleOffsets[0]!, deliveryMs)
+          : visibleOffsets[0]!
+        : deliveryMs;
+    if (visibleOffsets.length > 0) {
+      finalAnswerWaitMs = visibleOffsets[visibleOffsets.length - 1]!;
+    }
+    let maxSilenceGapMs: number | null = null;
+    if (visibleOffsets.length > 0) {
+      const points = [0, ...visibleOffsets];
+      if (finalAnswerWaitMs !== null && finalAnswerWaitMs > points[points.length - 1]!) {
+        points.push(finalAnswerWaitMs);
+      }
+      let maxGap = 0;
+      for (let i = 1; i < points.length; i++) {
+        maxGap = Math.max(maxGap, points[i]! - points[i - 1]!);
+      }
+      maxSilenceGapMs = maxGap;
+    } else if (finalAnswerWaitMs !== null) {
+      maxSilenceGapMs = finalAnswerWaitMs;
+    }
 
     return {
       input,
@@ -304,6 +350,10 @@ export class RegressionConnector {
       deliveries,
       deliveryRows,
       deliveryMs,
+      firstVisibleWaitMs,
+      finalAnswerWaitMs,
+      maxSilenceGapMs,
+      visibleReplyCount,
       echoIds,
       midRunMessageIds,
       outputFormat: messageOutputFormat(input),

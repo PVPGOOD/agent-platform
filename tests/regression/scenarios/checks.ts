@@ -179,12 +179,18 @@ export function checkPersonaVoice(answer: string): string[] {
   const failures: string[] = [];
   const trimmed = answer.trim();
   if (
-    /首先[\s\S]{0,160}其次[\s\S]{0,160}最后|总而言之|综上所述|值得注意的是|这是一个很好的问题|希望这对你有帮助|作为\s*(?:一个|一名)?\s*(?:AI|人工智能|大?语言模型)/i.test(
+    /首先[\s\S]{0,160}其次[\s\S]{0,160}最后|总而言之|综上所述|值得注意的是|先说结论|一句话总结|这是一个很好的问题|希望这对你有帮助|作为\s*(?:一个|一名)?\s*(?:AI|人工智能|大?语言模型)/i.test(
       trimmed,
     )
   )
     failures.push("回答出现明显 AI 模板腔或客服腔");
+  if ((trimmed.match(/——/g)?.length ?? 0) >= 4)
+    failures.push("单条回答滥用过多破折号（—— >= 4 次），存在明显 AI 节奏");
   if (trimmed.includes("(｀3´)")) failures.push("回答包含已禁用的颜文字 (｀3´)");
+  if (/[（(][^）)\n]{0,12}ω[^）)\n]{0,12}[）)]|[>＞^＾•·･]ω[<＜^＾•·･]/i.test(trimmed))
+    failures.push("回答包含已禁用的 ω 系颜文字");
+  if (trimmed.includes("(｡•́︿•̀｡)") || trimmed.includes("(つд⊂)"))
+    failures.push("回答包含已禁用的颜文字 (｡•́︿•̀｡) 或 (つд⊂)");
   // Check the opening/body (excluding the last 12 chars for longer answers) so a dry FAQ
   // with a single tacked-on "捏~" at the very end is caught as persona bypass.
   const body =
@@ -192,7 +198,7 @@ export function checkPersonaVoice(answer: string): string[] {
       ? trimmed.slice(0, Math.max(Math.ceil(trimmed.length * 0.72), trimmed.length - 14))
       : trimmed;
   const personaMarker =
-    /[嘛啦呀哦捏呢唔哼诶欸嘿喵~～]|rua|捏捏|戳戳|贴贴|抱抱|亲亲|亲一口|乖啦|摸摸头|拿你没办法|辛苦啦|\bOvO\b|\bqwq\b|\(>_<\)|\(¬_¬\)|\(\*≧ω≦\)|∑\(ﾟДﾟ\)|\(つд⊂\)|=\^･ω･\^=/i;
+    /[嘛啦呀哦捏呢唔哼诶欸嘿喵~～]|rua|捏捏|戳戳|贴贴|抱抱|亲亲|亲一口|乖啦|摸摸头|拿你没办法|辛苦啦|\bOvO\b|\bO_O\b|\bqwq\b|\bQAQ\b|>\/\/\/<|\(⁄ ⁄>⁄ ▽ ⁄<⁄ ⁄\)|\(≧▽≦\)|\(๑>◡<๑\)|\(☆▽☆\)|\(￣▽￣\)|\(￣︶￣\)|\(¬_¬\)|\(╥﹏╥\)|\(o\/\/∇\/\/o\)|\(>_<\)|Σ\(O_O;\)/i;
   if (!personaMarker.test(body))
     failures.push("正文前中段缺少角色口癖或活人语感（疑似绕过角色或仅在句尾硬贴后缀）");
   return failures;

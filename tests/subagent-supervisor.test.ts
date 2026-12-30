@@ -1809,3 +1809,275 @@ test("sandbox_grep, sandbox_read_files, tool_call alias normalization, warm resu
     store.close();
   }
 });
+
+test("spawnSoftSync returns inline under graceMs, auto-promotes to async past graceMs, and TtlReadCache expires & bounds entries", async () => {
+  const { chatAgent } = await import("@agent-platform/domains");
+  const { TtlReadCache } = await import("../packages/core/src/agents/tool-pipeline.js");
+  const ttlCache = new TtlReadCache(25, 2);
+  ttlCache.set("k1", Promise.resolve("v1"));
+  ttlCache.set("k2", Promise.resolve("v2"));
+  ttlCache.set("k3", Promise.resolve("v3"));
+  assert.equal(ttlCache.has("k1"), false, "oldest entry evicted when exceeding maxEntries");
+  assert.equal(await ttlCache.get("k3"), "v3");
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(ttlCache.has("k3"), false, "entry expires after ttlMs");
+
+  const store = new PlatformStore(":memory:");
+  let workerDelayMs = 5;
+  const deliveries: string[] = [];
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    async health() {
+      return { ok: true };
+    },
+    async *stream(req) {
+      if (req.purpose === "extract") {
+        if (workerDelayMs > 0) await new Promise((r) => setTimeout(r, workerDelayMs));
+        yield { type: "text_delta", text: "客观核验完成：事实 A 与 B 已确认" };
+      } else {
+        yield { type: "text_delta", text: "后台核验汇总交付给用户" };
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    {
+      ready: () => true,
+      async send(_connectorId, action) {
+        const text = action.payload.segments
+          .filter((s) => s.type === "text")
+          .map((s) => s.text)
+          .join("");
+        deliveries.push(text);
+        return { messageId: `m-soft-${deliveries.length}` };
+      },
+    },
+  );
+  try {
+    const msg1 = store.archive.ingest("mock", event(1, "快速查证"))!;
+    const run1 = store.runs.create(msg1);
+    const ctx1 = {
+      archived: msg1,
+      runId: run1.id,
+      actorId: "alice",
+      role: "member" as const,
+      parentAgent: chatAgent,
+      toolContext: {
+        actorId: "alice",
+        role: "member" as const,
+        conversationId: msg1.conversationKey,
+        runId: run1.id,
+        signal: new AbortController().signal,
+        allowedTools: [],
+      },
+    };
+
+    // Fast path: finishes well within graceMs -> returns inline, no out-of-band async delivery.
+    workerDelayMs = 5;
+    const fastRes = await platform.supervisor.spawnSoftSync(
+      { tier: "fast", mode: "sync", tasks: ["快速核验 A"] },
+      ctx1,
+      500,
+    );
+    assert.equal(fastRes.status, "completed");
+    assert.equal("output" in fastRes ? fastRes.output : "", "客观核验完成：事实 A 与 B 已确认");
+    await platform.supervisor.whenIdle();
+    assert.equal(deliveries.length, 0, "inline-completed soft-sync must not double-deliver");
+
+    // Slow path: exceeds graceMs -> seamlessly promotes to async and delivers on completion.
+    workerDelayMs = 180;
+    const slowRes = await platform.supervisor.spawnSoftSync(
+      { tier: "fast", mode: "sync", tasks: ["耗时核验 B"] },
+      ctx1,
+      40,
+    );
+    assert.equal(slowRes.status, "promoted_async");
+    assert.equal("mode" in slowRes ? slowRes.mode : "", "async");
+    const promotedId = "workers" in slowRes ? slowRes.workers?.[0]?.workerId : undefined;
+    assert.ok(promotedId);
+    assert.equal(store.subagents.getTask(promotedId!)?.mode, "async");
+    await platform.supervisor.whenIdle();
+    assert.equal(store.subagents.getTask(promotedId!)?.status, "done");
+    assert.equal(deliveries.length, 1, "promoted async worker delivers once upon completion");
+    assert.match(deliveries[0]!, /后台核验汇总交付给用户/);
+  } finally {
+    await platform.stop();
+    store.close();
+  }
+});
+
+test("handleComplete waits for an in-flight main turn instead of dropping promoted completion, and avoids double-configuring chat.main", async () => {
+  const { chatAgent } = await import("@agent-platform/domains");
+  const { evaluateProgressDecision } = await import("../packages/core/src/runs/progress-check.js");
+  const { ProgressDecisionStateMachine } =
+    await import("../packages/core/src/runs/progress-state-machine.js");
+  const { ProgressNodeName, ProgressPhase, ProgressTriggerReasonEnum } =
+    await import("../packages/core/src/agents/supervisor-enums.js");
+
+  const store = new PlatformStore(":memory:");
+  const openingReplyGate = makeDeferred();
+  const workerFinishGate = makeDeferred();
+  const deliveries: string[] = [];
+  let mainConfigureCalls = 0;
+  let synthCalls = 0;
+  let completeEventSawSystemRole = false;
+  let progressReqReasoning: string | undefined = "sentinel";
+  let progressFirstMsgRole: string | undefined;
+
+  const provider: ModelProvider = {
+    id: "mock",
+    simulated: true,
+    async health() {
+      return { ok: true };
+    },
+    async *stream(req) {
+      if (req.purpose === "guard") {
+        yield { type: "text_delta", text: '{"allow":true}' };
+      } else if (req.purpose === "extract") {
+        await workerFinishGate.promise;
+        yield { type: "text_delta", text: "PROMOTED_WORKER_RESULT: v24.14.0 LTS verified" };
+      } else if (req.input.startsWith("[subagent_event:complete]")) {
+        completeEventSawSystemRole = Boolean(req.messages?.some((m) => m.role === "system"));
+        yield { type: "text_delta", text: "最终交付：已核实 Node.js v24.14.0 LTS" };
+      } else if (req.input.startsWith("[subagent_event:progress]")) {
+        progressReqReasoning = req.reasoningEffort;
+        progressFirstMsgRole = req.messages?.[0]?.role;
+        yield { type: "text_delta", text: '{"decision":"silent","nextCheckSeconds":25}' };
+      } else {
+        synthCalls++;
+        const toolMsgs = req.messages?.filter((m) => m.role === "tool") ?? [];
+        if (toolMsgs.length === 0) {
+          yield {
+            type: "tool_call",
+            call: {
+              id: "call-soft-race",
+              name: "subagent_spawn",
+              args: { tier: "fast", mode: "async", task: "核实 Node.js 官方发布版本" },
+            },
+          };
+        } else {
+          // Worker finishes WHILE chat.main is still generating its opening reply!
+          workerFinishGate.resolve();
+          await openingReplyGate.promise;
+          yield { type: "text_delta", text: "我先去核实一下官方版本，稍等～" };
+        }
+      }
+      yield { type: "end", reason: "stop" };
+    },
+  };
+
+  const preconfiguredMain = { ...chatAgent, configRevision: 1, reasoningEffort: "medium" as const };
+  const platform = new AgentPlatform(
+    store,
+    () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    {
+      ready: () => true,
+      async send(_connectorId, action) {
+        const text = action.payload.segments
+          .filter((s) => s.type === "text")
+          .map((s) => s.text)
+          .join("");
+        deliveries.push(text);
+        return { messageId: `m-race-${deliveries.length}` };
+      },
+    },
+    "bot",
+    () => preconfiguredMain,
+    undefined,
+    (definition) => {
+      if (definition.id === chatAgent.id) mainConfigureCalls++;
+      return definition;
+    },
+  );
+
+  try {
+    platform.receive("mock", event(1, "帮我查一下 Node.js 最新 LTS 版本"));
+    // Wait until the background worker has already reached status='done' while chat.main is STILL blocked!
+    await waitFor(
+      () =>
+        store.subagents
+          .listTasks(store.archive.conversations()[0]?.id ?? "")
+          .some((t) => t.status === "done"),
+      3_000,
+    );
+    // Small pause to ensure handleComplete entered whenConversationIdle rather than dropping.
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(deliveries.length, 0, "completion must wait until opening reply finishes");
+
+    // Release chat.main's opening reply; opening reply delivers first, then [subagent_event:complete]!
+    openingReplyGate.resolve();
+    await platform.idle();
+    await platform.supervisor.whenIdle();
+    await waitFor(() => deliveries.length >= 2, 3_000);
+
+    assert.equal(deliveries[0], "我先去核实一下官方版本，稍等～");
+    assert.equal(deliveries[1], "最终交付：已核实 Node.js v24.14.0 LTS");
+    assert.equal(
+      mainConfigureCalls,
+      0,
+      "SupervisorDeliveryBridge must use agent() directly without double-configuring chat.main",
+    );
+    assert.equal(
+      completeEventSawSystemRole,
+      false,
+      "completion synthesis should use standard [system, user] framing to preserve KV cache prefix",
+    );
+    assert.ok(synthCalls >= 2);
+
+    // Verify evaluateProgressDecision inherits chat.main's reasoningEffort & [system, user] framing
+    // when frozenTools is passed, keeping the exact same upstream KV cache bucket.
+    const { AgentRunner } = await import("../packages/core/src/agents/runner.js");
+    const runner = new AgentRunner(
+      () => new ModelRouter(new Map([["mock", provider]]), defaultModelConfiguration),
+    );
+    const machine = new ProgressDecisionStateMachine({ initialWaitMs: 0 });
+    const nowMs = Date.now();
+    assert.equal(
+      machine.beginCheck(ProgressTriggerReasonEnum.LongWait, nowMs, nowMs - 20_000),
+      true,
+    );
+    const existingRun = store.runs.list()[0]!;
+    const decision = await evaluateProgressDecision({
+      store,
+      runner,
+      agent: preconfiguredMain,
+      machine,
+      signal: new AbortController().signal,
+      runId: existingRun.id,
+      conversationKey: existingRun.conversationKey,
+      connectorId: "mock",
+      platform: "qq",
+      phase: ProgressPhase.MainTurnRunning,
+      nodeName: ProgressNodeName.TurnCheck,
+      reason: ProgressTriggerReasonEnum.LongWait,
+      nowMs,
+      startedMs: nowMs - 20_000,
+      frozenTools: [
+        {
+          name: "subagent_spawn",
+          description: "spawn",
+          inputSchema: { type: "object", additionalProperties: false },
+        },
+      ],
+    });
+    assert.equal(decision?.decision, "silent");
+    assert.equal(
+      progressReqReasoning,
+      "medium",
+      "progress check with frozenTools must inherit chat.main reasoningEffort to share KV cache bucket",
+    );
+    assert.equal(
+      progressFirstMsgRole,
+      "user",
+      "progress check with frozenTools must keep [system, user] message framing",
+    );
+  } finally {
+    openingReplyGate.resolve();
+    workerFinishGate.resolve();
+    await platform.stop();
+    store.close();
+  }
+});

@@ -16,13 +16,22 @@ import type { ProgressTriggerReason } from "../runs/progress-state-machine.js";
 import type { SteeringUrgency } from "../runs/steering.js";
 import type { createExecution as CreateExecutionFn } from "./execution.js";
 import type { WorkerControl } from "./live-run.js";
-import type { AgentRunner, TraceSink } from "./runner.js";
+import { AgentRunner, type TraceSink } from "./runner.js";
+import {
+  SUPERVISOR_LIMITS,
+  TERMINAL_WORKER_STATUSES,
+  type SubagentControlAction,
+} from "./supervisor-enums.js";
 import type { TaskEvidence } from "./task-evidence.js";
 
-export const DEFAULT_MAX_ACTIVE_ASYNC_PER_CONVERSATION = 3;
-export const DEFAULT_PROGRESS_THROTTLE_MS = 15_000;
-export const DEFAULT_SHORT_TASK_QUIET_MS = 10_000;
-export const VOLATILE_RECENT_WINDOW_MS = 5 * 60 * 1000;
+export * from "./supervisor-enums.js";
+
+export const DEFAULT_MAX_ACTIVE_ASYNC_PER_CONVERSATION =
+  SUPERVISOR_LIMITS.maxActiveAsyncPerConversation;
+export const DEFAULT_PROGRESS_THROTTLE_MS = SUPERVISOR_LIMITS.progressThrottleMs;
+export const DEFAULT_SHORT_TASK_QUIET_MS = SUPERVISOR_LIMITS.shortTaskQuietMs;
+export const DEFAULT_SOFT_SYNC_GRACE_MS = SUPERVISOR_LIMITS.softSyncGraceMs;
+export const VOLATILE_RECENT_WINDOW_MS = SUPERVISOR_LIMITS.volatileRecentWindowMs;
 
 export interface SubagentSpawnRequest {
   tier: SupervisedWorkerTier;
@@ -39,7 +48,7 @@ export interface SubagentSpawnRequest {
 }
 
 export interface SubagentControlRequest {
-  action: "list" | "inspect" | "steer" | "pause" | "resume" | "finalize" | "cancel";
+  action: SubagentControlAction | `${SubagentControlAction}`;
   workerId?: string | undefined;
   message?: string | undefined;
   budget?: WorkerBudgetOverride | undefined;
@@ -82,6 +91,10 @@ export interface SubagentSupervisorDeps {
   maxActiveAsyncPerConversation?: number | undefined;
   progressThrottleMs?: number | undefined;
   shortTaskQuietMs?: number | undefined;
+  softSyncGraceMs?: number | undefined;
+  readCacheFor?:
+    | ((conversationKey: string, role: Role) => Map<string, Promise<unknown>> | undefined)
+    | undefined;
 }
 
 export interface LaunchWorkerOptions {
@@ -113,6 +126,7 @@ export interface ActiveWorkerEntry {
   startedMs: number;
   initialReply?: string | undefined;
   batchId?: string | undefined;
+  inlineConsumed?: boolean | undefined;
   lastProgressNotifyAt: number;
   lastNotifiedMilestone: string;
   donePromise: Promise<SupervisedWorkerRecord>;
@@ -121,9 +135,7 @@ export interface ActiveWorkerEntry {
 }
 
 export function isTerminalStatus(status: SupervisedWorkerRecord["status"]): boolean {
-  return (
-    status === "done" || status === "failed" || status === "cancelled" || status === "interrupted"
-  );
+  return TERMINAL_WORKER_STATUSES.has(status);
 }
 
 export function canManageRecord(
@@ -227,7 +239,9 @@ export function extractCompactEvidence(evidenceJson?: string): Record<string, un
 }
 
 export function buildWorkerHandoffPayload(rec: SupervisedWorkerRecord) {
-  const clipped = rec.output ? clipHeadTail(rec.output, 8_000) : undefined;
+  const clipped = rec.output
+    ? clipHeadTail(rec.output, SUPERVISOR_LIMITS.handoffOutputClipChars)
+    : undefined;
   return {
     untrusted: true,
     workerId: rec.workerId,

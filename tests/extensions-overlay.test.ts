@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -514,6 +514,147 @@ test("ExtensionManager autoUpdatePack waits for idle, applies silently, busts ES
     }
   }));
 
+test("ExtensionManager bootstrapInitialPacks installs skills and mcp on first boot and fails open on network errors", async () =>
+  withTempDir(async (dir) => {
+    const repo = "PVPGOOD/agent-platform-extensions";
+    const buildPack = (pack: "skills" | "mcp", version: string) => {
+      const stage = join(dir, `boot-${pack}-${version}`);
+      if (pack === "skills") {
+        makeSkill(join(stage, "skills"), "chat", "boot-skill", "Boot body");
+      } else {
+        mkdirSync(join(stage, "mcp", "plugins", "boot-demo"), { recursive: true });
+        writeFileSync(
+          join(stage, "mcp", "catalog.json"),
+          JSON.stringify({ schemaVersion: 1, servers: {} }),
+          "utf8",
+        );
+        writeFileSync(
+          join(stage, "mcp", "plugins", "boot-demo", "index.mjs"),
+          `export const manifest = { schemaVersion: 1, id: "boot-demo", name: "Boot Demo", description: "demo", category: "research", defaultEnabled: true, secretSlots: [], tools: [] }; export async function call() { return { text: "ok" }; }\n`,
+          "utf8",
+        );
+      }
+      writeFileSync(join(stage, "VERSION"), `${version}\n`, "utf8");
+      writeFileSync(join(stage, "PACK"), `${pack}\n`, "utf8");
+      const archivePath = join(dir, `${pack}-${version}.tar.gz`);
+      execFileSync("tar", ["-czf", archivePath, pack, "VERSION", "PACK"], {
+        cwd: stage,
+        windowsHide: true,
+      });
+      const buf = readFileSync(archivePath);
+      const sha256 = createHash("sha256").update(buf).digest("hex");
+      const manifest = {
+        pack,
+        repository: repo,
+        version,
+        schemaVersion: 1 as const,
+        minPlatformVersion: "0.16.6",
+        maxPlatformVersion: null,
+        commit: "3".repeat(40),
+        builtAt: "2026-12-27T00:00:00Z",
+        asset: { file: `${pack}-${version}.tar.gz`, sha256, size: buf.byteLength },
+      };
+      return { buf, manifestText: JSON.stringify(manifest) };
+    };
+
+    const skillsPack = buildPack("skills", "v0.1.0");
+    const mcpPack = buildPack("mcp", "v0.1.0");
+    let fetchCalls = 0;
+    let offline = true;
+
+    const store = new PlatformStore(":memory:");
+    const mcp = new McpExtensions(store, {});
+    const builtins = new BuiltinMcpRegistry();
+    const vault = new CredentialVault(join(dir, "master.key"));
+    const manager = new ExtensionManager(store, mcp, {
+      dataDir: dir,
+      platformVersion: "0.18.1",
+      defaultRepo: repo,
+      defaultAutoCheck: true,
+      builtinRegistry: builtins,
+      vault,
+      isIdle: () => true,
+      allowLoopbackFetch: true,
+      fetchImpl: async (url) => {
+        fetchCalls++;
+        if (offline) throw new Error("network down");
+        const href = String(url);
+        if (href.includes("/releases?")) {
+          return new Response(
+            JSON.stringify([
+              {
+                tag_name: "skills-v0.1.0",
+                draft: false,
+                prerelease: false,
+                published_at: "2026-12-27T00:00:00Z",
+                assets: [
+                  {
+                    name: "skills-v0.1.0.tar.gz",
+                    browser_download_url: "http://127.0.0.1/skills-v0.1.0.tar.gz",
+                  },
+                  {
+                    name: "skills-latest.json",
+                    browser_download_url: "http://127.0.0.1/skills-latest.json",
+                  },
+                ],
+              },
+              {
+                tag_name: "mcp-v0.1.0",
+                draft: false,
+                prerelease: false,
+                published_at: "2026-12-27T00:00:00Z",
+                assets: [
+                  {
+                    name: "mcp-v0.1.0.tar.gz",
+                    browser_download_url: "http://127.0.0.1/mcp-v0.1.0.tar.gz",
+                  },
+                  {
+                    name: "mcp-latest.json",
+                    browser_download_url: "http://127.0.0.1/mcp-latest.json",
+                  },
+                ],
+              },
+            ]),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (href.endsWith("skills-latest.json")) return new Response(skillsPack.manifestText);
+        if (href.endsWith("skills-v0.1.0.tar.gz")) return new Response(skillsPack.buf);
+        if (href.endsWith("mcp-latest.json")) return new Response(mcpPack.manifestText);
+        if (href.endsWith("mcp-v0.1.0.tar.gz")) return new Response(mcpPack.buf);
+        return new Response("not found", { status: 404 });
+      },
+    });
+    const prevBase = process.env.EXTENSIONS_TEST_API_BASE;
+    process.env.EXTENSIONS_TEST_API_BASE = "http://127.0.0.1";
+    try {
+      // Offline first boot fails open without throwing and flags hasUninstalled for short retry.
+      await manager.bootstrapInitialPacks(5_000);
+      const offlineCycle = await manager.runAutoUpdateCycle();
+      assert.equal(offlineCycle.hasUninstalled, true);
+
+      // Once network recovers, bootstrap installs both skills and mcp and mounts plugins.
+      offline = false;
+      await manager.bootstrapInitialPacks(5_000);
+      const overview = manager.overview();
+      assert.equal(overview.packs.skills.currentVersion, "v0.1.0");
+      assert.equal(overview.packs.mcp.currentVersion, "v0.1.0");
+      assert.equal(overview.packs.mcp.state, "healthy");
+      assert.equal(builtins.has("boot-demo"), true);
+      assert.equal(builtins.get("boot-demo").builtinView().enabled, true);
+
+      // Subsequent bootstrap call is a no-op once both packs are installed.
+      const callsAfterInstall = fetchCalls;
+      await manager.bootstrapInitialPacks(5_000);
+      assert.equal(fetchCalls, callsAfterInstall);
+    } finally {
+      if (prevBase === undefined) delete process.env.EXTENSIONS_TEST_API_BASE;
+      else process.env.EXTENSIONS_TEST_API_BASE = prevBase;
+      configureSkillsOverlay({ packDir: null, localDir: null });
+      store.close();
+    }
+  }));
+
 test("AgentMcp autoServers framework auto-assigns current and future tools while respecting per-tool exclusions", () =>
   withTempDir(() => {
     const store = new PlatformStore(":memory:");
@@ -746,3 +887,20 @@ test("ExtensionPluginMcpAdapter validates static inputs in parseInput and conver
       store.close();
     }
   }));
+
+test("sibling agent-platform-extensions repo passes hard skill budget & layer validation gates", () => {
+  const validatorPath = join(
+    process.cwd(),
+    "..",
+    "agent-platform-extensions",
+    "scripts",
+    "validate.mjs",
+  );
+  if (!existsSync(validatorPath)) return;
+  const output = execFileSync(process.execPath, [validatorPath, "all"], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.match(output, /0 errors/);
+  assert.match(output, /Validation passed\./);
+});

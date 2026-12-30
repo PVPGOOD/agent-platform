@@ -65,15 +65,22 @@ async function main() {
       "strict-cache": { type: "boolean" },
       "skills-dir": { type: "string" },
       "mcp-catalog": { type: "string" },
+      "source-data-dir": { type: "string" },
       "sandbox-mode": { type: "string", default: "auto" },
     },
   });
+  const sourceDataDir = values["source-data-dir"]?.trim()
+    ? resolve(values["source-data-dir"].trim())
+    : process.env.REGRESSION_SOURCE_DATA_DIR?.trim()
+      ? resolve(process.env.REGRESSION_SOURCE_DATA_DIR.trim())
+      : undefined;
+  const extensionsDataRoot = sourceDataDir ?? join(projectRoot, ".data");
   if (values["skills-dir"]) {
     const resolvedSkills = resolve(values["skills-dir"]);
     process.env.EXTENSIONS_SKILLS_DIR = resolvedSkills;
     configureSkillsOverlay({ localDir: resolvedSkills });
   } else {
-    const defaultSkillsPack = join(projectRoot, ".data/extensions/skills/current/skills");
+    const defaultSkillsPack = join(extensionsDataRoot, "extensions/skills/current/skills");
     if (existsSync(defaultSkillsPack)) {
       configureSkillsOverlay({ packDir: defaultSkillsPack });
     }
@@ -85,7 +92,7 @@ async function main() {
     }
     process.env.EXTENSIONS_MCP_CATALOG = resolvedCatalog;
   } else {
-    const defaultMcpCatalog = join(projectRoot, ".data/extensions/mcp/current/mcp/catalog.json");
+    const defaultMcpCatalog = join(extensionsDataRoot, "extensions/mcp/current/mcp/catalog.json");
     if (existsSync(defaultMcpCatalog)) {
       process.env.EXTENSIONS_MCP_CATALOG = defaultMcpCatalog;
     }
@@ -334,13 +341,18 @@ async function main() {
             result.metrics.cacheHitRate !== null
               ? ` cache=${Math.round(result.metrics.cacheHitRate * 100)}%`
               : "";
+          const wait = result.metrics.userWait;
+          const waitStr =
+            wait && (wait.avgFirstVisibleWaitMs !== null || wait.avgFinalAnswerWaitMs !== null)
+              ? `  userWait=first:${wait.avgFirstVisibleWaitMs ?? "?"}ms/final:${wait.avgFinalAnswerWaitMs ?? "?"}ms(max:${wait.maxFinalAnswerWaitMs ?? "?"}ms,gap:${wait.maxSilenceGapMs ?? "?"}ms)`
+              : "";
           const delta = comparison?.comparable
-            ? `  Δdelivery=${comparison.deliveryDeltaMs ?? "?"}ms`
+            ? `  Δwait=${comparison.finalAnswerWaitDeltaMs ?? comparison.deliveryDeltaMs ?? "?"}ms`
             : comparison
               ? `  baseline=${comparison.behavior ?? "mismatch"} (不可比)`
               : "";
           console.log(
-            `${result.passed ? "PASS" : "FAIL"} ${result.id}  delivery=${result.metrics.deliveryMs ?? "?"}ms  ttft=${result.metrics.firstModelTokenMs ?? "?"}ms  tokens=${result.metrics.inputTokens}/${result.metrics.outputTokens}${tps}${cacheStr}${delta}`,
+            `${result.passed ? "PASS" : "FAIL"} ${result.id}  delivery=${result.metrics.deliveryMs ?? "?"}ms${waitStr}  ttft=${result.metrics.firstModelTokenMs ?? "?"}ms  tokens=${result.metrics.inputTokens}/${result.metrics.outputTokens}${tps}${cacheStr}${delta}`,
           );
           if (!result.passed) console.log(`  ${result.failures.join("；")}`);
           if (result.cacheAlerts?.length) {
@@ -384,11 +396,21 @@ async function main() {
       if (failed) process.exitCode = 1;
       else if (report.blocked.length) process.exitCode = 2;
     },
-    { databasePath: companionDbPath, sandboxMode: sandboxMode as RegressionSandboxMode },
+    {
+      databasePath: companionDbPath,
+      ...(sourceDataDir ? { sourceDataDir } : {}),
+      sandboxMode: sandboxMode as RegressionSandboxMode,
+    },
   );
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
-});
+main()
+  .then(() => {
+    // Exit promptly after RegressionEnvironment cleanup finishes so idle HTTP proxy keep-alive
+    // sockets never hold the regression CLI open after printing Summary.
+    process.exit(process.exitCode ?? 0);
+  })
+  .catch((error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  });

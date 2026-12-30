@@ -103,13 +103,23 @@ export async function withRegressionEnvironment<T>(
   options?: {
     /** Optional persistent SQLite path so Console can inspect native runs live & post-run. */
     databasePath?: string;
+    /** Optional read-only source `.data` directory (for running regression from a git worktree). */
+    sourceDataDir?: string;
     sandboxMode?: RegressionSandboxMode;
   },
 ): Promise<T> {
   const envFile = resolve(projectRoot, ".env");
   if (existsSync(envFile)) process.loadEnvFile(envFile);
   const config = readConfig();
-  if (!existsSync(config.keyPath)) throw new Error("找不到现有主密钥，请先在调试台保存模型配置");
+  const sourceDataDir = options?.sourceDataDir?.trim()
+    ? resolve(options.sourceDataDir.trim())
+    : undefined;
+  const sourceDatabasePath = sourceDataDir
+    ? join(sourceDataDir, "platform.sqlite")
+    : config.databasePath;
+  const keyPath = sourceDataDir ? join(sourceDataDir, "master.key") : config.keyPath;
+  if (!existsSync(keyPath)) throw new Error("找不到现有主密钥，请先在调试台保存模型配置");
+  if (!existsSync(sourceDatabasePath)) throw new Error(`找不到源配置数据库：${sourceDatabasePath}`);
   const directory = await temporaryDirectory("regression");
   const persistentDb = Boolean(options?.databasePath);
   const databasePath = options?.databasePath
@@ -126,7 +136,7 @@ export async function withRegressionEnvironment<T>(
   let sandboxDockerNamespace: string | undefined;
   try {
     const { dockerEnabled } = await copyProductionConfiguration(
-      config.databasePath,
+      sourceDatabasePath,
       databasePath,
       Object.keys(mcpEndpoints),
       hostWorkspaceDir,
@@ -144,6 +154,7 @@ export async function withRegressionEnvironment<T>(
     application = await createApplication(
       {
         ...config,
+        keyPath,
         build: buildInfo(projectRoot, true),
         connectorEndpoints: {},
         builtinMock: false,

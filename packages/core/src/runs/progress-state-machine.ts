@@ -1,12 +1,21 @@
-export type ProgressDecisionState =
-  "observing" | "check_pending" | "notified" | "suppressed" | "completed";
+import {
+  PROGRESS_MACHINE_DEFAULTS,
+  ProgressDecisionKind,
+  ProgressDecisionStateEnum,
+  ProgressTriggerReasonEnum,
+} from "../agents/supervisor-enums.js";
 
-export type ProgressTriggerReason =
-  "long_wait" | "major_progress" | "batch_partial" | "pipeline_transition" | "blocker_interrupt";
+export type ProgressDecisionState = `${ProgressDecisionStateEnum}`;
+
+export type ProgressTriggerReason = `${ProgressTriggerReasonEnum}`;
 
 export type ProgressDecision =
-  | { decision: "reply"; text: string; nextCheckSeconds?: number | undefined }
-  | { decision: "silent"; nextCheckSeconds?: number | undefined };
+  | {
+      decision: ProgressDecisionKind.Reply | "reply";
+      text: string;
+      nextCheckSeconds?: number | undefined;
+    }
+  | { decision: ProgressDecisionKind.Silent | "silent"; nextCheckSeconds?: number | undefined };
 
 export interface ProgressStateMachineConfig {
   initialWaitMs?: number | undefined;
@@ -28,14 +37,14 @@ export interface ProgressStateSnapshot {
   lastDeliveredProgress?: string | undefined;
 }
 
-const DEFAULT_INITIAL_WAIT_MS = 15_000;
-const DEFAULT_REPLY_COOLDOWN_MS = 30_000;
-const DEFAULT_PROGRESS_COOLDOWN_MS = 15_000;
-const DEFAULT_SILENT_BACKOFF_MS = [25_000, 40_000, 60_000] as const;
-const DEFAULT_MAX_CHECKS = 6;
-const DEFAULT_MAX_REPLIES = 3;
-const MIN_ADAPTIVE_CHECK_SECONDS = 15;
-const MAX_ADAPTIVE_CHECK_SECONDS = 90;
+const DEFAULT_INITIAL_WAIT_MS = PROGRESS_MACHINE_DEFAULTS.initialWaitMs;
+const DEFAULT_REPLY_COOLDOWN_MS = PROGRESS_MACHINE_DEFAULTS.replyCooldownMs;
+const DEFAULT_PROGRESS_COOLDOWN_MS = PROGRESS_MACHINE_DEFAULTS.progressCooldownMs;
+const DEFAULT_SILENT_BACKOFF_MS = PROGRESS_MACHINE_DEFAULTS.silentBackoffMs;
+const DEFAULT_MAX_CHECKS = PROGRESS_MACHINE_DEFAULTS.maxChecks;
+const DEFAULT_MAX_REPLIES = PROGRESS_MACHINE_DEFAULTS.maxReplies;
+const MIN_ADAPTIVE_CHECK_SECONDS = PROGRESS_MACHINE_DEFAULTS.minAdaptiveCheckSeconds;
+const MAX_ADAPTIVE_CHECK_SECONDS = PROGRESS_MACHINE_DEFAULTS.maxAdaptiveCheckSeconds;
 
 function stripCodeFence(raw: string): string {
   const match = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
@@ -168,18 +177,22 @@ export class ProgressDecisionStateMachine {
   }
 
   canTrigger(reason: ProgressTriggerReason, nowMs: number, startedMs: number): boolean {
-    if (this.currentState === "completed" || this.currentState === "check_pending") return false;
-    if (reason === "blocker_interrupt") return true;
+    if (
+      this.currentState === ProgressDecisionStateEnum.Completed ||
+      this.currentState === ProgressDecisionStateEnum.CheckPending
+    )
+      return false;
+    if (reason === ProgressTriggerReasonEnum.BlockerInterrupt) return true;
     if (this.checks >= this.maxChecks || this.replies >= this.maxReplies) return false;
 
     const elapsedMs = Math.max(0, nowMs - startedMs);
-    if (reason === "long_wait") {
+    if (reason === ProgressTriggerReasonEnum.LongWait) {
       if (elapsedMs < this.initialWaitMs) return false;
-      if (this.currentState === "notified") {
+      if (this.currentState === ProgressDecisionStateEnum.Notified) {
         const wait = Math.max(this.replyCooldownMs, this.adaptiveWaitMs ?? 0);
         return nowMs - this.lastNotifiedAt >= wait;
       }
-      if (this.currentState === "suppressed") {
+      if (this.currentState === ProgressDecisionStateEnum.Suppressed) {
         const idx = Math.min(Math.max(0, this.silences - 1), this.silentBackoffMs.length - 1);
         const fallback = this.silentBackoffMs[idx] ?? DEFAULT_INITIAL_WAIT_MS;
         const wait = this.adaptiveWaitMs ?? fallback;
@@ -190,7 +203,7 @@ export class ProgressDecisionStateMachine {
 
     // `major_progress`, `batch_partial`, and `pipeline_transition` can wake immediately
     // after a silent `long_wait`, subject only to a short cooldown so rapid bursts don't spam.
-    if (this.currentState === "notified") {
+    if (this.currentState === ProgressDecisionStateEnum.Notified) {
       return nowMs - this.lastNotifiedAt >= this.replyCooldownMs;
     }
     if (this.lastCheckAt > 0 && nowMs - this.lastCheckAt < this.progressCooldownMs) {

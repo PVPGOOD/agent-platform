@@ -24,13 +24,16 @@ import { prepareTurnHistory } from "./turn-history.js";
 
 import { MemoryService, type UserConsolidationResult } from "../agents/memory-service.js";
 import { distillPlaybook } from "../agents/playbook-distiller.js";
+import { ConversationReadCachePool } from "../agents/read-cache.js";
 import { agentToolCatalog } from "../agents/tool-catalog.js";
 import { decideScene } from "../scene/decide.js";
 import { createRunDelivery } from "./run-delivery.js";
 import { LiveRun } from "../agents/live-run.js";
 import { DeliveryQueue, type Transport } from "../delivery/queue.js";
+import { isSilentReplyText, SegmentDeliveryDispatcher } from "../delivery/segment-dispatcher.js";
 import { MemoryBatchScheduler } from "./memory-scheduler.js";
 import { RunCoordinator, type ActiveRunState } from "./run-coordinator.js";
+import { TurnProgressWatchdog } from "./turn-progress-watchdog.js";
 
 export class AgentPlatform {
   private readonly active = new Set<Promise<void>>();
@@ -44,6 +47,7 @@ export class AgentPlatform {
   private readonly delivery: DeliveryQueue;
   private readonly memoryScheduler: MemoryBatchScheduler;
   private readonly coordinator: RunCoordinator;
+  private readonly readCaches = new ConversationReadCachePool();
   private ingestPausedCheck?: (connectorId: string, conversationKey: string) => boolean;
   readonly memory: MemoryService;
   readonly supervisor: SubagentSupervisor;
@@ -141,6 +145,7 @@ export class AgentPlatform {
       signal: this.abort.signal,
       createExecution,
       subagentToolCatalog,
+      readCacheFor: (key, role) => this.readCaches.for(key, role),
       onProgress: (record, summary, urgency, triggerReason) =>
         supervisorDelivery.handleProgress(record, summary, urgency, triggerReason),
       onComplete: (record, meta) => supervisorDelivery.handleComplete(record, meta),
@@ -418,21 +423,23 @@ export class AgentPlatform {
       const segmentConfig = configured.responseSegment?.enabled
         ? configured.responseSegment
         : undefined;
-      const splitDeliveries = segmentConfig?.splitDeliveries && !recoveryReply;
-      let totalDelivered = 0;
-      let deliveryChain = Promise.resolve();
-      const isSilentOutput = (text: string) => /^(?:NO_REPLY|\[?SILENT\]?)$/i.test(text.trim());
-      const onSegment = splitDeliveries
-        ? (segment: string) => {
-            if (isSilentOutput(segment)) return;
-            const delivery = makeDelivery(segment, totalDelivered);
-            totalDelivered++;
-            this.store.deliveries.save(delivery);
-            this.trace(run, "delivery.segment", `已实时投递第 ${totalDelivered} 段`);
-            deliveryChain = deliveryChain
-              .then(() => this.delivery.flush(archived.connectorId))
-              .catch(() => {});
-          }
+      const splitDeliveries = Boolean(segmentConfig?.splitDeliveries && !recoveryReply);
+      let watchdogRef: TurnProgressWatchdog | undefined;
+      const segmentDispatcher = splitDeliveries
+        ? new SegmentDeliveryDispatcher({
+            store: this.store,
+            delivery: this.delivery,
+            connectorId: archived.connectorId,
+            signal: this.abort.signal,
+            createDelivery: (chunk, index) => makeDelivery(chunk, index),
+            onDelivered: (index) => {
+              watchdogRef?.markUserVisible();
+              this.trace(run, "delivery.segment", `已实时投递第 ${index + 1} 段`);
+            },
+          })
+        : undefined;
+      const onSegment = segmentDispatcher
+        ? (segment: string) => segmentDispatcher.enqueue(segment)
         : undefined;
       const history = await prepareTurnHistory({
         window: historyWindow,
@@ -573,6 +580,7 @@ export class AgentPlatform {
             async (text, choices) => {
               const delivery = makeDelivery(text, 0, true);
               this.store.deliveries.save(delivery);
+              watchdogRef?.markUserVisible();
               if (choices) {
                 const shallow =
                   agent.allowedTools.includes("knowledge_search") && runningTurn.originalText.trim()
@@ -594,62 +602,85 @@ export class AgentPlatform {
       if (activeRun && live) activeRun.live = live;
       const midRunHooks = activeRun ? this.coordinator.createMidRunHooks(activeRun) : undefined;
       const hasPendingMidRunUpdates = midRunHooks?.hasPendingMidRunUpdates;
+      const watchdog = new TurnProgressWatchdog({
+        store: this.store,
+        runner: this.runner,
+        agent: () => agent,
+        frozenTools: eagerModelTools(mainCatalog, agent.allowedTools, role),
+        archived,
+        runId: run.id,
+        userInput,
+        runStartedAtMs,
+        activeRun: runningTurn,
+        live,
+        enabled: !recoveryReply,
+        signal: this.abort.signal,
+      });
+      watchdogRef = watchdog;
+      const recordTurnTrace = (stage: string, detail: string) => {
+        this.trace(run, stage, detail);
+        watchdog.recordTrace(stage, detail);
+      };
 
-      const result = await this.runner.run(
-        agent,
-        {
-          live,
-          input: userInput,
-          userMessage: recoveryReply
-            ? `[离线期间的最后一次呼叫 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n${contextualInput}\n\n[平台恢复在线] 现在只发一条简短的上线回应。若接话，只呼应当时在聊什么；不要提出问题、给建议或承诺接手。`
-            : currentUserMessage,
-          ...(media.attachments.length ? { attachments: media.attachments } : {}),
-          get context() {
-            return currentContext();
-          },
-          ...(!recoveryReply && turnGuidance ? { volatileTail: turnGuidance } : {}),
-          signal: this.abort.signal,
-          ...(onSegment ? { onSegment } : {}),
-          ...(hasPendingMidRunUpdates ? { hasPendingMidRunUpdates } : {}),
-          ...(midRunHooks
-            ? {
-                drainMidRunUpdates: () => midRunHooks.drainMidRunUpdates(),
-              }
-            : {}),
-          messages: historyMessages,
-          execution: createExecution(
-            this.store,
-            this.runner,
-            archived,
-            run.id,
-            run.actorId,
-            this.abort.signal,
-            (stage, detail) => this.trace(run, stage, detail),
-            agent,
-            mainCatalog,
-            {
-              catalogFor: this.tools,
-              configure: this.configure,
-              guardEnabled,
-              sandboxPaths: media.sandboxPaths,
-              attachmentOnly: media.attachmentOnly,
-              live,
-              supervisor: this.supervisor,
-              sessions,
-              mainGuides,
-              onGuideRead: (names) => {
-                run.guideReads = {
-                  role,
-                  names: [...new Set([...(run.guideReads?.names ?? []), ...names])],
-                };
-              },
+      let result: Awaited<ReturnType<AgentRunner["run"]>>;
+      try {
+        result = await this.runner.run(
+          agent,
+          {
+            live,
+            input: userInput,
+            userMessage: recoveryReply
+              ? `[离线期间的最后一次呼叫 | ${formatLocalTime(archived.message.sentAt)} ${currentSpeaker}]${quoteHint}\n${contextualInput}\n\n[平台恢复在线] 现在只发一条简短的上线回应。若接话，只呼应当时在聊什么；不要提出问题、给建议或承诺接手。`
+              : currentUserMessage,
+            ...(media.attachments.length ? { attachments: media.attachments } : {}),
+            get context() {
+              return currentContext();
             },
-          ),
-        },
-        (stage, detail) => this.trace(run, stage, detail),
-      );
+            ...(!recoveryReply && turnGuidance ? { volatileTail: turnGuidance } : {}),
+            signal: this.abort.signal,
+            ...(onSegment ? { onSegment } : {}),
+            ...(hasPendingMidRunUpdates ? { hasPendingMidRunUpdates } : {}),
+            ...(midRunHooks
+              ? {
+                  drainMidRunUpdates: () => midRunHooks.drainMidRunUpdates(),
+                }
+              : {}),
+            messages: historyMessages,
+            execution: createExecution(
+              this.store,
+              this.runner,
+              archived,
+              run.id,
+              run.actorId,
+              this.abort.signal,
+              recordTurnTrace,
+              agent,
+              mainCatalog,
+              {
+                catalogFor: this.tools,
+                configure: this.configure,
+                guardEnabled,
+                sandboxPaths: media.sandboxPaths,
+                attachmentOnly: media.attachmentOnly,
+                live,
+                supervisor: this.supervisor,
+                sessions,
+                mainGuides,
+                onGuideRead: (names) => {
+                  run.guideReads = {
+                    role,
+                    names: [...new Set([...(run.guideReads?.names ?? []), ...names])],
+                  };
+                },
+              },
+            ),
+          },
+          recordTurnTrace,
+        );
+      } finally {
+        watchdog.stop();
+      }
 
-      await deliveryChain;
       controlTurn = !!result.reply;
       const finalized = controlTurn
         ? [result.output]
@@ -662,22 +693,20 @@ export class AgentPlatform {
       run.output = cleanOutput;
       const deliveredInFinalTurn = result.deliveredSegments ?? 0;
       const remainingDeliveries: DeliveryRecord[] = [];
-      const silentFinal = isSilentOutput(cleanOutput);
+      const silentFinal = isSilentReplyText(cleanOutput);
       if (result.alreadySent || silentFinal) {
+        await segmentDispatcher?.flushAll();
         this.trace(
           run,
           silentFinal ? "delivery.silent" : "question.waiting",
           silentFinal ? "模型输出静默标记，本轮不额外外发" : "已投递方向选择，结束本轮",
         );
-      } else if (splitDeliveries) {
+      } else if (segmentDispatcher) {
         const remaining = finalized.slice(deliveredInFinalTurn);
-        for (const segment of remaining) {
-          if (isSilentOutput(segment)) continue;
-          for (const chunk of this.delivery.splitText(archived.connectorId, segment)) {
-            remainingDeliveries.push(makeDelivery(chunk, totalDelivered));
-            totalDelivered++;
-          }
+        if (remaining.length > 0) {
+          segmentDispatcher.enqueueBatch(remaining);
         }
+        await segmentDispatcher.flushAll();
       } else {
         for (const [idx, chunk] of this.delivery
           .splitText(archived.connectorId, cleanOutput)

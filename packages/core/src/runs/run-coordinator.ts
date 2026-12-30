@@ -33,6 +33,8 @@ export interface ActiveRunState {
   forceQuote: boolean;
   finished: boolean;
   startedAtMs: number;
+  donePromise: Promise<void>;
+  resolveDone: () => void;
 }
 
 export interface ExecuteOptions {
@@ -166,6 +168,41 @@ export class RunCoordinator {
     );
   }
 
+  /**
+   * Waits until all currently in-flight runs in `conversationKey` finish (bounded by `timeoutMs`
+   * and `signal`), so out-of-band worker completions never race against an opening reply or get
+   * dropped into an already-closing `LiveRun`.
+   */
+  async whenConversationIdle(
+    conversationKey: string,
+    timeoutMs = 30_000,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    while (!signal?.aborted) {
+      const pending = this.activeInConversation(conversationKey);
+      if (!pending.length) return;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let onAbort: (() => void) | undefined;
+      await Promise.race([
+        Promise.all(pending.map((entry) => entry.donePromise)),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, remaining);
+          timer.unref?.();
+          if (signal) {
+            onAbort = () => resolve();
+            signal.addEventListener("abort", onAbort, { once: true });
+          }
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+        if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+      });
+    }
+  }
+
   setExecuteOptions(messageId: string, options: ExecuteOptions): void {
     this.executeOptions.set(messageId, options);
   }
@@ -183,6 +220,10 @@ export class RunCoordinator {
     startedAtMs: number,
     forceQuote: boolean,
   ): ActiveRunState {
+    let resolveDone!: () => void;
+    const donePromise = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
     const state: ActiveRunState = {
       run,
       conversationKey: archived.conversationKey,
@@ -201,6 +242,8 @@ export class RunCoordinator {
       forceQuote,
       finished: false,
       startedAtMs,
+      donePromise,
+      resolveDone,
     };
     this.activeRuns.set(run.id, state);
     return state;
@@ -209,6 +252,7 @@ export class RunCoordinator {
   finish(activeRun: ActiveRunState): void {
     activeRun.finished = true;
     this.activeRuns.delete(activeRun.run.id);
+    activeRun.resolveDone();
     const queueKey = this.actorQueueKey(activeRun.conversationKey, activeRun.actorId);
     const deferred = this.deferredByActor.get(queueKey);
     if (deferred?.length) {

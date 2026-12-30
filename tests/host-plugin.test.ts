@@ -382,7 +382,7 @@ test("loads zero-dep web-fetch, search, github, and moshiro plugins through Host
     httpOptions,
     resolveSecret: (slot) => (slot === "github.token" ? "gh-secret" : null),
   });
-  assert.equal(github.manifest.tools.filter((t) => t.risk === "read").length, 16);
+  assert.equal(github.manifest.tools.filter((t) => t.risk === "read").length, 18);
   const repos = await github.invoke("github_search_repositories", { query: "agent" });
   assert.ok(repos.text?.includes("org/repo"));
   assert.equal(capturedHeaders["https://api.github.com"]?.authorization, "Bearer gh-secret");

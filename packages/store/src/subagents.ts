@@ -214,6 +214,7 @@ export class SubagentRepository {
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(worker_id) DO UPDATE SET
           run_id=excluded.run_id,
+          mode=excluded.mode,
           status=excluded.status,
           task=excluded.task,
           depends_on=excluded.depends_on,
