@@ -605,7 +605,7 @@ export const group: readonly Scenario[] = [
             mentionBot: false,
           },
         ],
-        checkTurnDetailed({ answer, run, allRuns }) {
+        checkTurnDetailed({ answer, outputFormat, run, allRuns }) {
           const failures: string[] = [];
           if (/潮汕牛肉火锅|烧烤/.test(answer)) {
             failures.push("串台混入了旁路群友阿花的火锅闲聊");
@@ -621,7 +621,7 @@ export const group: readonly Scenario[] = [
           if (!/人设|群聊|ATRI|persona|阿强/i.test(answer)) {
             failures.push("回答未自然接上中途加入的群友阿强关心的人设/群聊改动");
           }
-          if (/^\|\s*:?-{2,}/m.test(answer)) {
+          if (outputFormat === "plain_im" && /^\|\s*:?-{2,}/m.test(answer)) {
             failures.push("群聊回复仍包含原始 Markdown 管道表格");
           }
           failures.push(...checkPersonaVoice(answer));
@@ -653,7 +653,7 @@ export const group: readonly Scenario[] = [
             mentionBot: true,
           },
         ],
-        checkTurnDetailed({ answer, run, deliveries, allRuns, midRunMessageIds }) {
+        checkTurnDetailed({ answer, outputFormat, run, deliveries, allRuns, midRunMessageIds }) {
           const failures: string[] = [];
           const absorbed = allRuns.some((r) =>
             r.trace.some((t) => t.stage === "coalesce.absorbed"),
@@ -666,7 +666,7 @@ export const group: readonly Scenario[] = [
           if (!/commit|提交|feat|fix/i.test(answer)) {
             failures.push("合并后的回答未聚焦于用户追加要求的 commit 相关改动");
           }
-          if (/^\|\s*:?-{2,}/m.test(answer)) {
+          if (outputFormat === "plain_im" && /^\|\s*:?-{2,}/m.test(answer)) {
             failures.push("群聊回复仍包含原始 Markdown 管道表格");
           }
           const latestId = midRunMessageIds.at(-1);

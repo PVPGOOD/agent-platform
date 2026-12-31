@@ -7,10 +7,59 @@ import {
   resolveCurrentGuideKey,
   type AgentDefinition,
 } from "@agent-platform/domains";
-import type { ArchivedMessage, PlatformStore, RunRecord } from "@agent-platform/store";
+import type {
+  ArchivedMessage,
+  PlatformStore,
+  RunRecord,
+  SubagentSession,
+  SupervisedWorkerRecord,
+} from "@agent-platform/store";
 import { contextualMessageText } from "../agents/context.js";
-import { researchSession } from "../agents/research-session.js";
+import { researchExcerpt, researchSession } from "../agents/research-session.js";
 import type { ExecuteOptions } from "./run-coordinator.js";
+
+function taskRecordToSession(rec: SupervisedWorkerRecord): SubagentSession {
+  let recordIds: string[] = [];
+  let evidenceScope: SubagentSession["rounds"][number]["evidenceScope"];
+  if (rec.evidenceJson) {
+    try {
+      const parsed = JSON.parse(rec.evidenceJson) as {
+        recordIds?: unknown;
+        evidenceScope?: SubagentSession["rounds"][number]["evidenceScope"];
+      };
+      if (Array.isArray(parsed.recordIds)) {
+        recordIds = parsed.recordIds.filter((id): id is string => typeof id === "string");
+      }
+      if (parsed.evidenceScope && typeof parsed.evidenceScope === "object") {
+        evidenceScope = parsed.evidenceScope;
+      }
+    } catch {
+      // Ignore malformed persisted evidence JSON.
+    }
+  }
+  const findings = [
+    ...(rec.output ? [researchExcerpt(rec.output, 900)] : []),
+    ...rec.milestones
+      .filter((m) => !m.summary.startsWith("stage_check:"))
+      .slice(-3)
+      .map((m) => researchExcerpt(m.summary, 300)),
+  ];
+  return {
+    sessionId: rec.workerId,
+    role: rec.role,
+    template: rec.tier,
+    runId: rec.runId,
+    ...(rec.skills.length ? { skillKeys: rec.skills } : {}),
+    rounds: [
+      {
+        task: researchExcerpt(rec.task, 220),
+        findings,
+        recordIds,
+        ...(evidenceScope ? { evidenceScope } : {}),
+      },
+    ],
+  };
+}
 
 function getPersonaScenes(): readonly string[] {
   return SYSTEM_SKILLS.find((s) => s.name === "system_persona_core")?.scenePages ?? [];
@@ -133,11 +182,32 @@ export function prepareTurnEvidence({
   const selectedResearch =
     visibleResearchThreads.length && match >= 0 ? researchThreads[match] : undefined;
   const reuseAllowed = !recoveryReply && agent.allowedTools.includes("subagent_spawn");
-  const active = reuseAllowed
+  const supervisedDone = reuseAllowed
+    ? store.subagents
+        .listTasks(archived.conversationKey, {
+          actorId: run.actorId,
+          includeTerminal: true,
+          limit: 12,
+        })
+        .filter((t) => t.status === "done" && t.role === role && t.runId !== run.id)
+        .map(taskRecordToSession)
+    : [];
+  const legacySessions = reuseAllowed
     ? store.subagents
         .recent(archived, run.actorId, quotedResearchRun)
         .filter((s) => s.role === role)
     : [];
+  const seenSessionIds = new Set<string>();
+  const active: SubagentSession[] = [];
+  for (const item of [...supervisedDone, ...legacySessions]) {
+    if (seenSessionIds.has(item.sessionId)) continue;
+    seenSessionIds.add(item.sessionId);
+    active.push(item);
+    if (active.length >= 6) break;
+  }
+  if (quotedResearchRun) {
+    active.sort((a, b) => Number(b.runId === quotedResearchRun) - Number(a.runId === quotedResearchRun));
+  }
   const sessions = new Map(active.map((s) => [s.sessionId, s]));
   const excerpts = reuseAllowed
     ? store.executions.recentExcerpts(

@@ -209,6 +209,7 @@ export function readCacheKey(
   toolName: string,
   args: unknown,
   contract?: ToolCatalogEntry["contract"],
+  runId?: string,
 ): string | null {
   if (!contract) return null;
   if (
@@ -228,6 +229,8 @@ export function readCacheKey(
     return null;
   }
   if (contract.risk !== "read" || contract.sideEffects) return null;
+  // External third-party MCP servers must re-verify reviewed metadata/approval on each new run.
+  const scopePrefix = contract.serverId && contract.remoteName && runId ? `${runId}:` : "";
   if (args && typeof args === "object" && !Array.isArray(args)) {
     const rec = { ...(args as Record<string, unknown>) };
     const rawUrl = rec.url;
@@ -240,9 +243,9 @@ export function readCacheKey(
         rec.url = rawUrl.trim();
       }
     }
-    return `${toolName}:${stableJson(rec)}`;
+    return `${scopePrefix}${toolName}:${stableJson(rec)}`;
   }
-  return `${toolName}:${stableJson(args)}`;
+  return `${scopePrefix}${toolName}:${stableJson(args)}`;
 }
 
 export function invalidatesWorkspaceCache(

@@ -13,12 +13,9 @@ const DEFAULT_HEAVY_WORKER_INSTRUCTION = [
   "严格区分已验证事实、已执行变更与未核实缺口，未实测的内容不得声称通过。",
 ].join("\n");
 
-function loadWorkerInstruction(primary: string, legacy: string, fallback: string): string {
+function loadWorkerInstruction(primary: string, fallback: string): string {
   const fromPrimary = loadSystemSkillContent(primary).trim();
-  if (fromPrimary) return fromPrimary;
-  const fromLegacy = loadSystemSkillContent(legacy).trim();
-  if (fromLegacy) return fromLegacy;
-  return fallback;
+  return fromPrimary || fallback;
 }
 
 export const fastWorkerAgent: AgentDefinition = {
@@ -45,11 +42,7 @@ export const fastWorkerAgent: AgentDefinition = {
     maxOutputTokens: 8_192,
   },
   get instruction() {
-    return loadWorkerInstruction(
-      "system_agent_worker_fast",
-      "system_agent_research",
-      DEFAULT_FAST_WORKER_INSTRUCTION,
-    );
+    return loadWorkerInstruction("system_agent_worker_fast", DEFAULT_FAST_WORKER_INSTRUCTION);
   },
 };
 
@@ -73,10 +66,6 @@ export const heavyWorkerAgent: AgentDefinition = {
     wallMs: 360_000,
   },
   get instruction() {
-    return loadWorkerInstruction(
-      "system_agent_worker_heavy",
-      "system_agent_coding",
-      DEFAULT_HEAVY_WORKER_INSTRUCTION,
-    );
+    return loadWorkerInstruction("system_agent_worker_heavy", DEFAULT_HEAVY_WORKER_INSTRUCTION);
   },
 };

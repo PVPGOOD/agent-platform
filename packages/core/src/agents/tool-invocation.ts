@@ -106,7 +106,7 @@ export function createToolInvoker({
     trace("tool.start", toolName);
     try {
       const toolContract = catalog.find((entry) => entry.contract.name === toolName)?.contract;
-      const cacheKey = readCacheKey(toolName, args, toolContract);
+      const cacheKey = readCacheKey(toolName, args, toolContract, runId);
       let result: unknown;
       if (cacheKey && readCache.has(cacheKey)) {
         trace("tool.cache_hit", `${toolName} 命中同 Run 只读缓存，跳过重复执行`);

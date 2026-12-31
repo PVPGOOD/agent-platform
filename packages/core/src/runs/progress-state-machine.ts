@@ -248,6 +248,18 @@ export class ProgressDecisionStateMachine {
     }
   }
 
+  /**
+   * Transitions a failed non-aborted progress check (e.g. upstream 429/5xx) into
+   * `suppressed` backoff so watchdogs never spin in a zero-cooldown retry storm.
+   */
+  failCheck(nowMs: number): void {
+    if (this.currentState === "completed") return;
+    this.lastDecisionAt = nowMs;
+    this.adaptiveWaitMs = undefined;
+    this.currentState = "suppressed";
+    this.silences += 1;
+  }
+
   complete(): void {
     this.currentState = "completed";
   }

@@ -2,6 +2,8 @@ import { now } from "@agent-platform/protocol";
 import { delegationTemplates, resolveTemplateAlias } from "@agent-platform/domains";
 import type { SupervisedWorkerRecord } from "@agent-platform/store";
 import { ToolPolicyError } from "@agent-platform/tools";
+import { isLedgerSafetyCapReached } from "./execution-guardrails.js";
+import { ExecutionBudgetError } from "./runner.js";
 import {
   SUPERVISOR_LIMITS,
   SubagentResultStatus,
@@ -39,18 +41,41 @@ export interface SoftSyncHost {
   launchWorker(record: SupervisedWorkerRecord, opts: LaunchWorkerOptions): ActiveWorkerEntry;
 }
 
-function formatInlineResult(rec: SupervisedWorkerRecord, maxChars: number) {
+export function formatInlineWorkerResult(
+  rec: SupervisedWorkerRecord,
+  maxChars: number,
+  entry?: ActiveWorkerEntry,
+) {
+  const stoppedMode = entry?.control.stopped;
   const clipped = rec.output ? clipHeadTail(rec.output, maxChars) : undefined;
   const evidence = extractCompactEvidence(rec.evidenceJson);
+  const notes = entry
+    ? entry.checkpoints.filter((finding) => !rec.output || finding !== rec.output)
+    : [];
+  const status =
+    stoppedMode === "pause"
+      ? WorkerStatus.Paused
+      : stoppedMode === "finalize"
+        ? SubagentResultStatus.Partial
+        : rec.status === WorkerStatus.Done
+          ? SubagentResultStatus.Completed
+          : rec.status;
   return {
     workerId: rec.workerId,
+    sessionId: rec.workerId,
     tier: rec.tier,
-    status: rec.status,
+    status,
     task: rec.task.slice(0, 200),
+    ...(entry ? { cost: entry.control.context.snapshot() } : {}),
     ...(clipped ? { output: clipped.text } : {}),
     ...(clipped?.truncated ? { outputTruncated: true } : {}),
     ...(evidence ? { evidence } : {}),
-    ...(rec.error ? { error: rec.error } : {}),
+    ...(notes.length ? { findings: notes, untrusted: true } : {}),
+    ...(stoppedMode
+      ? { gap: "已停止取证，仅根据已获得的材料回答，不足请明确说明" }
+      : rec.error
+        ? { error: rec.error, gap: rec.error }
+        : {}),
   };
 }
 
@@ -116,9 +141,17 @@ export async function executeSoftSyncSpawn(
   const batchId = tasks.length > 1 ? crypto.randomUUID() : undefined;
   if (batchId) host.createBatch(batchId);
 
+  const progressText = request.progress?.trim();
+  const notice =
+    progressText && ctx.live && ctx.toolContext.allowedTools.includes("send_message")
+      ? ctx.live
+          .send(progressText)
+          .catch(() => ctx.trace?.("delivery.progress_failed", "阶段消息投递失败"))
+      : undefined;
+
   const started = performance.now();
   const entries: ActiveWorkerEntry[] = [];
-  for (const task of tasks) {
+  for (const [taskIndex, task] of tasks.entries()) {
     const workerId = crypto.randomUUID();
     if (batchId) host.addBatchMember(batchId, workerId);
     const timestamp = now();
@@ -142,18 +175,39 @@ export async function executeSoftSyncSpawn(
       updatedAt: timestamp,
     };
     host.deps.store.subagents.upsertTask(record);
-    entries.push(
-      host.launchWorker(record, {
-        archived: ctx.archived,
-        parentAgent: ctx.parentAgent,
-        parentNodeId: ctx.toolContext.traceParentId ?? null,
-        sandboxPaths: ctx.sandboxPaths,
-        sessions: ctx.sessions,
-        batchId,
-        budget: request.budget,
-      }),
-    );
+    const entry = host.launchWorker(record, {
+      archived: ctx.archived,
+      parentAgent: ctx.parentAgent,
+      parentNodeId: ctx.toolContext.traceParentId ?? null,
+      sandboxPaths: ctx.sandboxPaths,
+      sessions: ctx.sessions,
+      batchId,
+      batchTasks: tasks,
+      taskIndex,
+      budget: request.budget,
+      ledger: ctx.ledger,
+      trace: ctx.trace,
+    });
+    ctx.live?.register(entry.control);
+    entries.push(entry);
   }
+  ctx.trace?.(
+    "subagent.dispatch",
+    JSON.stringify({
+      template: canonicalTier,
+      ...(request.toolGroups?.length ? { toolGroups: request.toolGroups } : {}),
+      ...(request.handoffFrom ? { handoffFrom: request.handoffFrom } : {}),
+      ...(request.budget ? { budget: request.budget } : {}),
+      ...(request.skills?.length ? { guides: request.skills } : {}),
+      sessionIds: entries.map((e) => e.record.workerId),
+      count: tasks.length,
+    }),
+  );
+
+  const effectiveGraceMs =
+    ctx.allowAsyncPromotion === false
+      ? Math.max(graceMs, request.budget?.wallMs ?? definition.budget.wallMs)
+      : graceMs;
 
   const allDone = Promise.all(entries.map((entry) => entry.donePromise));
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -179,14 +233,17 @@ export async function executeSoftSyncSpawn(
       return;
     }
     ctx.toolContext.signal.addEventListener("abort", onAbort, { once: true });
-    timer = setTimeout(() => finish({ kind: "timeout" }), Math.max(0, graceMs));
+    timer = setTimeout(() => finish({ kind: "timeout" }), Math.max(0, effectiveGraceMs));
     timer.unref?.();
     void allDone.then((records) => finish({ kind: "done", records }));
   });
 
+  await notice;
+
   if (waitOutcome.kind === "abort") {
     for (const entry of entries) {
       entry.inlineConsumed = true;
+      ctx.live?.remove(entry.control);
       entry.control.stop("destroy");
     }
     if (batchId) host.deleteBatch(batchId);
@@ -194,29 +251,48 @@ export async function executeSoftSyncSpawn(
   }
 
   if (waitOutcome.kind === "done") {
-    for (const entry of entries) entry.inlineConsumed = true;
+    for (const [idx, entry] of entries.entries()) {
+      entry.inlineConsumed = true;
+      const doneRec = waitOutcome.records[idx];
+      if (doneRec?.output) {
+        ctx.live?.completedWorker(entry.control, doneRec.output);
+      }
+      ctx.live?.remove(entry.control);
+    }
     if (batchId) host.deleteBatch(batchId);
+    const ledgerExhausted = isLedgerSafetyCapReached(ctx.ledger);
+    for (const entry of entries) {
+      if (entry.control.stopped) continue;
+      if (
+        entry.fatalError instanceof ToolPolicyError ||
+        (entry.fatalError instanceof ExecutionBudgetError && ledgerExhausted)
+      ) {
+        throw entry.fatalError;
+      }
+    }
     if (waitOutcome.records.length === 1) {
       const rec = waitOutcome.records[0]!;
       return {
-        ...formatInlineResult(rec, SUPERVISOR_LIMITS.singleOutputClipChars),
-        status: rec.status === WorkerStatus.Done ? SubagentResultStatus.Completed : rec.status,
+        ...formatInlineWorkerResult(rec, SUPERVISOR_LIMITS.singleOutputClipChars, entries[0]),
         mode: WorkerMode.Sync,
       };
     }
     return {
-      status: waitOutcome.records.every((rec) => rec.status === WorkerStatus.Done)
+      status: waitOutcome.records.every(
+        (rec, idx) => rec.status === WorkerStatus.Done && !entries[idx]?.control.stopped,
+      )
         ? SubagentResultStatus.Completed
         : SubagentResultStatus.Partial,
       mode: WorkerMode.Sync,
-      results: waitOutcome.records.map((rec) =>
-        formatInlineResult(rec, SUPERVISOR_LIMITS.batchOutputClipChars),
+      results: waitOutcome.records.map((rec, idx) =>
+        formatInlineWorkerResult(rec, SUPERVISOR_LIMITS.batchOutputClipChars, entries[idx]),
       ),
     };
   }
 
   const promoteTs = now();
   for (const entry of entries) {
+    ctx.live?.remove(entry.control);
     entry.record.mode = WorkerMode.Async;
     entry.record.updatedAt = promoteTs;
     host.deps.store.subagents.upsertTask(entry.record);

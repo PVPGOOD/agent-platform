@@ -1,9 +1,22 @@
 import { now, type Role } from "@agent-platform/protocol";
 import type { AgentDefinition } from "@agent-platform/domains";
 import type { ModelMessage } from "@agent-platform/models";
-import type { ArchivedMessage, PlatformStore, SupervisedWorkerRecord } from "@agent-platform/store";
+import type {
+  ArchivedMessage,
+  PlatformStore,
+  SubagentSession,
+  SupervisedWorkerRecord,
+} from "@agent-platform/store";
 import type { SteeringUrgency } from "../runs/steering.js";
-import { SubagentControlAction, SubagentResultStatus, WorkerStatus } from "./supervisor-enums.js";
+import type { ExecutionLedger } from "./execution-guardrails.js";
+import type { TraceSink } from "./runner.js";
+import {
+  SubagentControlAction,
+  SubagentResultStatus,
+  WorkerMode,
+  WorkerStatus,
+  WorkerTier,
+} from "./supervisor-enums.js";
 import {
   isTerminalStatus,
   safeParseJson,
@@ -12,6 +25,20 @@ import {
   type LaunchWorkerOptions,
   type SubagentControlRequest,
 } from "./supervisor-types.js";
+
+export interface SupervisorControlContext {
+  archived: ArchivedMessage;
+  actorId: string;
+  role: Role;
+  parentAgent: AgentDefinition;
+  runId: string;
+  sandboxPaths?: readonly string[] | undefined;
+  sessions?: ReadonlyMap<string, SubagentSession> | undefined;
+  parentNodeId?: string | null | undefined;
+  ledger?: ExecutionLedger | undefined;
+  trace?: TraceSink | undefined;
+  completedSiblings?: readonly SupervisedWorkerRecord[] | undefined;
+}
 
 export interface SupervisorControlHost {
   store: PlatformStore;
@@ -32,7 +59,12 @@ export interface SupervisorControlHost {
   ): void;
   launchWorker(record: SupervisedWorkerRecord, opts: LaunchWorkerOptions): ActiveWorkerEntry;
   getWarmTranscript?(workerId: string): ModelMessage[] | undefined;
-  registerResumeBatch?(runId: string, workerId: string): string;
+  clearWarmTranscript?(workerId: string): void;
+  registerResumeBatch?(
+    runId: string,
+    workerId: string,
+    completedSiblings?: readonly SupervisedWorkerRecord[],
+  ): string;
 }
 
 function resolveTargetWorker(
@@ -93,17 +125,41 @@ function resolveTargetWorker(
 export function executeSupervisorControl(
   host: SupervisorControlHost,
   request: SubagentControlRequest,
-  ctx: {
-    archived: ArchivedMessage;
-    actorId: string;
-    role: Role;
-    parentAgent: AgentDefinition;
-    runId: string;
-    sandboxPaths?: readonly string[] | undefined;
-  },
+  ctx: SupervisorControlContext,
 ) {
   const convKey = ctx.archived.conversationKey;
-  const visible = host.visibleRecords(convKey, ctx.actorId, ctx.role, 20);
+  const visible = [...host.visibleRecords(convKey, ctx.actorId, ctx.role, 20)];
+  if (ctx.sessions?.size) {
+    for (const [sessionId, session] of ctx.sessions) {
+      if (session.role !== ctx.role) continue;
+      if (visible.some((r) => r.workerId === sessionId)) continue;
+      const latestRound = session.rounds[0];
+      const ts = now();
+      visible.push({
+        workerId: sessionId,
+        conversationKey: convKey,
+        connectorId: ctx.archived.connectorId,
+        actorId: ctx.actorId,
+        role: ctx.role,
+        runId: session.runId,
+        tier: session.template === "heavy" || session.template === "coding" ? WorkerTier.Heavy : WorkerTier.Fast,
+        mode: WorkerMode.Sync,
+        status: WorkerStatus.Done,
+        task: latestRound?.task ?? "历史子任务",
+        toolGroups: [],
+        skills: session.skillKeys ?? [],
+        dependsOn: [],
+        milestones: [],
+        ...(latestRound?.findings[0] ? { output: latestRound.findings[0] } : {}),
+        ...(latestRound?.recordIds.length
+          ? { evidenceJson: JSON.stringify({ recordIds: latestRound.recordIds }) }
+          : {}),
+        startedAt: ts,
+        updatedAt: ts,
+        endedAt: ts,
+      });
+    }
+  }
 
   if (request.action === SubagentControlAction.List) {
     return {
@@ -184,26 +240,45 @@ export function executeSupervisorControl(
   }
 
   if (request.action === SubagentControlAction.Cancel) {
+    host.clearWarmTranscript?.(record.workerId);
+    host.store.subagents.close(record.workerId, convKey, ctx.actorId);
     if (active) {
       active.control.stop("destroy");
-      return { status: SubagentResultStatus.Cancelling, workerId: record.workerId };
+      return {
+        status: SubagentResultStatus.Cancelling,
+        workerId: record.workerId,
+        sessionId: record.workerId,
+      };
     }
-    if (!isTerminalStatus(record.status)) {
+    if (record.status !== WorkerStatus.Cancelled) {
       const ts = now();
       record.status = WorkerStatus.Cancelled;
       record.updatedAt = ts;
-      record.endedAt = ts;
+      record.endedAt ??= ts;
       host.store.subagents.upsertTask(record);
-      return { status: SubagentResultStatus.Cancelled, workerId: record.workerId };
+      ctx.trace?.("subagent.destroy", record.workerId);
+      return {
+        status: SubagentResultStatus.Cancelled,
+        workerId: record.workerId,
+        sessionId: record.workerId,
+      };
     }
     return {
       status: SubagentResultStatus.AlreadyFinished,
       workerId: record.workerId,
+      sessionId: record.workerId,
       currentStatus: record.status,
     };
   }
 
   if (request.action === SubagentControlAction.Resume) {
+    if (record.status === WorkerStatus.Cancelled) {
+      return {
+        status: SubagentResultStatus.Unavailable,
+        workerId: record.workerId,
+        gap: "该子任务已取消关闭，无法续接。",
+      };
+    }
     if (
       active &&
       (record.status === WorkerStatus.Running || record.status === WorkerStatus.Queued)
@@ -215,7 +290,7 @@ export function executeSupervisorControl(
       };
     }
     const activeCount = host.activeAsyncCount(convKey);
-    if (activeCount >= host.maxActiveAsync) {
+    if (record.mode === WorkerMode.Async && activeCount >= host.maxActiveAsync) {
       return {
         status: SubagentResultStatus.LimitReached,
         activeCount,
@@ -247,22 +322,30 @@ export function executeSupervisorControl(
       error: undefined,
     };
     host.store.subagents.upsertTask(resumedRecord);
+    ctx.trace?.("subagent.continued", record.workerId);
     const warmMessages = host.getWarmTranscript?.(record.workerId);
-    const resumeBatchId = targetRunId
-      ? host.registerResumeBatch?.(targetRunId, record.workerId)
-      : undefined;
+    const resumeBatchId =
+      targetRunId && resumedRecord.mode === WorkerMode.Async
+        ? host.registerResumeBatch?.(targetRunId, record.workerId, ctx.completedSiblings)
+        : undefined;
     const entry = host.launchWorker(resumedRecord, {
       archived: ctx.archived,
       parentAgent: ctx.parentAgent,
+      parentNodeId: ctx.parentNodeId ?? null,
       sandboxPaths: ctx.sandboxPaths,
       ...(resumeBatchId ? { batchId: resumeBatchId } : {}),
       budget: request.budget,
+      ledger: ctx.ledger,
+      trace: ctx.trace,
       priorState: {
+        previousTask: record.task,
+        previousRunId: record.runId,
+        previousSkills: record.skills,
         previousOutput: record.output,
         previousMilestones: record.milestones,
         previousEvidenceJson: record.evidenceJson,
         ...(warmMessages?.length ? { previousMessages: warmMessages } : {}),
-        ...(request.message?.trim() ? { resumeMessage: request.message.trim() } : {}),
+        ...(trimmedMessage ? { resumeMessage: trimmedMessage } : {}),
       },
     });
     return {

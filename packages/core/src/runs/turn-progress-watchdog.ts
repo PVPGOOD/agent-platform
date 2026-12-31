@@ -25,6 +25,7 @@ export interface TurnProgressWatchdogOptions {
   runStartedAtMs: number;
   activeRun?: ActiveRunState | undefined;
   live?: LiveRun | undefined;
+  tryAcquireConversationCooldown?: ((conversationKey: string, nowMs: number) => boolean) | undefined;
   enabled: boolean;
   signal: AbortSignal;
 }
@@ -97,6 +98,21 @@ export class TurnProgressWatchdog {
       this.recentSteps.length === 0 &&
       activeWorkers.length === 0 &&
       nowMs - this.lastUserVisibleAtMs < SUPERVISOR_LIMITS.turnWatchdogIdleFirstTurnMs
+    ) {
+      return;
+    }
+    if (
+      !this.machine.canTrigger(
+        ProgressTriggerReasonEnum.LongWait,
+        nowMs,
+        this.lastUserVisibleAtMs,
+      )
+    ) {
+      return;
+    }
+    if (
+      this.opts.tryAcquireConversationCooldown &&
+      !this.opts.tryAcquireConversationCooldown(this.opts.archived.conversationKey, nowMs)
     ) {
       return;
     }
