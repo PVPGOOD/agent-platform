@@ -133,6 +133,7 @@ export async function evaluateProgressDecision(
       {
         input: prompt,
         context: "",
+        disableRetries: true,
         ...(input.frozenTools?.length ? { frozenTools: input.frozenTools } : {}),
         signal: input.signal,
         usageMeta: {
@@ -167,7 +168,11 @@ export async function evaluateProgressDecision(
     });
     return decision;
   } catch (error) {
-    machine.abortCheck();
+    if (input.signal.aborted) {
+      machine.abortCheck();
+    } else {
+      machine.failCheck(Date.now());
+    }
     input.store.executions.save({
       ...baseNode,
       state: "failed",

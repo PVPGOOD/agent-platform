@@ -39,7 +39,7 @@ export class WorkerControl {
       this.stopped = mode;
       this.controller.abort();
     }
-    return { sessionId: this.id, requested: this.stopped };
+    return { workerId: this.id, sessionId: this.id, requested: this.stopped };
   }
   append(text: string, urgency: SteeringUrgency = "interrupt") {
     this.steering.emit({
@@ -78,6 +78,7 @@ export class WorkerControl {
   }
   preview() {
     return {
+      workerId: this.id,
       sessionId: this.id,
       task: this.task.slice(0, 180),
       state: this.stopped ?? "running",

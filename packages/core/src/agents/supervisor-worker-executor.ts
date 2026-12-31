@@ -32,11 +32,13 @@ import {
 import { clampSubagentOutput } from "./tool-pipeline.js";
 import {
   buildChildAgentDefinition,
+  buildPriorResearchSnapshot,
   buildWorkerVolatileTail,
   createWorkerContextBuilder,
   filterCatalogByToolGroups,
   loadRequestedSkills,
 } from "./worker-context-builder.js";
+import { researchExcerpt } from "./research-session.js";
 
 export interface SupervisedExecutorHost {
   deps: SubagentSupervisorDeps;
@@ -127,24 +129,36 @@ export async function executeSupervisedWorker(
     }
 
     const hasWarmTranscript = Boolean(opts.priorState?.previousMessages?.length);
-    if (
-      !hasWarmTranscript &&
-      (opts.priorState?.previousOutput || opts.priorState?.previousEvidenceJson)
-    ) {
-      upstreamHandoffs.push({
-        untrusted: true,
-        resumedWorkerId: record.workerId,
-        ...(opts.priorState.previousOutput
-          ? { previousOutput: opts.priorState.previousOutput.slice(0, 4000) }
-          : {}),
-        ...(opts.priorState.previousMilestones?.length
-          ? { previousMilestones: opts.priorState.previousMilestones.slice(-6) }
-          : {}),
-        ...(opts.priorState.previousEvidenceJson
-          ? { previousEvidence: safeParseJson(opts.priorState.previousEvidenceJson) }
-          : {}),
-      });
-    }
+    const priorEvidence = opts.priorState?.previousEvidenceJson
+      ? (safeParseJson(opts.priorState.previousEvidenceJson) as
+          | { recordIds?: unknown }
+          | undefined)
+      : undefined;
+    const priorRecordIds = Array.isArray(priorEvidence?.recordIds)
+      ? priorEvidence.recordIds.filter((id): id is string => typeof id === "string")
+      : [];
+    const resumedPayload = opts.priorState
+      ? {
+          untrusted: true,
+          sessionId: record.workerId,
+          template: record.tier,
+          rounds: [
+            {
+              task: researchExcerpt(opts.priorState.previousTask ?? record.task, 220),
+              findings: [
+                ...(opts.priorState.previousOutput
+                  ? [researchExcerpt(opts.priorState.previousOutput, 900)]
+                  : []),
+                ...(opts.priorState.previousMilestones ?? [])
+                  .filter((m) => !m.summary.startsWith("stage_check:"))
+                  .slice(-3)
+                  .map((m) => researchExcerpt(m.summary, 300)),
+              ],
+              recordIds: priorRecordIds,
+            },
+          ],
+        }
+      : undefined;
 
     const template = delegationTemplates(opts.parentAgent.id).find(
       (t) => t.template === record.tier,
@@ -181,7 +195,9 @@ export async function executeSupervisedWorker(
     ]);
     const toolContext: ToolContext = {
       actorId: record.actorId,
-      role,
+      get role() {
+        return host.deps.store.settings.roleFor(record.actorId);
+      },
       conversationId: record.conversationKey,
       runId: record.runId,
       signal: control.signal,
@@ -193,6 +209,11 @@ export async function executeSupervisedWorker(
         : upstreamHandoffs.length > 1
           ? { untrusted: true, upstreamHandoffs }
           : undefined;
+    const effectiveTasks = opts.batchTasks?.length ? opts.batchTasks : [record.task];
+    const taskIndex = opts.taskIndex ?? 0;
+    const priorResearchSnapshot = !opts.priorState
+      ? buildPriorResearchSnapshot(host.deps.store, record.conversationKey, record.runId)
+      : null;
     const contextBuilder = createWorkerContextBuilder({
       archived: opts.archived,
       context: toolContext,
@@ -203,18 +224,19 @@ export async function executeSupervisedWorker(
       defaultCommand,
       sandboxPaths: opts.sandboxPaths,
       subagentMemoryCard,
-      resumed: undefined,
+      resumed: resumedPayload,
       handoff: handoffPayload,
-      priorResearchSnapshot: null,
-      effectiveTasks: [record.task],
+      priorResearchSnapshot,
+      effectiveTasks,
       checkpointsFor: () => checkpoints,
-    })(0);
+    })(taskIndex);
 
-    const ledger = createExecutionLedger();
-    const artifacts = new ToolArtifactStore(`${record.runId}-${record.workerId.slice(0, 8)}`);
+    const ledger = opts.ledger ?? createExecutionLedger();
+    const artifacts = new ToolArtifactStore(record.runId);
     const readCache =
       host.deps.readCacheFor?.(record.conversationKey, role) ?? new Map<string, Promise<unknown>>();
     const refTable = new PayloadRefTable();
+    const workerSkills = new Set<string>(guides.map((guide) => guide.name));
 
     let lastCheckedCheckpoints = 0;
     const recentToolSteps: string[] = [];
@@ -230,6 +252,9 @@ export async function executeSupervisedWorker(
       });
     };
     const workerTrace = (stage: string, detail: string) => {
+      if (record.mode === WorkerMode.Sync) {
+        opts.trace?.(stage, detail);
+      }
       if (stage !== "tool.end" || record.mode !== "async" || control.signal.aborted) return;
       try {
         const parsed = JSON.parse(detail) as {
@@ -302,6 +327,9 @@ export async function executeSupervisedWorker(
         childDef,
         {
           input: record.task,
+          ...(opts.priorState?.previousRunId
+            ? { resumedFromRunId: opts.priorState.previousRunId }
+            : {}),
           ...(warmMessages ? { messages: warmMessages } : {}),
           get context() {
             return contextBuilder();
@@ -329,10 +357,13 @@ export async function executeSupervisedWorker(
               configure: host.deps.configure,
               guardEnabled: host.deps.guardEnabled(),
               ...(opts.sandboxPaths ? { sandboxPaths: opts.sandboxPaths } : {}),
+              ...(opts.priorState?.previousSkills?.length
+                ? { resumeSkills: [...opts.priorState.previousSkills] }
+                : {}),
               checkpoints,
               control,
               evidence,
-              workerSkills: new Set<string>(guides.map((guide) => guide.name)),
+              workerSkills,
             },
             { ledger, id: opts.parentNodeId ?? null, artifacts, readCache, refTable },
           ),
@@ -348,6 +379,7 @@ export async function executeSupervisedWorker(
     const expandedOutput = clampSubagentOutput(refTable.expandText(result.output));
     const scope = evidence.handoff(expandedOutput);
     record.output = expandedOutput;
+    record.skills = [...new Set([...record.skills, ...workerSkills])].slice(-12);
     record.evidenceJson = JSON.stringify({
       recordIds: [...evidence.records].slice(-8),
       checkpoints: checkpoints.slice(-4),
@@ -459,6 +491,9 @@ export async function executeSupervisedWorker(
         : error instanceof Error
           ? error.message
           : String(error);
+    if (error instanceof ToolPolicyError || error instanceof ExecutionBudgetError) {
+      entry.fatalError = error;
+    }
     record.updatedAt = ts;
     record.endedAt = ts;
     host.deps.store.subagents.upsertTask(record);

@@ -27,22 +27,53 @@ export function filterCatalogByToolGroups(
   toolGroups?: readonly string[],
 ): ToolCatalogEntry[] {
   if (!toolGroups?.length) return [...catalog];
-  const wanted = new Set(toolGroups.map((g) => g.trim().toLowerCase()).filter(Boolean));
-  if (!wanted.size) return [...catalog];
+  const rawTokens = toolGroups
+    .map((g) => g.trim().toLowerCase().replace(/^mcp\./, ""))
+    .filter(Boolean);
+  if (!rawTokens.length) return [...catalog];
+
+  const wanted = new Set<string>();
+  const wantedUnderscorePrefixes: string[] = [];
+  for (const token of rawTokens) {
+    wanted.add(token);
+    wanted.add(`mcp.${token}`);
+    const underscored = token.replace(/[-./]+/g, "_");
+    wanted.add(underscored);
+    wantedUnderscorePrefixes.push(underscored);
+    if (token === "search") {
+      wanted.add("web_search");
+      wanted.add("info_search");
+      wanted.add("wiki_lookup");
+    } else if (token === "info-feeds") {
+      wanted.add("info");
+    } else if (token === "dev-registry") {
+      wanted.add("pkg");
+      wanted.add("runtime");
+    }
+  }
 
   const runtime = new LazyToolRuntime(catalog);
   const matched = catalog.filter((entry) => {
     if (entry.contract.category === "builtin") return true;
+    const nameLower = entry.contract.name.toLowerCase();
+    const namePrefix = nameLower.split("_")[0] ?? "";
     const record = runtime.hub.get(entry.contract.name);
     const group = record?.annotation.group.toLowerCase();
     const namespace = record?.annotation.namespace.toLowerCase();
     const category = entry.contract.category?.toLowerCase();
     const serverId = entry.contract.serverId?.toLowerCase();
-    return Boolean(
+    if (
       (group && wanted.has(group)) ||
       (namespace && wanted.has(namespace)) ||
       (category && wanted.has(category)) ||
-      (serverId && (wanted.has(serverId) || wanted.has(`mcp.${serverId}`))),
+      (serverId && (wanted.has(serverId) || wanted.has(`mcp.${serverId}`))) ||
+      wanted.has(nameLower) ||
+      (namePrefix && wanted.has(namePrefix))
+    ) {
+      return true;
+    }
+    return wantedUnderscorePrefixes.some(
+      (prefix) => prefix.length >= 2 && (nameLower === prefix || nameLower.startsWith(`${prefix}_`)),
     );
   });
   const hasNonBuiltin = matched.some((entry) => entry.contract.category !== "builtin");
@@ -65,21 +96,32 @@ export function buildPriorResearchSnapshot(
   store: PlatformStore,
   conversationKey: string,
   runId: string,
-  snapshot: RunResearchSnapshot,
+  snapshot?: RunResearchSnapshot,
 ) {
-  const recent = store.research
-    .search({ conversationKey, limit: 12 })
-    .filter(
-      (rec) =>
-        rec.urls.some((u) => snapshot.urls.has(u)) ||
-        snapshot.records.some((r) => r.recordId === rec.recordId),
-    );
-  const merged = recent.length ? recent : snapshot.records;
-  if (!merged.length && !snapshot.queries.size) return null;
+  const allRecent = store.research.search({ conversationKey, limit: 16 });
+  const sameRunRecords = allRecent.filter((rec) => rec.runId === runId);
+  const recent = snapshot
+    ? allRecent.filter(
+        (rec) =>
+          rec.runId === runId ||
+          rec.urls.some((u) => snapshot.urls.has(u)) ||
+          snapshot.records.some((r) => r.recordId === rec.recordId),
+      )
+    : sameRunRecords;
+  const merged = recent.length ? recent : (snapshot?.records ?? []);
+  const queries = new Set<string>([
+    ...(snapshot ? snapshot.queries : []),
+    ...merged.map((r) => r.query.slice(0, 140)).filter(Boolean),
+  ]);
+  const urls = new Set<string>([
+    ...(snapshot ? snapshot.urls : []),
+    ...merged.flatMap((r) => r.urls),
+  ]);
   const findings = store.executions
     .researchNotes(runId)
     .map((note) => note.finding)
     .filter(Boolean);
+  if (!merged.length && !queries.size && !findings.length) return null;
   return {
     ...(findings.length
       ? {
@@ -87,8 +129,8 @@ export function buildPriorResearchSnapshot(
           findings: [...new Set(findings)].slice(0, 4).map((text) => researchExcerpt(text, 400)),
         }
       : {}),
-    queries: [...snapshot.queries].slice(-12),
-    urls: [...snapshot.urls].slice(-16),
+    queries: [...queries].slice(-12),
+    urls: [...urls].slice(-16),
     records: merged.slice(-8).map((r) => ({
       recordId: r.recordId,
       tool: r.tool,

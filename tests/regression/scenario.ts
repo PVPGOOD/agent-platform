@@ -102,6 +102,7 @@ export interface MidRunScriptMessage {
 export interface TurnDetailedCheckContext {
   loadedSkillPaths: readonly string[];
   answer: string;
+  outputFormat?: "markdown" | "plain_im" | undefined;
   tools: readonly { name: string; state: string }[];
   run: RunRecord;
   deliveries: readonly DeliveryRecord[];

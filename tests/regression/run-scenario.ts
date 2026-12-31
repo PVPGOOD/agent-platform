@@ -184,6 +184,7 @@ export async function runScenario(
         ...(turn.checkTurnDetailed?.({
           loadedSkillPaths: nodes.flatMap(loadedSkillPaths),
           answer: effectiveRun.output,
+          outputFormat: outcome.outputFormat,
           tools: observed!.tools,
           run: effectiveRun,
           deliveries,

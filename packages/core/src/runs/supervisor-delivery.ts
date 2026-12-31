@@ -6,7 +6,7 @@ import {
   type AgentDefinition,
   type WorkerBudgetOverride,
 } from "@agent-platform/domains";
-import type { ModelTool } from "@agent-platform/models";
+import type { ModelMessage, ModelTool } from "@agent-platform/models";
 import type {
   ArchivedMessage,
   DeliveryRecord,
@@ -44,6 +44,12 @@ import {
 import type { RunCoordinator } from "./run-coordinator.js";
 import type { SteeringUrgency } from "./steering.js";
 
+export interface CompletionTurnContext {
+  historyMessages: ModelMessage[];
+  fullContext: string;
+  speakerGuidance: string;
+}
+
 export interface SupervisorDeliveryDeps {
   store: PlatformStore;
   runner: AgentRunner;
@@ -52,6 +58,12 @@ export interface SupervisorDeliveryDeps {
   agent: () => AgentDefinition;
   configure: (definition: AgentDefinition) => AgentDefinition;
   mainTools?: (definition: AgentDefinition, role: Role) => readonly ModelTool[];
+  prepareCompletionContext?: (
+    origin: ArchivedMessage,
+    record: SupervisedWorkerRecord,
+    mainAgent: AgentDefinition,
+  ) => Promise<CompletionTurnContext>;
+  onAsyncTurnSettled?: (origin: ArchivedMessage | undefined, runId: string) => void;
   controlWorker?: (
     request: SubagentControlRequest,
     ctx: {
@@ -60,6 +72,7 @@ export interface SupervisorDeliveryDeps {
       role: Role;
       parentAgent: AgentDefinition;
       runId: string;
+      completedSiblings?: readonly SupervisedWorkerRecord[] | undefined;
     },
   ) => unknown;
   signal: AbortSignal;
@@ -107,6 +120,21 @@ export class SupervisorDeliveryBridge {
 
   constructor(private readonly deps: SupervisorDeliveryDeps) {}
 
+  /**
+   * Shared conversation-level progress-check cooldown gate across both in-flight
+   * `TurnProgressWatchdog` checks and detached `SubagentSupervisor` worker checks.
+   */
+  tryAcquireConversationCooldown(conversationKey: string, nowMs = Date.now()): boolean {
+    const lastConvAt = this.lastConversationCheckAt.get(conversationKey) ?? 0;
+    if (lastConvAt > 0 && nowMs - lastConvAt < this.conversationCooldownMs) return false;
+    this.lastConversationCheckAt.set(conversationKey, nowMs);
+    if (this.lastConversationCheckAt.size > 128) {
+      const firstKey = this.lastConversationCheckAt.keys().next().value;
+      if (firstKey) this.lastConversationCheckAt.delete(firstKey);
+    }
+    return true;
+  }
+
   private machineFor(workerId: string, startedAt: string): ProgressDecisionStateMachine {
     const existing = this.progressMachines.get(workerId);
     if (existing && existing.startedAt === startedAt) return existing.machine;
@@ -153,18 +181,15 @@ export class SupervisorDeliveryBridge {
     const nowMs = Date.now();
     const parsedStartedMs = Date.parse(record.startedAt);
     const startedMs = Number.isFinite(parsedStartedMs) ? parsedStartedMs : nowMs;
-    // Share a conversation-level cooldown across parallel workers so N concurrent
-    // workers do not spam N separate progress checks for the same user (QQ / IM).
+    // Share a conversation-level cooldown across parallel workers and main-turn watchdogs
+    // so concurrent runs never spam separate progress checks for the same user (QQ / IM).
+    if (!machine.canTrigger(reason, nowMs, startedMs)) return;
     if (reason !== ProgressTriggerReasonEnum.BlockerInterrupt && urgency !== "interrupt") {
-      const lastConvAt = this.lastConversationCheckAt.get(record.conversationKey) ?? 0;
-      if (lastConvAt > 0 && nowMs - lastConvAt < this.conversationCooldownMs) return;
+      if (!this.tryAcquireConversationCooldown(record.conversationKey, nowMs)) return;
+    } else {
+      this.lastConversationCheckAt.set(record.conversationKey, nowMs);
     }
     if (!machine.beginCheck(reason, nowMs, startedMs)) return;
-    this.lastConversationCheckAt.set(record.conversationKey, nowMs);
-    if (this.lastConversationCheckAt.size > 128) {
-      const firstKey = this.lastConversationCheckAt.keys().next().value;
-      if (firstKey) this.lastConversationCheckAt.delete(firstKey);
-    }
 
     const progressSummary = (() => {
       if (!record.evidenceJson) return undefined;
@@ -320,6 +345,7 @@ export class SupervisorDeliveryBridge {
     this.deps.store.executions.save(baseNode);
 
     const targetRecords = batchRecords ?? [record];
+    const completedSiblings = targetRecords.filter((rec) => rec.status === WorkerStatus.Done);
     const retryableFailed =
       !isSilentVerify && origin && this.deps.controlWorker
         ? targetRecords.filter(
@@ -390,13 +416,19 @@ export class SupervisorDeliveryBridge {
       // warm KV cache. Only open a minimal `subagent_control(resume)` surface when a worker failed
       // and still has retry budget left (< MAX_AUTO_RESUME_ATTEMPTS).
       const frozenTools = this.deps.mainTools?.(mainAgent, record.role as Role);
+      const turnCtx =
+        origin && this.deps.prepareCompletionContext
+          ? await this.deps.prepareCompletionContext(origin, record, mainAgent)
+          : undefined;
       const personaAnchor = mainAgent.personaName
         ? `以 ${mainAgent.personaName} 自然的熟人聊天口吻接话：从开头与行文保持活人口语感，别被子代理报告带偏成公文腔或只在句尾贴后缀；把内部原始事实转译成自然自信的答复，多维对比善用紧凑 Markdown 表格，不套防御性 AI 套话、不把内部缺口清单整段搬给用户，完整保留已核实的一手 https:// 链接。`
         : "将子代理交来的内部事实转译为自然自信的答复，善用紧凑 Markdown 表格提升信息密度，少用防御性叠甲，完整保留已核实的一手 https:// 链接。";
       const restoredGuides = isSilentVerify
         ? ""
         : this.resolveRunMethodologyGuides(record, mainAgent.id);
-      const completionTail = [personaAnchor, restoredGuides].filter(Boolean).join("\n\n");
+      const completionTail = [turnCtx?.speakerGuidance, personaAnchor, restoredGuides]
+        .filter(Boolean)
+        .join("\n\n");
 
       const recoveryExecution: ExecutionEnvironment | undefined =
         retryableFailed.length > 0 && origin && this.deps.controlWorker
@@ -463,6 +495,7 @@ export class SupervisorDeliveryBridge {
                     role: matched.role as Role,
                     parentAgent: mainAgent,
                     runId: matched.runId,
+                    ...(completedSiblings.length ? { completedSiblings } : {}),
                   },
                 );
                 if (
@@ -490,7 +523,8 @@ export class SupervisorDeliveryBridge {
         },
         {
           input: prompt,
-          context: "",
+          context: turnCtx?.fullContext ?? "",
+          ...(turnCtx?.historyMessages.length ? { messages: turnCtx.historyMessages } : {}),
           ...(isSilentVerify ? {} : { volatileTail: completionTail }),
           ...(recoveryExecution
             ? { execution: recoveryExecution }
@@ -517,10 +551,11 @@ export class SupervisorDeliveryBridge {
           finalText = decision.text;
         }
       } else if (resumedIds.size > 0) {
-        // Worker was resumed: stay silent on NO_REPLY/empty so the resumed run delivers cleanly,
-        // or deliver the brief natural reassurance if the model chose to write one.
+        // Worker(s) were resumed (and any completed batch siblings were carried into the resume batch):
+        // stay silent on NO_REPLY/empty AND suppress premature long half-reports (>160 chars) so the
+        // complete unified answer delivers once all siblings settle.
         const decision = parseProgressDecision(out);
-        if (decision.decision === "silent") {
+        if (decision.decision === "silent" || decision.text.length > 160) {
           silentSkipped = true;
           finalText = "";
         } else {
@@ -561,11 +596,21 @@ export class SupervisorDeliveryBridge {
         ? mainAgent.responseSegment
         : undefined;
       const segments = finalizeSegments(finalText, segmentConfig);
+      const cleanJoined = segments.length ? segments.join("\n\n") : finalText;
+      if (!isSilentVerify && resumedIds.size === 0) {
+        const originRun = this.deps.store.runs.get(record.runId);
+        if (originRun && originRun.state === "done") {
+          originRun.output = cleanJoined;
+          this.deps.store.runs.save(originRun);
+        }
+      }
       if (segments.length > 1 && segmentConfig?.splitDeliveries) {
         await this.deliverSegments(record, segments);
       } else {
-        const cleanJoined = segments.length ? segments.join("\n\n") : finalText;
         await this.deliverText(record, cleanJoined);
+      }
+      if (!isSilentVerify && resumedIds.size === 0) {
+        this.deps.onAsyncTurnSettled?.(origin, record.runId);
       }
     }
   }
@@ -593,6 +638,11 @@ export class SupervisorDeliveryBridge {
   private resolveOriginMessage(record: SupervisedWorkerRecord): ArchivedMessage | undefined {
     const run = this.deps.store.runs.get(record.runId);
     if (run) {
+      const latestMergedId = run.mergedInputs?.at(-1)?.messageId;
+      if (latestMergedId) {
+        const merged = this.deps.store.archive.messageById(record.conversationKey, latestMergedId);
+        if (merged) return merged;
+      }
       const exact = this.deps.store.archive.messageById(record.conversationKey, run.messageId);
       if (exact) return exact;
     }

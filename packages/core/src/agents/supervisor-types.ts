@@ -15,7 +15,8 @@ import type { ToolCatalogEntry, ToolContext } from "@agent-platform/tools";
 import type { ProgressTriggerReason } from "../runs/progress-state-machine.js";
 import type { SteeringUrgency } from "../runs/steering.js";
 import type { createExecution as CreateExecutionFn } from "./execution.js";
-import type { WorkerControl } from "./live-run.js";
+import type { ExecutionLedger } from "./execution-guardrails.js";
+import type { LiveRun, WorkerControl } from "./live-run.js";
 import { AgentRunner, type TraceSink } from "./runner.js";
 import {
   SUPERVISOR_LIMITS,
@@ -63,6 +64,9 @@ export interface SpawnExecutionContext {
   toolContext: ToolContext;
   sandboxPaths?: readonly string[] | undefined;
   sessions?: Map<string, SubagentSession> | undefined;
+  live?: LiveRun | undefined;
+  ledger?: ExecutionLedger | undefined;
+  allowAsyncPromotion?: boolean | undefined;
   trace?: TraceSink | undefined;
 }
 
@@ -105,8 +109,15 @@ export interface LaunchWorkerOptions {
   sessions?: Map<string, SubagentSession> | undefined;
   initialReply?: string | undefined;
   batchId?: string | undefined;
+  batchTasks?: readonly string[] | undefined;
+  taskIndex?: number | undefined;
   budget?: WorkerBudgetOverride | undefined;
+  ledger?: ExecutionLedger | undefined;
+  trace?: TraceSink | undefined;
   priorState?: {
+    previousTask?: string | undefined;
+    previousRunId?: string | undefined;
+    previousSkills?: readonly string[] | undefined;
     previousOutput?: string | undefined;
     previousMilestones?: SupervisedWorkerMilestone[] | undefined;
     previousEvidenceJson?: string | undefined;
@@ -132,6 +143,7 @@ export interface ActiveWorkerEntry {
   donePromise: Promise<SupervisedWorkerRecord>;
   resolveDone: (record: SupervisedWorkerRecord) => void;
   promise: Promise<void>;
+  fatalError?: Error | undefined;
 }
 
 export function isTerminalStatus(status: SupervisedWorkerRecord["status"]): boolean {
@@ -156,6 +168,7 @@ export function summarizeRecord(record: SupervisedWorkerRecord, active?: ActiveW
   const latestMilestone = record.milestones.at(-1);
   return {
     workerId: record.workerId,
+    sessionId: record.workerId,
     tier: record.tier,
     mode: record.mode,
     status: record.status,

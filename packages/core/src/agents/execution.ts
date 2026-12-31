@@ -4,7 +4,6 @@ import { restoreGuides } from "./skill-reuse.js";
 import type { LiveRun, WorkerControl } from "./live-run.js";
 import { SubagentControlAction, SubagentResultStatus, WorkerMode } from "./supervisor-enums.js";
 import type { SubagentSupervisor } from "./subagent-supervisor.js";
-import { createDispatcher } from "./dispatch.js";
 import {
   isLazyToolEntry,
   LazyToolRuntime,
@@ -243,16 +242,6 @@ export function createExecution(
         [...sessions.values()].filter((s) => s.role === context.role),
         options.resumeSkills,
       );
-  const dispatch = createDispatcher({
-    ...scope,
-    runner,
-    sessions,
-    loadedSkillKeys,
-    memoryService,
-    nested: !!parent,
-    createExecution,
-    subagentToolCatalog,
-  });
   const live = parent ? undefined : options.live;
   const handlers: BuiltinToolHandlers = {
     ...lookupHandlers(scope, memoryService, lazyRuntime, loadedSkillKeys),
@@ -311,22 +300,37 @@ export function createExecution(
         },
       ),
     subagentSpawn: async (input, toolContext) => {
+      if (parent) throw new ToolPolicyError("Subagent template not authorized");
       const tasks = input.tasks?.length ? input.tasks : input.task ? [input.task] : [];
       if (!tasks.length)
         return { status: SubagentResultStatus.Invalid, gap: "必须提供 task 或 tasks" };
+      if (!options.supervisor) {
+        return {
+          status: SubagentResultStatus.Unavailable,
+          gap: "当前运行未启用会话级 SubagentSupervisor",
+        };
+      }
       const mode = input.mode ?? WorkerMode.Sync;
-      const useSupervisor =
+      const spawnCtx = {
+        archived,
+        runId,
+        actorId,
+        role: context.role,
+        parentAgent: agent,
+        toolContext,
+        sandboxPaths: options.sandboxPaths,
+        sessions,
+        live,
+        ledger,
+        allowAsyncPromotion: !Boolean(live?.question),
+        trace,
+      };
+      const isDetachedAsync =
         mode === WorkerMode.Async ||
         mode === WorkerMode.VerifySilent ||
         Boolean(input.dependsOn?.length) ||
         Boolean(input.pipeline);
-      if (useSupervisor) {
-        if (!options.supervisor) {
-          return {
-            status: SubagentResultStatus.Unavailable,
-            gap: "当前运行未启用会话级 SubagentSupervisor",
-          };
-        }
+      if (isDetachedAsync) {
         return options.supervisor.spawnAsync(
           {
             tier: input.tier,
@@ -341,29 +345,34 @@ export function createExecution(
             progress: input.progress,
             budget: input.budget,
           },
-          {
-            archived,
-            runId,
-            actorId,
-            role: context.role,
-            parentAgent: agent,
-            toolContext,
-            sandboxPaths: options.sandboxPaths,
-            sessions,
-            trace,
-          },
+          spawnCtx,
         );
       }
-      return dispatch(input.tier, tasks, toolContext, {
-        toolGroups: input.toolGroups,
-        skills: input.skills,
-        handoffFrom: input.handoffFrom,
-        progress: input.progress,
-        budget: input.budget,
-      });
+      return options.supervisor.spawnSoftSync(
+        {
+          tier: input.tier,
+          mode: WorkerMode.Sync,
+          tasks,
+          toolGroups: input.toolGroups,
+          skills: input.skills,
+          handoffFrom: input.handoffFrom,
+          progress: input.progress,
+          budget: input.budget,
+        },
+        spawnCtx,
+      );
     },
     subagentControl: async (input, toolContext) => {
+      if (parent) {
+        return { status: SubagentResultStatus.Unavailable, gap: "子执行器无权控制同级或上级任务" };
+      }
       if (options.supervisor) {
+        if (input.action === SubagentControlAction.Resume && !input.message?.trim()) {
+          return {
+            status: SubagentResultStatus.Invalid,
+            gap: "resume 必须提供 message 说明续接目标",
+          };
+        }
         const res = options.supervisor.control(input, {
           archived,
           actorId,
@@ -371,63 +380,30 @@ export function createExecution(
           parentAgent: agent,
           runId,
           sandboxPaths: options.sandboxPaths,
+          sessions,
+          parentNodeId: toolContext.traceParentId ?? null,
+          ledger,
+          trace,
         });
-        const notFound =
+        if (
+          input.action === SubagentControlAction.Resume &&
           res &&
           typeof res === "object" &&
           "status" in res &&
-          res.status === SubagentResultStatus.NotFound;
-        if (!notFound) return res;
+          res.status === SubagentResultStatus.Resumed &&
+          "worker" in res &&
+          res.worker
+        ) {
+          return options.supervisor.awaitSoftSyncResume(
+            res.worker.workerId,
+            toolContext.signal,
+            live,
+          );
+        }
+        return res;
       }
       if (input.action === SubagentControlAction.List)
         return { status: SubagentResultStatus.Ok, workers: live?.preview ?? [] };
-      const worker = input.workerId ? live?.worker(input.workerId) : undefined;
-      if (worker) {
-        if (input.action === SubagentControlAction.Inspect)
-          return { status: SubagentResultStatus.Ok, worker: worker.preview() };
-        if (input.action === SubagentControlAction.Steer) {
-          if (!input.message?.trim())
-            return { status: SubagentResultStatus.Invalid, gap: "steer 必须提供 message" };
-          worker.append(input.message.trim(), "interrupt");
-          return { status: SubagentResultStatus.Steered, workerId: worker.id };
-        }
-        if (
-          input.action === SubagentControlAction.Pause ||
-          input.action === SubagentControlAction.Finalize
-        ) {
-          return worker.stop(input.action);
-        }
-        if (input.action === SubagentControlAction.Cancel) return worker.stop("destroy");
-      }
-      if (input.workerId && sessions.has(input.workerId)) {
-        const sessionId = input.workerId;
-        if (input.action === SubagentControlAction.Resume) {
-          const task = input.message?.trim();
-          if (!task)
-            return {
-              status: SubagentResultStatus.Invalid,
-              gap: "resume 必须提供 message 说明续接目标",
-            };
-          return withSession(sessionId, async (session) =>
-            dispatch(
-              session.template,
-              [task],
-              toolContext,
-              input.budget ? { budget: input.budget } : undefined,
-              session,
-            ),
-          );
-        }
-        if (input.action === SubagentControlAction.Cancel) {
-          return withSession(sessionId, async () => {
-            if (!store.subagents.close(sessionId, archived.conversationKey, actorId))
-              return { status: SubagentResultStatus.Unavailable };
-            sessions.delete(sessionId);
-            trace("subagent.destroy", sessionId);
-            return { status: SubagentResultStatus.Cancelled, sessionId };
-          });
-        }
-      }
       return { status: SubagentResultStatus.NotFound, gap: "当前无匹配的运行中或可续接子任务" };
     },
     send: async (text, choices) =>
@@ -438,14 +414,6 @@ export function createExecution(
           )
         : { sent: false },
   };
-  async function withSession(id: string, work: (session: SubagentSession) => Promise<unknown>) {
-    const session = sessions.get(id);
-    if (parent || !session || session.role !== context.role)
-      return { status: "unavailable", gap: "本轮无此可续接任务" };
-    return store.subagents.withSession(session, archived.conversationKey, actorId, () =>
-      work(session),
-    );
-  }
   for (const entry of catalog) registry.register(entry.bind(handlers));
   execution = {
     runId,

@@ -217,6 +217,7 @@ export class SubagentRepository {
           mode=excluded.mode,
           status=excluded.status,
           task=excluded.task,
+          skills=excluded.skills,
           depends_on=excluded.depends_on,
           milestones=excluded.milestones,
           output=excluded.output,

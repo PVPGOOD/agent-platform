@@ -47,6 +47,7 @@ export class AgentPlatform {
   private readonly delivery: DeliveryQueue;
   private readonly memoryScheduler: MemoryBatchScheduler;
   private readonly coordinator: RunCoordinator;
+  private readonly supervisorDelivery: SupervisorDeliveryBridge;
   private readonly readCaches = new ConversationReadCachePool();
   private ingestPausedCheck?: (connectorId: string, conversationKey: string) => boolean;
   readonly memory: MemoryService;
@@ -124,7 +125,7 @@ export class AgentPlatform {
       },
       scheduleMemory: (archived) => this.memoryScheduler.schedule(archived),
     });
-    const supervisorDelivery = new SupervisorDeliveryBridge({
+    this.supervisorDelivery = new SupervisorDeliveryBridge({
       store,
       runner: this.runner,
       delivery: this.delivery,
@@ -133,6 +134,62 @@ export class AgentPlatform {
       configure,
       mainTools: (definition, role) =>
         eagerModelTools(this.tools(definition.id), definition.allowedTools, role),
+      prepareCompletionContext: async (origin, record, mainAgent) => {
+        const originRun = this.store.runs.get(record.runId) ?? this.store.runs.forMessage(origin.id);
+        if (!originRun) {
+          return { historyMessages: [], fullContext: "", speakerGuidance: "" };
+        }
+        const latestInConv =
+          this.store.archive.messages(record.conversationKey).at(-1) ?? origin;
+        const historyWindow = this.compaction.window(latestInConv);
+        const quoted = this.quotesFor(origin);
+        const syntheticCurrent: ArchivedMessage = {
+          ...origin,
+          id: `__async_complete_${record.workerId}__`,
+        };
+        const history = await prepareTurnHistory({
+          window: historyWindow,
+          store: this.store,
+          botUserId: this.botUserId,
+          run: originRun,
+          archived: syntheticCurrent,
+          quoted,
+          agent: mainAgent,
+          role: record.role as import("@agent-platform/protocol").Role,
+          signal: this.abort.signal,
+          resolveMedia: undefined,
+          systemEvents: this.systemEventsFor?.(origin.conversationKey),
+        });
+        const isGroup = origin.message.conversation.kind !== "private";
+        const speakerGuidance = isGroup
+          ? `专注回应「${history.currentName}」刚才的提问并兑现你已发出的查证承诺，不复述无关群友的插话`
+          : "";
+        return {
+          historyMessages: history.historyMessages,
+          fullContext: history.fullContext,
+          speakerGuidance,
+        };
+      },
+      onAsyncTurnSettled: (origin, settledRunId) => {
+        const researchRecordIds = this.store.research.recordIdsForRun(settledRunId);
+        if (origin && researchRecordIds.length > 0) {
+          const replyExternalIds = this.store.deliveries
+            .list()
+            .filter((d) => d.runId === settledRunId && typeof d.messageId === "string")
+            .map((d) => d.messageId!);
+          this.store.research.markTaintedTurn({
+            runId: settledRunId,
+            conversationKey: origin.conversationKey,
+            triggerMessageId: origin.id,
+            replyExternalIds,
+            recordIds: researchRecordIds,
+          });
+        }
+        if (origin) {
+          this.memoryScheduler.schedule(origin);
+          this.compaction.schedule(origin);
+        }
+      },
       controlWorker: (request, ctx) => this.supervisor.control(request, ctx),
       signal: this.abort.signal,
     });
@@ -147,8 +204,8 @@ export class AgentPlatform {
       subagentToolCatalog,
       readCacheFor: (key, role) => this.readCaches.for(key, role),
       onProgress: (record, summary, urgency, triggerReason) =>
-        supervisorDelivery.handleProgress(record, summary, urgency, triggerReason),
-      onComplete: (record, meta) => supervisorDelivery.handleComplete(record, meta),
+        this.supervisorDelivery.handleProgress(record, summary, urgency, triggerReason),
+      onComplete: (record, meta) => this.supervisorDelivery.handleComplete(record, meta),
     });
   }
   receive(connectorId: string, event: MessageEvent, replay = false): number {
@@ -613,6 +670,8 @@ export class AgentPlatform {
         runStartedAtMs,
         activeRun: runningTurn,
         live,
+        tryAcquireConversationCooldown: (convKey, nowMs) =>
+          this.supervisorDelivery.tryAcquireConversationCooldown(convKey, nowMs),
         enabled: !recoveryReply,
         signal: this.abort.signal,
       });
@@ -664,6 +723,7 @@ export class AgentPlatform {
                 attachmentOnly: media.attachmentOnly,
                 live,
                 supervisor: this.supervisor,
+                readCache: this.readCaches.for(archived.conversationKey, role),
                 sessions,
                 mainGuides,
                 onGuideRead: (names) => {

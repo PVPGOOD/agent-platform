@@ -57,6 +57,13 @@ export interface SkillsOverlayInfo {
 }
 
 const BUNDLED_SKILLS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../skills");
+const SIBLING_EXTENSIONS_SKILLS_DIR = path.resolve(
+  BUNDLED_SKILLS_DIR,
+  "../../../../agent-platform-extensions/skills",
+);
+const EFFECTIVE_BUNDLED_SKILLS_DIR = fs.existsSync(BUNDLED_SKILLS_DIR)
+  ? BUNDLED_SKILLS_DIR
+  : SIBLING_EXTENSIONS_SKILLS_DIR;
 
 function stripQuotes(value: string): string {
   const trimmed = value.trim();
@@ -323,7 +330,7 @@ const skillDirsMap = new Map<string, string>();
 const pageCache = new Map<string, { version: string; content: string }>();
 
 function applySkillsSnapshot(): SkillsOverlayInfo {
-  const bundled = scanSkillsDirectory(BUNDLED_SKILLS_DIR, "bundled", {
+  const bundled = scanSkillsDirectory(EFFECTIVE_BUNDLED_SKILLS_DIR, "bundled", {
     allowSystem: true,
     rejectSymlinks: false,
   });

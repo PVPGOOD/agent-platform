@@ -13,9 +13,12 @@ import type {
 import { ToolPolicyError } from "@agent-platform/tools";
 import type { ProgressTriggerReason } from "../runs/progress-state-machine.js";
 import type { SteeringUrgency } from "../runs/steering.js";
-import { WorkerControl } from "./live-run.js";
+import { WorkerControl, type LiveRun } from "./live-run.js";
 import { MemoryService } from "./memory-service.js";
-import { executeSupervisorControl } from "./supervisor-control.js";
+import {
+  executeSupervisorControl,
+  type SupervisorControlContext,
+} from "./supervisor-control.js";
 import {
   SUPERVISOR_LIMITS,
   SubagentResultStatus,
@@ -24,7 +27,7 @@ import {
   WorkerTier,
   ProgressTriggerReasonEnum,
 } from "./supervisor-enums.js";
-import { executeSoftSyncSpawn } from "./supervisor-soft-sync.js";
+import { executeSoftSyncSpawn, formatInlineWorkerResult } from "./supervisor-soft-sync.js";
 import {
   canManageRecord,
   DEFAULT_MAX_ACTIVE_ASYNC_PER_CONVERSATION,
@@ -157,7 +160,7 @@ export class SubagentSupervisor {
     if (batchId) this.createBatch(batchId);
 
     const spawned: ReturnType<typeof summarizeRecord>[] = [];
-    for (const task of tasks) {
+    for (const [taskIndex, task] of tasks.entries()) {
       const workerId = crypto.randomUUID();
       if (batchId) this.addBatchMember(batchId, workerId);
       const timestamp = now();
@@ -191,6 +194,8 @@ export class SubagentSupervisor {
         sessions: ctx.sessions,
         initialReply: request.initialReply,
         batchId,
+        batchTasks: tasks,
+        taskIndex,
         budget: request.budget,
       });
       ctx.trace?.(
@@ -248,17 +253,7 @@ export class SubagentSupervisor {
     this.batches.get(batchId)?.workerIds.push(workerId);
   }
 
-  control(
-    request: SubagentControlRequest,
-    ctx: {
-      archived: ArchivedMessage;
-      actorId: string;
-      role: Role;
-      parentAgent: AgentDefinition;
-      runId: string;
-      sandboxPaths?: readonly string[] | undefined;
-    },
-  ) {
+  control(request: SubagentControlRequest, ctx: SupervisorControlContext) {
     return executeSupervisorControl(
       {
         store: this.deps.store,
@@ -271,28 +266,140 @@ export class SubagentSupervisor {
           this.appendMilestone(entry, summary, urgency, notify),
         launchWorker: (rec, opts) => this.launchWorker(rec, opts),
         getWarmTranscript: (workerId) => this.getWarmTranscript(workerId),
-        registerResumeBatch: (runId, workerId) => this.registerResumeBatch(runId, workerId),
+        clearWarmTranscript: (workerId) => this.warmTranscripts.delete(workerId),
+        registerResumeBatch: (runId, workerId, completedSiblings) =>
+          this.registerResumeBatch(runId, workerId, completedSiblings),
       },
       request,
       ctx,
     );
   }
 
-  private registerResumeBatch(runId: string, workerId: string): string {
-    const batchId = `resume:${runId}`;
-    const existing = this.batches.get(batchId);
-    if (existing && !existing.delivered) {
-      if (!existing.workerIds.includes(workerId)) {
-        existing.workerIds.push(workerId);
+  /**
+   * Soft-sync wrapper for `subagent_control(action="resume")` invoked from an active `chat.main`
+   * turn: returns inline when a warm resumed task finishes within `softSyncGraceMs`, or promotes
+   * to `async` background delivery past `softSyncGraceMs`.
+   */
+  async awaitSoftSyncResume(
+    workerId: string,
+    signal: AbortSignal,
+    live?: LiveRun,
+    graceMs = this.softSyncGraceMs,
+  ) {
+    const entry = this.active.get(workerId);
+    if (!entry) {
+      const rec = this.lookupRecord(workerId);
+      if (rec) {
+        return {
+          ...formatInlineWorkerResult(rec, SUPERVISOR_LIMITS.singleOutputClipChars),
+          mode: WorkerMode.Sync,
+        };
       }
-      existing.outcomes.delete(workerId);
-    } else {
-      this.batches.set(batchId, {
-        workerIds: [workerId],
+      return { status: SubagentResultStatus.NotFound, gap: `未找到子任务 ${workerId}` };
+    }
+
+    live?.register(entry.control);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await new Promise<
+      { kind: "done"; rec: SupervisedWorkerRecord } | { kind: "timeout" } | { kind: "abort" }
+    >((resolve) => {
+      let settled = false;
+      const finish = (
+        val:
+          | { kind: "done"; rec: SupervisedWorkerRecord }
+          | { kind: "timeout" }
+          | { kind: "abort" },
+      ) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        resolve(val);
+      };
+      const onAbort = () => finish({ kind: "abort" });
+      if (signal.aborted) {
+        finish({ kind: "abort" });
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      timer = setTimeout(() => finish({ kind: "timeout" }), Math.max(0, graceMs));
+      timer.unref?.();
+      void entry.donePromise.then((rec) => finish({ kind: "done", rec }));
+    });
+
+    live?.remove(entry.control);
+
+    if (outcome.kind === "abort") {
+      entry.inlineConsumed = true;
+      this.removeFromResumeBatch(entry.batchId, workerId);
+      entry.control.stop("destroy");
+      signal.throwIfAborted();
+    }
+
+    if (outcome.kind === "done") {
+      entry.inlineConsumed = true;
+      this.removeFromResumeBatch(entry.batchId, workerId);
+      return {
+        ...formatInlineWorkerResult(outcome.rec, SUPERVISOR_LIMITS.singleOutputClipChars, entry),
+        mode: WorkerMode.Sync,
+      };
+    }
+
+    // Past graceMs: promote to detached async (and attach to resume:<runId> batch if not already)
+    if (entry.record.mode !== WorkerMode.Async) {
+      entry.record.mode = WorkerMode.Async;
+      entry.record.updatedAt = now();
+      this.deps.store.subagents.upsertTask(entry.record);
+      if (!entry.batchId && entry.record.runId) {
+        entry.batchId = this.registerResumeBatch(entry.record.runId, workerId);
+      }
+    }
+    return {
+      status: SubagentResultStatus.Resumed,
+      mode: WorkerMode.Async,
+      worker: summarizeRecord(entry.record, entry),
+    };
+  }
+
+  private removeFromResumeBatch(batchId: string | undefined, workerId: string): void {
+    if (!batchId) return;
+    const batch = this.batches.get(batchId);
+    if (!batch || batch.delivered) return;
+    batch.workerIds = batch.workerIds.filter((id) => id !== workerId);
+    batch.outcomes.delete(workerId);
+    if (batch.workerIds.length === 0) {
+      this.batches.delete(batchId);
+    }
+  }
+
+  private registerResumeBatch(
+    runId: string,
+    workerId: string,
+    completedSiblings?: readonly SupervisedWorkerRecord[],
+  ): string {
+    const batchId = `resume:${runId}`;
+    let batch = this.batches.get(batchId);
+    if (!batch || batch.delivered) {
+      batch = {
+        workerIds: [],
         outcomes: new Map(),
         delivered: false,
-      });
+      };
+      this.batches.set(batchId, batch);
     }
+    for (const sib of completedSiblings ?? []) {
+      if (sib.workerId === workerId) continue;
+      if (!batch.workerIds.includes(sib.workerId)) {
+        batch.workerIds.push(sib.workerId);
+      }
+      if (!batch.outcomes.has(sib.workerId)) {
+        batch.outcomes.set(sib.workerId, { record: { ...sib }, deliverable: true });
+      }
+    }
+    if (!batch.workerIds.includes(workerId)) {
+      batch.workerIds.push(workerId);
+    }
+    batch.outcomes.delete(workerId);
     return batchId;
   }
 

@@ -73,6 +73,8 @@ export interface AgentInput {
   usageMeta?: UsageContextMeta | undefined;
   /** Optional volatile per-turn guidance placed inside the dynamic cache tail so stable history prefix never shifts. */
   volatileTail?: string | undefined;
+  /** Disable transient multi-attempt retries for optional background probes (e.g. progress_check) to prevent 429 storms. */
+  disableRetries?: boolean | undefined;
   toolUseLimits?: ReadonlyMap<string, number>;
   onSegment?: (segment: string) => void;
   hasPendingMidRunUpdates?: () => boolean;
@@ -243,7 +245,7 @@ export class AgentRunner {
         let lastRouteFailure: string | undefined;
         for (let routeIndex = 0; routeIndex < candidates.length; routeIndex++) {
           const { provider, model } = candidates[routeIndex]!;
-          const maxCandidateAttempts = 3; // 1 initial + up to 2 transient jitter retries (or 1 length retry)
+          const maxCandidateAttempts = input.disableRetries ? 1 : 3; // 1 initial + up to 2 transient jitter retries (or 1 length retry)
           let lengthRetried = false;
           for (let attempt = 0; attempt < maxCandidateAttempts; attempt++) {
             signal.throwIfAborted();
@@ -488,14 +490,14 @@ export class AgentRunner {
               }
               trace(
                 "route.failed",
-                routeIndex + 1 < candidates.length
+                !input.disableRetries && routeIndex + 1 < candidates.length
                   ? `Model ${model.modelId} failed; checking next configured candidate`
                   : `Model ${model.modelId} failed after ${attempt + 1} attempt(s)`,
               );
               break;
             }
           }
-          if (response) break;
+          if (response || input.disableRetries) break;
         }
         if (!response)
           throw new Error(
